@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from collections import deque
+from contextlib import AbstractContextManager, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import ClassVar
@@ -17,6 +18,7 @@ from launcher import (
     ADAPTER_CAPABILITIES,
     LaunchOptions,
     Recipe,
+    comfyui_data_guard,
     dashboard_url,
     discover_recipes,
     gpu_groups,
@@ -157,9 +159,22 @@ class LogStreamScreen(ModalScreen[None]):
 
 def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
     """Start a detached instance and return any launch metadata warning."""
-    command = start_command(recipe, options, groups=gpu_groups(), uid=os.getuid(), gid=os.getgid())
-    prepare_start(recipe, options)
-    status, warning = start_with_facts(recipe, options, command, execute)
+    guard: AbstractContextManager[None] = nullcontext()
+    if recipe.adapter == "comfyui":
+        options.models.mkdir(parents=True, exist_ok=True)
+        guard = comfyui_data_guard(options.models, exclusive=False)
+    with guard:
+        selected = recipe
+        if recipe.adapter == "comfyui":
+            current = load_recipes().get(recipe.name)
+            if current is None or current.adapter != "comfyui":
+                raise ValueError(f"ComfyUI selection changed for {recipe.name}; try again")
+            selected = current
+        command = start_command(
+            selected, options, groups=gpu_groups(), uid=os.getuid(), gid=os.getgid()
+        )
+        prepare_start(selected, options)
+        status, warning = start_with_facts(selected, options, command, execute)
     if status:
         raise RuntimeError(f"Docker start exited with {status}")
     return warning

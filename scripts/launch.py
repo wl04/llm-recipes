@@ -16,6 +16,7 @@ from doctor import diagnose
 from launcher import (
     ADAPTER_CAPABILITIES,
     Recipe,
+    comfyui_data_guard,
     dashboard_url,
     discover_recipes,
     gpu_groups,
@@ -287,6 +288,14 @@ def main(argv: list[str] | None = None) -> int:
         recipe = select_image(recipes[args.recipe], args.runtime_image)
         if args.action == "doctor":
             return _doctor(recipe, args)
+        if recipe.adapter == "comfyui" and not args.dry_run:
+            models = args.models.expanduser().resolve()
+            models.mkdir(parents=True, exist_ok=True)
+            with comfyui_data_guard(models, exclusive=False):
+                selected = discover_recipes(ROOT / "recipes").get(recipe.name)
+                if selected is None or selected.adapter != "comfyui":
+                    raise ValueError(f"ComfyUI selection changed for {recipe.name}; try again")
+                return _start(select_image(selected, args.runtime_image), args)
         return _start(recipe, args)
     except ValueError as error:
         cli.error(str(error))

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import paths
 from command_hints import command_hint
-from launcher import discover_recipes, local_selections, refresh_sudo_ticket
+from launcher import discover_recipes, file_sha256, local_selections, refresh_sudo_ticket
 
 RUNTIME_INCLUDES = ("scripts", "recipes", "runtimes", "assets", "templates")
 RUNTIME_REQUIREMENTS = ("PyYAML==6.0.3", "textual==8.2.8")
@@ -83,6 +83,7 @@ def build_snapshot(root: Path, destination: Path) -> None:
         "repo_dirty": dirty,
         "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "version": "2",
+        "comfyui_data_guard": True,
     }
     (destination / "VERSION").write_text(json.dumps(stamp, indent=2) + "\n")
 
@@ -177,6 +178,17 @@ def write_shims(prefix: Path, runtime_python: Path) -> None:
         link.symlink_to(bin_dir / shim)
 
 
+def matching_comfyui_release(adopted: Path, published: Path, digest: str) -> bool:
+    lock = Path("container/versions.lock.json")
+    if (adopted / lock).read_bytes() != (published / lock).read_bytes():
+        return False
+    if (adopted / "runtime.json").read_bytes() != (published / "runtime.json").read_bytes():
+        return False
+    return all(
+        file_sha256(path / "container/requirements.lock") == digest for path in (adopted, published)
+    )
+
+
 def published_selections(staging: Path, prefix: Path) -> list[Path]:
     """Find active runtime trials whose release and build lock the snapshot now ships."""
     matches: list[Path] = []
@@ -202,9 +214,14 @@ def published_selections(staging: Path, prefix: Path) -> list[Path]:
                 continue
             if json.loads(contents)["runtime"] != recipe.runtime:
                 continue
-            trial = json.loads((checkout / "runtimes" / recipe.runtime / lock).read_text())
+            release = checkout / "runtimes" / recipe.runtime
+            trial = json.loads((release / lock).read_text())
             incoming = json.loads((recipe.runtime_directory / lock).read_text())
             if isinstance(incoming, dict) and incoming and incoming == trial:
+                if recipe.adapter == "comfyui" and not matching_comfyui_release(
+                    release, recipe.runtime_directory, incoming["requirements_sha256"]
+                ):
+                    continue
                 matches.append(selection)
         except (OSError, ValueError, KeyError, TypeError) as error:
             log(f"{recipe.name}: keeping adopted selection; cannot verify build: {error}")

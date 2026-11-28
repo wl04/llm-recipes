@@ -1,0 +1,148 @@
+import hashlib
+import json
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request
+
+import comfyui_smoke as smoke
+import pytest
+from check_comfyui import Generation
+from launcher import Recipe, discover_recipes
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE = "sha256:" + "a" * 64
+
+
+class Response(BytesIO):
+    status = 200
+
+
+@pytest.fixture
+def recipe(tmp_path: Path) -> Recipe:
+    shutil.copytree(ROOT / "recipes/comfyui", tmp_path / "recipes/comfyui")
+    shutil.copytree(ROOT / "runtimes/comfyui", tmp_path / "runtimes/comfyui")
+    model_lock = tmp_path / "recipes/comfyui/config/models.lock.json"
+    pin = json.loads(model_lock.read_text())
+    pin.update(size_bytes=10, sha256=hashlib.sha256(b"checkpoint").hexdigest())
+    model_lock.write_text(json.dumps(pin))
+    model = tmp_path / "live/recipes/comfyui/models/checkpoints" / pin["filename"]
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"checkpoint")
+    return discover_recipes(tmp_path / "recipes", local=False)["comfyui"]
+
+
+@pytest.mark.parametrize("missing_workflow", [False, True])
+def test_smoke_requires_files_to_survive_container_recreation(
+    recipe: Recipe, missing_workflow: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starts: list[Path] = []
+    stops: list[Path] = []
+    files: dict[str, bytes] = {}
+    png = b"verified image data"
+    live = tmp_path / "live"
+
+    @contextmanager
+    def running(_recipe: Recipe, image: str, data: Path, logs: Path) -> Iterator[str]:
+        assert image == IMAGE
+        assert data != live
+        assert logs.parent.parent == data.parent
+        assert (data / "recipes/comfyui/models/checkpoints").is_dir()
+        starts.append(data)
+        try:
+            yield "http://127.0.0.1:8188"
+        finally:
+            stops.append(data)
+
+    def generation(
+        _recipe: Recipe, _base: str, data: Path, _timeout: float
+    ) -> tuple[Generation, ...]:
+        output = data / "output/smoke"
+        output.mkdir(parents=True)
+        results = []
+        for phase in ("cold", "warm"):
+            path = output / f"{phase}.png"
+            path.write_bytes(png + phase.encode())
+            results.append(Generation(path, phase, 1.5, 42))
+        return tuple(results)
+
+    def respond(request: Request | str, *, timeout: float) -> Response:
+        assert timeout > 0
+        if isinstance(request, Request):
+            assert isinstance(request.data, bytes)
+            if request.selector == "/upload/image":
+                assert b'filename="upgrade-smoke.png"' in request.data
+                assert png + b"cold" in request.data
+                files["upload"] = png + b"cold"
+                return Response(b'{"name":"upgrade-smoke.png","type":"input","subfolder":""}')
+            assert request.selector == smoke.WORKFLOW_ROUTE
+            files["workflow"] = request.data
+            return Response()
+        assert len(starts) == 2
+        url = urlsplit(request)
+        if url.path == smoke.WORKFLOW_ROUTE:
+            return Response(b"" if missing_workflow else files["workflow"])
+        query = parse_qs(url.query)
+        if query["type"] == ["input"]:
+            return Response(files["upload"])
+        assert query["subfolder"] == ["smoke"]
+        (filename,) = query["filename"]
+        return Response(png + Path(filename).stem.encode())
+
+    monkeypatch.setattr(smoke, "running", running)
+    monkeypatch.setattr(smoke, "maintain_sudo_ticket", lambda _: nullcontext())
+    monkeypatch.setattr(smoke, "check_service", lambda *a: {"system": "expected GPU"})
+    monkeypatch.setattr(smoke, "check_generation", generation)
+    monkeypatch.setattr(smoke, "local_urlopen", respond)
+
+    if missing_workflow:
+        with pytest.raises(ValueError, match="did not retain"):
+            smoke.run(recipe, live, IMAGE, "v1.2.3", allow_copy=False, inputs_sha256="test")
+        assert list(live.rglob("acceptance.json")) == []
+    else:
+        receipt = smoke.run(recipe, live, IMAGE, "v1.2.3", allow_copy=False, inputs_sha256="test")
+        report = json.loads(receipt.read_text())
+        assert report["image_id"] == IMAGE
+        assert report["recreation_verified"]
+        assert [job["job"] for job in report["jobs"]] == ["cold", "warm"]
+
+    assert len(starts) == 2
+    assert starts[0] == starts[1]
+    assert stops == starts
+    assert not (live / "recipes/comfyui/output").exists()
+
+
+def test_gpu_vram_reads_pinned_architecture_instead_of_the_largest_device(tmp_path: Path) -> None:
+    for name, device, capacity, used in (
+        ("0000:03:00.0", "0x7550", 16, 2),
+        ("0000:04:00.0", "0x5555", 32, 8),
+    ):
+        pci = tmp_path / name
+        pci.mkdir()
+        (pci / "vendor").write_text("0x1002")
+        (pci / "device").write_text(device)
+        (pci / "mem_info_vram_total").write_text(str(capacity * 1024**3))
+        (pci / "mem_info_vram_used").write_text(str(used * 1024**3))
+
+    assert smoke.gpu_vram_gib("gfx1201", tmp_path) == 2.0
+
+
+def test_running_stops_owned_container_when_it_reports_the_wrong_image(
+    recipe: Recipe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lifecycle: Any = Mock()
+    lifecycle.start.return_value.meta = {"image_id": "sha256:" + "b" * 64}
+    monkeypatch.setattr(smoke, "ContainerControl", Mock(return_value=lifecycle))
+
+    with (
+        pytest.raises(ValueError, match="different image"),
+        smoke.running(recipe, IMAGE, tmp_path, tmp_path / "logs"),
+    ):
+        pytest.fail("Unexpected running server")
+
+    lifecycle.stop.assert_called_once_with()

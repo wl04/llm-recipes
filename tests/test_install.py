@@ -1,6 +1,7 @@
 """Tests for machine roots and runtime installation."""
 
 import json
+import shutil
 import subprocess
 import sys
 import venv
@@ -335,6 +336,33 @@ def test_install_refuses_concurrent_install_without_touching_staging(
         with pytest.raises(RuntimeError, match="installation"):
             install(checkout, roots["runtime"], force=True, with_dependencies=False)
     assert (staging / "keep").exists()
+
+
+@pytest.mark.parametrize("drift", [None, "runtime.json", "versions.lock.json", "requirements.lock"])
+def test_install_reconciles_comfyui_only_when_publication_matches(
+    tmp_path: Path, drift: str | None
+) -> None:
+    staging = tmp_path / "staging"
+    adopted = tmp_path / "adopted"
+    prefix = tmp_path / "prefix"
+    for checkout in (staging, adopted):
+        shutil.copytree(REPO / "recipes/comfyui", checkout / "recipes/comfyui")
+        shutil.copytree(REPO / "runtimes/comfyui", checkout / "runtimes/comfyui")
+        recipe = discover_recipes(checkout / "recipes", local=False)["comfyui"]
+        target = recipe.runtime_directory / "container/requirements.lock"
+        shutil.copyfile(recipe.runtime_source / "container/requirements.lock", target)
+    overlay = prefix / "selections/comfyui.json"
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(json.dumps([str(adopted)]))
+    recipe = discover_recipes(staging / "recipes", local=False)["comfyui"]
+    if drift:
+        folder = recipe.runtime_directory
+        path = folder / drift if drift == "runtime.json" else folder / "container" / drift
+        path.write_bytes(path.read_bytes() + b"\n")
+
+    matches = install_module.published_selections(staging, prefix)
+
+    assert matches == ([] if drift else [overlay])
 
 
 def test_install_runs_venv_entrypoint_after_snapshot_swap(

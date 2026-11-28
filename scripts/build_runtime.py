@@ -42,6 +42,24 @@ def image_check_command(image_id: str, groups: list[int]) -> list[str]:
     return ["sudo", "docker", "run", "--rm", *gpu_access_args(groups), image_reference(image_id)]
 
 
+def comfyui_build_fingerprint(context: Path) -> str:
+    """Fingerprint shared Docker inputs; the two generated locks are pinned separately."""
+    fingerprint = hashlib.sha256()
+    for name in (".dockerignore", "Dockerfile", "check_image.py", "fetch_sources.py"):
+        fingerprint.update(name.encode() + b"\0" + bytes.fromhex(file_sha256(context / name)))
+    return fingerprint.hexdigest()
+
+
+def comfyui_dependency_lock(pins: Path, shared: Path, digest: str) -> Path:
+    """Locate and verify the wheel lock before preparing a Docker context."""
+    lock = pins / "requirements.lock"
+    if pins != shared and not lock.exists() and not lock.is_symlink():
+        lock = shared / lock.name
+    if file_sha256(lock) != digest:
+        raise ValueError(f"Digest mismatch for {lock}; use the selected requirements.lock")
+    return lock
+
+
 def main(argv: list[str] | None = None) -> int:
     """Build the image selected by a runtime descriptor or a local candidate tag."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -86,6 +104,15 @@ def main(argv: list[str] | None = None) -> int:
             if "@" in image:
                 raise ValueError("a digest-pinned runtime image cannot be retagged with --tag")
             image = re.sub(r":[^/:]+$", "", image) + ":" + args.tag
+        dependencies = None
+        if args.runtime == "comfyui":
+            if lock.get("build_inputs_sha256") and not (
+                lock_path.with_name("requirements.lock").is_file()
+            ):
+                raise ValueError("The ComfyUI release is missing its requirements.lock")
+            dependencies = comfyui_dependency_lock(
+                lock_path.parent, context, lock["requirements_sha256"]
+            )
         with tempfile.TemporaryDirectory() as temporary:
             if pins != runtime:
                 context = shutil.copytree(
@@ -94,6 +121,14 @@ def main(argv: list[str] | None = None) -> int:
                     ignore=shutil.ignore_patterns("__pycache__"),
                 )
                 (context / "versions.lock.json").write_bytes(contents)
+                if dependencies is not None:
+                    shutil.copyfile(dependencies, context / dependencies.name)
+            if dependencies is not None:
+                comfyui_dependency_lock(context, context, lock["requirements_sha256"])
+                if (expected := lock.get("build_inputs_sha256")) and (
+                    comfyui_build_fingerprint(context) != expected
+                ):
+                    raise ValueError("ComfyUI Docker build inputs differ from the selected lock")
             build = subprocess.run(
                 build_command(context, lock["base_image"], image, args.max_jobs), check=False
             )
@@ -101,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
             return build.returncode
         if file_sha256(lock_path) != digest:
             raise ValueError("runtime lock changed during the build")
+        if dependencies is not None and file_sha256(dependencies) != lock["requirements_sha256"]:
+            raise ValueError("requirements.lock changed during the build")
         inspection = subprocess.run(
             ["sudo", "docker", "image", "inspect", "--format", "{{.Id}}", image],
             check=True,

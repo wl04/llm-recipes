@@ -28,13 +28,13 @@ exit with code 0. Docker or authentication failures return `"status": "error"` w
 
 ## Upgrade a container runtime
 
-The upgrader supports Strata and ExLlamaV3. From the main checkout, run it with the GPU free. A runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a supported recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.
+The upgrader supports Strata, ExLlamaV3, and [ComfyUI](../recipes/comfyui/setup.md#upgrade-comfyui). Run it from the main checkout with the GPU free. For Strata and ExLlamaV3, a runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a supported recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.
 
 ```bash
 python3 scripts/upgrade_runtime.py strata --release v0.2.23
 ```
 
-A fresh trial selects the latest stable upstream engine release and the newest matching Linux/amd64 ROCm image. ExLlamaV3 uses the newest matching PyTorch release for the runtime's supported Python minor and keeps the recipe's TabbyAPI revision. Strata uses the Ubuntu ROCm dev image and its distribution Python. The command prints the resolved source revisions, AMD tag, digest and candidate key.
+For Strata and ExLlamaV3, a fresh trial selects the latest stable upstream engine release and the newest matching Linux/amd64 ROCm image. ExLlamaV3 uses the newest matching PyTorch release for the runtime's supported Python minor and keeps the recipe's TabbyAPI revision. Strata uses the Ubuntu ROCm dev image and its distribution Python. The command prints the resolved source revisions, AMD tag, digest and candidate key.
 
 | Option | Use |
 |---|---|
@@ -46,9 +46,9 @@ A fresh trial selects the latest stable upstream engine release and the newest m
 | `--verify` | Rehash reusable serving artifacts and published weights. |
 | `--allow-copy` | Permit a full payload copy if a hard link and a reflink are both unavailable. |
 
-The upgrader verifies one image per compatible build lock. The image check is the same as `build_runtime.py --check`: it tests image and GPU startup without loading a model. Model preparation runs with networking disabled, reuses compatible serving files, and rebuilds only from verified local inputs. If files are missing or damaged, follow the printed preparation command. Move damaged files aside before repairing them; do not edit a shared payload in place.
+The upgrader verifies one image per compatible build lock. The image check is the same as `build_runtime.py --check`: it tests image and GPU startup without loading a model. For Strata and ExLlamaV3, model preparation runs with networking disabled, reuses compatible serving files, and rebuilds only from verified local inputs. If files are missing or damaged, follow the printed preparation command. Move damaged files aside before repairing them; do not edit a shared payload in place.
 
-After preparation, the upgrader starts and stops each candidate recipe in turn. It uses the recipe's normal launch settings and sends one short text request to confirm that the expected model loads and generates. It never replaces a running server. Server logs are under `<data root>/logs/model-smoke-<runtime>-<key>/<recipe>/`. This check does not measure performance or exercise image inputs, draft acceptance, or long prompts.
+For Strata and ExLlamaV3, the upgrader starts and stops each candidate recipe in turn. It uses the recipe's normal launch settings and sends one short text request to confirm that the expected model loads and generates. It never replaces a running server. Server logs are under `<data root>/logs/model-smoke-<runtime>-<key>/<recipe>/`. This check does not measure performance or exercise image inputs, draft acceptance, or long prompts.
 
 Each candidate records its recipe list. Use its key to retry, even if the installed recipe list changes:
 
@@ -58,7 +58,7 @@ python3 scripts/upgrade_runtime.py strata --resume <key>
 
 Once every recipe passes, the upgrader prints separate commands to adopt or discard the trial. Choose one; neither runs automatically. Adoption requires a matching image ID, recipe configuration, and preparation receipts. On failure the upgrader prints resume and discard commands instead. A trial staged with `--prepare-only` or `--image-only` must pass model smoke tests before it can be adopted.
 
-The optional baseline command for each recipe uses the verified candidate image. Run baselines separately when you want to compare performance, drafting, vision, or long-context behavior. They are not required for adoption.
+For Strata and ExLlamaV3, the optional baseline command for each recipe uses the verified candidate image. Run baselines separately when you want to compare performance, drafting, vision, or long-context behavior. They are not required for adoption.
 
 After local adoption, the recipes still use the trial worktree. The adoption output gives the push command and, for a GitHub origin, a pull request link. Once the branch is merged, stop running recipes and refresh the installed launcher from the updated main checkout. Wait for `using installed configuration (adopted build matches)` for every adopted recipe before running the printed `git worktree remove` command. That removes the checkout folder; keep the image and versioned preparation files that the installed recipes use.
 

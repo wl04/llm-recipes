@@ -4,17 +4,82 @@ import runpy
 import struct
 import time
 import zlib
+from http.client import RemoteDisconnected
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.request import Request
 
 import check_comfyui as comfy
+import launch
 import pytest
 from doctor import check_configuration, check_prepared
-from launcher import discover_recipes, prepare_start, resolve_launch_options, start_command
+from launcher import (
+    Recipe,
+    comfyui_data_guard,
+    discover_recipes,
+    prepare_start,
+    resolve_launch_options,
+    select_image,
+    start_command,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_check_service_retries_disconnected_socket_during_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock = {"gpu_name": "RX 9070 XT", "comfyui_version": "0.46.4", "torch_version": "2.15.0"}
+    stats = {
+        "system": {"comfyui_version": "0.46.4", "pytorch_version": "2.15.0"},
+        "devices": [{"name": "AMD RX 9070 XT"}],
+    }
+    failures = iter([RemoteDisconnected("starting"), ConnectionResetError("starting")])
+
+    def respond(*_args: object, **_kwargs: object) -> BytesIO:
+        if error := next(failures, None):
+            raise error
+        return BytesIO(json.dumps(stats).encode())
+
+    monkeypatch.setattr(comfy, "local_urlopen", respond)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    assert comfy.check_service("http://127.0.0.1:8188", lock, 5.0) == stats
+
+
+def test_start_resolves_comfyui_again_while_holding_data_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    previous = discover_recipes(ROOT / "recipes", local=False)["comfyui"]
+    selected = select_image(previous, "comfyui:candidate")
+    seen: list[str] = []
+
+    def discover(_root: Path) -> dict[str, Recipe]:
+        if not seen:
+            seen.append("initial lookup")
+            return {"comfyui": previous}
+        with (
+            pytest.raises(ValueError, match="adoption backup"),
+            comfyui_data_guard(tmp_path, exclusive=True),
+        ):
+            pytest.fail("Selection was resolved outside the data guard")
+        return {"comfyui": selected}
+
+    def start(recipe: Recipe, _args: object) -> int:
+        seen.append(recipe.image)
+        with (
+            pytest.raises(ValueError, match="adoption backup"),
+            comfyui_data_guard(tmp_path, exclusive=True),
+        ):
+            pytest.fail("Start ran outside the data guard")
+        return 0
+
+    monkeypatch.setattr(launch, "discover_recipes", discover)
+    monkeypatch.setattr(launch, "_start", start)
+
+    assert launch.main(["start", "comfyui", "--models", str(tmp_path)]) == 0
+    assert seen == ["initial lookup", "comfyui:candidate"]
 
 
 def test_serve_persists_error_when_runtime_lock_is_missing(
@@ -162,10 +227,10 @@ def test_run_workflow_reports_verified_host_image_from_history(
             }
         return BytesIO(json.dumps(body).encode())
 
-    monkeypatch.setattr(comfy, "urlopen", respond)
+    monkeypatch.setattr(comfy, "local_urlopen", respond)
     saved = comfy.run_workflow("http://127.0.0.1:8188", graph, tmp_path, 5, "cold")
 
-    assert saved == result
+    assert saved.path == result
     assert calls == [("POST", "/prompt"), ("GET", "/history/job-123")]
     assert f"seed 42101, 512x512, job job-123: {result}" in capsys.readouterr().out
 
@@ -189,7 +254,8 @@ def test_wait_for_history_reports_job_problem_instead_of_accepting_output(
             "status": {"completed": True, "status_str": "success", "messages": [[event, details]]}
         }
     }
-    monkeypatch.setattr(comfy, "urlopen", lambda *a, **kw: BytesIO(json.dumps(history).encode()))
+    reply = json.dumps(history).encode()
+    monkeypatch.setattr(comfy, "local_urlopen", lambda *a, **kw: BytesIO(reply))
 
     with pytest.raises(ValueError, match=message):
         comfy.wait_for_history("http://127.0.0.1:8188", "job", time.monotonic() + 5)
@@ -199,7 +265,7 @@ def test_wait_for_history_times_out_when_job_stays_pending(monkeypatch: pytest.M
     clock = iter([0.0, 0.75, 1.0])
     monkeypatch.setattr(time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(comfy, "urlopen", lambda *a, **kw: BytesIO(b"{}"))
+    monkeypatch.setattr(comfy, "local_urlopen", lambda *a, **kw: BytesIO(b"{}"))
 
     with pytest.raises(TimeoutError, match="/history/job"):
         comfy.wait_for_history("http://127.0.0.1:8188", "job", 1.0)

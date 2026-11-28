@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 import paths
 from launcher import Recipe, discover_recipes
@@ -22,6 +22,7 @@ from model_artifacts import artifact_path, sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 WARM_SEED = 42102
+local_urlopen = build_opener(ProxyHandler({})).open
 
 
 def read_object(path: Path) -> dict[str, Any]:
@@ -105,7 +106,7 @@ def api_request(
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urlopen(request, timeout=remaining) as response:
+        with local_urlopen(request, timeout=remaining) as response:
             value = json.load(response)
     except HTTPError as error:
         with error:
@@ -189,9 +190,17 @@ def verify_png(path: Path, width: int, height: int) -> None:
         raise ValueError(f"Invalid PNG pixel data: {path}")
 
 
+@dataclass(frozen=True)
+class Generation:
+    path: Path
+    job: str
+    seconds: float
+    seed: int
+
+
 def run_workflow(
     base: str, graph: dict[str, Any], output: Path, timeout: float, phase: str
-) -> Path:
+) -> Generation:
     started = time.monotonic()
     response = api_request(base, "/prompt", started + timeout, {"prompt": graph})
     prompt_id = response.get("prompt_id")
@@ -209,20 +218,23 @@ def run_workflow(
     verify_png(saved, width, height)
     seed = graph["7"]["inputs"]["seed"]
     print(f"{phase}: {elapsed:.2f}s, seed {seed}, {width}x{height}, job {prompt_id}: {saved}")
-    return saved
+    return Generation(saved, prompt_id, elapsed, seed)
 
 
-def check_service(base: str, lock: dict[str, Any], timeout: float) -> None:
+def check_service(base: str, lock: dict[str, Any], timeout: float) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
-    while True:
+    while time.monotonic() < deadline:
         try:
-            stats = api_request(base, "/system_stats", deadline)
-        except URLError as error:
-            if not isinstance(error.reason, ConnectionRefusedError):
+            stats = api_request(base, "/system_stats", min(deadline, time.monotonic() + 2.0))
+        except (URLError, ConnectionError, TimeoutError) as error:
+            reason = error.reason if isinstance(error, URLError) else error
+            if not isinstance(reason, (ConnectionError, TimeoutError)):
                 raise
-            time.sleep(max(0.0, min(0.5, deadline - time.monotonic())))
         else:
             break
+        time.sleep(max(0.0, min(0.5, deadline - time.monotonic())))
+    else:
+        raise TimeoutError("Timed out waiting for /system_stats")
     system = stats["system"]
     devices = stats["devices"]
     if len(devices) != 1 or lock["gpu_name"] not in devices[0]["name"]:
@@ -236,22 +248,29 @@ def check_service(base: str, lock: dict[str, Any], timeout: float) -> None:
         f"ComfyUI {system['comfyui_version']}, Torch {system['pytorch_version']}, "
         f"{devices[0]['name']}"
     )
+    return stats
 
 
-def check_generation(recipe: Recipe, base: str, data: Path, timeout: float) -> None:
+def check_generation(
+    recipe: Recipe, base: str, data: Path, timeout: float
+) -> tuple[Generation, Generation]:
     checkpoint = load_checkpoint(recipe)
     target = checkpoint.path(data)
     if not target.is_file():
         raise ValueError(f"Checkpoint missing: {target}; run with --prepare first")
     verify_checkpoint(checkpoint, target)
     graph = read_object(recipe.runtime_source / "workflows/smoke.json")
+    size = graph["4"]["inputs"]
+    if (size["width"], size["height"]) != (512, 512):
+        raise ValueError("Expected a 512x512 ComfyUI smoke graph")
     if graph["1"]["inputs"]["ckpt_name"] != checkpoint.filename:
         raise ValueError("Smoke graph and checkpoint lock disagree")
     cold = run_workflow(base, graph, data / "output", timeout, "cold")
     graph["7"]["inputs"]["seed"] = WARM_SEED
     warm = run_workflow(base, graph, data / "output", timeout, "warm")
-    if cold == warm:
+    if cold.path == warm.path:
         raise ValueError("Both jobs reported the same output path")
+    return cold, warm
 
 
 def main() -> int:

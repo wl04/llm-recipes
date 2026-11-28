@@ -17,17 +17,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import comfyui_smoke
+import comfyui_upgrade
 import model_smoke
 import upgrade_strata as trials
+from build_runtime import comfyui_build_fingerprint
+from check_comfyui import load_checkpoint
 from command_hints import command_hint
 from doctor import check_configuration, check_prepared, read_json
 from launcher import Recipe, discover_recipes
+from model_artifacts import artifact_path
 from paths import data_home, runtime_prefix
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 HUB = "https://hub.docker.com/v2/repositories/"
 TORCH_REPO = "rocm/pytorch"
 REPOS = {"tabbyapi": "turboderp-org/exllamav3", "strata": "Niko1221/Strata"}
+UPGRADE_RUNTIMES = ("comfyui", "exllamav3-tabbyapi", "strata")
 
 
 @dataclass(frozen=True)
@@ -119,8 +125,10 @@ def resolve(
     rocm: str | None,
     pytorch: str | None,
     requirements: dict[str, dict[str, Any]] | None = None,
-) -> tuple[str, dict[str, Any], dict[str, Any]]:
+) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, str]]:
     runtime = recipe.runtime_source.name
+    if recipe.adapter == "comfyui":
+        return resolve_comfyui(recipe, release, rocm, pytorch)
     repo = REPOS[recipe.adapter]
     lock = read_json(recipe.runtime_directory / "container/versions.lock.json")
     descriptor = read_json(recipe.runtime_directory / "runtime.json")
@@ -173,7 +181,46 @@ def resolve(
         engine_version=engine,
         image=recipe.image.rsplit(":", 1)[0] + ":" + key,
     )
-    return key, lock, descriptor
+    return key, lock, descriptor, {}
+
+
+def resolve_comfyui(
+    recipe: Recipe, release: str | None, rocm: str | None, pytorch: str | None
+) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, str]]:
+    if rocm is not None or pytorch not in (None, "current"):
+        raise ValueError("ComfyUI keeps its pinned AMD image; omit --rocm and --pytorch")
+    repo = comfyui_upgrade.REPOSITORY
+    if release is None:
+        release = str(json_url(f"https://api.github.com/repos/{repo}/releases/latest")["tag_name"])
+    if not re.fullmatch("v" + VERSION, release):
+        raise ValueError(f"Expected a stable ComfyUI release tag, got {release!r}")
+    selected = recipe.runtime_directory / "container"
+    shared = trials.ROOT / "runtimes/comfyui/container"
+    lock = read_json(selected / "versions.lock.json")
+    descriptor = read_json(recipe.runtime_directory / "runtime.json")
+    revision = trials.resolve_revision(f"https://github.com/{repo}.git", release)
+    checksum, upstream = comfyui_upgrade.source_requirements(revision)
+    deps, resolver = comfyui_upgrade.resolve_dependencies(
+        upstream, selected, shared, lock["requirements_sha256"], lock["python_version"]
+    )
+    lock.update(
+        comfyui_version=release[1:],
+        requirements_sha256=hashlib.sha256(deps["requirements.lock"].encode()).hexdigest(),
+        requirements_input_sha256=hashlib.sha256(deps["requirements.in"].encode()).hexdigest(),
+        build_inputs_sha256=comfyui_build_fingerprint(shared),
+    )
+    if resolver is not None:
+        lock["requirements_resolver"] = resolver
+    lock["sources"]["ComfyUI"].update(revision=revision, archive_sha256=checksum)
+    torch, _, rocm_build = lock["torch_version"].partition("+")
+    identity = hashlib.sha256(json.dumps(lock, sort_keys=True).encode()).hexdigest()[:12]
+    key = f"{release}-{rocm_build}-torch{torch}-{identity}"
+    descriptor.update(
+        engine_source_version=release,
+        engine_version=release[1:],
+        image=recipe.image.rsplit(":", 1)[0] + ":" + key,
+    )
+    return key, lock, descriptor, deps
 
 
 def preparation_commands(recipe: Recipe, models: Path) -> list[list[str]]:
@@ -241,6 +288,10 @@ def select_recipes(
             continue
         recipe = installed.get(name, default)
         root = models / recipe.data_subpath
+        if recipe.adapter == "comfyui":
+            if load_checkpoint(recipe).path(root).is_file():
+                selected.append(recipe)
+            continue
         lock = read_json(recipe.directory / "config/models.lock.json")
         markers = (
             ("models", "packs", "mtp")
@@ -262,6 +313,13 @@ def grouped_inputs(recipes: list[Recipe], pytorch: str | None) -> list[list[Reci
     groups: dict[str, list[Recipe]] = {}
     for recipe in recipes:
         lock = read_json(recipe.runtime_directory / "container/versions.lock.json")
+        if recipe.adapter == "comfyui":
+            # The retained AMD tuple and prior overlay both affect resolution.
+            lock.pop("build_inputs_sha256", None)
+            lock.pop("comfyui_version", None)
+            lock["sources"].pop("ComfyUI")
+            groups.setdefault(json.dumps(lock, sort_keys=True), []).append(recipe)
+            continue
         for field in ("base_tag", "base_image", "build_inputs_sha256", "layout"):
             lock.pop(field, None)
         lock["sources"].pop(recipe.engine)
@@ -294,6 +352,14 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
         files = state["files"]
         if subject in catalog and subject not in trials.trial_names(files):
             raise ValueError(f"{subject} is not part of trial {key}")
+        if args.adopt and runtime == "comfyui":
+            trials.manage(
+                key,
+                False,
+                runtime,
+                verify_adoption=lambda current, image: check_adoption(subject, key, current, image),
+            )
+            return
         if args.adopt:
             check_adoption(subject, key, state, files[str(pins / key / "runtime.json")]["image"])
         if args.adopt or args.delete:
@@ -316,7 +382,7 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
         raise ValueError("--pytorch applies only to ExLlamaV3")
     recipes = select_recipes(runtime, subject, catalog, models)
     locks = {recipe.name: validated_model_lock(recipe) for recipe in recipes}
-    candidates: dict[str, tuple[dict[str, Any], dict[str, Any], list[Recipe]]] = {}
+    candidates: dict[str, tuple[dict[str, Any], dict[str, Any], list[Recipe], dict[str, str]]] = {}
     for group in grouped_inputs(recipes, args.pytorch):
         anchor = group[0]
         requirements = (
@@ -324,11 +390,13 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
             if runtime == "strata"
             else None
         )
-        key, lock, descriptor = resolve(anchor, args.release, args.rocm, args.pytorch, requirements)
-        _, _, names = candidates.setdefault(key, (lock, descriptor, []))
+        key, lock, descriptor, deps = resolve(
+            anchor, args.release, args.rocm, args.pytorch, requirements
+        )
+        _, _, names, _ = candidates.setdefault(key, (lock, descriptor, [], deps))
         names.extend(group)
-    for key, (lock, descriptor, group) in candidates.items():
-        stage_trial(subject, runtime, key, lock, descriptor, group, models)
+    for key, (lock, descriptor, group, deps) in candidates.items():
+        stage_trial(subject, runtime, key, lock, descriptor, group, models, deps=deps)
     if not args.prepare_only:
         run_staged_trials(subject, runtime, candidates, models, args)
 
@@ -339,6 +407,8 @@ def validated_model_lock(recipe: Recipe) -> dict[str, Any]:
     try:
         if recipe.adapter == "strata":
             validate_strata_lock(lock)
+        elif recipe.adapter == "comfyui":
+            load_checkpoint(recipe)
         else:
             validate_exl3_lock(lock)
     except (ValueError, KeyError, TypeError) as error:
@@ -441,9 +511,15 @@ def check_adoption(subject: str, key: str, state: dict[str, Any], image: str) ->
     if isinstance(report, dict) and report.get("image_id") == current_id:
         selected = discover_recipes(candidate / "recipes", local=False)
         models = Path(state["models"])
+        is_comfyui = all(selected[name].adapter == "comfyui" for name in names)
         try:
-            fingerprints = {name: model_smoke.fingerprint(selected[name], models) for name in names}
-        except OSError as error:
+            fingerprint = comfyui_smoke.fingerprint if is_comfyui else model_smoke.fingerprint
+            fingerprints = {name: fingerprint(selected[name], models) for name in names}
+            if is_comfyui:
+                verify_comfyui_receipts(
+                    models, key, current_id, fingerprints, report.get("receipts")
+                )
+        except (OSError, ValueError) as error:
             raise ValueError(
                 command_hint(
                     f"Cannot verify model smoke inputs: {error}", resume, stream=sys.stderr
@@ -456,6 +532,33 @@ def check_adoption(subject: str, key: str, state: dict[str, Any], image: str) ->
     )
 
 
+def verify_comfyui_receipts(
+    models: Path, key: str, image_id: str, fingerprints: dict[str, str], receipts: object
+) -> None:
+    if not isinstance(receipts, dict) or set(receipts) != set(fingerprints):
+        raise ValueError("Missing ComfyUI acceptance receipts")
+    for name, fingerprint in fingerprints.items():
+        saved = receipts[name]
+        root = models / "comfyui-trials" / key / name
+        relative = Path(saved["path"]).relative_to(root)
+        if len(relative.parts) != 2 or relative.name != "acceptance.json":
+            raise ValueError(f"{name}: invalid acceptance receipt location")
+        contents = artifact_path(root, relative.as_posix()).read_bytes()
+        if hashlib.sha256(contents).hexdigest() != saved["sha256"]:
+            raise ValueError(f"{name}: modified acceptance receipt")
+        try:
+            receipt = json.loads(contents)
+        except ValueError as error:
+            raise ValueError(f"{name}: invalid acceptance receipt JSON") from error
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("image_id") != image_id
+            or receipt.get("inputs_sha256") != fingerprint
+            or receipt.get("recreation_verified") is not True
+        ):
+            raise ValueError(f"{name}: acceptance receipt does not match the candidate")
+
+
 def stage_trial(
     subject: str,
     runtime: str,
@@ -464,6 +567,8 @@ def stage_trial(
     descriptor: dict[str, Any],
     recipes: list[Recipe],
     models: Path,
+    *,
+    deps: dict[str, str] | None = None,
 ) -> None:
     root = trials.ROOT
     pins = Path("runtimes") / runtime / "releases" / key
@@ -489,12 +594,22 @@ def stage_trial(
     generated[str(pins / "runtime.json")] = descriptor
     generated[str(pins / "container/versions.lock.json")] = lock
     names = trials.trial_names(generated)
-    allowed = {str(trials.manifest_path(name)) for name in names}
-    allowed.update((str(pins / "runtime.json"), str(pins / "container/versions.lock.json")))
+    allowed = trials.expected_trial_files(pins, names)
+    for name, text in (deps or {}).items():
+        if name not in comfyui_upgrade.DEPENDENCY_FILES or runtime != "comfyui":
+            raise ValueError(f"Unexpected dependency file in trial: {name}")
+        generated[str(pins / "container" / name)] = text
     if not names or set(generated) != allowed:
         raise ValueError(f"Unexpected files in trial record {record}")
     candidate = trials.worktree(root, key, tuple(names), runtime, update_reference=False)
-    if trials.build_fingerprint(candidate, runtime) != lock["build_inputs_sha256"]:
+    if runtime == "comfyui" and not (candidate / "scripts/comfyui_smoke.py").is_file():
+        raise ValueError("The trial checkout needs a commit that includes ComfyUI upgrade support")
+    fingerprint = (
+        comfyui_build_fingerprint(candidate / "runtimes/comfyui/container")
+        if runtime == "comfyui"
+        else trials.build_fingerprint(candidate, runtime)
+    )
+    if fingerprint != lock["build_inputs_sha256"]:
         raise ValueError("Candidate Docker build inputs differ from the resolved lock")
     trials.stage_files(
         record,
@@ -511,9 +626,10 @@ def stage_trial(
             name, model_lock
         ):
             raise ValueError(f"{name}: model lock differs from the saved trial")
-    print(
-        f"Candidate: {key}\nCheckout: {candidate}\nBase: {lock['base_tag']} ({lock['base_image']})"
-    )
+    base = lock["base_image"]
+    if "base_tag" in lock:
+        base = f"{lock['base_tag']} ({base})"
+    print(f"Candidate: {key}\nCheckout: {candidate}\nBase: {base}")
     print(f"Image: {descriptor['image']}\nRecipes: {', '.join(names)}")
     for source, pin in lock["sources"].items():
         print(f"{source}: {pin['revision']}")
@@ -542,6 +658,8 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
     selected = discover_recipes(candidate / "recipes", local=False)
     donor_keys = state.get("donors", {})
     model_locks = state.get("model_locks", {})
+    if runtime == "comfyui" and not args.image_only:
+        comfyui_smoke.check_gpu_idle(lock["gpu_arch"])
     image_id = trials.build_or_check(candidate, descriptor["image"], lock, args.max_jobs, runtime)
     container_python = trials.output(
         "sudo",
@@ -560,6 +678,9 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
     state.update(image_id=image_id, container_python=container_python)
     trials.save(record, state)
     if args.image_only:
+        return
+    if runtime == "comfyui":
+        verify_comfyui_trial(record, state, selected, names, models, image_id, key, args.allow_copy)
         return
     failures = []
     for name in names:
@@ -601,6 +722,36 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
     print(f"Model smoke test: PASS ({len(names)}/{len(names)} recipes)", flush=True)
 
 
+def verify_comfyui_trial(
+    record: Path,
+    state: dict[str, Any],
+    selected: dict[str, Recipe],
+    names: list[str],
+    models: Path,
+    image_id: str,
+    key: str,
+    allow_copy: bool,
+) -> None:
+    fingerprints = {}
+    receipts = {}
+    for name in names:
+        recipe = selected[name]
+        before = comfyui_smoke.fingerprint(recipe, models)
+        receipt = comfyui_smoke.run(
+            recipe, models, image_id, key, allow_copy=allow_copy, inputs_sha256=before
+        )
+        if comfyui_smoke.fingerprint(recipe, models) != before:
+            raise ValueError(f"{name}: ComfyUI smoke inputs changed during verification")
+        fingerprints[name] = before
+        receipts[name] = {
+            "path": str(receipt),
+            "sha256": hashlib.sha256(receipt.read_bytes()).hexdigest(),
+        }
+        print(f"{name}: generation and persistence verified. Receipt: {receipt}", flush=True)
+    state["model_smoke"] = {"image_id": image_id, "recipes": fingerprints, "receipts": receipts}
+    trials.save(record, state)
+
+
 def trial_command(subject: str, action: str, key: str) -> list[str]:
     return ["python3", str(trials.ROOT / "scripts/upgrade_runtime.py"), subject, f"--{action}", key]
 
@@ -627,6 +778,8 @@ def run_staged_trials(
     for key in keys:
         print_trial_action("Adopt the verified trial", subject, "adopt", key)
         print_trial_action("Discard the trial without adopting", subject, "delete", key)
+        if runtime == "comfyui":
+            continue
         state = read_json(trials.trial_record(key, runtime))
         script = Path(state["candidate"]) / "scripts/run_baseline.py"
         for name in trials.trial_names(state["files"]):
@@ -651,12 +804,12 @@ def run_staged_trials(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "subject", help="Runtime ID (strata or exllamav3-tabbyapi) or one recipe ID"
+        "subject", help="Runtime ID (comfyui, strata or exllamav3-tabbyapi) or one recipe ID"
     )
     parser.add_argument("--release", help="Upstream engine tag (default: latest stable release)")
     parser.add_argument("--rocm", help="Exact ROCm X.Y.Z (default: newest compatible stable image)")
     parser.add_argument(
-        "--pytorch", help="ExLlamaV3 only: exact X.Y.Z or current (default: newest compatible)"
+        "--pytorch", help="ExLlamaV3: exact X.Y.Z or current; ComfyUI: current only"
     )
     parser.add_argument("--max-jobs", type=int, default=4)
     parser.add_argument(
@@ -696,11 +849,11 @@ def main(argv: list[str] | None = None) -> int:
         catalog = discover_recipes(trials.ROOT / "recipes", local=False)
         if args.subject in catalog:
             runtime = catalog[args.subject].runtime_source.name
-        elif args.subject in ("strata", "exllamav3-tabbyapi"):
+        elif args.subject in UPGRADE_RUNTIMES:
             runtime = args.subject
         else:
             raise ValueError(f"Unknown runtime or container recipe: {args.subject}")
-        if runtime not in ("strata", "exllamav3-tabbyapi"):
+        if runtime not in UPGRADE_RUNTIMES:
             raise ValueError(f"Upgrades are not supported for {args.subject}; see its setup guide")
         common = Path(
             trials.output("git", "rev-parse", "--path-format=absolute", "--git-common-dir")

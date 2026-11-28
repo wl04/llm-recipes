@@ -13,21 +13,26 @@ import tarfile
 import tempfile
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from baseline.host import run_command
 from build_runtime import image_check_command
+from comfyui_upgrade import DEPENDENCY_FILES
 from command_hints import command_hint, link_hint
 from doctor import check_prepared, read_json, strata_weight_path
 from launcher import (
     Recipe,
+    comfyui_data_guard,
+    comfyui_storage,
     discover_recipes,
     gpu_groups,
     local_selections,
     write_json_atomic,
 )
+from model_artifacts import artifact_path
 from paths import data_home, runtime_prefix
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -224,6 +229,23 @@ def build_fingerprint(candidate: Path, runtime: str) -> str:
     return fingerprint.hexdigest()
 
 
+def verify_comfyui_image_lock(image: str, contents: bytes) -> None:
+    digest, _, _ = output(
+        "sudo",
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--entrypoint",
+        "sha256sum",
+        image,
+        "/opt/build/versions.lock.json",
+    ).partition(" ")
+    if digest != hashlib.sha256(contents).hexdigest():
+        raise ValueError(f"Image lock mismatch: {image}")
+
+
 def build_or_check(
     candidate: Path, image: str, lock: dict[str, Any], jobs: int, runtime: str = "strata"
 ) -> str:
@@ -243,6 +265,13 @@ def build_or_check(
             check=True,
         )
         image_id = output("sudo", "docker", "image", "inspect", "--format", "{{.Id}}", image)
+    if runtime == "comfyui":
+        key = image.rsplit(":", 1)[1]
+        path = candidate / "runtimes/comfyui/releases" / key / "container/versions.lock.json"
+        verify_comfyui_image_lock(image_id, path.read_bytes())
+        print(f"Checking image {image} ({image_id})", flush=True)
+        subprocess.run(image_check_command(image_id, gpu_groups()), check=True)
+        return image_id
     saved = output(
         "sudo",
         "docker",
@@ -380,6 +409,40 @@ def candidate_model_args(candidate: Path, models: Path) -> list[str]:
     return [] if (candidate / data_home()).resolve() == models else ["--models", str(models)]
 
 
+def expected_trial_files(pins: Path, names: list[str]) -> set[str]:
+    files = {str(manifest_path(name)) for name in names}
+    files.update(str(pins / name) for name in ("runtime.json", "container/versions.lock.json"))
+    if pins.parts[:2] == ("runtimes", "comfyui"):
+        files.update(str(pins / "container" / name) for name in DEPENDENCY_FILES)
+    return files
+
+
+def trial_file_value(path: Path, value: object) -> object:
+    if path.parts[:2] == ("runtimes", "comfyui") and path.name == "versions.lock.json":
+        return json.dumps(value, indent=2) + "\n"
+    return value
+
+
+def matches_trial_file(path: Path, value: object) -> bool:
+    if isinstance(value, str):
+        return path.read_bytes() == value.encode("utf-8")
+    contents: object = json.loads(path.read_text())
+    return contents == value
+
+
+def save_trial_file(path: Path, value: object) -> None:
+    if not isinstance(value, str):
+        save(path, value)
+        return
+    if path.exists() and matches_trial_file(path, value):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as temporary:
+        temporary.write(value.encode("utf-8"))
+        temporary.close()
+        Path(temporary.name).replace(path)
+
+
 def stage_files(
     record: Path,
     prior: dict[str, Any],
@@ -414,13 +477,13 @@ def stage_files(
         dest = candidate / name
         if (
             dest.exists()
-            and json.loads(dest.read_text()) != value
+            and not matches_trial_file(dest, trial_file_value(path, value))
             and (Path(name) not in manifests or dest.read_bytes() != (ROOT / name).read_bytes())
         ):
             raise ValueError(f"Conflicting candidate file: {dest}")
     save(record, {**prior, **state})
     for name, value in generated.items():
-        save(candidate / name, value)
+        save_trial_file(candidate / name, trial_file_value(Path(name), value))
     return state
 
 
@@ -453,6 +516,10 @@ def check_ready_recipe(recipe: Recipe, models: Path) -> None:
     finding = check_prepared(recipe, models)
     if finding.status != "PASS":
         raise ValueError(finding.detail)
+    lock_path = recipe.runtime_directory / "container/versions.lock.json"
+    if recipe.adapter == "comfyui":
+        verify_comfyui_image_lock(recipe.image, lock_path.read_bytes())
+        return
     saved = output(
         "sudo",
         "docker",
@@ -465,9 +532,7 @@ def check_ready_recipe(recipe: Recipe, models: Path) -> None:
         recipe.image,
         "/opt/build/versions.lock.json",
     )
-    if json.loads(saved) != json.loads(
-        (recipe.runtime_directory / "container/versions.lock.json").read_text()
-    ):
+    if json.loads(saved) != json.loads(lock_path.read_text()):
         raise ValueError(f"Image lock mismatch: {recipe.image}")
 
 
@@ -555,12 +620,48 @@ def print_adoption_hints(candidate: Path, branch: str) -> None:
     print("\nKeep the image and prepared model files. `--delete` is for rollback or discard.")
 
 
-def manage(key: str, delete: bool, runtime: str = "strata") -> None:
+def snapshot_comfyui_users(
+    models: Path, key: str, recipes: dict[str, Recipe], names: list[str]
+) -> None:
+    for name in names:
+        if output("sudo", "docker", "ps", "-q", "--filter", f"label=io.llm-recipes.recipe={name}"):
+            raise ValueError(f"Stop running ComfyUI instances for {name} before adoption")
+    for name in names:
+        user = comfyui_storage(recipes[name], models)["user"]
+        if user.resolve() != user:
+            raise ValueError(f"Refusing to back up redirected ComfyUI user data: {user}")
+        if not user.exists():
+            continue
+        parent = artifact_path(models, f"comfyui-backups/{key}/{name}")
+        parent.mkdir(parents=True, exist_ok=True)
+        save_dir = Path(tempfile.mkdtemp(prefix="before-adoption-", dir=parent))
+        try:
+            shutil.copytree(user, save_dir / "user", symlinks=True)
+        except OSError, KeyboardInterrupt:
+            shutil.rmtree(save_dir)
+            raise
+        print(f"ComfyUI user-data backup (restore manually if needed): {save_dir / 'user'}")
+
+
+def manage(
+    key: str,
+    delete: bool,
+    runtime: str = "strata",
+    *,
+    verify_adoption: Callable[[dict[str, Any], str], None] | None = None,
+) -> None:
     with ExitStack() as guards:
-        manage_trial(key, delete, guards, runtime)
+        manage_trial(key, delete, guards, runtime, verify_adoption=verify_adoption)
 
 
-def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> None:
+def manage_trial(
+    key: str,
+    delete: bool,
+    guards: ExitStack,
+    runtime: str,
+    *,
+    verify_adoption: Callable[[dict[str, Any], str], None] | None = None,
+) -> None:
     record = trial_record(key, runtime)
     candidate = ROOT.with_name(f"{ROOT.name}-{runtime}-{key}")
     if not record.exists():
@@ -575,12 +676,7 @@ def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> Non
     files = state["files"]
     names = trial_names(files)
     manifests = {str(manifest_path(name)) for name in names}
-    expected = {
-        *manifests,
-        str(pins / "runtime.json"),
-        str(pins / "container/versions.lock.json"),
-    }
-    if not names or set(files) != expected:
+    if not names or set(files) != expected_trial_files(pins, names):
         raise ValueError("Invalid trial record")
     image = files[str(pins / "runtime.json")]["image"]
     branch = f"{runtime}-{key}"
@@ -605,7 +701,10 @@ def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> Non
             raise ValueError(f"Preserve pending edits in {candidate} first")
         for name, value in files.items():
             path = candidate / name
-            if path.exists() and json.loads(path.read_text()) == value:
+            if path.resolve() != path:
+                raise ValueError(f"Redirected trial file: {path}")
+            expected = trial_file_value(Path(name), value)
+            if path.exists() and matches_trial_file(path, expected):
                 continue
             if delete and (
                 not path.exists()
@@ -645,6 +744,20 @@ def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> Non
     runtime_prefix().mkdir(parents=True, exist_ok=True)
     install_lock = guards.enter_context((runtime_prefix() / ".install.lock").open("a"))
     fcntl.flock(install_lock, fcntl.LOCK_EX)
+    if runtime == "comfyui" and not delete:
+        stamp = app / "VERSION"
+        if not stamp.is_file() or read_json(stamp).get("comfyui_data_guard") is not True:
+            raise ValueError(
+                command_hint(
+                    "Refresh the installed launcher before adopting ComfyUI",
+                    [sys.executable, str(ROOT / "scripts/install.py"), "install"],
+                    stream=sys.stderr,
+                )
+            )
+        if verify_adoption is None:
+            raise ValueError("ComfyUI adoption requires a verified acceptance receipt")
+        guards.enter_context(comfyui_data_guard(models, exclusive=True))
+        verify_adoption(state, image)
     selections = {name: local_selections(name) for name in names}
     for stack in selections.values():
         if str(candidate) in stack and stack[-1] != str(candidate):
@@ -665,6 +778,8 @@ def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> Non
             if name in previous_ids and previous_ids[name] != identity:
                 raise ValueError(f"The prior selection for {name} changed; review before adoption")
             previous_ids[name] = identity
+        if runtime == "comfyui" and (inactive := sorted(set(names) - active)):
+            snapshot_comfyui_users(models, key, installed, inactive)
         state["previous"] = previous_ids
         save(record, state)
         subprocess.run(["git", "add", "--", *files], cwd=candidate, check=True)
@@ -693,7 +808,7 @@ def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> Non
         if output("sudo", "docker", "container", "ls", "-aq", "--filter", f"ancestor={ancestor}"):
             raise ValueError(f"A container still uses {image}")
     directories: list[Path] = []
-    for name in names:
+    for name in [] if runtime == "comfyui" else names:
         root = models / manifest_path(name).parents[1]
         if root.is_dir():
             guard = guards.enter_context((root / ".prepare.lock").open("a"))
@@ -728,7 +843,10 @@ def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> Non
             if owner != files[str(pins / "container/versions.lock.json")]:
                 raise ValueError(f"Unexpected preparation at {prepared}")
         directories.extend((prepared, partial))
-    if image_id:
+    if image_id and runtime == "comfyui":
+        lock = json.dumps(files[str(pins / "container/versions.lock.json")], indent=2) + "\n"
+        verify_comfyui_image_lock(image_id, lock.encode("utf-8"))
+    elif image_id:
         embedded = output(
             "sudo",
             "docker",
@@ -748,7 +866,11 @@ def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> Non
         previous = discover_recipes(previous_root / "recipes", local=False)[name]
         if selection_identity(previous) != previous_ids.get(name):
             raise ValueError(f"The rollback target for {name} differs from the adopted predecessor")
-        check_ready_recipe(previous, models)
+        if previous.adapter == "comfyui":
+            lock_path = previous.runtime_directory / "container/versions.lock.json"
+            verify_comfyui_image_lock(previous.image, lock_path.read_bytes())
+        else:
+            check_ready_recipe(previous, models)
     for name in sorted(active):
         save(overlays / (name + ".json"), selections[name][:-1])
     if candidate.exists():

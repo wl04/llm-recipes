@@ -1,5 +1,6 @@
 """Recipe discovery, launch plans, and process operations shared by CLI interfaces."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -8,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -653,6 +655,18 @@ def record_start_facts(
         facts["container_id"] = container_id
     write_json_atomic(options.logs / FACTS_NAME, facts)
     return facts
+
+
+@contextmanager
+def comfyui_data_guard(models: Path, *, exclusive: bool) -> Iterator[None]:
+    """Prevent launcher starts from overlapping an adoption backup."""
+    with (models / ".comfyui-data.lock").open("a") as lock:
+        try:
+            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Stop ComfyUI or wait for its adoption backup to finish") from error
+        yield
 
 
 def start_with_facts(

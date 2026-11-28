@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
+import comfyui_smoke
+import comfyui_upgrade
 import model_smoke
 import pytest
 import upgrade_runtime as upgrade
@@ -22,16 +24,20 @@ def image(tag: str, arch: str = "amd64") -> dict[str, Any]:
     }
 
 
-def test_upgrade_rejects_comfyui_before_resolving_pins(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("overrides", [["--rocm", "10.3.0"], ["--pytorch", "2.16.0"]])
+def test_upgrade_refuses_amd_stack_overrides_for_comfyui(
+    checkout: Path,
+    overrides: list[str],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(trials, "output", lambda *args: pytest.fail("Unexpected Git command"))
+    monkeypatch.setattr(upgrade, "json_url", lambda url: pytest.fail("Unexpected network access"))
 
     with pytest.raises(SystemExit) as error:
-        upgrade.main(["comfyui", "--prepare-only"])
+        upgrade.main(["comfyui", "--prepare-only", *overrides])
 
     assert error.value.code == 1
-    assert "not supported for comfyui" in capsys.readouterr().err
+    assert "keeps its pinned AMD image" in capsys.readouterr().err
 
 
 def test_resolver_selects_latest_compatible_numeric_versions() -> None:
@@ -62,7 +68,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         shutil.copytree(trials.ROOT / subdir, root / subdir)
     prefix = tmp_path / "prefix"
     shutil.copytree(root, prefix / "app")
-    trials.save(prefix / "app/VERSION", {"version": "2"})
+    trials.save(prefix / "app/VERSION", {"version": "2", "comfyui_data_guard": True})
     monkeypatch.setattr(trials, "ROOT", root)
     monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(prefix))
     monkeypatch.setenv("LLM_RECIPES_HOME", str(tmp_path / "weights"))
@@ -72,6 +78,165 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     subprocess.run(["git", "add", "."], cwd=root, check=True)
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=root, check=True)
     return root
+
+
+def test_upgrade_stages_comfyui_and_resumes_from_saved_inputs(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tarfile
+
+    runtime = checkout / "runtimes/comfyui/container"
+    lines = (runtime / "requirements.in").read_bytes().splitlines()[3:]
+    upstream = b"\n".join([b"torch", b"torchvision", *lines, b""])
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+        item = tarfile.TarInfo("ComfyUI-source/requirements.txt")
+        item.size = len(upstream)
+        tar.addfile(item, io.BytesIO(upstream))
+    monkeypatch.setattr(upgrade, "json_url", lambda url: {"tag_name": "v99.1.2"})
+    monkeypatch.setattr(trials, "resolve_revision", lambda *args: "b" * 40)
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *args, **kw: io.BytesIO(archive.getvalue())
+    )
+    monkeypatch.setattr(trials, "build_or_check", lambda *args: pytest.fail("Unexpected Docker"))
+
+    assert upgrade.main(["comfyui", "--prepare-only", "--pytorch", "current"]) == 0
+
+    (record_path,) = (checkout / ".git/comfyui-trials").glob("*.json")
+    state = json.loads(record_path.read_text())
+    key = record_path.stem
+    assert key.startswith("v99.1.2-rocm10.2.0-torch2.15.0-")
+    candidate = Path(state["candidate"]) / "runtimes/comfyui/releases" / key / "container"
+    original_deps = (runtime / "requirements.lock").read_bytes()
+    assert (candidate / "requirements.lock").read_bytes() == original_deps
+    lock = json.loads((candidate / "versions.lock.json").read_text())
+    donor = json.loads((runtime / "versions.lock.json").read_text())
+    for field in ("base_image", "python_version", "torch_version", "torchvision_version"):
+        assert lock[field] == donor[field]
+    assert lock["comfyui_version"] == "99.1.2"
+    assert lock["sources"]["ComfyUI"]["revision"] == "b" * 40
+    archive_digest = hashlib.sha256(archive.getvalue()).hexdigest()
+    assert lock["sources"]["ComfyUI"]["archive_sha256"] == archive_digest
+    (candidate / "requirements.in").write_text("edited\n")
+    with pytest.raises(SystemExit):
+        upgrade.main(["comfyui", "--resume", key, "--prepare-only"])
+    (candidate / "requirements.in").unlink()
+    monkeypatch.setattr(upgrade, "resolve", lambda *args: pytest.fail("Resume contacted upstream"))
+    versions = candidate / "versions.lock.json"
+    original = versions.read_bytes()
+    versions.write_bytes(original + b"\n")
+    with pytest.raises(SystemExit):
+        upgrade.main(["comfyui", "--resume", key, "--prepare-only"])
+    versions.write_bytes(original)
+    (candidate / "requirements.lock").unlink()
+    assert upgrade.main(["comfyui", "--resume", key, "--prepare-only"]) == 0
+    assert json.loads(record_path.read_text()) == state
+    assert not (checkout.parent / "weights").exists()
+
+
+@pytest.mark.parametrize("checkpoint_available_on_rollback", [True, False])
+def test_upgrade_requires_native_smoke_and_preserves_live_data_on_rollback(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    checkpoint_available_on_rollback: bool,
+) -> None:
+    shared = checkout / "runtimes/comfyui/container"
+    upstream = (shared / "requirements.in").read_text().splitlines()[3:]
+    monkeypatch.setattr(trials, "resolve_revision", lambda *a: "b" * 40)
+    monkeypatch.setattr(
+        comfyui_upgrade, "source_requirements", lambda _: ("c" * 64, "\n".join(upstream))
+    )
+    assert upgrade.main(["comfyui", "--release", "v99.1.2", "--prepare-only"]) == 0
+    (record,) = (checkout / ".git/comfyui-trials").glob("*.json")
+    key = record.stem
+    models = checkout.parent / "weights"
+    live = models / "recipes/comfyui"
+    user = live / "user/default/workflows/example.json"
+    user.parent.mkdir(parents=True)
+    user.write_text("workflow")
+    models_lock_path = checkout / "recipes/comfyui/config/models.lock.json"
+    pin = json.loads(models_lock_path.read_text())
+    model = live / "models/checkpoints" / pin["filename"]
+    model.parent.mkdir(parents=True)
+    model.write_text("checkpoint")
+    image_id = "sha256:" + "a" * 64
+    monkeypatch.setattr(trials, "build_or_check", lambda *a: image_id)
+    receipt = models / f"comfyui-trials/{key}/comfyui/attempt-test/acceptance.json"
+    receipt.parent.mkdir(parents=True)
+
+    def accept(*_args: object, **kwargs: object) -> Path:
+        receipt.write_text(
+            json.dumps(
+                {
+                    "image_id": image_id,
+                    "inputs_sha256": kwargs.get("inputs_sha256"),
+                    "recreation_verified": True,
+                }
+            )
+        )
+        return receipt
+
+    smoke = Mock(side_effect=accept)
+
+    monkeypatch.setattr(comfyui_smoke, "run", smoke)
+    monkeypatch.setattr(comfyui_smoke, "verify_checkpoint", lambda *a: None)
+    monkeypatch.setattr(comfyui_smoke, "check_gpu_idle", lambda *a: None, raising=False)
+    monkeypatch.setattr(trials, "verify_comfyui_image_lock", lambda *a: None)
+
+    def ready(_recipe: object, _models: Path) -> None:
+        if not model.exists():
+            pytest.fail("Rollback should not depend on the optional checkpoint")
+
+    monkeypatch.setattr(trials, "check_ready_recipe", ready)
+    output = trials.output
+
+    def docker(*args: str, cwd: Path | None = None) -> str:
+        if args[:2] == ("sudo", "docker"):
+            if "inspect" in args and "image" in args:
+                return image_id
+            if "--version" in args:
+                return "Python 3.12"
+            return ""
+        return output(*args, cwd=cwd)
+
+    monkeypatch.setattr(trials, "output", docker)
+    assert upgrade.main(["comfyui", "--resume", key, "--image-only"]) == 0
+    with pytest.raises(SystemExit):
+        upgrade.main(["comfyui", "--adopt", key])
+    smoke.assert_not_called()
+    assert upgrade.main(["comfyui", "--resume", key]) == 0
+    smoke.assert_called_once()
+    state = json.loads(record.read_text())
+    graph = Path(state["candidate"]) / "runtimes/comfyui/workflows/smoke.json"
+    initial_graph = graph.read_bytes()
+    graph.write_bytes(initial_graph + b"\n")
+    with pytest.raises(SystemExit):
+        upgrade.main(["comfyui", "--adopt", key])
+    graph.write_bytes(initial_graph)
+    original_receipt = receipt.read_bytes()
+    receipt.unlink()
+    with pytest.raises(SystemExit):
+        upgrade.main(["comfyui", "--adopt", key])
+    receipt.write_bytes(original_receipt + b"\n")
+    with pytest.raises(SystemExit):
+        upgrade.main(["comfyui", "--adopt", key])
+    receipt.write_bytes(original_receipt)
+    version = checkout.parent / "prefix/app/VERSION"
+    version.write_text('{"version": "2"}\n')
+    with pytest.raises(SystemExit):
+        upgrade.main(["comfyui", "--adopt", key])
+    version.write_text('{"version": "2", "comfyui_data_guard": true}\n')
+    assert upgrade.main(["comfyui", "--adopt", key]) == 0
+    assert len(local_selections("comfyui")) == 1
+    if not checkpoint_available_on_rollback:
+        model = model.rename(model.with_suffix(".offline"))
+    assert upgrade.main(["comfyui", "--delete", key]) == 0
+
+    assert local_selections("comfyui") == []
+    assert user.read_text() == "workflow"
+    assert model.read_text() == "checkpoint"
+    (backup,) = models.glob("**/comfyui-backups/**/example.json")
+    assert backup.read_text() == "workflow"
 
 
 def test_strata_recipes_share_image_pins_and_resume_offline(
