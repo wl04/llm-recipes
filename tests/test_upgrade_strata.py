@@ -54,7 +54,6 @@ def test_existing_image_is_checked_by_id_only_when_lock_matches(
     monkeypatch.setattr(upgrade, "output", query)
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(upgrade, "gpu_groups", list)
-    monkeypatch.setattr(upgrade, "gpu_access_args", lambda groups: [])
 
     if conflict:
         with pytest.raises(ValueError, match="image_suffix"):
@@ -62,7 +61,10 @@ def test_existing_image_is_checked_by_id_only_when_lock_matches(
         run.assert_not_called()
     else:
         upgrade.build_or_check(tmp_path, image, {"pin": "expected"}, 4)
-        run.assert_called_once_with(["sudo", "docker", "run", "--rm", digest], check=True)
+        run.assert_called_once_with(
+            ["sudo", "docker", "run", "--rm", "--device=/dev/kfd", "--device=/dev/dri", digest],
+            check=True,
+        )
 
 
 def test_candidate_resumes_generated_inputs_after_reference_update(tmp_path: Path) -> None:

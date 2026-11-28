@@ -26,7 +26,7 @@ Print a short label, a blank line, and one shell-quoted command per line so each
 
 | Entry point | When it suggests a command |
 | --- | --- |
-| `scripts/upgrade_runtime.py` | Resume a specific trial, verify its image before adoption, run the candidate baseline, or push the adoption branch. |
+| `scripts/upgrade_runtime.py` | Resume, adopt, or discard a specific trial; run an optional per-recipe baseline; or push the adoption branch. |
 | `scripts/upgrade_strata.py` | Enter the candidate checkout, start one recipe or run its baseline, or push the adoption branch. |
 | `scripts/run_baseline.py` / `llm-recipes-baseline` | Import a completed run from its matching checkout, stop conflicting instances, or recover a container after a failed stop. |
 | `scripts/install.py install` | Stop running recipe containers before replacing the installed snapshot. |

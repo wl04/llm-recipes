@@ -17,6 +17,10 @@ python3 runtimes/strata/scripts/prepare_models.py --recipe "recipes/$recipe"
 
 The [model lock](config/models.lock.json) selects four target shards, the shared Q8_0 CPU projector and Q2_0 MTP. See [prepared files and shared weights](../../docs/runtimes/strata.md#preparation).
 
+## Test a runtime upgrade
+
+With this recipe already prepared and the GPU free, run `python3 scripts/upgrade_runtime.py "$recipe"` from the repository root. The upgrader checks that the candidate loads and generates, then prints separate adopt, discard, and optional baseline commands. See [runtime upgrades](../../docs/launcher.md#upgrade-a-container-runtime).
+
 ## Launch
 
 With the [launcher installed](../../README.md#quick-start) and the GPU free:

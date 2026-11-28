@@ -35,6 +35,10 @@ Prepared folders under `~/llm-recipes/recipes/qwen3.8-27b-exl3-rx-9070-xt-16-gb-
 
 Use the final component of `runtime` in the selected [launch manifest](config/launch.json) for `<build-key>`. See [preparation and retry behavior](../../docs/runtimes/exllamav3-tabbyapi.md#preparation).
 
+## Test a runtime upgrade
+
+With this recipe already prepared and the GPU free, run `python3 scripts/upgrade_runtime.py qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram` from the repository root. The upgrader checks that the candidate loads and generates, then prints separate adopt, discard, and optional baseline commands. See [runtime upgrades](../../docs/launcher.md#upgrade-a-container-runtime).
+
 ## Launch
 
 ```bash

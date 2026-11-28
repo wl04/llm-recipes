@@ -42,11 +42,13 @@ A fresh trial selects the latest stable upstream engine release and the newest m
 | `--rocm X.Y.Z` | Pin the AMD stack version. |
 | `--pytorch X.Y.Z` or `--pytorch current` | Pin PyTorch or keep the recipe's version when testing ExLlamaV3. |
 | `--prepare-only` | Write the candidate checkout and locks without Docker or weights. |
-| `--image-only` | Build or reuse the image and run the GPU smoke test without preparing weights. |
+| `--image-only` | Build or reuse the image and check image and GPU startup without preparing or loading a model. |
 | `--verify` | Rehash reusable serving artifacts and published weights. |
 | `--allow-copy` | Permit a full payload copy if a hard link and a reflink are both unavailable. |
 
-The upgrader resolves and smoke-tests one image per compatible build lock. Model preparation runs with networking disabled. It reuses serving files where possible and rebuilds only from verified local inputs. If a recipe is incomplete, the diagnostic names the file and prints an explicit preparation command. Move damaged files aside before repairing them; do not edit a shared payload in place.
+The upgrader verifies one image per compatible build lock. The image check is the same as `build_runtime.py --check`: it tests image and GPU startup without loading a model. Model preparation runs with networking disabled, reuses compatible serving files, and rebuilds only from verified local inputs. If files are missing or damaged, follow the printed preparation command. Move damaged files aside before repairing them; do not edit a shared payload in place.
+
+After preparation, the upgrader starts and stops each candidate recipe in turn. It uses the recipe's normal launch settings and sends one short text request to confirm that the expected model loads and generates. It never replaces a running server. Server logs are under `<data root>/logs/model-smoke-<runtime>-<key>/<recipe>/`. This check does not measure performance or exercise image inputs, draft acceptance, or long prompts.
 
 Each candidate records its recipe list. Use its key to retry, even if the installed recipe list changes:
 
@@ -54,7 +56,11 @@ Each candidate records its recipe list. Use its key to retry, even if the instal
 python3 scripts/upgrade_runtime.py strata --resume <key>
 ```
 
-Run every printed baseline from the candidate worktree. A successful image smoke test does not show that the model loads. Check generation, drafting, vision where enabled, and the target context. Once those checks pass, use `--adopt <key> --confirm-model-load` from the main checkout. Use `--delete <key>` to discard an unpublished trial or roll back the local selection; stop its containers first. Neither operation deletes published weights or another preparation's hard-linked payloads.
+Once every recipe passes, the upgrader prints separate commands to adopt or discard the trial. Choose one; neither runs automatically. Adoption requires a matching image ID, recipe configuration, and preparation receipts. On failure the upgrader prints resume and discard commands instead. A trial staged with `--prepare-only` or `--image-only` must pass model smoke tests before it can be adopted.
+
+The optional baseline command for each recipe uses the verified candidate image. Run baselines separately when you want to compare performance, drafting, vision, or long-context behavior. They are not required for adoption.
+
+Use `--delete <key>` to discard an unpublished trial or roll back the local selection; stop its containers first. Neither adoption nor deletion removes published weights or another preparation's hard-linked payloads.
 
 ## Diagnose a recipe
 

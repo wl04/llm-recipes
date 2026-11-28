@@ -37,6 +37,11 @@ def build_command(context: Path, base: str, image: str, max_jobs: int) -> list[s
     ]
 
 
+def image_check_command(image_id: str, groups: list[int]) -> list[str]:
+    """Run the image's built-in GPU check without mounting model files."""
+    return ["sudo", "docker", "run", "--rm", *gpu_access_args(groups), image_reference(image_id)]
+
+
 def main(argv: list[str] | None = None) -> int:
     """Build the image selected by a runtime descriptor or a local candidate tag."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -51,7 +56,9 @@ def main(argv: list[str] | None = None) -> int:
     selection.add_argument("--version", help="Build the selected runtime release lock")
     parser.add_argument("--tag", help="Override the image tag, for example v0.2.16-rocm10.2")
     parser.add_argument("--max-jobs", type=int, default=4)
-    parser.add_argument("--check", action="store_true", help="Run the image's GPU smoke check")
+    parser.add_argument(
+        "--check", action="store_true", help="Check image and GPU startup without loading a model"
+    )
     args = parser.parse_args(argv)
     runtime = ROOT / "runtimes" / args.runtime
     context = runtime / "container"
@@ -120,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.check:
             return subprocess.run(
-                ["sudo", "docker", "run", "--rm", *gpu_access_args(gpu_groups()), image_id],
+                image_check_command(image_id, gpu_groups()),
                 check=False,
             ).returncode
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:

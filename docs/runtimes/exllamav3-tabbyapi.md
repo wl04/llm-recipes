@@ -7,6 +7,7 @@ The shared runtime builds ExLlamaV3 against AMD's ROCm/PyTorch image and serves 
 To test a newer engine or ROCm image, follow [Upgrade a container runtime](../launcher.md#upgrade-a-container-runtime).
 
 Use the pinned build command in the recipe setup on Ubuntu x86_64 with Docker and working AMD `/dev/kfd` and `/dev/dri` devices. Lower `--max-jobs` if compiler memory use is excessive. The image check verifies engine imports and GPU matrix multiplication.
+`--check` does not load a model.
 
 The recipe’s `config/launch.json` selects a release under [the runtime’s release directory](../../runtimes/exllamav3-tabbyapi/releases). Its `runtime.json` names the image, and `container/versions.lock.json` pins the AMD image digest, engine and API server revisions, and source archive hashes. Run `llm-recipes list` to see the selected image, including local trials.
 
@@ -22,7 +23,9 @@ An optional third argument selects the host models directory; its default is the
 
 Interrupted downloads can be rerun. Conversion requires fresh output and work directories: move failed outputs aside before retrying. With a release selected, the converter puts both directories under `prepared/<build-key>/` within the recipe data folder. The serving helper resolves TabbyAPI’s draft directory under the same key. The target and original draft stay at their model-lock paths.
 
-Test an upgrade against the installed target and converted draft with `python3 scripts/upgrade_runtime.py exllamav3-tabbyapi`. If the draft source lock, target compatibility and conversion settings match, the candidate can use the verified EXL3 files without the original draft. The candidate baseline must load the EXL3 files and exercise DFlash2 generation; a successful image test alone does not verify the draft format. If conversion settings change, have the locked original draft available locally.
+Test an upgrade against the installed target and converted draft with `python3 scripts/upgrade_runtime.py exllamav3-tabbyapi`. If the draft source lock, target compatibility, and conversion settings match, the candidate can use the verified EXL3 files without the original draft. If conversion settings change, have the locked original draft available locally.
+
+The upgrader loads each candidate with the recipe defaults and checks short text generation. When all pass, choose the printed adopt or discard command. Run the optional baseline to measure DFlash2 acceptance or check vision and long-context behavior. See [Upgrade a container runtime](../launcher.md#upgrade-a-container-runtime).
 
 ## Serving
 

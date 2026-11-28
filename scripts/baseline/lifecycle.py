@@ -86,6 +86,7 @@ class ContainerControl:
         gpu_groups: Callable[[], list[int]] = launcher.gpu_groups,
         sleep: Callable[[float], None] = time.sleep,
         record_facts: Callable[[host.ContainerInfo], dict[str, object]] = lambda _: {},
+        repo_scripts: Path | None = None,
     ) -> None:
         self._recipe = recipe
         self._options = options
@@ -97,6 +98,7 @@ class ContainerControl:
         self._gpu_groups = gpu_groups
         self._sleep = sleep
         self._record_facts = record_facts
+        self._repo_scripts = repo_scripts
         self._container: str | None = None
 
     def preflight(self) -> None:
@@ -158,6 +160,7 @@ class ContainerControl:
                 groups=self._gpu_groups(),
                 uid=os.getuid(),
                 gid=os.getgid(),
+                repo_scripts=self._repo_scripts,
             )
             launcher.prepare_start(self._recipe, self._options)
         except (ValueError, OSError) as error:

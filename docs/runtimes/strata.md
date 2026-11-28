@@ -12,6 +12,7 @@ Strata serves GGUF models through its own API on Ubuntu x86_64 with Docker and a
 To test a newer engine or ROCm image, follow [Upgrade a container runtime](../launcher.md#upgrade-a-container-runtime).
 
 Docker needs access to `/dev/kfd` and `/dev/dri`. The recipe's build command reads its selected release lock and checks binary startup, API imports and a HIP kernel. If the compiler runs short of RAM, add `--max-jobs 2`.
+`--check` does not load a model.
 
 The builder chooses the source layout from the runtime lock. CMake uses the physical upstream directories; `/opt/src/strata` is the runtime path. Vision configures before the HIP engine build, so an unsupported source layout or missing CMake dependency fails before compilation.
 
@@ -48,7 +49,7 @@ python3 scripts/upgrade_runtime.py strata --release v0.2.23
 
 The published GGUFs and the verified Q8_0 projector stay at their original paths. The candidate can reuse the projector without its BF16 source. ISTA and Unsloth retain separate target packs; recipes with the same MTP inputs can share the runtime payloads. The upgrader only needs source tensors or conversion intermediates for stages that cannot reuse a serving artifact.
 
-Run the printed baseline for each recipe. Check text generation, nonzero MTP acceptance, CPU vision and the long-context workload. Follow the [launcher guide](../launcher.md#upgrade-a-container-runtime) to resume, adopt or roll back. Use `scripts/upgrade_strata.py` with its original tag and configuration to manage trials created by that entry point.
+The upgrader tests a short text generation on each candidate with its recipe defaults. When all pass, choose the printed adopt or discard command. The per-recipe baselines are optional; use them to check changes in MTP acceptance, CPU vision, or long-context behavior. Follow the [launcher guide](../launcher.md#upgrade-a-container-runtime) to resume, adopt, or roll back. Use `scripts/upgrade_strata.py` with its original tag and configuration to manage trials created by that entry point.
 
 ---
 

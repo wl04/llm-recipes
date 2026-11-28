@@ -16,12 +16,12 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+from build_runtime import image_check_command
 from command_hints import command_hint
 from doctor import check_prepared, read_json, strata_weight_path
 from launcher import (
     Recipe,
     discover_recipes,
-    gpu_access_args,
     gpu_groups,
     local_selections,
     write_json_atomic,
@@ -255,9 +255,7 @@ def build_or_check(
     if json.loads(saved) != lock:
         raise ValueError(f"{image} already has different inputs; select a new image_suffix")
     print(f"Checking image {image} ({image_id})", flush=True)
-    subprocess.run(
-        ["sudo", "docker", "run", "--rm", *gpu_access_args(gpu_groups()), image_id], check=True
-    )
+    subprocess.run(image_check_command(image_id, gpu_groups()), check=True)
     return image_id
 
 

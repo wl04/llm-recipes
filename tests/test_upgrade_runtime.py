@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
+import model_smoke
 import pytest
 import upgrade_runtime as upgrade
 import upgrade_strata as trials
@@ -84,7 +85,7 @@ def test_strata_recipes_share_image_pins_and_resume_offline(
 
 
 def test_exllama_trial_checks_image_and_only_adopts_on_request(
-    checkout: Path, monkeypatch: pytest.MonkeyPatch
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recipe = next((checkout / "recipes").glob("*-exl3-*"))
     reference = (recipe / "config/launch.json").read_bytes()
@@ -145,11 +146,36 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     assert not local_selections(recipe.name)
 
     monkeypatch.setattr(trials, "check_ready_recipe", lambda *args: None)
-    with pytest.raises(SystemExit) as missing_confirmation:
-        upgrade.main([recipe.name, "--adopt", file.stem])
-    assert missing_confirmation.value.code == 1
+    with pytest.raises(SystemExit) as untested:
+        upgrade.main([recipe.name, "--adopt", file.stem, "--confirm-model-load"])
+    assert untested.value.code == 1
     assert not local_selections(recipe.name)
-    assert upgrade.main([recipe.name, "--adopt", file.stem, "--confirm-model-load"]) == 0
+    assert "model smoke" in capsys.readouterr().err.lower()
+
+    monkeypatch.setattr(upgrade, "prepare_models", Mock())
+    smoke = Mock()
+    monkeypatch.setattr(model_smoke, "run", smoke)
+    candidate = Path(state["candidate"])
+    config = candidate / "recipes" / recipe.name / "config"
+    model_lock = json.loads((config / "models.lock.json").read_text())
+    weights = Path(state["models"]) / selected.data_subpath
+    target = weights / model_lock["target"]["directory"]
+    draft = weights / "prepared" / file.stem / model_lock["conversion"]["directory"]
+    trials.save(target / "prepared.json", {"fixture": "target"})
+    trials.save(draft / "prepared.json", {"build": lock})
+    assert upgrade.main([recipe.name, "--resume", file.stem]) == 0
+    smoke.assert_called_once()
+    assert "--adopt" in capsys.readouterr().out
+
+    native = config / "tabby.yml"
+    original_native = native.read_bytes()
+    native.write_bytes(original_native + b"\n# changed\n")
+    with pytest.raises(SystemExit):
+        upgrade.main([recipe.name, "--adopt", file.stem])
+    assert not local_selections(recipe.name)
+
+    native.write_bytes(original_native)
+    assert upgrade.main([recipe.name, "--adopt", file.stem]) == 0
     assert local_selections(recipe.name) == [state["candidate"]]
     assert upgrade.main([recipe.name, "--delete", file.stem]) == 0
     assert not local_selections(recipe.name)
@@ -166,7 +192,7 @@ def test_resolver_rejects_python_override_and_strata_pytorch(checkout: Path) -> 
 
 
 def test_runtime_upgrade_builds_once_and_resumes_saved_installed_recipes(
-    checkout: Path, monkeypatch: pytest.MonkeyPatch
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recipes = discover_recipes(checkout / "recipes", local=False)
     names = sorted(name for name, recipe in recipes.items() if recipe.adapter == "strata")
@@ -189,6 +215,9 @@ def test_runtime_upgrade_builds_once_and_resumes_saved_installed_recipes(
     monkeypatch.setattr(trials, "output", inspect)
     prepared = Mock()
     monkeypatch.setattr(upgrade, "prepare_models", prepared)
+    smoke = Mock()
+    monkeypatch.setattr(model_smoke, "run", smoke)
+    monkeypatch.setattr(model_smoke, "fingerprint", lambda *args: "prepared")
 
     assert upgrade.main(["strata", "--release", "v0.2.23"]) == 0
 
@@ -196,8 +225,32 @@ def test_runtime_upgrade_builds_once_and_resumes_saved_installed_recipes(
     assert sorted(release.call_args.args[1]) == names
     assert [call.args[0].name for call in prepared.call_args_list] == names
     record = next((checkout / ".git/strata-trials").glob("*.json"))
+    assert [call.args[0].name for call in smoke.call_args_list] == names
+    output = capsys.readouterr().out
+    options = output.split("\n\n")
+    adopt = options.index("Adopt the verified trial")
+    discard = options.index("Discard the trial without adopting")
+    assert options[adopt + 1].strip().endswith(f"--adopt {record.stem}")
+    assert options[discard + 1].strip().endswith(f"--delete {record.stem}")
+    for name in names:
+        baseline = options.index(f"Optional baseline for {name}")
+        assert f"scripts/run_baseline.py run {name}" in options[baseline + 1]
+        assert f"--runtime-image {build.return_value}" in options[baseline + 1]
     shutil.rmtree(checkout.parent / "weights")
     prepared.reset_mock()
     assert upgrade.main(["strata", "--resume", record.stem]) == 0
     assert [call.args[0].name for call in prepared.call_args_list] == names
     release.assert_called_once()
+
+    capsys.readouterr()
+    smoke.side_effect = [None, ValueError("Model did not generate")]
+    with pytest.raises(SystemExit):
+        upgrade.main(["strata", "--resume", record.stem])
+
+    captured = capsys.readouterr()
+    assert "--adopt" not in captured.out
+    assert "--adopt" not in captured.err
+    assert f"--resume {record.stem}" in captured.err
+    assert f"--delete {record.stem}" in captured.err
+    assert "Model did not generate" in captured.err
+    assert "model_smoke" not in json.loads(record.read_text())

@@ -12,11 +12,12 @@ import sys
 import tarfile
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import model_smoke
 import upgrade_strata as trials
 from command_hints import command_hint
 from doctor import check_configuration, check_prepared, read_json
@@ -294,9 +295,7 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
         if subject in catalog and subject not in trials.trial_names(files):
             raise ValueError(f"{subject} is not part of trial {key}")
         if args.adopt:
-            check_adoption(
-                subject, key, state, files[str(pins / key / "runtime.json")]["image"], args
-            )
+            check_adoption(subject, key, state, files[str(pins / key / "runtime.json")]["image"])
         if args.adopt or args.delete:
             trials.manage(key, bool(args.delete), runtime)
             return
@@ -310,7 +309,7 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
             models,
         )
         if not args.prepare_only:
-            run_trial(runtime, key, models, args)
+            run_staged_trials(subject, runtime, (key,), models, args)
         return
 
     if runtime == "strata" and args.pytorch is not None:
@@ -331,8 +330,7 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
     for key, (lock, descriptor, group) in candidates.items():
         stage_trial(subject, runtime, key, lock, descriptor, group, models)
     if not args.prepare_only:
-        for key in candidates:
-            run_trial(runtime, key, models, args)
+        run_staged_trials(subject, runtime, candidates, models, args)
 
 
 def validated_model_lock(recipe: Recipe) -> dict[str, Any]:
@@ -414,10 +412,8 @@ def validate_exl3_lock(lock: dict[str, Any]) -> None:
         raise ValueError("Expected locked draft conversion arguments")
 
 
-def check_adoption(
-    subject: str, key: str, state: dict[str, Any], image: str, args: argparse.Namespace
-) -> None:
-    resume = ["python3", "scripts/upgrade_runtime.py", subject, "--resume", key]
+def check_adoption(subject: str, key: str, state: dict[str, Any], image: str) -> None:
+    resume = trial_command(subject, "resume", key)
     if not state.get("image_id"):
         raise ValueError(
             command_hint(
@@ -435,14 +431,29 @@ def check_adoption(
                 stream=sys.stderr,
             )
         )
-    if state.get("model_locks") and not args.confirm_model_load:
-        raise ValueError(
-            "Run every candidate baseline before adopting; then pass --confirm-model-load"
-        )
+    candidate = Path(state["candidate"])
     for name, lock in state.get("model_locks", {}).items():
-        path = Path(state["candidate"]) / trials.manifest_path(name).with_name("models.lock.json")
+        path = candidate / trials.manifest_path(name).with_name("models.lock.json")
         if read_json(path) != lock:
             raise ValueError(f"{name}: model lock differs from the saved trial")
+    report = state.get("model_smoke")
+    names = trials.trial_names(state["files"])
+    if isinstance(report, dict) and report.get("image_id") == current_id:
+        selected = discover_recipes(candidate / "recipes", local=False)
+        models = Path(state["models"])
+        try:
+            fingerprints = {name: model_smoke.fingerprint(selected[name], models) for name in names}
+        except OSError as error:
+            raise ValueError(
+                command_hint(
+                    f"Cannot verify model smoke inputs: {error}", resume, stream=sys.stderr
+                )
+            ) from error
+        if fingerprints == report.get("recipes"):
+            return
+    raise ValueError(
+        command_hint("Run the model smoke test for every trial recipe", resume, stream=sys.stderr)
+    )
 
 
 def stage_trial(
@@ -509,7 +520,7 @@ def stage_trial(
     print(
         command_hint(
             "Resume this trial with its exact pins",
-            ["python3", "scripts/upgrade_runtime.py", subject, "--resume", key],
+            trial_command(subject, "resume", key),
             stream=sys.stdout,
         ),
         flush=True,
@@ -519,6 +530,9 @@ def stage_trial(
 def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) -> None:
     record = trials.trial_record(key, runtime)
     state = read_json(record)
+    if not args.image_only and "model_smoke" in state:
+        del state["model_smoke"]
+        trials.save(record, state)
     files = state["files"]
     pins = Path("runtimes") / runtime / "releases" / key
     lock = files[str(pins / "container/versions.lock.json")]
@@ -541,7 +555,9 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
         "--version",
     )
     print(f"Verified image: {image_id} ({container_python})", flush=True)
-    state = {**read_json(record), "image_id": image_id, "container_python": container_python}
+    if state.get("image_id") != image_id:
+        state.pop("model_smoke", None)
+    state.update(image_id=image_id, container_python=container_python)
     trials.save(record, state)
     if args.image_only:
         return
@@ -566,24 +582,70 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
                 )
         except ValueError as error:
             failures.append(str(error))
-            continue
-        print(
-            command_hint(
-                f"Run the candidate baseline for {name}",
-                ["cd", str(candidate)],
-                [
-                    "python3",
-                    "scripts/run_baseline.py",
-                    "run",
-                    name,
-                    *trials.candidate_model_args(candidate, models),
-                ],
-                stream=sys.stdout,
-            )
-        )
     if failures:
         raise ValueError("\n\n".join(failures))
-    print("Preparation is complete; verify model loading with the candidate baselines.")
+
+    fingerprints: dict[str, str] = {}
+    for index, name in enumerate(names, 1):
+        recipe = selected[name]
+        logs = models / "logs" / f"model-smoke-{runtime}-{key}" / name
+        print(f"Model smoke [{index}/{len(names)}]: {name}", flush=True)
+        before = model_smoke.fingerprint(recipe, models)
+        model_smoke.run(recipe, models, image_id, logs)
+        if model_smoke.fingerprint(recipe, models) != before:
+            raise ValueError(f"{name}: model smoke inputs changed while the server was running")
+        fingerprints[name] = before
+        print(f"{name}: model smoke PASS", flush=True)
+    state["model_smoke"] = {"image_id": image_id, "recipes": fingerprints}
+    trials.save(record, state)
+    print(f"Model smoke test: PASS ({len(names)}/{len(names)} recipes)", flush=True)
+
+
+def trial_command(subject: str, action: str, key: str) -> list[str]:
+    return ["python3", str(trials.ROOT / "scripts/upgrade_runtime.py"), subject, f"--{action}", key]
+
+
+def print_trial_action(
+    label: str, subject: str, action: str, key: str, *, error: bool = False
+) -> None:
+    stream = sys.stderr if error else sys.stdout
+    print(command_hint(label, trial_command(subject, action, key), stream=stream), file=stream)
+
+
+def run_staged_trials(
+    subject: str, runtime: str, keys: Collection[str], models: Path, args: argparse.Namespace
+) -> None:
+    for key in keys:
+        try:
+            run_trial(runtime, key, models, args)
+        except OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt:
+            print_trial_action("Resume this trial", subject, "resume", key, error=True)
+            print_trial_action("Discard this trial", subject, "delete", key, error=True)
+            raise
+    if args.image_only:
+        return
+    for key in keys:
+        print_trial_action("Adopt the verified trial", subject, "adopt", key)
+        print_trial_action("Discard the trial without adopting", subject, "delete", key)
+        state = read_json(trials.trial_record(key, runtime))
+        script = Path(state["candidate"]) / "scripts/run_baseline.py"
+        for name in trials.trial_names(state["files"]):
+            print(
+                command_hint(
+                    f"Optional baseline for {name}",
+                    [
+                        "python3",
+                        str(script),
+                        "run",
+                        name,
+                        "--models",
+                        str(models),
+                        "--runtime-image",
+                        state["image_id"],
+                    ],
+                    stream=sys.stdout,
+                )
+            )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -606,7 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--confirm-model-load",
         action="store_true",
-        help="Confirm all candidate baseline runs passed before adoption",
+        help=argparse.SUPPRESS,
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
@@ -653,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
         tarfile.TarError,
     ) as error:
         parser.exit(1, f"Runtime upgrade: {error}\n")
+    except KeyboardInterrupt:
+        parser.exit(130, "Runtime upgrade interrupted\n")
     return 0
 
 
