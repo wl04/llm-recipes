@@ -26,6 +26,7 @@ tool typos
 tool mypy
 # The Strata runtime is checked on its own: both runtimes carry same-named helpers.
 tool mypy runtimes/strata
+tool mypy runtimes/comfyui
 tool pytest
 tool python scripts/generate_configurations.py --check
 tool python scripts/generate_tui_screenshots.py --check

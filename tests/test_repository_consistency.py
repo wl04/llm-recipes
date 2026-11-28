@@ -12,6 +12,7 @@ import pytest
 import yaml
 from baseline import schema
 from baseline_data import sample_results
+from check_comfyui import load_checkpoint
 from install import RUNTIME_REQUIREMENTS
 from launcher import discover_recipes
 
@@ -31,6 +32,11 @@ def test_runtime_dependencies_match_pins_in_project_installer_and_dev_requiremen
 @pytest.mark.parametrize("name", sorted(RECIPES))
 def test_recipe_matches_preparation_and_client_with_native_configuration(name: str) -> None:
     recipe = RECIPES[name]
+    if recipe.adapter == "comfyui":
+        graph = json.loads((recipe.runtime_source / "workflows/smoke.json").read_text())
+        assert graph["1"]["inputs"]["ckpt_name"] == load_checkpoint(recipe).filename
+        assert recipe.port == 8188
+        return
     config = recipe.directory / "config"
     lock = json.loads((config / "models.lock.json").read_text())
     root = Path("/models") / "recipes" / recipe.name

@@ -700,6 +700,8 @@ def main(argv: list[str] | None = None) -> int:
             runtime = args.subject
         else:
             raise ValueError(f"Unknown runtime or container recipe: {args.subject}")
+        if runtime not in ("strata", "exllamav3-tabbyapi"):
+            raise ValueError(f"Upgrades are not supported for {args.subject}; see its setup guide")
         common = Path(
             trials.output("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
         )

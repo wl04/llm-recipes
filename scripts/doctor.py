@@ -9,6 +9,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit
 
+from check_comfyui import load_checkpoint, read_object
 from command_hints import command_hint
 from launcher import Recipe
 from model_artifacts import verify_inventory, verify_output_receipt
@@ -26,7 +27,10 @@ class Finding:
 def read_json(path: Path) -> dict[str, Any]:
     """Read metadata, rejecting non-object documents."""
     # Every caller reports read failures as findings; see the handlers in this module.
-    data = json.loads(path.read_text())
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid JSON in {path}: {error}") from error
     if not isinstance(data, dict):
         raise ValueError(f"Expected an object: {path}")
     return data
@@ -77,9 +81,22 @@ def _strata_required_files(draft: bool) -> list[str]:
 def check_prepared(recipe: Recipe, models: Path) -> Finding:
     """Check locked preparation metadata and artifacts for the recipe's default capabilities."""
     try:
+        root = models / recipe.data_subpath
+        if recipe.adapter == "comfyui":
+            checkpoint = load_checkpoint(recipe)
+            path = checkpoint.path(root)
+            if not path.is_file():
+                return Finding(
+                    "Prepared models",
+                    "WARN",
+                    f"Optional checkpoint missing: {path}. "
+                    "ComfyUI can start; run scripts/check_comfyui.py --prepare to test generation.",
+                )
+            if path.stat().st_size != checkpoint.size_bytes:
+                raise ValueError(f"Checkpoint size differs from the lock: {path}")
+            return Finding("Prepared models", "PASS", f"Checkpoint size verified: {path}")
         lock = read_json(recipe.directory / "config/models.lock.json")
         versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
-        root = models / recipe.data_subpath
         if recipe.adapter == "strata":
             _check_strata_preparation(lock, versions, root, recipe)
         else:
@@ -191,6 +208,12 @@ def check_configuration(recipe: Recipe) -> Finding:
     """Compare native port/model paths and Pi metadata with the recipe's locks."""
     try:
         folder = recipe.directory / "config"
+        if recipe.adapter == "comfyui":
+            checkpoint = load_checkpoint(recipe)
+            graph = read_object(recipe.runtime_source / "workflows/smoke.json")
+            if graph["1"]["inputs"]["ckpt_name"] != checkpoint.filename:
+                raise ValueError("Smoke graph and checkpoint lock disagree")
+            return Finding("Configuration", "PASS", "Smoke graph uses the locked checkpoint")
         lock = read_json(folder / "models.lock.json")
         root = Path("/models") / recipe.data_subpath
         if recipe.adapter == "strata":

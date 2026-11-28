@@ -1,0 +1,4 @@
+{
+  "runtime": "comfyui/releases/v0.46.0-rocm10.2.0-torch2.15.0",
+  "port": 8188
+}

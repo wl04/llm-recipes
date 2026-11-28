@@ -51,7 +51,10 @@ def experiment_directories(recipe: Path) -> dict[str, Path]:
     }
 
 
-SAMPLE_RECIPE = first(LAUNCHABLE_RECIPES, "launchable recipe")
+SAMPLE_RECIPE = first(
+    {name: path for name, path in LAUNCHABLE_RECIPES.items() if experiment_directories(path)},
+    "launchable recipe with experiments",
+)
 SAMPLE_EXPERIMENT = first(experiment_directories(SAMPLE_RECIPE), "experiment folder").name
 SAMPLE_RUNTIME_GUIDE = first(RUNTIME_GUIDES, "runtime guide")
 

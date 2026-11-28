@@ -486,3 +486,42 @@ def test_instance_dashboard_links_follow_selected_published_port() -> None:
             assert not link.display
 
     asyncio.run(scenario())
+
+
+def test_launch_form_shows_browser_address_without_llm_controls_for_comfyui(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recipe = launcher.discover_recipes(Path(__file__).resolve().parents[1] / "recipes")["comfyui"]
+    launched: list[LaunchOptions] = []
+    monkeypatch.setattr(tui, "launch_recipe", lambda recipe, options: launched.append(options))
+    monkeypatch.setattr(tui, "load_instances", list)
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            app._recipes = {recipe.name: recipe}
+            app._fill_recipes(app._recipes)
+            await pilot.press("s")
+            form = app.screen
+            for control in ("context", "draft", "vision", "api-monitor"):
+                assert not form.query(f"#launch-{control}")
+            port = form.query_one("#launch-port", Input)
+            port.value = "8288"
+            await pilot.click("#launch-reset")
+            assert port.value == "8188"
+            port.value = "8288"
+            await pilot.pause()
+            assert "ComfyUI: http://127.0.0.1:8288/" in str(
+                form.query_one("#launch-preview", Static).render()
+            )
+
+            await pilot.click("#launch-start")
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)
+            await pilot.pause()
+
+            assert "ComfyUI: http://127.0.0.1:8288/" in str(
+                app.query_one("#status", Static).render()
+            )
+
+    asyncio.run(scenario())
+    assert [options.port for options in launched] == [8288]

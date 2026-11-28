@@ -4,7 +4,7 @@ Serving normally runs through the installed `llm-recipes` command (the `~/.llm-r
 
 ## Recipes and instances
 
-A recipe defines a prepared model/server setup. An instance is one launch of that recipe. The API-server adapter controls startup; the inference engine performs inference. Supported combinations are `tabbyapi` / `exllamav3` and `strata` / `strata`.
+A recipe defines a prepared model/server setup. An instance is one launch of that recipe. The API-server adapter controls startup; the inference engine performs inference. Supported combinations are `tabbyapi` / `exllamav3`, `strata` / `strata`, and `comfyui` / `comfyui`.
 
 ```bash
 llm-recipes list
@@ -28,7 +28,7 @@ exit with code 0. Docker or authentication failures return `"status": "error"` w
 
 ## Upgrade a container runtime
 
-From the main checkout, run the upgrader with the GPU free. A runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.
+The upgrader supports Strata and ExLlamaV3. From the main checkout, run it with the GPU free. A runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a supported recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.
 
 ```bash
 python3 scripts/upgrade_runtime.py strata --release v0.2.23
@@ -76,6 +76,7 @@ llm-recipes doctor <recipe>
 - AMD character devices (`/dev/kfd` and `/dev/dri/renderD*`).
 - Native model paths and API port, plus the checked-in Pi model metadata.
 - Preparation receipts, required artifacts, and Strata shard sizes.
+- For ComfyUI, the smoke graph's checkpoint lock and the optional checkpoint's presence and size.
 
 It returns 1 if a check fails and 0 otherwise; warnings require review. Docker inspection uses `sudo -n` with a 15-second timeout per command. Start, lifecycle, and instance-list commands request sudo credentials at startup. `doctor` stays noninteractive; run `sudo -v` first if its Docker checks report an authentication failure. TabbyAPI configuration inspection needs PyYAML; use `.venv/bin/python` after [development setup](project-instructions.md#development-dependencies-and-checks) if the host Python lacks it.
 
@@ -108,7 +109,9 @@ Explicit CLI options override the recipe's launch defaults.
 | `--detach` | Off | Background execution |
 | `--dry-run` | Off | Print the command without creating directories or accessing GPU devices |
 
-Both adapters accept contexts of at least 1,024 tokens in multiples of 256, up to nine digits. Model and memory limits still determine usable context. GPU device group IDs are resolved at actual startup; dry runs omit them.
+The text-generation adapters accept contexts of at least 1,024 tokens in multiples of 256, up to nine digits. Model and memory limits still determine usable context. GPU device group IDs are resolved at actual startup; dry runs omit them.
+
+ComfyUI starts without a prepared model and rejects context, drafting, vision, and API request monitor options. Its published address opens the browser app instead of a `/v1` endpoint.
 
 Run `python3 scripts/launch.py start --help` (or `llm-recipes start --help`) for CLI help.
 
@@ -128,6 +131,8 @@ Run `llm-recipes tui` after the normal installation. It asks for Docker credenti
 
 On the Recipes tab, select a recipe and press **s**. The form starts with the recipe defaults. Press **Enter** on **Start** to accept them, or use **Tab** and **Shift+Tab** to edit the instance name, context, drafting, vision, and host port. Type a value in **Context tokens**. Click its arrow or press **Down** to choose a preset from 32,768 to 262,144 in steps of 32,768. Strata recipes also offer an **Enable API request monitor** checkbox. The form previews the API address and log directory. **Reset defaults** restores the form, and **Esc** cancels before launch. Overrides apply to this instance.
 
+The ComfyUI form shows only the instance name and port, with a preview of its browser address.
+
 If Docker rejects the start, the form keeps your values and shows the error. After Docker accepts it, the dashboard switches to Instances and selects the new instance when it appears. The status shows its API address while the model loads. Select a running instance and open its dashboard link. Strata opens its web app with the Monitor tab, and TabbyAPI opens its status page. Use **l** to follow logs, **x** to stop the selected instance, **r** to refresh, and **q** to quit. **Esc** closes the log view. Closing the dashboard leaves running instances active.
 
 ![Terminal dashboard Instances tab with an example coding server](../assets/tui/dashboard.svg)
@@ -136,7 +141,7 @@ For development, run `.venv/bin/python scripts/tui.py` from the checkout.
 
 ## Launch manifest
 
-The launcher discovers `recipes/*/config/launch.json`. The recipe directory supplies its identifier. Every manifest field is required:
+The launcher discovers `recipes/*/config/launch.json`. The recipe directory supplies its identifier. ComfyUI requires only `runtime` and `port`. Text-generation recipes require all five fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -146,13 +151,15 @@ The launcher discovers `recipes/*/config/launch.json`. The recipe directory supp
 | `draft` | Default `on` or `off` |
 | `vision` | TabbyAPI: `on/off`; Strata: `cpu/off` |
 
-Strata and ExLlamaV3 recipes can select `<runtime>/releases/<build-key>` to use release-specific pins with the shared serving scripts. Installed commands honor the recipe’s [locally adopted release](#upgrade-a-container-runtime). The selected runtime's `runtime.json` defines `adapter`, `engine`, and `image`. Set `engine_version` to the engine’s reported version. Use `engine_source_version` when the source tag or distance from that tag adds detail, such as `v0.2.13 + 95 commits`. Both `start` and `doctor` accept `--runtime-image` for a candidate image with the selected runtime lock. Supported pairs are `tabbyapi` / `exllamav3` and `strata` / `strata`. The launcher validates the runtime identifier and serving entry point before constructing a command. The recipe's model data folder is `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name and not configurable. Native server settings remain recipe-local. Keep the native server port equal to the manifest port; `--port` changes only the host mapping. The [container recipe template](../templates/container/config/launch.json) selects the shared ExLlamaV3/TabbyAPI runtime.
+Container recipes can select `<runtime>/releases/<build-key>` to use release-specific pins with the shared serving scripts. Installed commands honor the recipe’s [locally adopted release](#upgrade-a-container-runtime). The selected runtime's `runtime.json` defines `adapter`, `engine`, and `image`. Set `engine_version` to the engine’s reported version. Use `engine_source_version` when the source tag or distance from that tag adds detail, such as `v0.2.13 + 95 commits`. Both `start` and `doctor` accept `--runtime-image` for a candidate image with the selected runtime lock. The launcher validates the runtime identifier and serving entry point before constructing a command. The recipe's data folder is `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name and not configurable. Native server settings remain recipe-local. Keep the native server port equal to the manifest port; `--port` changes only the host mapping. The [container recipe template](../templates/container/config/launch.json) selects the shared ExLlamaV3/TabbyAPI runtime.
 
 ## Shared runtimes
 
 [ExLlamaV3 / TabbyAPI](runtimes/exllamav3-tabbyapi.md) and [Strata](runtimes/strata.md) each own a container build, dependency locks, preparation helpers, serving integration, and API checks. Multiple recipes can select one runtime while keeping their model locks, native configuration, data directories, and results independent. Select a recipe directly; model variants use separate recipe identifiers.
 
-The launcher mounts the selected recipe at `/recipes/<recipe-id>`, runtime at `/runtime`, shared helpers at `/repo-scripts`, and prepared models at `/models`, all read-only. It mounts `/cache` and `/logs` writable, then calls `/runtime/scripts/serve.py --recipe /recipes/<recipe-id>`. Preparation helpers also take an explicit recipe directory.
+[ComfyUI](runtimes/comfyui.md) provides a local browser service and a native image workflow check.
+
+The launcher mounts the selected recipe at `/recipes/<recipe-id>`, runtime at `/runtime`, shared helpers at `/repo-scripts`, and prepared models at `/models`, all read-only. It mounts `/cache` and `/logs` writable, then calls the runtime's `scripts/serve.py` with the adapter's options. ComfyUI also mounts its recipe's `input/`, `output/`, and `user/` folders writable.
 
 [`scripts/launch.py`](../scripts/launch.py) handles CLI presentation. [`scripts/launcher.py`](../scripts/launcher.py) handles discovery, validation, command planning, and lifecycle operations. Docker labels record instance, recipe, runtime, API-server adapter, and engine. API-server integrations remain distinct from inference engines.
 

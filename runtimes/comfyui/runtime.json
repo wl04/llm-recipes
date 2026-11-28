@@ -1,0 +1,6 @@
+{
+  "adapter": "comfyui",
+  "engine": "comfyui",
+  "engine_version": "0.46.0",
+  "image": "llm-recipes/comfyui:v0.46.0-rocm10.2.0-torch2.15.0"
+}

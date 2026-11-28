@@ -61,6 +61,8 @@ Keys inside the `sampling`, `thinking`, and `requests` groups come from fixed wh
 
 Copy `templates/container/` into the recipe alongside the base template. Select an existing shared runtime in `config/launch.json` and provide model locks, native server settings, and Pi metadata.
 
+For a browser-only recipe like [ComfyUI](../recipes/comfyui/recipe.md), use a [launch manifest](../recipes/comfyui/config/launch.json) with only `runtime` and `port`. Keep checkpoint pins and the acceptance workflow with the recipe or runtime. Pi metadata and an LLM baseline do not apply.
+
 ```text
 recipes/<model-format-hardware-memory>/
   recipe.md
@@ -85,7 +87,7 @@ runtimes/<runtime>/
 docs/runtimes/<runtime>.md
 ```
 
-A runtime owns the image reference, API-server/engine pairing, build locks, and reusable scripts. A recipe selects the runtime and supplies model artifacts, preparation settings, native serving configuration, and client metadata. Keep weights and conversion working files outside Git. Each recipe's model data lives under `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name. Strata stores GGUF shards under `models/` and uses the shared projector in the data root. ExLlamaV3 keeps the downloaded target and original draft in their model-lock directories. Both runtimes support `<runtime>/releases/<build-key>` selectors, with a release descriptor and build lock alongside the shared runtime scripts. Build-specific outputs live under `prepared/<build-key>/` inside each recipe’s data folder. Native serving paths must agree with the prepared paths.
+A runtime owns the image reference, API-server/engine pairing, build locks, and reusable scripts. A recipe selects the runtime and supplies model artifacts, preparation settings, native serving configuration, and client metadata. Keep weights and conversion working files outside Git. Each recipe's model data lives under `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name. Strata stores GGUF shards under `models/` and uses the shared projector in the data root. ExLlamaV3 keeps the downloaded target and original draft in their model-lock directories. Container runtimes support `<runtime>/releases/<build-key>` selectors, with a release descriptor and build lock alongside the shared runtime scripts. Build-specific outputs live under `prepared/<build-key>/` inside each recipe’s data folder. Native serving paths must agree with the prepared paths.
 
 Keep `setup.md` focused on model-specific capacity, preparation and launch commands, readiness, the baseline command, and a link to its Pi configuration. Runtime guides own build instructions, preparation/retry behavior, engine-specific capabilities, and file logs. The launcher guide owns common mounts and lifecycle controls; the Pi guide owns installation and client metadata alignment. Keep runnable commands in each recipe; link shared explanations. Shared scripts take `--recipe` explicitly. Each API check accepts a model identifier; avoid model-specific defaults in shared code.
 

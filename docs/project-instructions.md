@@ -14,8 +14,8 @@
 ## Launcher conventions
 
 - Discover launchable recipes through `recipes/*/config/launch.json`. The recipe directory name supplies the recipe identifier.
-- Keep API-server adapters and inference engines distinct. Supported adapter/engine combinations are `tabbyapi` / `exllamav3` and `strata` / `strata`.
-- The launch manifest selects the runtime, port, context, drafting, and vision defaults; each recipe's model data folder is `recipes/<recipe-id>/` under the data root, derived from the recipe directory name. The runtime descriptor declares the adapter, engine, and image. Native server settings remain in their own configuration file; dated profiles record the settings used for an experiment.
+- Keep API-server adapters and inference engines distinct. Supported adapter/engine combinations are `tabbyapi` / `exllamav3`, `strata` / `strata`, and `comfyui` / `comfyui`.
+- The launch manifest selects the runtime and port; text-generation recipes also declare context, drafting, and vision defaults. Each recipe's data folder is `recipes/<recipe-id>/` under the data root, derived from the recipe directory name. The runtime descriptor declares the adapter, engine, and image. Keep native configuration separate from launch defaults. Dated profiles record the settings used for an experiment.
 - Keep recipe discovery, validation, and command planning separate from argument parsing and presentation. Process execution returns an exit status so another interface can reuse the same operations.
 - Follow the public behavior documented in the [launcher guide](launcher.md), including instance identity, mounts, persistent logs, and process lifecycle.
 - Keep client options, defaults, mounts, and operational-script output formats stable unless the task changes their contract. Commit formatting changes separately from behavior changes.
@@ -56,7 +56,7 @@ bash scripts/check.sh
 
 The script runs Ruff lint and formatting checks, the `typos` spell checker, mypy, pytest, generated-document checks, and ShellCheck. Shell entry points are hand-formatted; ShellCheck is the only shell check. The workflow is `.github/workflows/check.yml`, which runs the script on the interpreter floor that `requires-python` in `pyproject.toml` declares. If ShellCheck is unavailable locally, the script skips shell checks with a warning; CI requires it.
 
-`pyproject.toml` defines the exact mypy targets and external-import exceptions. Strict checking covers all Python modules in `scripts/`, the ExLlamaV3 runtime helpers, and tests. The two runtimes carry same-named helper modules that import siblings by name, so `check.sh` checks `runtimes/strata` in its own mypy invocation; run `bash scripts/check.sh` rather than a bare `mypy` to cover both. `mypy_path` points at `scripts` so a single-file `mypy` invocation resolves first-party modules; runtime directories stay off the search path because each is checked in its own invocation.
+`pyproject.toml` defines the default mypy targets and external-import exceptions. `check.sh` invokes mypy separately for Strata and ComfyUI because runtimes carry same-named helper modules. Run `bash scripts/check.sh` to check all runtimes. `mypy_path` points at `scripts` so a single-file invocation resolves first-party modules.
 
 `pyrightconfig.json` governs editor-side Pyright analysis, targets Python 3.14, and sets the module
 search paths. A missing-import exemption sits on the individual import statement that names a module

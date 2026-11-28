@@ -14,6 +14,7 @@ from pathlib import Path
 import paths
 from doctor import diagnose
 from launcher import (
+    ADAPTER_CAPABILITIES,
     Recipe,
     dashboard_url,
     discover_recipes,
@@ -153,7 +154,11 @@ def _list(recipes: dict[str, Recipe], args: argparse.Namespace) -> int:
                         "engine_source_version": recipe.engine_source_version,
                         "image": recipe.image,
                         "port": recipe.port,
-                        "context": recipe.context,
+                        **(
+                            {"context": recipe.context}
+                            if ADAPTER_CAPABILITIES[recipe.adapter].llm_options
+                            else {}
+                        ),
                     }
                     for recipe in recipes.values()
                 ],
@@ -246,8 +251,11 @@ def _start(recipe: Recipe, args: argparse.Namespace) -> int:
     prepare_start(recipe, options)
     refresh_sudo_ticket()
     print(f"Instance: {name}\nPersistent logs: {options.logs}", flush=True)
-    print(f"API address: http://127.0.0.1:{options.port}/v1 (after model loading)", flush=True)
-    print(f"Dashboard: {dashboard_url(recipe.adapter, options.port)}", flush=True)
+    if ADAPTER_CAPABILITIES[recipe.adapter].llm_options:
+        print(f"API address: http://127.0.0.1:{options.port}/v1 (after model loading)", flush=True)
+        print(f"Dashboard: {dashboard_url(recipe.adapter, options.port)}", flush=True)
+    else:
+        print(f"ComfyUI: {dashboard_url(recipe.adapter, options.port)}", flush=True)
     if options.api_monitor:
         print(f"Request monitor: http://127.0.0.1:{options.port}/api-monitor", flush=True)
     status, warning = start_with_facts(recipe, options, command, run_command)

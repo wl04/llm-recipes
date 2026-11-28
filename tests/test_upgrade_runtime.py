@@ -22,6 +22,18 @@ def image(tag: str, arch: str = "amd64") -> dict[str, Any]:
     }
 
 
+def test_upgrade_rejects_comfyui_before_resolving_pins(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trials, "output", lambda *args: pytest.fail("Unexpected Git command"))
+
+    with pytest.raises(SystemExit) as error:
+        upgrade.main(["comfyui", "--prepare-only"])
+
+    assert error.value.code == 1
+    assert "not supported for comfyui" in capsys.readouterr().err
+
+
 def test_resolver_selects_latest_compatible_numeric_versions() -> None:
     tags = [
         image("rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_" + version)

@@ -1,0 +1,17 @@
+{
+  "base_image": "rocm/pytorch@sha256:fe66c7b7b2d746d028471685eab44b399c8a31b89a66bf5ca6c6473cd5432fb1",
+  "torch_version": "2.15.0+rocm10.2.0",
+  "torchvision_version": "0.29.2+rocm10.2.0",
+  "python_version": "3.12",
+  "gpu_arch": "gfx1201",
+  "gpu_name": "RX 9070 XT",
+  "comfyui_version": "0.46.0",
+  "requirements_sha256": "e3c584ad13cef3a49251aa0e05c9dc8a81a3f9aeb41969ecd08718d831d8ffaf",
+  "sources": {
+    "ComfyUI": {
+      "repository": "https://github.com/Comfy-Org/ComfyUI",
+      "revision": "a277b5bf213e8a44fa34817b7770b54f86ef4cea",
+      "archive_sha256": "adc831a3215d6181a8b3f6e801222a710f3baa8056101b9afdca1a05ed4973a3"
+    }
+  }
+}

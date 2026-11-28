@@ -38,9 +38,10 @@ Container serving needs Docker, Python 3.14 or later, and `sudo` for container a
    llm-recipes stop <recipe-id>
    ```
 
-   The API is OpenAI-compatible at `http://127.0.0.1:<port>/v1` (port per recipe: 8080 Strata, 5000 TabbyAPI). Connect [Pi](docs/clients/pi.md) from the recipe's `config/pi.models.json` or any OpenAI client.
+   The text-generation API is OpenAI-compatible at `http://127.0.0.1:<port>/v1` (port per recipe: 8080 Strata, 5000 TabbyAPI). Connect [Pi](docs/clients/pi.md) from the recipe's `config/pi.models.json` or any OpenAI client.
+   [ComfyUI](recipes/comfyui/setup.md) instead serves its browser app at <http://127.0.0.1:8188/> and has a separate image-generation check.
 
-4. Run `llm-recipes-baseline run <recipe-id>` to measure a baseline. For a recipe served by a desktop app, start the app and its API server first — the same command opens a guided interview instead. Published measurements live in each recipe's dated experiment folders.
+4. Run `llm-recipes-baseline run <recipe-id>` to measure an LLM baseline. For a recipe served by a desktop app, start the app and its API server first — the same command opens a guided interview instead. Published measurements live in each recipe's dated experiment folders.
 
 More detail: [launcher guide](docs/launcher.md) · [machine roots](docs/project-instructions.md#machine-roots) · [baseline contract](docs/baseline.md)
 
@@ -58,6 +59,7 @@ Run `llm-recipes tui` to configure launches, manage instances, and follow logs. 
 | Qwen3.8-27B · 3 bpw EXL3 | TabbyAPI · ExLlamaV3 · ROCm · Ubuntu 26.10 | RX 9070 XT · 16 GB VRAM · Ryzen 7 9800X3D · 64 GB RAM | [Open recipe](recipes/qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram/recipe.md) |
 | Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm · Ubuntu 26.10 | RX 9070 XT · 16 GB VRAM · Ryzen 7 9800X3D · 64 GB RAM | [Open recipe](recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs-rx-9070-xt-16-gb-vram/recipe.md) |
 | Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm · Ubuntu 26.10 | RX 9070 XT · 16 GB VRAM · Ryzen 7 9800X3D · 64 GB RAM | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/recipe.md) |
+| Stable Diffusion v1.5 (smoke workflow) | ComfyUI · ROCm · Ubuntu | RX 9070 XT · 16 GB VRAM | [Open recipe](recipes/comfyui/recipe.md) |
 
 ## Structure
 

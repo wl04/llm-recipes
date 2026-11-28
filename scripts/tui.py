@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from collections import deque
+from functools import partial
 from pathlib import Path
 from typing import ClassVar
 
@@ -272,21 +273,22 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
                 with Horizontal(classes="launch-row"):
                     yield Label("Instance name")
                     yield Input(recipe.name, id="launch-name", compact=True)
-                with Horizontal(classes="launch-row"):
-                    yield Label("Context tokens")
-                    yield ContextField(recipe.context)
-                with Horizontal(classes="launch-row"):
-                    yield Label("Drafting")
-                    yield Switch(recipe.draft == "on", id="launch-draft")
-                with Horizontal(classes="launch-row"):
-                    yield Label("Vision")
-                    yield Select(
-                        [(vision_labels[value], value) for value in capabilities.vision_modes],
-                        value=recipe.vision,
-                        allow_blank=False,
-                        id="launch-vision",
-                        compact=True,
-                    )
+                if capabilities.llm_options:
+                    with Horizontal(classes="launch-row"):
+                        yield Label("Context tokens")
+                        yield ContextField(recipe.context)
+                    with Horizontal(classes="launch-row"):
+                        yield Label("Drafting")
+                        yield Switch(recipe.draft == "on", id="launch-draft")
+                    with Horizontal(classes="launch-row"):
+                        yield Label("Vision")
+                        yield Select(
+                            [(vision_labels[value], value) for value in capabilities.vision_modes],
+                            value=recipe.vision,
+                            allow_blank=False,
+                            id="launch-vision",
+                            compact=True,
+                        )
                 with Horizontal(classes="launch-row"):
                     yield Label("Host port")
                     yield Input(str(recipe.port), type="integer", id="launch-port", compact=True)
@@ -315,17 +317,24 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
 
     def _options(self) -> LaunchOptions:
         name = instance_name(self._field("name").value.strip())
+        capabilities = ADAPTER_CAPABILITIES[self.recipe.adapter]
+        draft = vision = None
+        context = None
+        if capabilities.llm_options:
+            context = self._number("context", "Context")
+            draft = "on" if self.query_one("#launch-draft", Switch).value else "off"
+            vision = str(self.query_one("#launch-vision", Select).value)
         options = resolve_launch_options(
             self.recipe,
             name=name,
             models=self.models,
             logs=paths.logs_dir(self.models, name),
-            context=self._number("context", "Context"),
-            draft="on" if self.query_one("#launch-draft", Switch).value else "off",
-            vision=str(self.query_one("#launch-vision", Select).value),
+            context=context,
+            draft=draft,
+            vision=vision,
             port=self._number("port", "Host port"),
             detached=True,
-            api_monitor=ADAPTER_CAPABILITIES[self.recipe.adapter].api_monitor
+            api_monitor=capabilities.api_monitor
             and self.query_one("#launch-api-monitor", Checkbox).value,
         )
         validate_options(options, self.recipe.adapter)
@@ -337,10 +346,12 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
         except ValueError:
             text = f"Model root: {self.models}\nEnter valid launch options to preview the address."
         else:
-            text = (
-                f"API: http://127.0.0.1:{options.port}/v1\n"
-                f"Model root: {options.models}\nLogs: {options.logs}"
+            address = (
+                f"ComfyUI: {dashboard_url(self.recipe.adapter, options.port)}"
+                if self.recipe.adapter == "comfyui"
+                else f"API: http://127.0.0.1:{options.port}/v1"
             )
+            text = f"{address}\nModel root: {options.models}\nLogs: {options.logs}"
         self.query_one("#launch-preview", Static).update(text)
 
     def on_input_changed(self) -> None:
@@ -358,11 +369,13 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
         elif event.button.id == "launch-reset":
             recipe = self.recipe
             self._field("name").value = recipe.name
-            self._field("context").value = str(recipe.context)
             self._field("port").value = str(recipe.port)
-            self.query_one("#launch-draft", Switch).value = recipe.draft == "on"
-            self.query_one("#launch-vision", Select).value = recipe.vision
-            if ADAPTER_CAPABILITIES[recipe.adapter].api_monitor:
+            capabilities = ADAPTER_CAPABILITIES[recipe.adapter]
+            if capabilities.llm_options:
+                self._field("context").value = str(recipe.context)
+                self.query_one("#launch-draft", Switch).value = recipe.draft == "on"
+                self.query_one("#launch-vision", Select).value = recipe.vision
+            if capabilities.api_monitor:
                 self.query_one("#launch-api-monitor", Checkbox).value = False
             self.query_one("#launch-error", Static).update("")
         elif event.button.id == "launch-start":
@@ -559,13 +572,22 @@ class LlmRecipesApp(App[None]):
             return
         name = self._selected_name("#recipe-table")
         if name is not None and (recipe := self._recipes.get(name)) is not None:
-            self.push_screen(LaunchScreen(recipe, DEFAULT_MODELS), self._launch_finished)
+            self.push_screen(
+                LaunchScreen(recipe, DEFAULT_MODELS), partial(self._launch_finished, recipe.adapter)
+            )
 
-    def _launch_finished(self, result: tuple[LaunchOptions, str | None] | None) -> None:
+    def _launch_finished(
+        self, adapter: str, result: tuple[LaunchOptions, str | None] | None
+    ) -> None:
         if result is None:
             return
         options, warning = result
-        message = f"Started {options.name}\nModel loading: http://127.0.0.1:{options.port}/v1"
+        address = (
+            f"ComfyUI: {dashboard_url(adapter, options.port)}"
+            if adapter == "comfyui"
+            else f"Model loading: http://127.0.0.1:{options.port}/v1"
+        )
+        message = f"Started {options.name}\n{address}"
         if warning:
             message += f" · {warning}"
         self._status(message)

@@ -74,11 +74,13 @@ class AdapterCapabilities:
     vision_modes: tuple[str, ...]
     dashboard_path: str
     api_monitor: bool = False
+    llm_options: bool = True
 
 
 ADAPTER_CAPABILITIES = {
     "tabbyapi": AdapterCapabilities(("on", "off"), dashboard_path="/ui/status"),
     "strata": AdapterCapabilities(("cpu", "off"), dashboard_path="/", api_monitor=True),
+    "comfyui": AdapterCapabilities((), dashboard_path="/", llm_options=False),
 }
 
 
@@ -90,8 +92,6 @@ def dashboard_url(adapter: str, port: int) -> str:
 def validate_options(options: LaunchOptions, adapter: str = "tabbyapi") -> None:
     """Validate common options and the selected adapter's capabilities."""
     instance_name(options.name)
-    if options.context < 1024 or options.context > 999999999 or options.context % 256:
-        raise ValueError("context must be at least 1024 and a multiple of 256 (at most 9 digits)")
     if not 1 <= options.port <= 65535:
         raise ValueError("port must be between 1 and 65535")
     if adapter not in ADAPTER_CAPABILITIES:
@@ -99,6 +99,12 @@ def validate_options(options: LaunchOptions, adapter: str = "tabbyapi") -> None:
     capabilities = ADAPTER_CAPABILITIES[adapter]
     if options.api_monitor and not capabilities.api_monitor:
         raise ValueError(f"{adapter}: --api-monitor is unsupported")
+    if not capabilities.llm_options:
+        if (options.context, options.draft, options.vision) != (0, "off", "off"):
+            raise ValueError(f"{adapter}: context, drafting and vision overrides are unsupported")
+        return
+    if options.context < 1024 or options.context > 999999999 or options.context % 256:
+        raise ValueError("context must be at least 1024 and a multiple of 256 (at most 9 digits)")
     if options.draft not in ("on", "off") or options.vision not in capabilities.vision_modes:
         raise ValueError(
             f"{adapter}: draft must be on/off; vision must be {capabilities.vision_modes}"
@@ -119,6 +125,10 @@ def resolve_launch_options(
     api_monitor: bool = False,
 ) -> LaunchOptions:
     """Fill unset launch options from the recipe's manifest defaults."""
+    if not ADAPTER_CAPABILITIES[recipe.adapter].llm_options and any(
+        value is not None for value in (context, draft, vision)
+    ):
+        raise ValueError(f"{recipe.adapter}: --context, --draft and --vision are unsupported")
     return LaunchOptions(
         name,
         models,
@@ -149,7 +159,10 @@ def local_selections(recipe: str, *, prefix: Path | None = None) -> list[str]:
     path = (prefix or paths.runtime_prefix()) / "selections" / (recipe + ".json")
     if not path.exists():
         return []
-    values = json.loads(path.read_text())
+    try:
+        values = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid local recipe selection: {path}: {error}") from error
     if not isinstance(values, list) or not all(
         isinstance(x, str) and Path(x).is_absolute() for x in values
     ):
@@ -160,7 +173,8 @@ def local_selections(recipe: str, *, prefix: Path | None = None) -> list[str]:
 def discover_recipes(directory: Path, *, local: bool = True) -> dict[str, Recipe]:
     """Read recipe-local manifests; reject malformed or unsupported definitions."""
     recipes = {}
-    fields = {"runtime", "port", "context", "draft", "vision"}
+    common_fields = {"runtime", "port"}
+    llm_fields = {"context", "draft", "vision"}
     for default_manifest in sorted(directory.glob("*/config/launch.json")):
         manifest = default_manifest
         try:
@@ -180,16 +194,17 @@ def discover_recipes(directory: Path, *, local: bool = True) -> dict[str, Recipe
                 manifest = default_manifest
                 contents = manifest.read_text()
             data = json.loads(contents)
-            if not isinstance(data, dict) or set(data) != fields:
-                raise ValueError(f"expected fields: {', '.join(sorted(fields))}")
-            for key in fields - {"port", "context"}:
+            if not isinstance(data, dict) or not common_fields <= data.keys():
+                raise ValueError("expected fields: runtime and port plus adapter defaults")
+            for key in {"runtime", "draft", "vision"} & data.keys():
                 if not isinstance(data[key], str) or not data[key].strip():
                     raise ValueError(f"{key} must be a nonempty string")
-            for key in ("port", "context"):
+            for key in {"port", "context"} & data.keys():
                 if type(data[key]) is not int:
                     raise ValueError(f"{key} must be an integer")
             if not re.fullmatch(
-                r"(?:[a-z0-9][a-z0-9-]*|(?:strata|exllamav3-tabbyapi)/releases/v[0-9][A-Za-z0-9.-]*)",
+                r"(?:[a-z0-9][a-z0-9-]*|"
+                r"(?:strata|exllamav3-tabbyapi|comfyui)/releases/v[0-9][A-Za-z0-9.-]*)",
                 data["runtime"],
             ):
                 raise ValueError("invalid runtime identifier")
@@ -204,8 +219,15 @@ def discover_recipes(directory: Path, *, local: bool = True) -> dict[str, Recipe
             if (settings["adapter"], settings["engine"]) not in {
                 ("tabbyapi", "exllamav3"),
                 ("strata", "strata"),
+                ("comfyui", "comfyui"),
             }:
-                raise ValueError("supported adapter/engine: tabbyapi/exllamav3 or strata/strata")
+                raise ValueError("Unsupported adapter/engine combination")
+            capabilities = ADAPTER_CAPABILITIES[settings["adapter"]]
+            fields = common_fields | llm_fields if capabilities.llm_options else common_fields
+            if set(data) != fields:
+                raise ValueError(f"expected fields: {', '.join(sorted(fields))}")
+            if not capabilities.llm_options:
+                data.update(context=0, draft="off", vision="off")
             image_reference(settings["image"])
             source = runtime.parents[1] if "/" in data["runtime"] else runtime
             if not (source / "scripts/serve.py").is_file():
@@ -248,6 +270,21 @@ def engine_command(recipe: Recipe, options: LaunchOptions) -> list[str]:
     """Translate launch options into the recipe's native entry point."""
     if recipe.adapter not in ADAPTER_CAPABILITIES:
         raise ValueError(f"No serving adapter for {recipe.name}")
+    if recipe.adapter == "comfyui":
+        return [
+            "python3",
+            "/runtime/scripts/serve.py",
+            "--runtime-lock",
+            str(
+                Path("/runtime")
+                / recipe.runtime_directory.relative_to(recipe.runtime_source)
+                / "container/versions.lock.json"
+            ),
+            "--port",
+            str(recipe.port),
+            "--models",
+            str(Path("/models") / recipe.data_subpath / "models"),
+        ]
     return [
         "python3",
         "/runtime/scripts/serve.py",
@@ -328,6 +365,10 @@ def start_command(
     command += mount(models, "/models", readonly=True)
     command += mount(models / ".cache", "/cache")
     command += mount(logs, "/logs")
+    if recipe.adapter == "comfyui":
+        command += ["--env", "HOME=/cache"]
+        for name, source in comfyui_storage(recipe, models).items():
+            command += mount(source, f"/comfy-data/{name}")
     return [*command, recipe.image, *engine_command(recipe, options)]
 
 
@@ -348,9 +389,21 @@ def gpu_groups() -> list[int]:
     return [node.stat().st_gid for node in [kfd, *renders]]
 
 
+def comfyui_storage(recipe: Recipe, data_root: Path) -> dict[str, Path]:
+    """Writable ComfyUI bind sources, separate from the read-only model mount."""
+    root = data_root / recipe.data_subpath
+    return {name: root / name for name in ("input", "output", "user")}
+
+
 def prepare_start(recipe: Recipe, options: LaunchOptions) -> None:
     """Validate writable mount inputs and create runtime directories on the host."""
     validate_options(options, recipe.adapter)
+    if recipe.adapter == "comfyui":
+        for source in (
+            *comfyui_storage(recipe, options.models).values(),
+            options.models / recipe.data_subpath / "models",
+        ):
+            source.mkdir(parents=True, exist_ok=True)
     if not options.models.is_dir():
         raise ValueError(f"Model directory does not exist: {options.models}")
     if not (recipe.runtime_source / "scripts/serve.py").is_file():
@@ -489,6 +542,8 @@ def file_sha256(path: Path) -> str:
 
 def recipe_config_files(recipe: Recipe) -> list[Path]:
     """Recipe configuration files that pin the served behaviour, in stable order."""
+    if recipe.adapter == "comfyui":
+        return [recipe.directory / "config" / name for name in ("launch.json", "models.lock.json")]
     engine_file = "tabby.yml" if recipe.adapter == "tabbyapi" else "strata.json"
     names = ("launch.json", engine_file, "models.lock.json")
     return [recipe.directory / "config" / name for name in names]
@@ -516,7 +571,10 @@ def start_facts(
         if path.is_file():
             contents = path.read_bytes()
             config_hashes[path.name] = hashlib.sha256(contents).hexdigest()
-            runtime_inputs[key] = json.loads(contents)
+            try:
+                runtime_inputs[key] = json.loads(contents)
+            except json.JSONDecodeError as error:
+                raise ValueError(f"Invalid runtime metadata {path}: {error}") from error
     return {
         "started_at": started_at,
         "instance": options.name,
@@ -527,9 +585,11 @@ def start_facts(
         "image": {"reference": recipe.image, **image},
         "options": {
             "port": options.port,
-            "context": options.context,
-            "draft": options.draft,
-            "vision": options.vision,
+            **(
+                {"context": options.context, "draft": options.draft, "vision": options.vision}
+                if ADAPTER_CAPABILITIES[recipe.adapter].llm_options
+                else {}
+            ),
             "detached": options.detached,
             **({"api_monitor": True} if options.api_monitor else {}),
         },
@@ -539,6 +599,11 @@ def start_facts(
             "models": str(options.models),
             "cache": str(options.models / ".cache"),
             "logs": str(options.logs),
+            **(
+                {name: str(path) for name, path in comfyui_storage(recipe, options.models).items()}
+                if recipe.adapter == "comfyui"
+                else {}
+            ),
         },
         "config_sha256": config_hashes,
         "runtime_inputs": runtime_inputs,

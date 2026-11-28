@@ -5,12 +5,10 @@ import copy
 import json
 import os
 import shlex
-import signal
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from types import FrameType
 from typing import Any
 
 from recipe_config import recipe_paths, release_key
@@ -92,42 +90,14 @@ def validate_files(config: dict[str, Any]) -> None:
 
 
 def run_logged(command: list[str], log: Path, environment: dict[str, str]) -> int:
-    """Relay combined output to Docker and a persistent log; forward stop signals."""
-    with (
-        log.open("a", encoding="utf-8") as output,
-        subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            env=environment,
-        ) as process,
-    ):
+    """Relay the server's output through the shared container helper."""
+    scripts = Path("/repo-scripts")
+    if not scripts.is_dir():
+        scripts = RUNTIME.parent.parent / "scripts"
+    sys.path.append(str(scripts))
+    from container_process import run_logged as relay
 
-        def forward(signum: int, frame: FrameType | None) -> None:
-            if process.poll() is None:
-                process.send_signal(signum)
-
-        previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
-        try:
-            assert process.stdout is not None
-            for line in process.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                output.write(line)
-                output.flush()
-            return process.wait()
-        finally:
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=110)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+    return relay(command, log, environment)
 
 
 def probe_device() -> str:

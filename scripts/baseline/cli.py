@@ -605,6 +605,8 @@ def _run_command(args: argparse.Namespace, suite: SuiteConfig, root: Path, recip
         print(f"Recipe discovery failed: {error}", file=sys.stderr)
         return ExitCode.USAGE
     recipe = found.get(args.recipe)
+    if recipe is not None and recipe.adapter == "comfyui":
+        return _usage("ComfyUI does not expose an OpenAI API; use scripts/check_comfyui.py")
     refusal = _argument_refusal(args, recipe, recipes)
     if refusal is not None:
         return refusal
