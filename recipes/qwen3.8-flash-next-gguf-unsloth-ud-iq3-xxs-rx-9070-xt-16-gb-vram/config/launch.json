@@ -1,5 +1,5 @@
 {
-  "runtime": "strata/releases/v0.2.21",
+  "runtime": "strata/releases/v0.2.23-rocm10.2.0-af5f886e7baf",
   "port": 8080,
   "context": 131072,
   "draft": "on",
