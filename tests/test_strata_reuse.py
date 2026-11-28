@@ -94,8 +94,8 @@ def install(root: Path, *, compat: bool) -> tuple[dict[str, Any], dict[str, Any]
     return lock, projector
 
 
-def candidate_tools(data: Path, vocab: bytes = b"test-vocab") -> Path:
-    folder = data / "engine/tools"
+def candidate_tools(terminal: Path, vocab: bytes = b"test-vocab") -> Path:
+    folder = terminal / "tools"
     for name in (
         "iq_pack.py",
         "strata_tokenizer.py",
@@ -109,12 +109,22 @@ def candidate_tools(data: Path, vocab: bytes = b"test-vocab") -> Path:
     return folder
 
 
+def split_image_tools(source: Path) -> Path:
+    terminal = source / "strata-source/terminal"
+    candidate_tools(terminal)
+    runtime = source / "strata"
+    runtime.symlink_to(terminal, target_is_directory=True)
+    return runtime / "tools"
+
+
+@pytest.mark.parametrize("layout", ["legacy", "engine-terminal"])
 @pytest.mark.parametrize("rocm_only", [False, True])
 def test_upgrade_reuses_distinct_packs_and_shares_mtp_without_sources(
-    tmp_path: Path, reuse: ModuleType, rocm_only: bool
+    tmp_path: Path, reuse: ModuleType, layout: str, rocm_only: bool
 ) -> None:
     roots = [tmp_path / "recipes" / name for name in ("ista", "unsloth")]
-    tools = candidate_tools(tmp_path)
+    source = tmp_path / "opt/src"
+    tools = candidate_tools(source / "strata") if layout == "legacy" else split_image_tools(source)
     unexpected = Mock(side_effect=AssertionError("unexpected converter"))
     build = {**OLD, "base_tag": "10.3.0-full"} if rocm_only else NEW
 
@@ -199,6 +209,27 @@ def test_upgrade_replaces_only_vocabulary_when_its_digest_changes(
     assert (old / "experts.bin").samefile(new / "experts.bin")
     assert (old / "draft_vocab.bin").read_bytes() == b"test-vocab"
     assert (new / "draft_vocab.bin").read_bytes() == b"replacement-vocab"
+
+
+def test_upgrade_rejects_redirected_vocabulary_in_split_image(
+    tmp_path: Path, reuse: ModuleType
+) -> None:
+    root = tmp_path / "recipes/ista"
+    lock, projector = install(root, compat=False)
+    tools = split_image_tools(tmp_path / "opt/src")
+    vocabulary = tools.resolve().parent / "data/draft_vocab.bin"
+    redirected = tmp_path / "redirected-vocabulary.bin"
+    redirected.write_bytes(vocabulary.read_bytes())
+    vocabulary.unlink()
+    vocabulary.symlink_to(redirected)
+
+    with pytest.raises(ValueError, match="Redirected preparation artifact") as error:
+        reuse.LocalPreparation(
+            root, NEW_KEY, OLD_KEY, lock, projector, NEW, tools, {}, allow_copy=False, verify=False
+        )
+
+    assert str(error.value) == f"Redirected preparation artifact: {vocabulary}"
+    assert not (root / "prepared" / NEW_KEY).exists()
 
 
 def test_upgrade_rejects_corrupt_shard_reference_without_completing_candidate(

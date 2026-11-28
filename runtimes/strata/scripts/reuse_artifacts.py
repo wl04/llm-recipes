@@ -237,7 +237,9 @@ class LocalPreparation:
         self.verify = verify
         self.pack = pack_inputs(lock, projector)
         self.mtp = mtp_inputs(lock)
-        self.vocab = artifact_path(tools.parent / "data", lock["mtp"]["draft_vocabulary"])
+        # The split image exposes its terminal tree through /opt/src/strata.
+        terminal = tools.parent.resolve(strict=True)
+        self.vocab = artifact_path(terminal / "data", lock["mtp"]["draft_vocabulary"])
         self.owner = {"models": lock, "image": build}
 
     def prepare(
