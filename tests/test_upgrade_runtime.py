@@ -177,6 +177,11 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     native.write_bytes(original_native)
     assert upgrade.main([recipe.name, "--adopt", file.stem]) == 0
     assert local_selections(recipe.name) == [state["candidate"]]
+    actions = capsys.readouterr().out
+    assert "push -u origin" not in actions
+    assert "pull --ff-only" not in actions
+    assert "Merge the adoption branch into your main checkout" in actions
+    assert "worktree remove" in actions
     assert upgrade.main([recipe.name, "--delete", file.stem]) == 0
     assert not local_selections(recipe.name)
     assert not file.exists()

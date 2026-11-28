@@ -60,6 +60,8 @@ Once every recipe passes, the upgrader prints separate commands to adopt or disc
 
 The optional baseline command for each recipe uses the verified candidate image. Run baselines separately when you want to compare performance, drafting, vision, or long-context behavior. They are not required for adoption.
 
+After local adoption, the recipes still use the trial worktree. The adoption output gives the push command and, for a GitHub origin, a pull request link. Once the branch is merged, stop running recipes and refresh the installed launcher from the updated main checkout. Wait for `using installed configuration (adopted build matches)` for every adopted recipe before running the printed `git worktree remove` command. That removes the checkout folder; keep the image and versioned preparation files that the installed recipes use.
+
 Use `--delete <key>` to discard an unpublished trial or roll back the local selection; stop its containers first. Neither adoption nor deletion removes published weights or another preparation's hard-linked payloads.
 
 ## Diagnose a recipe

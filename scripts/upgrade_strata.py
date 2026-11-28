@@ -11,13 +11,15 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+from baseline.host import run_command
 from build_runtime import image_check_command
-from command_hints import command_hint
+from command_hints import command_hint, link_hint
 from doctor import check_prepared, read_json, strata_weight_path
 from launcher import (
     Recipe,
@@ -483,6 +485,76 @@ def selection_identity(recipe: Recipe) -> list[str]:
     ]
 
 
+def github_pull_request_url(remote: str, branch: str) -> str | None:
+    """Return a GitHub PR creation link without exposing credentials in the remote URL."""
+    prefix = "git@github.com:"
+    if remote.startswith(prefix):
+        repository = remote.removeprefix(prefix)
+    else:
+        try:
+            url = urllib.parse.urlsplit(remote)
+        except ValueError:
+            return None
+        if url.scheme not in ("https", "http", "ssh") or url.hostname != "github.com":
+            return None
+        repository = url.path.removeprefix("/")
+    repository = repository.rstrip("/").removesuffix(".git")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        return None
+    return f"https://github.com/{repository}/pull/new/{urllib.parse.quote(branch, safe='')}"
+
+
+def print_adoption_hints(candidate: Path, branch: str) -> None:
+    """Explain how to publish the selection and retire the worktree without rolling back."""
+    git = ["git", "-C", str(ROOT)]
+    candidate_git = ["git", "-C", str(candidate)]
+    remote = run_command([*candidate_git, "remote", "get-url", "--push", "origin"])
+    refresh = ["python3", str(ROOT / "scripts/install.py"), "install"]
+    print("The installed recipes still use this trial worktree until you reinstall from the merge.")
+    if remote.returncode == 0 and (origin := remote.stdout.strip()):
+        print(
+            command_hint(
+                "Publish the adoption branch",
+                [*candidate_git, "push", "-u", "origin", branch],
+                stream=sys.stdout,
+            )
+        )
+        if url := github_pull_request_url(origin, branch):
+            print(link_hint("Open a pull request after pushing", url, stream=sys.stdout))
+        print(
+            command_hint(
+                "After merging, stop running recipes and refresh the installed launcher",
+                [*git, "pull", "--ff-only"],
+                refresh,
+                stream=sys.stdout,
+            )
+        )
+    else:
+        print(
+            command_hint(
+                "Merge the adoption branch into your main checkout, then stop recipes and install",
+                refresh,
+                stream=sys.stdout,
+            )
+        )
+    print('\nWait for "using installed configuration (adopted build matches)" for each recipe.')
+    print(
+        command_hint(
+            "Remove the trial worktree and its folder",
+            [*git, "worktree", "remove", str(candidate)],
+            stream=sys.stdout,
+        )
+    )
+    print(
+        command_hint(
+            "Optionally remove the merged local branch",
+            [*git, "branch", "-d", branch],
+            stream=sys.stdout,
+        )
+    )
+    print("\nKeep the image and prepared model files. `--delete` is for rollback or discard.")
+
+
 def manage(key: str, delete: bool, runtime: str = "strata") -> None:
     with ExitStack() as guards:
         manage_trial(key, delete, guards, runtime)
@@ -606,13 +678,7 @@ def manage_trial(key: str, delete: bool, guards: ExitStack, runtime: str) -> Non
             if name not in active:
                 save(overlays / (name + ".json"), [*selections[name], str(candidate)])
         print(f"Adopted {key} for {', '.join(names)}.")
-        print(
-            command_hint(
-                "Publish the adoption branch",
-                ["git", "-C", str(candidate), "push", "-u", "origin", branch],
-                stream=sys.stdout,
-            )
-        )
+        print_adoption_hints(candidate, branch)
         return
 
     # A published or installed default still owns its versioned preparation.

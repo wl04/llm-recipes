@@ -11,6 +11,25 @@ from launcher import local_selections
 from paths import data_home, runtime_prefix
 
 
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://fixture-user@github.com/example/recipes.git",
+        "ssh://git@github.com/example/recipes.git",
+        "git@github.com:example/recipes.git",
+    ],
+)
+def test_pull_request_url_uses_uncredentialed_web_url_for_github_remotes(remote: str) -> None:
+    assert upgrade.github_pull_request_url(remote, "strata-v0.2.23") == (
+        "https://github.com/example/recipes/pull/new/strata-v0.2.23"
+    )
+
+
+def test_pull_request_url_omits_link_for_other_hosts() -> None:
+    remote = "https://example.invalid/owner/repo.git"
+    assert upgrade.github_pull_request_url(remote, "trial") is None
+
+
 def test_candidate_reuses_worktree_and_preserves_local_edits(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
@@ -228,7 +247,23 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
         return query(*args, cwd=cwd)
 
     monkeypatch.setattr(upgrade, "output", fake_output)
+    run(
+        ["git", "-C", str(root), "remote", "add", "origin", "git@github.com:example/recipes.git"],
+        check=True,
+    )
+    capsys.readouterr()
     upgrade.manage(tag, False)
+    actions = capsys.readouterr().out
+    branch = f"strata-{tag}"
+    assert f"https://github.com/example/recipes/pull/new/{branch}" in actions
+    assert f"git -C {candidate} push -u origin {branch}" in actions
+    assert f"git -C {root} pull --ff-only" in actions
+    assert f"python3 {root}/scripts/install.py install" in actions
+    assert f"git -C {root} worktree remove {candidate}" in actions
+    assert f"git -C {root} branch -d {branch}" in actions
+    assert "using installed configuration (adopted build matches)" in actions
+    assert "Keep the image and prepared model files" in actions
+    assert actions.index("pull --ff-only") < actions.index("worktree remove")
     revision = query("git", "rev-parse", "HEAD", cwd=candidate)
     upgrade.manage(tag, False)
     assert query("git", "rev-parse", "HEAD", cwd=candidate) == revision

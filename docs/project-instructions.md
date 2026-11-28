@@ -22,11 +22,11 @@
 
 ## Commands suggested by scripts
 
-Print a short label, a blank line, and one shell-quoted command per line so each command can be copied directly. Host scripts use `scripts/command_hints.py`. On a terminal the commands appear in bold cyan. Set `NO_COLOR=1` for plain text. Redirected output, dumb terminals, stored diagnostics, and container recovery messages use plain text.
+Print a short label, a blank line, and one shell-quoted command per line so each command can be copied directly. Render URLs on their own lines without shell quoting. Host scripts use `scripts/command_hints.py`. On a terminal, command and link hints appear in bold yellow. Set `NO_COLOR=1` for plain text. Redirected output, dumb terminals, stored diagnostics, and container recovery messages use plain text.
 
 | Entry point | When it suggests a command |
 | --- | --- |
-| `scripts/upgrade_runtime.py` | Resume, adopt, or discard a specific trial; run an optional per-recipe baseline; or push the adoption branch. |
+| `scripts/upgrade_runtime.py` | Resume, adopt, or discard a specific trial; run an optional per-recipe baseline; or publish the adoption and remove the worktree after installing the merged release. |
 | `scripts/upgrade_strata.py` | Enter the candidate checkout, start one recipe or run its baseline, or push the adoption branch. |
 | `scripts/run_baseline.py` / `llm-recipes-baseline` | Import a completed run from its matching checkout, stop conflicting instances, or recover a container after a failed stop. |
 | `scripts/install.py install` | Stop running recipe containers before replacing the installed snapshot. |
