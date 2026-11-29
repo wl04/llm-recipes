@@ -63,6 +63,8 @@ Copy `templates/container/` into the recipe alongside the base template. Select 
 
 For a browser-only recipe like [ComfyUI](../recipes/comfyui/recipe.md), use a [launch manifest](../recipes/comfyui/config/launch.json) with only `runtime` and `port`. Keep checkpoint pins and the acceptance workflow with the recipe or runtime. Pi metadata and an LLM baseline do not apply.
 
+For workflows that share the ComfyUI service, add one task-oriented guide under `recipes/comfyui/use-cases/<task>.md` and link it from the recipe’s **Use cases** section. Reuse the existing setup guide. Each use case owns its optional model download, workflow settings, and output checks.
+
 ```text
 recipes/<model-format-hardware-memory>/
   recipe.md
