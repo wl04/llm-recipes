@@ -12,6 +12,7 @@ from urllib.request import Request
 
 import check_comfyui as comfy
 import launch
+import prepare_comfyui_models as models
 import pytest
 from doctor import check_configuration, check_prepared
 from launcher import (
@@ -276,7 +277,7 @@ def test_prepare_checkpoint_publishes_only_verified_downloads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: bytes
 ) -> None:
     payload = b"checkpoint"
-    checkpoint = comfy.Checkpoint(
+    checkpoint = models.Checkpoint(
         "test/repo",
         "a" * 40,
         "fixture.safetensors",
@@ -284,12 +285,16 @@ def test_prepare_checkpoint_publishes_only_verified_downloads(
         hashlib.sha256(payload).hexdigest(),
     )
     target = checkpoint.path(tmp_path)
-    monkeypatch.setattr(comfy, "urlopen", lambda *a, **kw: BytesIO(download))
+
+    class Response(BytesIO):
+        status = 200
+
+    monkeypatch.setattr(models, "urlopen", lambda *a, **kw: Response(download))
 
     if download == payload:
-        comfy.prepare_checkpoint(checkpoint, target)
+        models.prepare_checkpoint(checkpoint, target)
         assert target.read_bytes() == payload
     else:
         with pytest.raises(ValueError, match="checksum"):
-            comfy.prepare_checkpoint(checkpoint, target)
+            models.prepare_checkpoint(checkpoint, target)
         assert list(target.parent.iterdir()) == []

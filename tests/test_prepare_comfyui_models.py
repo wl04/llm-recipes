@@ -1,0 +1,66 @@
+import hashlib
+import json
+from io import BytesIO
+from pathlib import Path
+from urllib.request import Request
+
+import prepare_comfyui_models as prepare
+import pytest
+
+
+class Response(BytesIO):
+    def __init__(self, data: bytes, status: int, content_range: str = ""):
+        super().__init__(data)
+        self.status = status
+        self.headers = {"Content-Range": content_range}
+
+
+@pytest.mark.parametrize("supports_ranges", [True, False])
+def test_prepare_resumes_an_interrupted_workflow_and_reuses_browser_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, supports_ranges: bool
+) -> None:
+    payload = b"test model bytes"
+    directory = tmp_path / "locks"
+    directory.mkdir()
+    pin = {
+        "repository": "test/repo",
+        "revision": "a" * 40,
+        "filename": "vae/first.safetensors",
+        "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    (directory / "trial.lock.json").write_text(
+        json.dumps([pin, {**pin, "filename": "clip_vision/second.safetensors"}])
+    )
+    monkeypatch.setattr(prepare, "LOCKS", directory)
+    data = tmp_path / "data"
+    monkeypatch.setenv("LLM_RECIPES_HOME", str(data))
+    models = data / "recipes/comfyui/models"
+    first = models / "vae/first.safetensors"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(payload)
+    second = models / "clip_vision/second.safetensors"
+    requests: list[str | None] = []
+
+    def fetch(request: Request, *, timeout: int) -> Response:
+        assert request.full_url.endswith("/clip_vision/second.safetensors")
+        requests.append(request.get_header("Range"))
+        if len(requests) == 1:
+            return Response(payload[:5], 200)
+        if supports_ranges:
+            return Response(payload[5:], 206, f"bytes 5-{len(payload) - 1}/{len(payload)}")
+        return Response(payload, 200)
+
+    monkeypatch.setattr(prepare, "urlopen", fetch)
+    assert prepare.main(["trial"]) == 1
+    assert not second.exists()
+    assert prepare.main(["trial", "--models", str(data)]) == 0
+    assert second.read_bytes() == payload
+    assert prepare.main(["trial"]) == 0
+    assert requests == [None, "bytes=5-"]
+
+
+@pytest.mark.parametrize(("workflow", "count"), [("hunyuan3d-2.1", 1), ("trellis2", 7)])
+def test_workflow_locks_resolve_to_distinct_model_files(workflow: str, count: int) -> None:
+    pins = prepare.load_workflow(prepare.LOCKS / f"{workflow}.lock.json")
+    assert len(pins) == len({pin.path(Path("/models")) for pin in pins}) == count

@@ -4,21 +4,26 @@
 import argparse
 import json
 import math
-import re
 import struct
-import tempfile
 import time
 import zlib
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 import paths
 from launcher import Recipe, discover_recipes
-from model_artifacts import artifact_path, sha256
+from model_artifacts import artifact_path
+from prepare_comfyui_models import (
+    Checkpoint,
+    parse_checkpoint,
+    prepare_checkpoint,
+    verify_checkpoint,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WARM_SEED = 42102
@@ -35,63 +40,9 @@ def read_object(path: Path) -> dict[str, Any]:
     return value
 
 
-@dataclass(frozen=True)
-class Checkpoint:
-    repository: str
-    revision: str
-    filename: str
-    size_bytes: int
-    sha256: str
-
-    @property
-    def url(self) -> str:
-        return f"https://huggingface.co/{self.repository}/resolve/{self.revision}/{self.filename}"
-
-    def path(self, recipe_root: Path) -> Path:
-        return artifact_path(recipe_root, f"models/checkpoints/{self.filename}")
-
-
 def load_checkpoint(recipe: Recipe) -> Checkpoint:
     path = recipe.directory / "config/models.lock.json"
-    lock = read_object(path)
-    for key, pattern in (
-        ("repository", r"[\w.-]+/[\w.-]+"),
-        ("revision", r"[0-9a-f]{40}"),
-        ("filename", r"[\w.-]+\.safetensors"),
-        ("sha256", r"[0-9a-f]{64}"),
-    ):
-        if not isinstance(lock.get(key), str) or not re.fullmatch(pattern, lock[key], re.ASCII):
-            raise ValueError(f"Invalid {key} in {path}")
-    if type(lock.get("size_bytes")) is not int or lock["size_bytes"] <= 0:
-        raise ValueError(f"Invalid size_bytes in {path}")
-    return Checkpoint(**lock)
-
-
-def verify_checkpoint(checkpoint: Checkpoint, path: Path) -> None:
-    if path.stat().st_size != checkpoint.size_bytes or sha256(path) != checkpoint.sha256:
-        raise ValueError(f"Checkpoint size or checksum differs from the lock: {path}")
-
-
-def prepare_checkpoint(checkpoint: Checkpoint, path: Path) -> None:
-    """Publish a verified download without replacing an existing checkpoint."""
-    if path.exists():
-        verify_checkpoint(checkpoint, path)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".comfyui-", dir=path.parent) as temporary:
-        stage = Path(temporary) / path.name
-        with urlopen(checkpoint.url, timeout=60) as response, stage.open("wb") as output:
-            remaining = checkpoint.size_bytes
-            while chunk := response.read(min(1024 * 1024, remaining + 1)):
-                remaining -= len(chunk)
-                if remaining < 0:
-                    raise ValueError("Checkpoint download exceeds the locked size")
-                output.write(chunk)
-        verify_checkpoint(checkpoint, stage)
-        try:
-            path.hardlink_to(stage)
-        except FileExistsError:
-            verify_checkpoint(checkpoint, path)
+    return parse_checkpoint(read_object(path), path)
 
 
 def api_request(
@@ -304,7 +255,15 @@ def main() -> int:
         check_service(base, versions, args.timeout)
         if not args.service_only:
             check_generation(recipe, base, data, args.timeout)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, zlib.error) as error:
+    except (
+        OSError,
+        HTTPException,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        zlib.error,
+    ) as error:
         parser.exit(1, f"ComfyUI check failed: {error}\n")
     return 0
 

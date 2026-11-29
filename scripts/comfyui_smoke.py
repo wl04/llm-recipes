@@ -26,7 +26,6 @@ from check_comfyui import (
     load_checkpoint,
     local_urlopen,
     read_object,
-    verify_checkpoint,
 )
 from command_hints import command_hint
 from host_facts import GFX_ARCH_BY_DEVICE, GIB, amd_devices
@@ -39,6 +38,7 @@ from launcher import (
     write_json_atomic,
 )
 from model_artifacts import artifact_path, file_info, stage_files
+from prepare_comfyui_models import verify_checkpoint
 
 STARTUP_TIMEOUT = 180.0
 GENERATION_TIMEOUT = 300.0
@@ -69,7 +69,7 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
     checkpoint = checked_checkpoint(recipe, models)
     source = recipe.runtime_source
     scripts = source.parents[1] / "scripts"
-    inputs = (
+    inputs: tuple[Path, ...] = (
         recipe.directory / "config/launch.json",
         recipe.directory / "config/models.lock.json",
         recipe.runtime_directory / "runtime.json",
@@ -86,6 +86,11 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
         Path(__file__).with_name("check_comfyui.py"),
     )
     pin = load_checkpoint(recipe)
+    helpers = (
+        scripts / "prepare_comfyui_models.py",
+        Path(__file__).with_name("prepare_comfyui_models.py"),
+    )
+    inputs += tuple(path for path in helpers if path.is_file())
     facts = [str(checkpoint), pin.sha256, *(file_sha256(path) for path in inputs)]
     return hashlib.sha256(json.dumps(facts).encode()).hexdigest()
 

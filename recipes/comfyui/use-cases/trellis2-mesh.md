@@ -5,8 +5,16 @@ Start with a single, centered image of a figurine on a plain background. The bun
 ## Open the workflow
 
 1. With the [service running](../setup.md), open <http://127.0.0.1:8188/> and search **Templates** for **Pixal3D & TRELLIS.2: Image to Model**. If needed, download the JSON and drag it onto the canvas. [Pinned workflow JSON](https://raw.githubusercontent.com/Comfy-Org/workflow_templates/85984c2b1ee8c0aa39179bf122a7d01fa1b21c09/templates/3d_pixal3d_trellis2_image_to_model.json)
-2. Follow the [browser download steps](../recipe.md#add-models-from-the-browser) for the files the template lists. The full template references both diffusion models and about **15.2 GB of weights on disk**. The node switch selects which model runs.
+2. Use **Prepare the models** below, or follow the [browser download steps](../recipe.md#add-models-from-the-browser). The full template references both diffusion models and about **14.16 GiB of weights on disk**. The node switch selects which model runs.
 3. In **Load Image**, upload your reference. Set **Boolean (Switch to Trellis2)** to **true**. Its default is **false**, which selects Pixal3D. Save a copy of the workflow with a recognizable name.
+
+## Prepare the models
+
+To prepare all seven files in one go, run this from the repository checkout, then refresh the model list in ComfyUI.
+
+```bash
+python3 scripts/prepare_comfyui_models.py trellis2
+```
 
 | Host model subfolder | Files in the bundled template |
 | --- | --- |

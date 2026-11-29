@@ -13,6 +13,8 @@ A local ComfyUI browser service for native workflows. The workstation smoke grap
 2. In your desktop file manager, open `~/llm-recipes/recipes/comfyui/models/`. If you set `LLM_RECIPES_HOME` or launched with `--models`, replace `~/llm-recipes` with that data root. Move each completed download into the subfolder shown by ComfyUI, creating it if needed. Keep the original filename. The running container reads these folders from the host.
 3. Click **Refresh** in the missing-models list, or press **R** on the canvas to refresh node definitions. Select the file in its loader if needed. [ComfyUI template and download instructions](https://docs.comfy.org/interface/features/template)
 
+Each use-case guide also includes an optional preparation command. It checks file sizes and SHA-256 hashes, reuses matching files (including browser downloads), and resumes interrupted transfers when the server supports byte ranges. Supply the same `--models` data root used at launch, or set `LLM_RECIPES_HOME`.
+
 ---
 
 [Build and run](setup.md) · [Runtime guide](../../docs/runtimes/comfyui.md)
