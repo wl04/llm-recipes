@@ -55,7 +55,7 @@ If interrupted, rerun `--apply` to finish, or stop users of the data and run `py
 The upgrader supports Strata, ExLlamaV3, and [ComfyUI](../recipes/comfyui/setup.md#upgrade-comfyui). Run it from the main checkout with the GPU free. For Strata and ExLlamaV3, a runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a supported recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.
 
 ```bash
-python3 scripts/upgrade_runtime.py strata --release v0.2.23
+python3 scripts/upgrade_runtime.py strata
 ```
 
 For Strata and ExLlamaV3, a fresh trial selects the latest stable upstream engine release and the newest matching Linux/amd64 ROCm image. ExLlamaV3 uses the newest matching PyTorch release for the runtime's supported Python minor and keeps the recipe's TabbyAPI revision. Strata uses the Ubuntu ROCm dev image and its distribution Python. The command prints the resolved source revisions, AMD tag, digest and candidate key.

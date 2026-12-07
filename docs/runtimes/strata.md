@@ -28,9 +28,9 @@ Each recipe keeps its generated pack, tokenizer, Q2_0 draft and receipt in `reci
 
 The server publishes its API on loopback. `server.log` contains API output and `engine.log` contains engine and vision diagnostics. Both survive container removal under `<data root>/logs/<instance>/`. Baseline runs keep their own logs in the run directory. See the [launcher controls](../launcher.md#foreground-and-background-execution) and [baseline guide](../baseline.md).
 
-Unsloth requests `--resident-experts`: Strata keeps experts outside the GPU cache in host RAM when they fit. Its KV cache starts fully in VRAM. ISTA starts with a 32,768-cell GPU KV window. Under VRAM pressure the server can select a smaller window at startup while preserving the requested context length.
+Unsloth requests `--resident-experts` to keep experts outside the GPU cache in host RAM when they fit. It requests no fixed KV window. Strata keeps the full KV cache in VRAM when it fits. ISTA requests a 32,768-cell GPU KV window. At startup the server can reduce either window to fit VRAM while preserving the context length.
 
-To pin 40,960 tokens, set `"user_args": ["--kv-resident", "40960"]` in the recipe’s `config/strata.json`. If `user_args` already exists, append the flag and value to it. Remove the pair to restore automatic fitting. When using the installed launcher, run `python3 scripts/install.py install` after editing the checkout, then restart the instance.
+To pin 40,960 tokens, set `"user_args": ["--kv-resident", "40960"]` in the recipe’s `config/strata.json`. If `user_args` already exists, append the flag and value to it. Remove the pair to restore automatic fitting. For the installed launcher, stop running recipe instances, run `python3 scripts/install.py install` from the edited checkout, then start the recipe again.
 
 ## Upgrade Strata
 
@@ -41,10 +41,10 @@ git pull --ff-only
 python3 scripts/install.py install
 ```
 
-From the main checkout with the GPU free, select all installed Strata recipes or pass a single recipe ID:
+To test the latest stable release for all installed Strata recipes, run this from the main checkout with the GPU free. Pass a recipe ID to test a single recipe.
 
 ```bash
-python3 scripts/upgrade_runtime.py strata --release v0.2.23
+python3 scripts/upgrade_runtime.py strata
 ```
 
 The published GGUFs and the verified Q8_0 projector stay at their original paths. The candidate can reuse the projector without its BF16 source. ISTA and Unsloth retain separate target packs; recipes with the same MTP inputs can share the runtime payloads. The upgrader only needs source tensors or conversion intermediates for stages that cannot reuse a serving artifact.

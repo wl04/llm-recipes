@@ -1,6 +1,6 @@
 # Qwen3.8-Flash-Next / GGUF Unsloth UD-IQ3_XXS
 
-Prepared configuration for Unsloth Dynamic v3.1 UD-IQ3_XXS with Strata HIP, Q2_0 MTP drafting, INT8 K/V, and CPU vision. The default context is 131,072 tokens. Strata sizes the GPU expert cache automatically and uses resident expert mode for the remaining experts. The full KV cache starts in VRAM when it fits.
+Prepared configuration for Unsloth Dynamic v3.1 UD-IQ3_XXS with Strata HIP, Q2_0 MTP drafting, INT8 K/V, and CPU vision. The default context is 131,072 tokens. Strata sizes the GPU expert cache automatically. The recipe requests resident expert mode to keep the remaining experts in host RAM when they fit. The full KV cache starts in VRAM when it fits.
 
 [**Build and run this recipe**](setup.md)
 
