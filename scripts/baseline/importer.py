@@ -75,6 +75,7 @@ TABBY_SERVING: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 STRATA_FLAGS = {
     "--expert-cache": "expert_cache",
+    "--resident-experts": "resident_experts",
     "--prefill": "prefill",
     "--spec": "max_draft_tokens",
     "--spec-min-p": "min_draft_probability",

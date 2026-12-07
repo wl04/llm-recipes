@@ -320,13 +320,22 @@ def test_validate_model_files_rejects_missing_middle_shard(tmp_path: Path) -> No
         serve.validate_model_files(tmp_path, {"files": files})
 
 
-@pytest.mark.parametrize("recipe", [RECIPE, UNSLOTH])
-def test_recipe_resident_window_is_available_to_strata_vram_fit(recipe: Path) -> None:
-    source = json.loads((recipe / "config/strata.json").read_text())
+def test_ista_resident_window_is_available_to_strata_vram_fit() -> None:
+    source = json.loads((RECIPE / "config/strata.json").read_text())
     config = serve.configure(source, 131072, "on", "cpu", modern=True)
     assert config["drafting"] == "mtp"
     assert config["args"][config["args"].index("--kv-resident") + 1] == "32768"
     assert "--kv-resident" not in config.get("user_args", [])
+
+
+@pytest.mark.parametrize("context", [131072, 262144])
+def test_unsloth_requests_resident_experts_without_a_kv_window(context: int) -> None:
+    source = json.loads((UNSLOTH / "config/strata.json").read_text())
+    config = serve.configure(source, context, "on", "cpu", modern=True)
+
+    assert "--resident-experts" in config["args"]
+    assert "--kv-resident" not in config["args"] + config.get("user_args", [])
+    assert config["args"][config["args"].index("--max-context") + 1] == str(context)
 
 
 @pytest.mark.parametrize("user_args", [[], ["--kv-resident", "40960"]])

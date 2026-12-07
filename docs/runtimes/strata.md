@@ -4,8 +4,8 @@ Strata serves GGUF models through its own API on Ubuntu x86_64 with Docker and a
 
 | Recipe | Pinned Strata build | Setup |
 |---|---|---|
-| Unsloth UD-IQ3_XXS | [v0.2.21](../../runtimes/strata/releases/v0.2.21/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/setup.md) |
-| ISTA IQ3_XXS | [v0.2.21](../../runtimes/strata/releases/v0.2.21/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs/setup.md) |
+| Unsloth UD-IQ3_XXS | [v0.2.23](../../runtimes/strata/releases/v0.2.23-rocm10.2.0-af5f886e7baf/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/setup.md) |
+| ISTA IQ3_XXS | [v0.2.23](../../runtimes/strata/releases/v0.2.23-rocm10.2.0-af5f886e7baf/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs/setup.md) |
 
 ## Build and check
 
@@ -28,7 +28,7 @@ Each recipe keeps its generated pack, tokenizer, Q2_0 draft and receipt in `reci
 
 The server publishes its API on loopback. `server.log` contains API output and `engine.log` contains engine and vision diagnostics. Both survive container removal under `<data root>/logs/<instance>/`. Baseline runs keep their own logs in the run directory. See the [launcher controls](../launcher.md#foreground-and-background-execution) and [baseline guide](../baseline.md).
 
-Both recipes start with a GPU-resident KV window of 32,768 tokens. Strata can shrink this window at startup to fit available VRAM while keeping the requested context length. Imported profiles report the configured window.
+Unsloth requests `--resident-experts`: Strata keeps experts outside the GPU cache in host RAM when they fit. Its KV cache starts fully in VRAM. ISTA starts with a 32,768-cell GPU KV window. Under VRAM pressure the server can select a smaller window at startup while preserving the requested context length.
 
 To pin 40,960 tokens, set `"user_args": ["--kv-resident", "40960"]` in the recipe’s `config/strata.json`. If `user_args` already exists, append the flag and value to it. Remove the pair to restore automatic fitting. When using the installed launcher, run `python3 scripts/install.py install` after editing the checkout, then restart the instance.
 

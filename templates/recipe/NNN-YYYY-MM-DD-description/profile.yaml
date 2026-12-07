@@ -45,6 +45,7 @@ settings:
     context_length_tokens: null
     kv_cache: null
     gpu_resident_kv_cells: null
+    resident_experts: null
     vision: null
     vision_max_image_tokens: null
   sampling:

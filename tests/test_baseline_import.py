@@ -439,7 +439,14 @@ def test_settings_apply_effective_cache_when_context_overridden(
         (recipe / "config/strata.json").write_text(
             json.dumps(
                 {
-                    "args": ["--kv-resident", "32768", "--spec", "4", "--vision"],
+                    "args": [
+                        "--kv-resident",
+                        "32768",
+                        "--spec",
+                        "4",
+                        "--resident-experts",
+                        "--vision",
+                    ],
                     "user_args": ["--kv-resident", "40960"],
                     "vision": {"min_tokens": 1024, "max_tokens": 1024},
                 }
@@ -451,6 +458,7 @@ def test_settings_apply_effective_cache_when_context_overridden(
     assert settings["serving"]["speculative_decoding"] is False
     assert settings["serving"]["vision"] is False
     if adapter == "strata":
+        assert settings["serving"]["resident_experts"] is True
         assert settings["serving"]["max_draft_tokens"] == 0
         assert "vision_min_image_tokens" not in settings["serving"]
 
