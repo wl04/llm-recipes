@@ -30,7 +30,7 @@ For comparisons, check the recorded GPU and memory as well as the suite version,
 
 ## Reading results
 
-Open `summary.md` for the checks, per-case medians and ranges, and resource use. `results.json` holds the measurements and configuration. The run directory also contains individual requests, resource samples and, for managed runs, server logs.
+Open `summary.md` for the checks, per-case medians and ranges, and resource use. `results.json` records measurements and request policy, not a complete snapshot of runtime settings. The run directory also contains individual requests and resource samples. For managed Strata runs, check `server-logs/engine.log` for the KV residency and expert cache size the engine reports at startup; the experiment profile lists the configured KV window.
 
 - **First output** measures time to the first streamed output. **First visible text** shows when the user sees an answer after any reasoning.
 - **Decode speed** measures output tokens per second after the first output. **Cached input** shows how much of the prompt the server reports reusing.

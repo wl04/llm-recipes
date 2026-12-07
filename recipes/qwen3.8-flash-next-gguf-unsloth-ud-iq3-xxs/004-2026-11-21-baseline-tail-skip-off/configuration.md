@@ -76,7 +76,7 @@
 | Draft method | MTP |
 | Context length (tokens) | 131072 |
 | KV cache | int8 |
-| GPU resident KV cells | 32768 |
+| Configured GPU-resident KV cells | 32768 |
 | Expert cache | auto |
 | Prefill | auto |
 | Maximum draft tokens | 4 |

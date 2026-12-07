@@ -897,7 +897,12 @@ def test_run_configuration_uses_recorded_versions_and_serving_settings(tmp_path:
         "revision": "https://github.com/Niko1221/Strata/commit/" + "a" * 40,
     }
     data["settings"] = {
-        "serving": {"context_length_tokens": 131072, "kv_cache": "int8", "vision": False},
+        "serving": {
+            "context_length_tokens": 131072,
+            "kv_cache": "int8",
+            "gpu_resident_kv_cells": 32768,
+            "vision": False,
+        },
         "thinking": {"enabled": False},
     }
     profile.write_text(yaml.safe_dump(data))
@@ -908,7 +913,8 @@ def test_run_configuration_uses_recorded_versions_and_serving_settings(tmp_path:
 
     assert "| Runtime | Strata 0.1.62 (v0.2.16) |" in summary
     assert "| GPU stack | ROCm 10.2.0 · Test GPU |" in summary
-    assert "| Context and cache | 131,072 tokens · INT8 KV |" in summary
+    assert "| Configured GPU-resident KV cells | 32768 |" in gen.render(result)
+    assert "131,072 tokens · INT8 KV · 32,768 configured GPU-resident cells" in summary
     assert "| Drafting and vision | Vision off |" in summary
     assert "Strata 0.1.62 (v0.2.16) / ROCm 10.2.0" in index
     assert gen.update_summary(result)[2] == summary

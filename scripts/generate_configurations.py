@@ -182,7 +182,7 @@ LABELS: dict[str, str] = {
     "serving.context_overflow": "Context overflow",
     "serving.on_demand_tensor_loading": "On-demand tensor loading",
     "serving.kv_cache": "KV cache",
-    "serving.gpu_resident_kv_cells": "GPU resident KV cells",
+    "serving.gpu_resident_kv_cells": "Configured GPU-resident KV cells",
     "serving.expert_cache": "Expert cache",
     "serving.prefill": "Prefill",
     "serving.max_draft_tokens": "Maximum draft tokens",
@@ -724,7 +724,7 @@ def _run_configuration(data: Mapping[str, object]) -> str:
             (
                 _with_unit(serving.get("context_length_tokens"), "tokens"),
                 f"{str(cache).upper()} KV" if cache else serving.get("kv_cache_quantization"),
-                _with_unit(serving.get("gpu_resident_kv_cells"), "GPU-resident cells"),
+                _with_unit(serving.get("gpu_resident_kv_cells"), "configured GPU-resident cells"),
             ),
         ),
         (

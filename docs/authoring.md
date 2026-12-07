@@ -27,7 +27,7 @@ A session experiment reports a real coding session against a launched instance i
 
 Both commands seed their marked report from `templates/recipe/baseline-summary.md` or `templates/recipe/session-summary.md`; `results.json` and `session-results.json` hold the machine-readable run data behind it. Each experiment uses one result type; folders containing both are rejected. Generated reports require exactly one matching, ordered marker pair.
 
-Write a brief current-state description in `recipe.md` and keep its experiment markers. The generator builds its experiment table from report titles, ordered by folder number descending, and links to each configuration and summary. For container recipes, add a prominent setup link and a footer link to the shared runtime guide.
+Describe the defaults the recipe requests in `recipe.md` and keep its experiment markers. Report what the runtime actually allocated in the dated experiment’s `summary.md`, citing the engine log or measurement rather than inferring it from a configured value. The generator builds its experiment table from report titles, ordered by folder number descending, and links to each configuration and summary. For container recipes, add a prominent setup link and a footer link to the shared runtime guide.
 
 For example, three experiments in one recipe can be:
 

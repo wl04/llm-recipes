@@ -78,7 +78,7 @@
 | Speculative decoding | MTP enabled |
 | Context length (tokens) | 131072 |
 | KV cache | INT8 K and V |
-| GPU resident KV cells | 32768 |
+| Configured GPU-resident KV cells | 32768 |
 | Expert cache | auto; 4628 slots / 8.82 GiB at startup |
 | Prefill | auto; 8192-token chunks selected at runtime |
 | Maximum draft tokens | 4 |

@@ -1,6 +1,6 @@
 # Qwen3.8-Flash-Next / GGUF Unsloth UD-IQ3_XXS
 
-Prepared configuration for Unsloth Dynamic v3.1 UD-IQ3_XXS with Strata HIP, Q2_0 MTP drafting, INT8 K/V, and CPU vision. Serving defaults are 131,072 context tokens and 32,768 GPU-resident KV cells.
+Prepared configuration for Unsloth Dynamic v3.1 UD-IQ3_XXS with Strata HIP, Q2_0 MTP drafting, INT8 K/V, and CPU vision. The recipe requests a 131,072-token context and 32,768 GPU-resident KV cells. Strata may reduce KV residency to fit available VRAM; it sizes the expert cache separately.
 
 [**Build and run this recipe**](setup.md)
 
