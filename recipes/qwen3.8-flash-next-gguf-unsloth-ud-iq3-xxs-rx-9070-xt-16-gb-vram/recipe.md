@@ -10,6 +10,7 @@ Prepared configuration for Unsloth Dynamic v3.1 UD-IQ3_XXS with Strata HIP, Q2_0
 
 | Experiment | Runtime | Configuration | Results |
 |---|---|---|---|
+| 007 · 2026-12-07 — Baseline | Strata 0.1.70 (v0.2.23) / ROCm 10.2.0 | [Configuration](007-2026-12-07-baseline/configuration.md) | [Results](007-2026-12-07-baseline/summary.md) |
 | 006 · 2026-11-29 — Baseline | Strata 0.1.70 (v0.2.23) / ROCm 10.2.0 | [Configuration](006-2026-11-29-baseline/configuration.md) | [Results](006-2026-11-29-baseline/summary.md) |
 | 005 · 2026-11-21 — Baseline | Strata 0.1.64 (v0.2.18) / ROCm 10.2.0 | [Configuration](005-2026-11-21-baseline/configuration.md) | [Results](005-2026-11-21-baseline/summary.md) |
 | 004 · 2026-11-21 — Baseline tail skip off | Strata 0.1.64 (v0.2.18) / ROCm 10.2.0 | [Configuration](004-2026-11-21-baseline-tail-skip-off/configuration.md) | [Results](004-2026-11-21-baseline-tail-skip-off/summary.md) |
