@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 from pi_config import sync_recipe
+from pi_json import PiDocument
 
 
 def template(folder: Path, key: str = "local") -> Path:
     path = folder / f"{key}.json"
-    model = {"id": "m", "name": "Model-Q4", "compat": {"thinkingFormat": "qwen"}}
+    model = {"id": "m", "compat": {"thinkingFormat": "qwen"}}
     path.write_text(json.dumps({"providers": {key: {"apiKey": "local", "models": [model]}}}))
     return path
 
@@ -57,7 +58,6 @@ def test_sync_refreshes_owned_fields_and_preserves_user_overrides(
     (model,) = provider["models"]
     assert model == {
         "id": "m",
-        "name": "Model-Q4",
         "input": ["text"],
         "contextWindow": 262144,
         "compat": {"custom": True, "thinkingFormat": "qwen"},
@@ -105,7 +105,7 @@ def test_sync_preserves_comments_and_trailing_commas_in_existing_pi_file(
     result = agent.read_text()
     assert "// Pi providers" in result
     assert '"https://example"' in result
-    assert '"Model-Q4"' in result
+    assert '"name"' not in result
     inode = agent.stat().st_ino
     sync_recipe(template(tmp_path), 8000, 131072, "cpu")
     assert agent.stat().st_ino == inode
@@ -124,3 +124,23 @@ def test_sync_updates_nested_commented_model_in_place(agent: Path, tmp_path: Pat
         sync_recipe(source, 8080, 262144, mode)
         assert agent.stat().st_ino == inode
         assert "// keep model note" in agent.read_text()
+        assert '"name"' not in agent.read_text()
+
+
+@pytest.mark.parametrize("entry", ['"name":"old","id":"m"', '"id":"m","name":"old","input":[]'])
+def test_sync_removes_only_the_selected_models_label(
+    agent: Path, tmp_path: Path, entry: str
+) -> None:
+    agent.parent.mkdir()
+    agent.write_text(
+        '{"providers":{"local":{"baseUrl":"http://127.0.0.1:8080/v1","models":[{'
+        + entry
+        + ',}, // keep\n {"id":"other","name":"My label"}]}}}'
+    )
+    sync_recipe(template(tmp_path), 8080, 8192, "off")
+    text = agent.read_text()
+    managed, other = PiDocument(text).data["providers"]["local"]["models"]
+    assert "// keep" in text
+    assert managed["id"] == "m"
+    assert "name" not in managed
+    assert other == {"id": "other", "name": "My label"}

@@ -697,3 +697,29 @@ def test_model_block_uses_updated_label_for_matching_archived_weights(tmp_path: 
     assert importer.model_block(archived, "EXL3", "m", recipe)["name"] == "Qwen3.8-27B-exl3-3bpw"
     (archived / "config/models.lock.json").write_text("{}")
     assert importer.model_block(archived, "EXL3", "m", recipe)["name"] == "Qwen3.8-27B EXL3"
+
+
+@pytest.mark.parametrize(
+    ("folder", "model_id", "checkpoint"),
+    [
+        ("qwen3.8-27b-exl3", "qwen3.8-27b-exl3-3bpw", "Qwen3.8-27B-exl3-SC_3.00bpw_H4"),
+        ("qwen3.8-27b-gguf", "qwen3.8-27b-gsq-rco", "Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp"),
+        (
+            "qwen3.8-flash-next-gguf-ista-iq3-xxs",
+            "qwen3.8-flash-next-iq3_xxs",
+            "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS",
+        ),
+        (
+            "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs",
+            "qwen3.8-flash-next-ud-iq3_xxs",
+            "Qwen3.8-Flash-Next-UD-IQ3_XXS",
+        ),
+    ],
+)
+def test_reports_use_checkpoint_for_id_only_pi_recipe(
+    folder: str, model_id: str, checkpoint: str
+) -> None:
+    recipe = ROOT / "recipes" / folder
+    for recorded in (model_id, None):
+        assert importer.model_block(recipe, "", recorded)["name"] == checkpoint
+    assert importer.model_block(recipe, "", "unknown-target")["name"] == "unknown-target"

@@ -59,7 +59,7 @@ Start the recipe with `llm-recipes start` or the TUI. When the launcher finds th
 
 The entry uses the published host port, selected context window, and image input when vision is enabled. Named instances share the recipe’s provider and model ID, so the last launch sets the endpoint. Existing credentials and custom thinking settings are preserved. If other models share the provider and its URL would change, the launcher reports a conflict. Give independently served models separate provider keys.
 
-Wait for the API to be ready before sending a request. In an existing session, open `/model` and select the checkpoint after the catalog refreshes. Restart Pi if your installed version still shows the previous context. Optional session defaults live in `~/.pi/agent/settings.json`.
+Wait for the API to be ready before sending a request. In an existing session, open `/model` and select the served model ID under its provider after the catalog refreshes. Pi uses the ID as its display name when the optional `name` field is omitted. Restart Pi if your installed version still shows the previous context. Optional session defaults live in `~/.pi/agent/settings.json`.
 
 ## Start a session
 

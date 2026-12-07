@@ -63,8 +63,8 @@ def _merge_entry(
         current = {}
         existing.append(current)
     _fill_defaults(current, model)
+    current.pop("name", None)
     current.update(
-        name=model["name"],
         contextWindow=context,
         input=["text"] if vision == "off" else ["text", "image"],
     )
@@ -83,8 +83,8 @@ def sync_recipe(template: Path, port: int, context: int, vision: str) -> None:
         key, defaults = next(iter(entries.items()))
         defaults = _object(defaults, key).copy()
         models = _models(defaults)
-        if len(models) != 1 or not isinstance(models[0].get("name"), str):
-            raise ValueError("a launch recipe must describe one named Pi model")
+        if len(models) != 1 or not models[0]["id"]:
+            raise ValueError("a launch recipe must describe one Pi model with a nonempty id")
         del defaults["models"]
         model = models[0]
         url = f"http://127.0.0.1:{port}/v1"

@@ -322,6 +322,45 @@ def software_block(
     }
 
 
+def _report_model_name(labels: Path, served_id: object, target: Mapping[str, Any]) -> str | None:
+    recorded = (
+        served_id if isinstance(served_id, str) and served_id not in ("", "unknown") else None
+    )
+    entries = [
+        entry
+        for provider in _obj(_read_optional(labels).get("providers")).values()
+        for entry in _seq(_obj(provider).get("models"))
+        if isinstance(entry, Mapping)
+        and isinstance(entry.get("id"), str)
+        and (recorded is None or entry["id"] == recorded)
+    ]
+    if len(entries) != 1:
+        return recorded
+    entry = entries[0]
+    if isinstance(name := entry.get("name"), str):
+        return name
+
+    checkpoints = {
+        re.sub(r"-\d{5}-of-\d{5}$", "", path.stem)
+        for artifact in target["artifacts"]
+        if (path := Path(artifact)).suffix == ".gguf" and not path.name.startswith("mmproj-")
+    }
+    if len(checkpoints) == 1:
+        return checkpoints.pop()
+
+    model_id = str(entry["id"])
+    for profile in sorted(labels.parents[1].glob("*/profile.yaml"), reverse=True):
+        prior = _obj(yaml.safe_load(profile.read_text(encoding="utf-8")))
+        name = _dig(prior, "model", "name")
+        if (
+            isinstance(name, str)
+            and _dig(prior, "settings", "serving", "served_model_id") == model_id
+            and _dig(prior, "model", "revision") == target["revision"]
+        ):
+            return name
+    return model_id
+
+
 def model_block(
     recipe_dir: Path,
     format_part: str,
@@ -337,19 +376,7 @@ def model_block(
         # A newer display label is safe for an archived run with the same locked weights.
         if current.is_file() and _read_optional(destination / "config/models.lock.json") == lock:
             labels = current
-    providers = _obj(_read_optional(labels).get("providers"))
-    known_id = isinstance(served_id, str) and served_id not in ("", "unknown")
-    names = {
-        model["name"]
-        for provider in providers.values()
-        if isinstance(provider, Mapping)
-        for model in _seq(provider.get("models"))
-        if isinstance(model, Mapping)
-        and isinstance(model.get("name"), str)
-        and (not known_id or model.get("id") == served_id)
-    }
     model: dict[str, Any] = {
-        "name": next(iter(names)) if len(names) == 1 else served_id if known_id else None,
         "format": format_part,
         "quantization": None,
         "repository": f"https://huggingface.co/{target['repo_id']}"
@@ -406,6 +433,7 @@ def model_block(
             shlex.join(str(argument) for argument in arguments) if arguments else None
         )
         model["draft_size"] = None
+    model["name"] = _report_model_name(labels, served_id, model)
     return model
 
 

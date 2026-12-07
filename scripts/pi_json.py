@@ -48,15 +48,25 @@ class PiDocument:
                 return end
 
             pos = start + 1
+            kept = 0
             for index in range(len(old)):
-                if index:
-                    pos = value_at(pos) + 1  # skip the comma
+                comma = value_at(pos) if index else None
+                if comma is not None:
+                    pos = comma + 1
                 if mapping:
-                    key, key_end = decoder.raw_decode(self.json, value_at(pos))
-                    pos = value_at(key_end) + 1  # skip the colon
-                    pos = visit(value_at(pos), new[key])
+                    key_start = value_at(pos)
+                    key, key_end = decoder.raw_decode(self.json, key_start)
+                    value_start = value_at(value_at(key_end) + 1)
+                    if comma is not None and (not kept or key not in new):
+                        edits.append((comma, comma + 1, ""))
+                    if key not in new:
+                        _, pos = decoder.raw_decode(self.json, value_start)
+                        edits.append((key_start, pos, ""))
+                        continue
+                    pos = visit(value_start, new[key])
                 else:
                     pos = visit(value_at(pos), new[index])
+                kept += 1
 
             if mapping:
                 additions = [
@@ -67,7 +77,12 @@ class PiDocument:
             else:
                 additions = [json.dumps(value, ensure_ascii=False) for value in new[len(old) :]]
             if additions:
-                edits.append((pos, pos, (", " if old else "") + ", ".join(additions)))
+                edits.append((pos, pos, (", " if kept else "") + ", ".join(additions)))
+            elif mapping and old and not new:
+                tail = _TRIVIA.sub(_mask, self.text[pos : end - 1])
+                if "," in tail:
+                    comma = pos + tail.index(",")
+                    edits.append((comma, comma + 1, ""))
             return end
 
         visit(value_at(0), updated)

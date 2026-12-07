@@ -312,6 +312,7 @@ def test_start_registers_effective_pi_model_when_pi_is_installed(
     provider = config["providers"]["tabby-local"]
     assert provider["baseUrl"] == "http://127.0.0.1:18123/v1"
     (model,) = provider["models"]
+    assert "name" not in model
     assert (model["id"], model["contextWindow"]) == ("qwen3.8-27b-exl3-3bpw", 65536)
     assert model["input"] == ["text", "image"]
 

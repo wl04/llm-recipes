@@ -43,7 +43,7 @@ llm-recipes-baseline run "$recipe"
 
 ## Pi
 
-With [Pi installed](../../docs/clients/pi.md#configure-a-recipe), launch the recipe and select `strata-local` / `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS` in Pi’s model picker. [Provider settings](config/pi.models.json)
+With [Pi installed](../../docs/clients/pi.md#configure-a-recipe), launch the recipe and select `strata-local` / `qwen3.8-flash-next-iq3_xxs` in Pi’s model picker. [Provider settings](config/pi.models.json)
 
 ## Logs and stopping
 

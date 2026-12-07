@@ -62,7 +62,7 @@ Keys inside the `sampling`, `thinking`, and `requests` groups come from fixed wh
 
 ## Container recipes
 
-For automatic Pi registration, supply one provider with one named target model in `config/pi.models.json`. Give each independently served recipe its own provider key. Set the model ID to the API ID and use the same display name as the profile. The launcher uses the recipe file as defaults and updates the user entry at launch. Manual recipes may also supply this mapping for report imports.
+For automatic Pi registration, supply one provider with one target model in `config/pi.models.json`. Give each independently served recipe its own provider key. Use the served API ID as `id` and omit `name`. Pi displays the ID. Experiment profiles identify the published checkpoint. The launcher uses the recipe file as defaults and updates the user entry at launch. Manual recipes may also supply this mapping for report imports.
 
 Copy `templates/container/` into the recipe alongside the base template. Select an existing shared runtime in `config/launch.json` and provide model locks, native server settings, and Pi metadata.
 

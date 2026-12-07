@@ -65,7 +65,7 @@ Results and the server logs go to `~/llm-recipes/baselines/<recipe>/<date-time>/
 
 ## Pi
 
-With [Pi installed](../../docs/clients/pi.md#configure-a-recipe), launch the recipe and select `tabby-local` / `Qwen3.8-27B-exl3-SC_3.00bpw_H4` in Pi’s model picker. [Provider settings](config/pi.models.json)
+With [Pi installed](../../docs/clients/pi.md#configure-a-recipe), launch the recipe and select `tabby-local` / `qwen3.8-27b-exl3-3bpw` in Pi’s model picker. [Provider settings](config/pi.models.json)
 
 ## Logs and stopping
 

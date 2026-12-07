@@ -7,7 +7,6 @@
       "models": [
         {
           "id": "qwen3.8-flash-next-iq3_xxs",
-          "name": "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS",
           "reasoning": true,
           "input": [
             "text",
