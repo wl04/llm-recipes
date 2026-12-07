@@ -207,6 +207,7 @@ def test_configure_enables_api_monitor_only_for_requested_launch() -> None:
 
 def test_configure_preserves_cpu_vision_and_resident_cap_for_long_context() -> None:
     original = json.loads((RECIPE / "config/strata.json").read_text())
+    original["args"].extend(["--kv-resident", "32768"])
 
     result = serve.configure(original, 131072, "on", "cpu")
 
@@ -320,19 +321,15 @@ def test_validate_model_files_rejects_missing_middle_shard(tmp_path: Path) -> No
         serve.validate_model_files(tmp_path, {"files": files})
 
 
-def test_ista_resident_window_is_available_to_strata_vram_fit() -> None:
-    source = json.loads((RECIPE / "config/strata.json").read_text())
-    config = serve.configure(source, 131072, "on", "cpu", modern=True)
-    assert config["drafting"] == "mtp"
-    assert config["args"][config["args"].index("--kv-resident") + 1] == "32768"
-    assert "--kv-resident" not in config.get("user_args", [])
-
-
+@pytest.mark.parametrize("recipe", [RECIPE, UNSLOTH], ids=["ista", "unsloth"])
 @pytest.mark.parametrize("context", [131072, 262144])
-def test_unsloth_requests_resident_experts_without_a_kv_window(context: int) -> None:
-    source = json.loads((UNSLOTH / "config/strata.json").read_text())
+def test_configure_requests_resident_experts_without_a_fixed_kv_window(
+    recipe: Path, context: int
+) -> None:
+    source = json.loads((recipe / "config/strata.json").read_text())
     config = serve.configure(source, context, "on", "cpu", modern=True)
 
+    assert config["drafting"] == "mtp"
     assert "--resident-experts" in config["args"]
     assert "--kv-resident" not in config["args"] + config.get("user_args", [])
     assert config["args"][config["args"].index("--max-context") + 1] == str(context)
@@ -343,8 +340,6 @@ def test_configure_preserves_user_args_without_requiring_a_recipe_kv_window(
     user_args: list[str],
 ) -> None:
     source = json.loads((RECIPE / "config/strata.json").read_text())
-    index = source["args"].index("--kv-resident")
-    del source["args"][index : index + 2]
     source["user_args"] = ["--spec-min-p", "0.6", *user_args]
     config = serve.configure(source, 131072, "off", "cpu", modern=True)
     assert config["drafting"] == "off"

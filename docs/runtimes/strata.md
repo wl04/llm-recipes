@@ -28,7 +28,7 @@ Each recipe keeps its generated pack, tokenizer, Q2_0 draft and receipt in `reci
 
 The server publishes its API on loopback. `server.log` contains API output and `engine.log` contains engine and vision diagnostics. Both survive container removal under `<data root>/logs/<instance>/`. Baseline runs keep their own logs in the run directory. See the [launcher controls](../launcher.md#foreground-and-background-execution) and [baseline guide](../baseline.md).
 
-Unsloth requests `--resident-experts` to keep experts outside the GPU cache in host RAM when they fit. It requests no fixed KV window. Strata keeps the full KV cache in VRAM when it fits. ISTA requests a 32,768-cell GPU KV window. At startup the server can reduce either window to fit VRAM while preserving the context length.
+ISTA and Unsloth both request `--resident-experts` to keep experts outside the GPU cache in host RAM when they fit. Both use automatic KV fitting. Strata keeps the full KV cache in VRAM when possible and can reduce the GPU-resident window at startup while preserving the configured context length.
 
 To pin 40,960 tokens, set `"user_args": ["--kv-resident", "40960"]` in the recipe’s `config/strata.json`. If `user_args` already exists, append the flag and value to it. Remove the pair to restore automatic fitting. For the installed launcher, stop running recipe instances, run `python3 scripts/install.py install` from the edited checkout, then start the recipe again.
 

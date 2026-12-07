@@ -23,8 +23,7 @@
     "131072",
     "--kv",
     "int8",
-    "--kv-resident",
-    "32768",
+    "--resident-experts",
     "--vision"
   ],
   "cwd": "/opt/src/strata",
