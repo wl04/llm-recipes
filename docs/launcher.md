@@ -26,6 +26,30 @@ A successful query with no matching container returns `"status": "not-found"`; b
 exit with code 0. Docker or authentication failures return `"status": "error"` with an
 `error` message and exit code 1. Invalid command arguments exit with code 2.
 
+## Migrate local Qwen folders
+
+The four Qwen recipe IDs in the [catalog](../README.md#recipes) identify model and format, not hardware. Their spellings ending in `-rx-9070-xt-16-gb-vram` are accepted as **recipe operands**. `list` and the dashboard show only canonical names. A new default instance takes the canonical name. Explicit `--name`, `status`, `logs`, `stop`, and `session` still use the exact instance name, including for historical logs.
+
+On Linux, run the preview from your development checkout as your normal user. It uses `LLM_RECIPES_HOME` (default `~/llm-recipes`) and `LLM_RECIPES_RUNTIME` (default `~/.llm-recipes`). If you serve from a custom `--models` root, set `LLM_RECIPES_HOME` to that absolute path. Run separately for each data root.
+
+```bash
+python3 scripts/migrate_recipe_ids.py
+```
+
+Review the source and destination paths. Stop servers, desktop apps using these files, baselines, model preparation, upgrades and other writers. Finish or discard affected upgrade trials using their originating checkout; do not rename selection files. Keep these processes stopped until the migration and install finish. Apply checks the launcher's Docker daemon with `sudo -n`; the preview does not. Do not run the script itself with `sudo`.
+
+```bash
+sudo -v
+python3 scripts/migrate_recipe_ids.py --apply
+python3 scripts/install.py install
+llm-recipes list
+llm-recipes doctor qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs
+```
+
+Choose a prepared recipe for `doctor`. The script only renames existing `recipes/<id>` and `baselines/<id>` directories. It skips missing sources, refuses to merge directories, and leaves caches, projectors, ComfyUI, receipts and `logs/<instance>` alone. There are no filesystem aliases: update custom scripts or bookmarks that use literal paths.
+
+If interrupted, rerun `--apply` to finish, or stop users of the data and run `python3 scripts/migrate_recipe_ids.py --rollback` to restore the journaled directory names. Keep `<data root>/.recipe-id-migration-v1.json`: it identifies the original directories by device and inode. Rollback moves whole directories, including any files subsequently added to them; it does not revert file contents or the installed launcher. If you return to the old names after installing, reinstall from the matching old checkout before serving again. For a collision or identity mismatch, inspect both paths and the journal rather than deleting either copy.
+
 ## Upgrade a container runtime
 
 The upgrader supports Strata, ExLlamaV3, and [ComfyUI](../recipes/comfyui/setup.md#upgrade-comfyui). Run it from the main checkout with the GPU free. For Strata and ExLlamaV3, a runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a supported recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.

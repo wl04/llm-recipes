@@ -142,7 +142,7 @@ def test_record_start_facts_refuses_when_the_image_is_absent(tmp_path: Path) -> 
 def start_argv(tmp_path: Path, port: str) -> list[str]:
     return [
         "start",
-        "qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram",
+        "qwen3.8-27b-exl3",
         "--logs",
         str(tmp_path / "logs"),
         "--models",

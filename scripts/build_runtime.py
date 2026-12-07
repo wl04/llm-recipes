@@ -12,6 +12,7 @@ from pathlib import Path
 
 from baseline.host import repository_revision
 from launcher import discover_recipes, file_sha256, gpu_access_args, gpu_groups, image_reference
+from recipe_ids import canonical_recipe_id
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
         pins = runtime / "releases" / args.version
     try:
         if args.recipe:
-            recipe = discover_recipes(ROOT / "recipes", local=False)[args.recipe]
+            recipe_id = canonical_recipe_id(args.recipe)
+            recipe = discover_recipes(ROOT / "recipes", local=False)[recipe_id]
             if recipe.runtime_source != runtime:
                 parser.error("--recipe must select the requested runtime")
             pins = recipe.runtime_directory

@@ -1,0 +1,71 @@
+id: Qwen3.8-27B / EXL3
+hardware:
+  gpu: AMD Radeon RX 9070 XT (gfx1201)
+  cpu: AMD Ryzen 7 9800X3D
+  memory:
+    architecture: discrete
+    dedicated_vram_gib: 16
+    system_ram_gib: 64
+    unified_memory_gib: null
+os:
+  name: Ubuntu
+  version: '26.10'
+  kernel: 7.3.0-10-generic
+  kernel_driver: amdgpu
+software:
+  harness: llm-recipes baseline runner
+  harness_version: https://github.com/wl04/llm-recipes/commit/1a3c7c7a934854fb539ccf9beab4a8751818d5b9
+  engine: ExLlamaV3
+  engine_version: https://github.com/turboderp-org/exllamav3/releases/tag/v1.6.6
+  revision: https://github.com/turboderp-org/exllamav3/commit/bd1f519172406a9560bd5c90e61000691bb69a07
+  backend: ROCm / HIP
+  rocm_version: 10.1.0
+  backend_api_version: HIP 7.16.26385
+  gpu_driver: amdgpu
+  gpu_driver_version: null
+  pytorch: 2.14.0+rocm10.1.0
+  python: 3.12.3
+  base_image_tag: https://hub.docker.com/r/rocm/pytorch/tags?name=rocm10.1.0_ubuntu24.04_py3.12_pytorch_release_2.14.0
+  base_image: rocm/pytorch@sha256:099f59a3bee9c436f5cc57db6bc6076fdeda579c57e9e22ae40f856d5905b3e4
+  server: TabbyAPI
+  server_version: https://github.com/theroyallab/tabbyAPI/commit/8f92fac5d9307bf1e09668c3715b32ff46ad0333
+  host_python: 3.14.8
+  running_image_id: sha256:118c6aa85e1f40568a0f1023002d321f267ef251b5a6ca7d8678cbf90524c5c6
+model:
+  name: Qwen3.8-27B
+  format: EXL3
+  quantization: SC_3.00bpw_H4
+  repository: turboderp/Qwen3.8-27B-exl3
+  artifacts: []
+  revision: https://huggingface.co/turboderp/Qwen3.8-27B-exl3/commit/86b95530f9d365d90dd24d01a997a8de0cdf6c55
+  draft_repository: z-lab/Qwen3.8-27B-DFlash2
+  draft_revision: https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2/commit/50307d4c4cde6860d4eee73e2547cd786fe8e8a4
+  draft_quantization: 3.0 bpw, mul1 codebook, --out_scales always
+  draft_size: 0.868 GiB (converted weights)
+settings:
+  serving:
+    speculative_decoding: DFlash2 enabled
+    context_length_tokens: 131072
+    cache_capacity: Equal to context length
+    target_cache: Q4
+    draft_cache: Q4
+    chunk_size: 1024
+    max_batch_size: 1
+    vision: true
+    tensor_parallel: false
+    gpu_selection: RX 9070 XT only (HIP_VISIBLE_DEVICES)
+    recurrent_state: FP16
+    sysmem_recurrent_cache_mib: 4096
+    vision_offload: false
+  thinking:
+    enabled: false
+    control: chat_template_kwargs.enable_thinking=false
+  requests:
+    endpoint: /v1/chat/completions
+    token_counting: /v1/token/encode
+    streaming: Performance requests streamed
+    concurrency: 1
+  notes: 'Request policy: functional checks run at temperature 0. Output caps: 1,024 for context
+    cases, 2,048 for sustained generation, 256 for text/tools, 512 for vision. Software configuration
+    basis: repository runtime/model locks and native settings; the running image ID and engine
+    version were recorded by the baseline run.'

@@ -67,7 +67,7 @@ def test_recipe_data_directory_derives_from_recipe_identifier(tmp_path: Path) ->
 
 def test_models_mount_contains_no_code_directories() -> None:
     recipes = discover_recipes(REPO / "recipes")
-    recipe = recipes["qwen3.8-flash-next-gguf-ista-iq3-xxs-rx-9070-xt-16-gb-vram"]
+    recipe = recipes["qwen3.8-flash-next-gguf-ista-iq3-xxs"]
 
     command = start_command(
         recipe,

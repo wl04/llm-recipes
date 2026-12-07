@@ -14,14 +14,10 @@ from unittest.mock import Mock
 
 import pytest
 
-RECIPE = (
-    Path(__file__).resolve().parents[1]
-    / "recipes"
-    / "qwen3.8-flash-next-gguf-ista-iq3-xxs-rx-9070-xt-16-gb-vram"
-)
+RECIPE = Path(__file__).resolve().parents[1] / "recipes" / "qwen3.8-flash-next-gguf-ista-iq3-xxs"
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtimes/strata"
-UNSLOTH = RECIPE.with_name("qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram")
+UNSLOTH = RECIPE.with_name("qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs")
 
 
 def load_module(name: str, path: Path) -> ModuleType:

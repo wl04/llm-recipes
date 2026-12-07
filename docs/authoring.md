@@ -177,7 +177,7 @@ The generator writes the configuration footer. The baseline importer adds **Buil
 
 Use `Model / Format` for `id`, for example `Qwen3.8-27B / GGUF`. Qualify independently maintained quantizations in the format, such as `GGUF Unsloth UD-IQ3_XXS`. Lowercase the parts, replace runs of characters other than letters, digits, periods and hyphens with a hyphen, trim outer hyphens, and join the parts with a hyphen: `qwen3.8-27b-gguf`.
 
-Keep the same folder and numbering when the GPU or its capacity changes. Record the observed GPU and memory in each experiment's `hardware` section; leave unknowns null. The folder is also the launcher ID and model-data path. Existing hardware-suffixed paths and four-part profiles remain valid; neither supplies measured hardware.
+Keep the same folder and numbering when the GPU or its capacity changes. Record the observed GPU and memory in each experiment's `hardware` section; leave unknowns null. The folder is also the launcher ID and model-data path. Historical four-part profiles remain readable, but do not supply measured hardware. See [local Qwen folder migration](launcher.md#migrate-local-qwen-folders) for hardware-suffixed paths.
 
 Report measured capacities in GiB or MiB, matching the profile's `_gib` fields and the units in `results.json`. Use GB for a vendor's advertised capacity. Derive disk requirements in GiB from `config/models.lock.json` or the prepare script's output.
 

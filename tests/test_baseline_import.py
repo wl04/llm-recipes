@@ -1,5 +1,6 @@
 """Tests for importing a completed baseline run as a repository experiment."""
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ import yaml
 from baseline import importer
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = "qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram"
+RECIPE = "qwen3.8-27b-exl3"
 POLICY = {
     "temperature": 1.0,
     "top_k": 20,
@@ -276,6 +277,51 @@ def test_import_reuses_the_identity_of_existing_experiments(tmp_path: Path) -> N
     assert profile["id"] == "QWEN3.8-27B / EXL3"
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_import_verifies_archived_config_in_source_checkout_before_publishing(
+    tmp_path: Path, changed: bool
+) -> None:
+
+    root = _make_repo(tmp_path)
+    old = f"{RECIPE}-rx-9070-xt-16-gb-vram"
+    source = tmp_path / "original"
+    shutil.copytree(root, source)
+    old_dir = (source / "recipes" / RECIPE).rename(source / "recipes" / old)
+    native = old_dir / "config/tabby.yml"
+    native.write_text(native.read_text() + f"\n# /models/recipes/{old}\n")
+    digest = hashlib.sha256(native.read_bytes()).hexdigest()
+    facts = {**FACTS, "recipe": old, "config_sha256": {"tabby.yml": digest}}
+    run = _make_run(tmp_path, {**_results(), "recipe": old}, _meta(recipe=old, launch_facts=facts))
+    if changed:
+        native.write_text("unexpected: changed\n")
+        with pytest.raises(ValueError, match="Recorded configuration differs"):
+            importer.import_run(run, root, source_checkout=source)
+        assert not list((root / "recipes" / RECIPE).glob("0*"))
+        return
+
+    with pytest.raises(ValueError, match="--source-checkout"):
+        importer.import_run(run, root)
+    folder = importer.import_run(run, root, source_checkout=source)
+
+    assert folder.parent == root / "recipes" / RECIPE
+    assert (folder / "results.json").read_bytes() == (run / "results.json").read_bytes()
+    assert not list(old_dir.glob("0*"))
+
+
+def test_import_rejects_malformed_hash_record_before_publishing(tmp_path: Path) -> None:
+    root = _make_repo(tmp_path)
+    old = f"{RECIPE}-rx-9070-xt-16-gb-vram"
+    source = tmp_path / "original"
+    shutil.copytree(root / "recipes" / RECIPE, source / "recipes" / old)
+    facts = {**FACTS, "recipe": old, "config_sha256": ["truncated"]}
+    run = _make_run(tmp_path, {**_results(), "recipe": old}, _meta(recipe=old, launch_facts=facts))
+
+    with pytest.raises(ValueError, match="config_sha256"):
+        importer.import_run(run, root, source_checkout=source)
+
+    assert not list((root / "recipes" / RECIPE).glob("0*"))
+
+
 def test_import_keeps_experiments_together_for_custom_legacy_gpu_slug(tmp_path: Path) -> None:
     root = _make_repo(tmp_path)
     name = "qwen3.8-27b-exl3-test-gpu-8-gb-vram"
@@ -494,7 +540,6 @@ def test_session_profile_applies_effective_cache_from_facts(
 def test_profile_accepts_matching_hash_then_rejects_edited_file(
     tmp_path: Path, filename: str
 ) -> None:
-    import hashlib
 
     root = _make_repo(tmp_path)
     recipe = root / "recipes" / RECIPE

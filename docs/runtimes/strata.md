@@ -4,8 +4,8 @@ Strata serves GGUF models through its own API on Ubuntu x86_64 with Docker and a
 
 | Recipe | Pinned Strata build | Setup |
 |---|---|---|
-| Unsloth UD-IQ3_XXS | [v0.2.21](../../runtimes/strata/releases/v0.2.21/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/setup.md) |
-| ISTA IQ3_XXS | [v0.2.21](../../runtimes/strata/releases/v0.2.21/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs-rx-9070-xt-16-gb-vram/setup.md) |
+| Unsloth UD-IQ3_XXS | [v0.2.21](../../runtimes/strata/releases/v0.2.21/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/setup.md) |
+| ISTA IQ3_XXS | [v0.2.21](../../runtimes/strata/releases/v0.2.21/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs/setup.md) |
 
 ## Build and check
 

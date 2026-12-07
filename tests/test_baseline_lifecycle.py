@@ -12,9 +12,7 @@ from doctor import Finding
 from launcher import LaunchOptions, discover_recipes
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = discover_recipes(ROOT / "recipes")[
-    "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram"
-]
+RECIPE = discover_recipes(ROOT / "recipes")["qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs"]
 
 
 def done(output: str = "", code: int = 0, error: str = "") -> subprocess.CompletedProcess[str]:

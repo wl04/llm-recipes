@@ -21,7 +21,7 @@ from test_baseline_runner import SUITE, FakeControl
 from test_baseline_sources import make_cgroup
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram"
+RECIPE = "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs"
 
 
 class Managed:
@@ -266,8 +266,9 @@ def test_default_output_is_resolved_from_the_models_directory_and_time() -> None
     assert path == Path("/data/models/baselines/my-recipe/2026-11-14-1351")
 
 
+@pytest.mark.parametrize("operand", [RECIPE, f"{RECIPE}-rx-9070-xt-16-gb-vram"])
 def test_run_without_output_writes_under_the_data_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operand: str
 ) -> None:
     data_home = tmp_path / "home" / "llm-recipes"
     data_home.mkdir(parents=True)
@@ -275,12 +276,12 @@ def test_run_without_output_writes_under_the_data_home(
     with FakeServer() as server:
         Managed(tmp_path, server, monkeypatch)
         port = server.base_url.rsplit(":", 1)[1]
-        code = cli.main(["run", RECIPE, "--port", port, "--no-gpu"], suite=SUITE)
+        code = cli.main(["run", operand, "--port", port, "--no-gpu"], suite=SUITE)
 
     runs = list((data_home / "baselines" / RECIPE).iterdir())
     assert code == ExitCode.OK
     assert len(runs) == 1
-    assert (runs[0] / "results.json").is_file()
+    assert json.loads((runs[0] / "results.json").read_text())["recipe"] == RECIPE
 
 
 @pytest.fixture
@@ -534,7 +535,7 @@ def test_managed_tabbyapi_chooses_target_among_served_models(
         server.models = ["draft", target, "alternate"]
         Managed(tmp_path, server, monkeypatch)
         argv = managed_argv(tmp_path, server)
-        argv[1] = "qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram"
+        argv[1] = "qwen3.8-27b-exl3"
         if explicit:
             argv.extend(["--model", requested])
         code = cli.main(argv, suite=SUITE)

@@ -23,6 +23,7 @@ from typing import Any
 import generate_configurations as generator
 import paths
 import yaml
+from recipe_ids import canonical_recipe_id
 
 from baseline import schema, workloads
 
@@ -144,7 +145,7 @@ def recipe_identity(recipe_dir: Path) -> dict[str, str]:
             continue
         if isinstance(existing, dict) and existing.get("id"):
             caption, folder = generator.profile_identity(existing)
-            if folder != recipe_dir.name:
+            if recipe_dir.name not in (folder, canonical_recipe_id(folder)):
                 raise ValueError(f"{profile}: recipe folder must be {folder}")
             break
     else:
@@ -502,7 +503,10 @@ def validate_launch_facts(facts: Mapping[str, Any] | None, recipe_dir: Path) -> 
             }
         )
     changed = []
-    for name, digest in _obj(facts.get("config_sha256")).items():
+    hashes = facts.get("config_sha256", {})
+    if not isinstance(hashes, Mapping):
+        raise ValueError("Expected config_sha256 to map configuration filenames to hashes")
+    for name, digest in hashes.items():
         path = files.get(name)
         if path is None:
             raise ValueError(f"Unknown recorded configuration file: {name}")
@@ -608,6 +612,8 @@ def build_profile(
     results: Mapping[str, Any],
     meta: Mapping[str, Any],
     recipe_dir: Path,
+    *,
+    destination_recipe: Path | None = None,
 ) -> dict[str, Any]:
     """Compose a schema-v2 ``profile.yaml`` document from the run and recipe sources."""
     facts = _facts(meta, run_dir)
@@ -631,7 +637,7 @@ def build_profile(
     )
     runtime = _obj(_dig(facts, "runtime_inputs", "descriptor")) or runtime
     lock = _obj(_dig(facts, "runtime_inputs", "versions")) or lock
-    identity = recipe_identity(recipe_dir)
+    identity = recipe_identity(destination_recipe or recipe_dir)
     return {
         **identity,
         "hardware": hardware_block(system),
@@ -669,6 +675,8 @@ def session_profile(
     recipe_dir: Path,
     root: Path,
     sampling: Mapping[str, Any] | None = None,
+    *,
+    destination_recipe: Path | None = None,
 ) -> dict[str, Any]:
     """Compose a schema-v2 ``profile.yaml`` document from an instance ``facts.json``.
 
@@ -700,7 +708,7 @@ def session_profile(
     )
     runtime = _obj(_dig(facts, "runtime_inputs", "descriptor")) or runtime
     lock = _obj(_dig(facts, "runtime_inputs", "versions")) or lock
-    identity = recipe_identity(recipe_dir)
+    identity = recipe_identity(destination_recipe or recipe_dir)
     options = _obj(facts.get("options"))
     serving: dict[str, Any] = {}
     if isinstance(adapter, str):
@@ -740,6 +748,17 @@ def recipe_directory(recipes: Path, name: str) -> Path:
     return directory
 
 
+def provenance_recipe(recorded: str, destination: Path, source_checkout: Path | None) -> Path:
+    """Locate the original recipe inputs without redirecting recorded config hashes."""
+    if canonical_recipe_id(recorded) != destination.name:
+        raise ValueError(f"Facts describe recipe {recorded!r}, expected {destination.name!r}")
+    if source_checkout is not None:
+        return recipe_directory(source_checkout / "recipes", recorded)
+    if recorded != destination.name:
+        raise ValueError(f"Use --source-checkout PATH to verify archived recipe {recorded!r}")
+    return destination
+
+
 @contextmanager
 def staged_experiment(destination: Path) -> Iterator[Path]:
     """Stage on the destination filesystem while preserving generator path identities."""
@@ -765,6 +784,7 @@ def import_run(
     *,
     recipes: Path | None = None,
     suffix: str | None = None,
+    source_checkout: Path | None = None,
 ) -> Path:
     """Create the experiment folder for one completed run; return its path.
 
@@ -786,11 +806,14 @@ def import_run(
     if not isinstance(recipe, str) or not recipe:
         raise ValueError(f"{run_dir / RESULTS_NAME}: recipe name is missing")
     recipes_dir = recipes or root / "recipes"
-    recipe_dir = recipe_directory(recipes_dir, recipe)
+    recipe_dir = recipe_directory(recipes_dir, canonical_recipe_id(recipe))
+    if meta.get("recipe", recipe) != recipe:
+        raise ValueError("Run metadata and results describe different recipes")
+    original = provenance_recipe(recipe, recipe_dir, source_checkout)
     date = _run_date(run_dir)
-    name = experiment_name(recipes_dir, recipe, date, suffix)
+    name = experiment_name(recipes_dir, recipe_dir.name, date, suffix)
     destination = recipe_dir / name
-    profile = build_profile(run_dir, results, meta, recipe_dir)
+    profile = build_profile(run_dir, results, meta, original, destination_recipe=recipe_dir)
     generator.profile_identity(profile)
 
     with staged_experiment(destination) as staged:

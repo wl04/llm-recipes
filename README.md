@@ -17,6 +17,8 @@ Configurations and results from running language models on my own hardware. Each
 
 Container serving needs Docker, Python 3.14 or later, and `sudo` for container access. The AMD container builds target `gfx1201`; see each runtime guide for its device checks. Each experiment records the GPU it actually ran on.
 
+Already have Qwen model or baseline folders ending in `-rx-9070-xt-16-gb-vram`? [Preview and migrate the local folders](docs/launcher.md#migrate-local-qwen-folders) **before refreshing the installed launcher**. You do not need to download or convert weights again.
+
 1. Install the `llm-recipes` command from a checkout using the command below. This project does not ship a Python distribution; `pip install .` is not supported. The installer copies a runtime snapshot to `~/.llm-recipes` and symlinks shims into `~/.local/bin`; keep that directory on `PATH`. The installer requests sudo credentials to check for running containers; file installation runs as your regular user. Re-run the same command after updating the repository.
 
    ```bash
@@ -55,13 +57,13 @@ Run `llm-recipes tui` to configure launches, manage instances, and follow logs. 
 
 | Model | Software | Recipe |
 |---|---|---|
-| Qwen3.8-27B · IQ3_XXS GGUF | LM Studio Bionic · llama.cpp · Vulkan | [Open recipe](recipes/qwen3.8-27b-gguf-rx-9070-xt-16-gb-vram/recipe.md) |
-| Qwen3.8-27B · 3 bpw EXL3 | TabbyAPI · ExLlamaV3 · ROCm | [Open recipe](recipes/qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram/recipe.md) |
-| Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs-rx-9070-xt-16-gb-vram/recipe.md) |
-| Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/recipe.md) |
+| Qwen3.8-27B · IQ3_XXS GGUF | LM Studio Bionic · llama.cpp · Vulkan | [Open recipe](recipes/qwen3.8-27b-gguf/recipe.md) |
+| Qwen3.8-27B · 3 bpw EXL3 | TabbyAPI · ExLlamaV3 · ROCm | [Open recipe](recipes/qwen3.8-27b-exl3/recipe.md) |
+| Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs/recipe.md) |
+| Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/recipe.md) |
 | Stable Diffusion v1.5 (smoke workflow) | ComfyUI · ROCm | [Open recipe](recipes/comfyui/recipe.md) |
 
-For example, the same Unsloth recipe has baselines on the [RX 9070 XT (006)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/006-2026-11-29-baseline/summary.md) and the [Radeon AI PRO R9700 (007)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/007-2026-12-07-baseline/summary.md).
+For example, the same Unsloth recipe has baselines on the [RX 9070 XT (006)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/006-2026-11-29-baseline/summary.md) and the [Radeon AI PRO R9700 (007)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/007-2026-12-07-baseline/summary.md).
 
 ## Structure
 
@@ -77,7 +79,7 @@ assets/             # Screenshots referenced by the guides
 tests/              # Repository test suite, run by scripts/check.sh
 ```
 
-Each model recipe groups dated experiments across machines. A GPU name in a directory is part of the stable launcher and storage path, not a hardware requirement:
+Each model recipe groups dated experiments across machines. The model and format identify the recipe; hardware belongs to each experiment:
 
 ```text
 recipes/<recipe-id>/

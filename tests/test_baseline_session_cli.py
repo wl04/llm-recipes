@@ -1,6 +1,7 @@
 """End-to-end tests for the ``session`` command over instance log directories."""
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -285,6 +286,27 @@ def test_session_cli_detects_lm_studio_by_rotated_file_names(
     assert totals["context_buckets"][1]["requests"] == 1  # the 30,000-token prompt
     profile = yaml.safe_load((experiment / "profile.yaml").read_text())
     assert profile["settings"]["sampling"]["temperature"] == 0.6
+
+
+def test_session_create_verifies_original_recipe_and_publishes_in_canonical_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = runfixtures._make_repo(tmp_path)
+    source = tmp_path / "original"
+    old = f"{runfixtures.RECIPE}-rx-9070-xt-16-gb-vram"
+    shutil.copytree(root / "recipes" / runfixtures.RECIPE, source / "recipes" / old)
+    logs = tmp_path / "data/logs" / old
+    logs.mkdir(parents=True)
+    (logs / "tabbyapi.log").write_text(TABBY_LOG)
+    (logs / "facts.json").write_text(json.dumps(_facts(recipe=old)))
+    monkeypatch.setenv("LLM_RECIPES_HOME", str(tmp_path / "data"))
+
+    argv = ["session", old, "--create", "coding", "--source-checkout", str(source)]
+    assert cli.main(argv, root=root) == 0
+
+    folder = root / "recipes" / runfixtures.RECIPE / "001-2026-11-15-coding"
+    assert (folder / "session-results.json").is_file()
+    assert "recipe_folder" not in yaml.safe_load((folder / "profile.yaml").read_text())
 
 
 @pytest.mark.parametrize("instance", [runfixtures.RECIPE, "coding"])

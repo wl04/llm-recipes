@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import yaml
 from baseline import report, schema
 from command_hints import command_hint
+from recipe_ids import canonical_recipe_id
 
 ROOT = Path(__file__).resolve().parents[1]
 START = "<!-- BEGIN GENERATED CONFIGURATIONS -->"
@@ -516,7 +517,7 @@ def render(result: Path) -> str:
     if not isinstance(data, dict):
         raise ValueError(f"{profile}: expected a YAML mapping")
     caption, slug = profile_identity(data)
-    if result.parent.name != slug:
+    if result.parent.name not in (slug, canonical_recipe_id(slug)):
         raise ValueError(f"{profile}: recipe folder must be {slug}")
     settings = data.get("settings")
     validate_settings(settings, profile)

@@ -58,7 +58,7 @@ def test_prepare_wrapper_targets_serving_model_root_for_shipped_recipe(
     tmp_path: Path, action: str
 ) -> None:
     root = RECIPE_SCRIPTS.parents[2]
-    recipe = root / "recipes/qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram"
+    recipe = root / "recipes/qwen3.8-27b-exl3"
     sudo = tmp_path / "sudo"
     sudo.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
     python = tmp_path / "python3"

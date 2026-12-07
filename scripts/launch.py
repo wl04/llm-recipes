@@ -33,6 +33,7 @@ from launcher import (
     start_with_facts,
     status_query_command,
 )
+from recipe_ids import canonical_recipe_id
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -283,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         recipes = discover_recipes(ROOT / "recipes")
         if args.action == "list":
             return _list(recipes, args)
+        args.recipe = canonical_recipe_id(args.recipe)
         if args.recipe not in recipes:
             raise ValueError(f"Unknown recipe: {args.recipe}. Use 'list' to see available recipes.")
         recipe = select_image(recipes[args.recipe], args.runtime_image)

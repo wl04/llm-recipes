@@ -52,6 +52,15 @@ python3 scripts/run_baseline.py import <run-dir>
 
 This creates the numbered experiment, writes its profile and results, and updates the recipe index. Add `--suffix <slug>` to distinguish a configuration variant. If you edit the profile afterward, run `python3 scripts/generate_configurations.py`. Verify with `bash scripts/check.sh` before committing. [Experiment authoring guide](authoring.md)
 
+For a run recorded under a legacy Qwen ID, run the importer from the **canonical destination checkout**, passing a separate checkout containing the original ID and configuration. Use the revision recorded in the run; if the source was dirty, the matching local files are needed too. For example:
+
+```bash
+git worktree add --detach ../llm-recipes-run-source <recorded-commit>
+python3 scripts/run_baseline.py import <run-dir> --source-checkout ../llm-recipes-run-source
+```
+
+The importer checks recorded configuration hashes against those original files, copies `results.json` unchanged, and assigns the next experiment number in the canonical recipe. `session --create` and `session --experiment` accept the same option for legacy `facts.json`. Pass the original **instance** name to locate its logs.
+
 ## Report a coding session
 
 The instance name locates logs. The `recipe` in the instance’s `facts.json` selects the recipe directory for `--create`.

@@ -31,6 +31,7 @@ from launcher import (
     resolve_launch_options,
     select_image,
 )
+from recipe_ids import canonical_recipe_id
 
 from baseline import (
     aggregate,
@@ -105,12 +106,18 @@ def _parser() -> argparse.ArgumentParser:
     )
     import_command.add_argument("run_dir", type=Path)
     import_command.add_argument(
+        "--source-checkout", type=Path, help="Checkout matching the recorded configuration"
+    )
+    import_command.add_argument(
         "--suffix",
         help="Append a lowercase-hyphen slug to the experiment folder name",
     )
     session_command = commands.add_parser(
         "session",
         help="Aggregate a coding session from an instance's server logs",
+    )
+    session_command.add_argument(
+        "--source-checkout", type=Path, help="Checkout matching the recorded configuration"
     )
     target = session_command.add_mutually_exclusive_group()
     target.add_argument("instance", nargs="?", help="Instance name (launcher log directory)")
@@ -166,7 +173,7 @@ def session_destination(
         if not isinstance(recorded_recipe, str) or not recorded_recipe:
             raise ValueError(f"{facts_path}: missing or invalid recipe identifier")
         recipe = recorded_recipe
-    recipe_dir = importer.recipe_directory(root / "recipes", recipe)
+    recipe_dir = importer.recipe_directory(root / "recipes", canonical_recipe_id(recipe))
     started = facts.get("started_at")
     date = started[:10] if isinstance(started, str) else ""
     date = date or (now or datetime.now()).strftime("%Y-%m-%d")
@@ -190,6 +197,7 @@ def _session_run(
     until: str | None = None,
     experiment: Path | None = None,
     recipe_dir: Path | None = None,
+    source_checkout: Path | None = None,
 ) -> dict[str, Any]:
     """Aggregate logs and populate staging files, preserving an existing profile."""
     facts_path = log_dir / "facts.json"
@@ -213,6 +221,10 @@ def _session_run(
     if experiment is None:
         return document
     recipe_dir = recipe_dir or experiment.parent
+    recorded = facts.get("recipe", recipe_dir.name)
+    if not isinstance(recorded, str):
+        raise ValueError(f"{facts_path}: invalid recipe identifier")
+    original = importer.provenance_recipe(recorded, recipe_dir, source_checkout)
     summary = experiment / "summary.md"
     if not summary.is_file():
         raise ValueError(f"{experiment} has no summary.md to update")
@@ -222,13 +234,15 @@ def _session_run(
     report.write_session_block(summary, report.render_session(document))
     profile = experiment / "profile.yaml"
     if profile.exists():
-        importer.validate_launch_facts(facts, recipe_dir)
+        importer.validate_launch_facts(facts, original)
     else:
         if not facts and engine != "lm-studio":
             raise ValueError(f"{log_dir} has no facts.json; cannot seed {profile}")
         profile.write_text(
             yaml.safe_dump(
-                importer.session_profile(facts, recipe_dir, root, sampling),
+                importer.session_profile(
+                    facts, original, root, sampling, destination_recipe=recipe_dir
+                ),
                 sort_keys=False,
                 allow_unicode=True,
             )
@@ -243,6 +257,7 @@ def session_run(
     since: str | None = None,
     until: str | None = None,
     experiment: Path | None = None,
+    source_checkout: Path | None = None,
 ) -> dict[str, Any]:
     """Validate all report replacements in staging before updating an existing experiment."""
     if experiment is None:
@@ -261,7 +276,13 @@ def session_run(
             if source.is_file():
                 shutil.copyfile(source, staged / name)
         document = _session_run(
-            log_dir, root, since=since, until=until, experiment=staged, recipe_dir=recipe
+            log_dir,
+            root,
+            since=since,
+            until=until,
+            experiment=staged,
+            recipe_dir=recipe,
+            source_checkout=source_checkout,
         )
         if (staged / "configuration.md").is_file():
             path, _, rendered = generator.update(staged)
@@ -284,6 +305,7 @@ def create_session_report(
     *,
     since: str | None = None,
     until: str | None = None,
+    source_checkout: Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Publish only after rendering; use launch facts when no recipe is specified."""
     destination = session_destination(root, recipe, description, log_dir)
@@ -301,6 +323,7 @@ def create_session_report(
             until=until,
             experiment=staged,
             recipe_dir=destination.parent,
+            source_checkout=source_checkout,
         )
         for path, _, rendered in (generator.update(staged), generator.update_summary(staged)):
             generator.write_atomic(path, rendered)
@@ -605,6 +628,7 @@ def _run_command(args: argparse.Namespace, suite: SuiteConfig, root: Path, recip
     except ValueError as error:
         print(f"Recipe discovery failed: {error}", file=sys.stderr)
         return ExitCode.USAGE
+    args.recipe = canonical_recipe_id(args.recipe)
     recipe = found.get(args.recipe)
     if recipe is not None and recipe.adapter == "comfyui":
         return _usage("ComfyUI does not expose an OpenAI API; use scripts/check_comfyui.py")
@@ -700,7 +724,13 @@ def main(
         return ExitCode.OK
     if args.command == "import":
         try:
-            folder = importer.import_run(args.run_dir, root, recipes=recipes, suffix=args.suffix)
+            folder = importer.import_run(
+                args.run_dir,
+                root,
+                recipes=recipes,
+                suffix=args.suffix,
+                source_checkout=args.source_checkout,
+            )
         except (OSError, ValueError, yaml.YAMLError) as error:
             print(f"Cannot import {args.run_dir}: {error}", file=sys.stderr)
             return ExitCode.USAGE
@@ -725,11 +755,22 @@ def main(
         try:
             if args.create:
                 experiment, document = create_session_report(
-                    root, None, args.create, log_dir, since=args.since, until=args.until
+                    root,
+                    None,
+                    args.create,
+                    log_dir,
+                    since=args.since,
+                    until=args.until,
+                    source_checkout=args.source_checkout,
                 )
             else:
                 document = session_run(
-                    log_dir, root, since=args.since, until=args.until, experiment=experiment
+                    log_dir,
+                    root,
+                    since=args.since,
+                    until=args.until,
+                    experiment=experiment,
+                    source_checkout=args.source_checkout,
                 )
         except (OSError, ValueError, yaml.YAMLError) as error:
             print(f"Cannot report session in {log_dir}: {error}", file=sys.stderr)

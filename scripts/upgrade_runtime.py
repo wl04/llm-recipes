@@ -28,6 +28,7 @@ from doctor import check_configuration, check_prepared, read_json
 from launcher import Recipe, discover_recipes
 from model_artifacts import artifact_path
 from paths import data_home, runtime_prefix
+from recipe_ids import canonical_recipe_id
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 HUB = "https://hub.docker.com/v2/repositories/"
@@ -841,6 +842,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Build and GPU-check the image; skip model preparation",
     )
     args = parser.parse_args(argv)
+    args.subject = canonical_recipe_id(args.subject)
     if args.max_jobs < 1 or (
         (args.adopt or args.delete) and (args.image_only or args.prepare_only)
     ):
