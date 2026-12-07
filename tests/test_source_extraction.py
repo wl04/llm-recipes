@@ -138,13 +138,15 @@ def arrange_strata_sources(
     *,
     layout: str | None,
     projects: tuple[str, ...],
+    revision: str = "0123456789abcdef",
+    files: dict[str, bytes] | None = None,
 ) -> tuple[ModuleType, Path, Path]:
     module = load_fetcher("strata")
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as archive:
-        for project in projects:
-            content = b"cmake_minimum_required(VERSION 3.21)\nproject(fixture NONE)\n"
-            entry = tarfile.TarInfo(f"project/{project}/CMakeLists.txt")
+        contents = {f"{project}/CMakeLists.txt": b"project(fixture NONE)\n" for project in projects}
+        for path, content in (contents | (files or {})).items():
+            entry = tarfile.TarInfo(f"project/{path}")
             entry.size = len(content)
             archive.addfile(entry, io.BytesIO(content))
     payload = stream.getvalue()
@@ -155,7 +157,7 @@ def arrange_strata_sources(
         "sources": {
             "strata": {
                 "repository": "example/strata",
-                "revision": "0123456789abcdef",
+                "revision": revision,
                 "sha256": hashlib.sha256(payload).hexdigest(),
             },
         },
@@ -232,3 +234,26 @@ def test_fetch_sources_rejects_unrecognized_layout_before_downloading_archive(
         module.main(build_root=build, source_root=source)
 
     assert not (source / "strata").exists()
+
+
+@pytest.mark.parametrize(
+    ("revision", "percent"),
+    [("e654c31512de7dce66cd767c210ffb28d8e26fb9", b"%%"), ("other", b"%")],
+)
+def test_fetch_sources_escapes_literal_percent_only_for_affected_help_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revision: str, percent: bytes
+) -> None:
+    path = "engine/src/program/generate.cpp"
+    usage = b'fprintf(stderr, "Decode about 3% slower with the model mostly cached");'
+    module, build, source = arrange_strata_sources(
+        tmp_path,
+        monkeypatch,
+        layout="engine-terminal",
+        projects=("engine", "terminal/tools/vision"),
+        revision=revision,
+        files={path: usage},
+    )
+
+    module.main(build_root=build, source_root=source)
+
+    assert (source / "strata-source" / path).read_bytes() == usage.replace(b"%", percent)

@@ -60,6 +60,14 @@ def main(*, build_root: Path = Path("/opt/build"), source_root: Path = Path("/op
             raise ValueError(
                 f"Strata layout {layout} requires a physical CMake project at {cmake_file}"
             )
+    # v0.2.28 passes this help text directly to fprintf, where "% s" consumes a missing argument.
+    if lock["sources"]["strata"]["revision"] == "e654c31512de7dce66cd767c210ffb28d8e26fb9":
+        program = engine / "src/program/generate.cpp"
+        source_text = program.read_bytes()
+        literal = b"Decode about 3% slower with the model mostly cached"
+        if source_text.count(literal) != 1:
+            raise ValueError(f"Expected the Strata v0.2.28 help string exactly once in {program}")
+        program.write_bytes(source_text.replace(literal, literal.replace(b"%", b"%%")))
     if split:
         runtime.symlink_to(terminal, target_is_directory=True)
     (terminal / "BUILD_ID").write_text(lock["sources"]["strata"]["revision"][:9] + "\n")
