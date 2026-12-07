@@ -10,6 +10,7 @@ Prepared configuration for Unsloth Dynamic v3.1 UD-IQ3_XXS with Strata HIP, Q2_0
 
 | Experiment | GPU and memory | Runtime | Configuration | Results |
 |---|---|---|---|---|
+| 008 · 2026-12-07 — Baseline | Radeon AI PRO R9700 (gfx1201) · 32 GiB VRAM | Strata 0.1.75.0 (v0.2.28) / ROCm 10.2.0 | [Configuration](008-2026-12-07-baseline/configuration.md) | [Results](008-2026-12-07-baseline/summary.md) |
 | 007 · 2026-12-07 — Baseline | Radeon AI PRO R9700 · 32 GiB VRAM | Strata 0.1.70 (v0.2.23) / ROCm 10.2.0 | [Configuration](007-2026-12-07-baseline/configuration.md) | [Results](007-2026-12-07-baseline/summary.md) |
 | 006 · 2026-11-29 — Baseline | Radeon RX 9070/9070 XT/9070 GRE (gfx1201) · 16 GiB VRAM | Strata 0.1.70 (v0.2.23) / ROCm 10.2.0 | [Configuration](006-2026-11-29-baseline/configuration.md) | [Results](006-2026-11-29-baseline/summary.md) |
 | 005 · 2026-11-21 — Baseline | Radeon RX 9070/9070 XT/9070 GRE (gfx1201) · 16 GiB VRAM | Strata 0.1.64 (v0.2.18) / ROCm 10.2.0 | [Configuration](005-2026-11-21-baseline/configuration.md) | [Results](005-2026-11-21-baseline/summary.md) |
