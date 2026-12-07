@@ -213,7 +213,7 @@ def test_import_creates_a_complete_experiment_folder(
 
     assert folder.name == "001-2026-11-15-baseline"
     profile = yaml.safe_load((folder / "profile.yaml").read_text())
-    assert profile["id"] == "Qwen3.8-27B / EXL3 / RX 9070 XT / 16 GB VRAM"
+    assert profile["id"] == "Qwen3.8-27B / EXL3"
     assert profile["hardware"]["memory"]["architecture"] == "discrete"
     assert profile["hardware"]["memory"]["dedicated_vram_gib"] == 16
     assert profile["hardware"]["memory"]["system_ram_gib"] == 59
@@ -262,7 +262,7 @@ def test_import_uses_next_free_sequence_number(tmp_path: Path) -> None:
 
 def test_import_reuses_the_identity_of_existing_experiments(tmp_path: Path) -> None:
     root = _make_repo(tmp_path)
-    curated = "Qwen3.8-27B / EXL3 / RX 9070-XT / 16 GB VRAM"  # punctuation drift, same slug
+    curated = "QWEN3.8-27B / EXL3 / RX 9070-XT / 16 GB VRAM"
     first = root / "recipes" / RECIPE / "001-2026-11-14-baseline"
     first.mkdir(parents=True)
     (first / "profile.yaml").write_text(f"id: {curated}\n", encoding="utf-8")
@@ -273,7 +273,26 @@ def test_import_reuses_the_identity_of_existing_experiments(tmp_path: Path) -> N
     folder = importer.import_run(run_dir, root)
 
     profile = yaml.safe_load((folder / "profile.yaml").read_text(encoding="utf-8"))
-    assert profile["id"] == curated
+    assert profile["id"] == "QWEN3.8-27B / EXL3"
+
+
+def test_import_keeps_experiments_together_for_custom_legacy_gpu_slug(tmp_path: Path) -> None:
+    root = _make_repo(tmp_path)
+    name = "qwen3.8-27b-exl3-test-gpu-8-gb-vram"
+    recipe = root / "recipes" / RECIPE
+    recipe = recipe.rename(recipe.with_name(name))
+    first = recipe / "001-2026-11-14-baseline"
+    first.mkdir()
+    (first / "profile.yaml").write_text("id: Qwen3.8-27B / EXL3 / Test GPU / 8 GB VRAM\n")
+    (first / "summary.md").write_text("# First experiment\n")
+    (first / "configuration.md").touch()
+    run = _make_run(tmp_path, results={**_results(), "recipe": name}, meta=_meta(recipe=name))
+
+    folder = importer.import_run(run, root)
+
+    assert folder.parent == recipe
+    assert yaml.safe_load((folder / "profile.yaml").read_text())["id"] == "Qwen3.8-27B / EXL3"
+    assert "# Qwen3.8-27B / EXL3\n" in (folder / "configuration.md").read_text()
 
 
 def test_import_suffix_extends_the_folder_name(tmp_path: Path) -> None:
@@ -346,22 +365,15 @@ def test_import_desktop_run_without_facts_leaves_unobserved_fields_null(
     assert "cache_capacity" not in profile["settings"]["serving"]
 
 
-def test_experiment_identity_splits_documented_recipe_names() -> None:
-    parts = importer.experiment_identity(
-        "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram"
-    )
-
-    assert parts == (
-        "Qwen3.8-Flash-Next",
-        "GGUF Unsloth UD IQ3 XXS",
-        "RX 9070 XT",
-        "16 GB VRAM",
-    )
-
-
-def test_experiment_identity_rejects_a_name_without_hardware() -> None:
-    with pytest.raises(ValueError, match="memory part"):
-        importer.experiment_identity("qwen3.8-27b-exl3")
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs",
+        "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram",
+    ],
+)
+def test_experiment_identity_returns_model_and_format_for_supported_folders(slug: str) -> None:
+    assert importer.experiment_identity(slug) == ("Qwen3.8-Flash-Next", "GGUF Unsloth UD IQ3 XXS")
 
 
 @pytest.mark.parametrize(

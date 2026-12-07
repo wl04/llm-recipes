@@ -15,7 +15,7 @@ Configurations and results from running language models on my own hardware. Each
 
 ## Quick start
 
-Container serving needs Docker, Python 3.14 or later, and `sudo` for container access. The recipes target the RX 9070 XT. ExLlamaV3 requires exactly one visible RX 9070 XT, and the Strata image targets gfx1201. It runs entirely on your machine.
+Container serving needs Docker, Python 3.14 or later, and `sudo` for container access. The AMD container builds target `gfx1201`; see each runtime guide for its device checks. Each experiment records the GPU it actually ran on.
 
 1. Install the `llm-recipes` command from a checkout using the command below. This project does not ship a Python distribution; `pip install .` is not supported. The installer copies a runtime snapshot to `~/.llm-recipes` and symlinks shims into `~/.local/bin`; keep that directory on `PATH`. The installer requests sudo credentials to check for running containers; file installation runs as your regular user. Re-run the same command after updating the repository.
 
@@ -53,20 +53,22 @@ Run `llm-recipes tui` to configure launches, manage instances, and follow logs. 
 
 ## Recipes
 
-| Model | Software | Hardware | Recipe |
-|---|---|---|---|
-| Qwen3.8-27B · IQ3_XXS GGUF | LM Studio Bionic · llama.cpp · Vulkan · Ubuntu 26.10 | RX 9070 XT · 16 GB VRAM · Ryzen 7 9800X3D · 64 GB RAM | [Open recipe](recipes/qwen3.8-27b-gguf-rx-9070-xt-16-gb-vram/recipe.md) |
-| Qwen3.8-27B · 3 bpw EXL3 | TabbyAPI · ExLlamaV3 · ROCm · Ubuntu 26.10 | RX 9070 XT · 16 GB VRAM · Ryzen 7 9800X3D · 64 GB RAM | [Open recipe](recipes/qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram/recipe.md) |
-| Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm · Ubuntu 26.10 | RX 9070 XT · 16 GB VRAM · Ryzen 7 9800X3D · 64 GB RAM | [Open recipe](recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs-rx-9070-xt-16-gb-vram/recipe.md) |
-| Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm · Ubuntu 26.10 | RX 9070 XT · 16 GB VRAM · Ryzen 7 9800X3D · 64 GB RAM | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/recipe.md) |
-| Stable Diffusion v1.5 (smoke workflow) | ComfyUI · ROCm · Ubuntu | RX 9070 XT · 16 GB VRAM | [Open recipe](recipes/comfyui/recipe.md) |
+| Model | Software | Recipe |
+|---|---|---|
+| Qwen3.8-27B · IQ3_XXS GGUF | LM Studio Bionic · llama.cpp · Vulkan | [Open recipe](recipes/qwen3.8-27b-gguf-rx-9070-xt-16-gb-vram/recipe.md) |
+| Qwen3.8-27B · 3 bpw EXL3 | TabbyAPI · ExLlamaV3 · ROCm | [Open recipe](recipes/qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram/recipe.md) |
+| Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs-rx-9070-xt-16-gb-vram/recipe.md) |
+| Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/recipe.md) |
+| Stable Diffusion v1.5 (smoke workflow) | ComfyUI · ROCm | [Open recipe](recipes/comfyui/recipe.md) |
+
+For example, the same Unsloth recipe has baselines on the [RX 9070 XT (006)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/006-2026-11-29-baseline/summary.md) and the [Radeon AI PRO R9700 (007)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram/007-2026-12-07-baseline/summary.md).
 
 ## Structure
 
 The repository holds the recipes with their results, the shared container runtimes, and the tooling that serves and measures them:
 
 ```text
-recipes/            # Experiments grouped by model, format, and hardware
+recipes/            # Experiments grouped by model and format
 runtimes/           # Shared container runtimes: Dockerfiles, locks, serving scripts
 scripts/            # Launcher, baseline harness, installer, and generators
 docs/               # Launcher, runtime, baseline, and client guides
@@ -75,10 +77,10 @@ assets/             # Screenshots referenced by the guides
 tests/              # Repository test suite, run by scripts/check.sh
 ```
 
-Each recipe groups dated experiments for a model, format, and hardware combination:
+Each model recipe groups dated experiments across machines. A GPU name in a directory is part of the stable launcher and storage path, not a hardware requirement:
 
 ```text
-recipes/<model-format-hardware-memory>/
+recipes/<recipe-id>/
   recipe.md            # Overview and links to experiments
   NNN-YYYY-MM-DD-description/
     profile.yaml       # Hardware, software, model, and settings
@@ -92,7 +94,7 @@ recipes/<model-format-hardware-memory>/
 Container recipes add a setup guide and keep their model-specific configuration; experiments follow the layout above:
 
 ```text
-recipes/<model-format-hardware-memory>/
+recipes/<recipe-id>/
   setup.md             # Model preparation, launch, and client configuration
   config/
     launch.json        # Shared runtime, port, context, drafting, and vision defaults

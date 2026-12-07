@@ -1,4 +1,5 @@
-id: Qwen3.8-Flash-Next / GGUF Unsloth UD-IQ3_XXS / RX 9070 XT / 16 GB VRAM
+id: Qwen3.8-Flash-Next / GGUF Unsloth UD-IQ3_XXS
+recipe_folder: qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram
 hardware:
   gpu: Radeon AI PRO R9700
   cpu: AMD Ryzen 7 9800X3D 8-Core Processor

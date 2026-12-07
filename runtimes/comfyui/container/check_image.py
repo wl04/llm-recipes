@@ -1,4 +1,4 @@
-"""Check the locked ComfyUI image and RX 9070 XT without model weights."""
+"""Check the locked ComfyUI image and a compatible HIP device without model weights."""
 
 import argparse
 import importlib
@@ -19,10 +19,10 @@ def gpu_identity(lock: dict[str, Any]) -> dict[str, int | str]:
     matches = [
         (index, device)
         for index, device in enumerate(devices)
-        if lock["gpu_name"] in device.name and device.gcnArchName.split(":")[0] == lock["gpu_arch"]
+        if device.gcnArchName.partition(":")[0] == lock["gpu_arch"]
     ]
     if len(matches) != 1:
-        raise RuntimeError(f"Expected one {lock['gpu_name']} ({lock['gpu_arch']}), found {devices}")
+        raise RuntimeError(f"Expected one {lock['gpu_arch']} device, found {devices}")
     index, device = matches[0]
     return {
         "index": index,

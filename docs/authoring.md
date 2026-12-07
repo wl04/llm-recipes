@@ -1,9 +1,9 @@
 # Adding recipes and results
 
-Create `recipes/<model-format-hardware-memory>/` and copy `recipe.md` and the `NNN-YYYY-MM-DD-description/` folder from `templates/recipe/`. The importer uses the shared baseline and session summary templates directly. Choose a descriptive lowercase folder name, such as `qwen3.8-27b-gguf-rx-9070-xt-16-gb-vram`.
+Create `recipes/<model-format>/` and copy `recipe.md` and the `NNN-YYYY-MM-DD-description/` folder from `templates/recipe/`. The importer uses the shared baseline and session summary templates directly. Choose a descriptive lowercase folder name, such as `qwen3.8-27b-gguf`.
 
 ```text
-recipes/<model-format-hardware-memory>/
+recipes/<model-format>/
   recipe.md
   NNN-YYYY-MM-DD-description/
     configuration.md
@@ -41,11 +41,12 @@ Folders sort by sequence in GitHub and file browsers; the recipe index shows the
 
 ## Experiment profile
 
-`profile.yaml` supplies the configuration guide, the Run configuration block in `summary.md`, and the runtime label in the recipe index. Edit the profile and keep the generated markers. Generation uses the recorded fields in a fixed order, with no lookup of active runtime pins. Leave unknown values empty. For a manual session, fill the same software, model and effective serving fields from the running setup.
+`profile.yaml` supplies the configuration guide, the Run configuration block in `summary.md`, and the GPU, memory and runtime labels in the recipe index. Edit the profile and keep the generated markers. Generation uses the recorded fields in a fixed order, with no lookup of active runtime pins. Leave unknown values empty. For a manual session, fill the same software, model and effective serving fields from the running setup.
 
 | Section | Content |
 |---|---|
-| `id` | Model / format / hardware / memory identity; must re-slug to the recipe folder name. |
+| `id` | Model / format identity; shared by experiments regardless of their hardware. |
+| `recipe_folder` | Stable directory name when it has a suffix beyond the model and format. Omit for a new model-format directory. |
 | `hardware`, `os` | Measured host facts (CPU, RAM, GPU, driver). |
 | `software` | Harness, engine release and source revision, server, ROCm release, base image digest, and actual running image ID. |
 | `model` | Identity and quantization from the recipe locks. |
@@ -66,7 +67,7 @@ For a browser-only recipe like [ComfyUI](../recipes/comfyui/recipe.md), use a [l
 For workflows that share the ComfyUI service, add one task-oriented guide under `recipes/comfyui/use-cases/<task>.md` and link it from the recipe’s **Use cases** section. Write the steps for the browser UI and reuse the recipe’s model-folder instructions. Identify the template, required files, settings, and expected output. For optional one-command preparation, list the workflow’s pinned artifacts in `recipes/comfyui/config/workflows/<workflow>.lock.json` and link the command from the guide. Use the Hugging Face path relative to the repository in `filename`: the host mirrors its model subfolder, or uses `checkpoints/` for a bare filename.
 
 ```text
-recipes/<model-format-hardware-memory>/
+recipes/<recipe-id>/
   recipe.md
   setup.md
   config/
@@ -174,19 +175,11 @@ The generator writes the configuration footer. The baseline importer adds **Buil
 
 ## Recipe identity and folder name
 
-Use four parts in `id`, separated by ` / `:
+Use `Model / Format` for `id`, for example `Qwen3.8-27B / GGUF`. Qualify independently maintained quantizations in the format, such as `GGUF Unsloth UD-IQ3_XXS`. Lowercase the parts, replace runs of characters other than letters, digits, periods and hyphens with a hyphen, trim outer hyphens, and join the parts with a hyphen: `qwen3.8-27b-gguf`.
 
-```yaml
-id: Qwen3.8-27B / GGUF / RX 9070 XT / 16 GB VRAM
-```
+Keep the same folder and numbering when the GPU or its capacity changes. Record the observed GPU and memory in each experiment's `hardware` section; leave unknowns null. The folder is also the launcher ID and model-data path. Existing hardware-suffixed paths and four-part profiles remain valid; neither supplies measured hardware.
 
-The parts are model family and size, model format, graphics adapter or laptop/chip name, and memory capacity/type. Use `VRAM` for dedicated graphics memory and `unified memory` for shared CPU/GPU memory. Keep quantization and harness versions in their fields. For independently maintained quantizations, qualify the format part with provider and quantization, for example `GGUF ISTA IQ3_XXS` or `GGUF Unsloth UD-IQ3_XXS`, to give each recipe a distinct identity.
-
-The folder name is derived by lowercasing the parts, replacing runs of characters other than letters, digits, periods, and hyphens with a hyphen, trimming outer hyphens from each part, and joining the parts with hyphens. The example becomes `qwen3.8-27b-gguf-rx-9070-xt-16-gb-vram`.
-
-All results in a recipe use the same `id`. The generator checks the folder name and identifiers before writing. Different hardware or memory capacities belong in separate recipe folders. Different model families or independently maintained quantizations also receive separate recipes; sampling, context, and vision changes normally remain experiments.
-
-Measured capacities use binary units: GiB and MiB in display labels and result statistics, matching the `_gib` keys and the `unit` fields in `results.json`. Use decimal GB only for vendor capacities in identifiers and product prose, such as `16 GB VRAM` in `id`; a deliberately decimal measurement stays explicitly labeled, such as `GB (decimal)`. Disk and memory requirements in setup guides are measurements too: state them in GiB and derive the figures from the byte sizes in `config/models.lock.json` or the prepare script's output, never from marketplace or file-manager displays.
+Report measured capacities in GiB or MiB, matching the profile's `_gib` fields and the units in `results.json`. Use GB for a vendor's advertised capacity. Derive disk requirements in GiB from `config/models.lock.json` or the prepare script's output.
 
 The generated guide omits null values, blank strings, empty lists/mappings, and sections containing only empty values. Numeric zero and boolean false remain visible.
 

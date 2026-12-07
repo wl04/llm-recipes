@@ -46,6 +46,19 @@ class Recipe:
         """Data folder of this recipe under the models root; mirrors recipes/."""
         return paths.RECIPES_SUBPATH / self.name
 
+    def gpu_architecture(self) -> str:
+        """Architecture required by the selected image's build lock."""
+        path = self.runtime_directory / "container/versions.lock.json"
+        try:
+            lock = json.loads(path.read_text())
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Cannot read GPU architecture from {path}: {error}") from error
+        key = "architecture" if self.adapter == "strata" else "gpu_arch"
+        arch = lock.get(key) if isinstance(lock, dict) else None
+        if not isinstance(arch, str) or not arch:
+            raise ValueError(f"{path}: missing GPU architecture")
+        return arch
+
 
 @dataclass(frozen=True)
 class LaunchOptions:
@@ -640,14 +653,15 @@ def record_start_facts(
     image or an unwritable log directory raises; callers decide whether to abort or warn.
     """
     inspect = run if run is not None else _capture_quiet
-    collect = host if host is not None else host_facts.collect
     inspection = inspect(image_inspect_command(image_id or recipe.image))
     if inspection.returncode:
         raise ValueError((inspection.stderr.strip() or "docker image inspect failed")[:200])
     facts = start_facts(
         recipe,
         options,
-        host=collect(),
+        host=host()
+        if host is not None
+        else host_facts.collect(architecture=recipe.gpu_architecture()),
         image=parse_image_inspect(inspection.stdout),
         started_at=started_at(),
     )

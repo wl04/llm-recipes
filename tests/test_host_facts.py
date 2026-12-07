@@ -62,7 +62,13 @@ def make_host_tree(tmp_path: Path) -> dict[str, Path]:
 
 def collect(tmp_path: Path, lspci: Callable[[], str] = lambda: LSPCI_OUTPUT) -> dict[str, object]:
     tree = make_host_tree(tmp_path)
-    return host_facts.collect(hostname=lambda: "bench", lspci=lspci, **tree)
+    return host_facts.collect(
+        hostname=lambda: "bench",
+        lspci=lspci,
+        proc=tree["proc"],
+        sys_root=tree["sys_root"],
+        etc_root=tree["etc_root"],
+    )
 
 
 def test_host_facts_reads_os_kernel_gpu_cpu_and_ram_without_privileges(tmp_path: Path) -> None:
@@ -86,7 +92,28 @@ def test_gpu_block_picks_largest_amd_device_with_arch_and_driver(tmp_path: Path)
         "vram_total_gib": 15.92,
         "driver": "amdgpu",
         "pci_device": "0x7550",
+        "pci_address": "0000:03:00.0",
     }
+
+
+def test_gpu_block_reports_gfx1201_for_r9700_pci_id(tmp_path: Path) -> None:
+    tree = make_host_tree(tmp_path)
+    (tree["sys_root"] / "bus/pci/devices/0000:03:00.0/device").write_text("0x7551\n")
+
+    gpu = host_facts.gpu_block(tree["sys_root"], lspci=lambda: "")
+
+    assert gpu["gfx_arch"] == "gfx1201"
+
+
+def test_gpu_block_reports_locked_device_on_mixed_architecture_host(tmp_path: Path) -> None:
+    tree = make_host_tree(tmp_path)
+    pci = tree["sys_root"] / "bus/pci/devices"
+    _gpu_device(pci, "0000:05:00.0", "0x744c", 48 * 1024**3, "amdgpu")
+
+    gpu = host_facts.gpu_block(tree["sys_root"], architecture="gfx1201")
+
+    assert gpu["pci_address"] == "0000:03:00.0"
+    assert gpu["pci_device"] == "0x7550"
 
 
 def test_gpu_block_reports_unknown_arch_for_unreviewed_device_id(tmp_path: Path) -> None:

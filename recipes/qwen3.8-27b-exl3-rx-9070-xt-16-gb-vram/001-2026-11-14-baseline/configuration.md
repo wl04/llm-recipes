@@ -4,7 +4,7 @@
 
 <!-- BEGIN GENERATED CONFIGURATIONS -->
 
-# Qwen3.8-27B / EXL3 / RX 9070 XT / 16 GB VRAM
+# Qwen3.8-27B / EXL3
 
 
 ## Hardware

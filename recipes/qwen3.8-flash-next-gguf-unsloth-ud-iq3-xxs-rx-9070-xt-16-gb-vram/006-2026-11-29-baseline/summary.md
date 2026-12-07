@@ -7,7 +7,7 @@
 | Setting | Value |
 |---|---|
 | Runtime | Strata 0.1.70 (v0.2.23) |
-| GPU stack | ROCm 10.2.0 · Radeon RX 9070/9070 XT/9070 GRE (gfx1201) |
+| GPU stack | ROCm 10.2.0 · Radeon RX 9070/9070 XT/9070 GRE (gfx1201) · 16 GiB VRAM |
 | Model | Qwen3.8-Flash-Next UD-IQ3_XXS · Strata |
 | Context and cache | 131,072 tokens · INT8 KV · 32,768 GPU-resident cells |
 | Drafting and vision | MTP · 4 draft tokens · CPU vision · 1,024 image tokens |

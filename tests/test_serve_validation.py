@@ -64,7 +64,7 @@ def test_main_passes_validated_settings_to_tabby_when_preparation_matches(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "previous")
     monkeypatch.setattr(
-        subprocess, "check_output", lambda *args, **kwargs: '["Other GPU","AMD RX 9070 XT"]'
+        subprocess, "check_output", lambda *args, **kwargs: '{"index":1,"gpu":"R9700"}'
     )
     monkeypatch.setattr(serve, "prepare_runtime", lambda _source: instance)
     execv = Mock()
@@ -322,7 +322,7 @@ def test_main_selects_draft_and_build_from_recipe_release(
     instance.mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
-    monkeypatch.setattr(subprocess, "check_output", lambda *_args, **_kwargs: '["RX 9070 XT"]')
+    monkeypatch.setattr(subprocess, "check_output", lambda *_a, **_kw: '{"index":0,"gpu":"GPU"}')
     monkeypatch.setattr(serve, "prepare_runtime", lambda _source: instance)
     monkeypatch.setattr(os, "execv", Mock())
     monkeypatch.setattr(sys, "argv", ["serve", "--recipe", str(config.parent)])

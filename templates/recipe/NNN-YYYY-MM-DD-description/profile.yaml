@@ -1,4 +1,4 @@
-id: Model / Format / Hardware / Memory
+id: Model / Format
 hardware:
   cpu: CPU model
   gpu: GPU model

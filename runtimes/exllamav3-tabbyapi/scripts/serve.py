@@ -4,7 +4,6 @@
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -98,9 +97,9 @@ def verify_draft_manifest(
 
 def verify_preparation(config: dict[str, Any], draft_on: bool, recipe: Path, pins: Path) -> None:
     """Verify the mounted prepared models match the locked revisions and conversion settings."""
-    models_lock = json.loads((recipe / "config/models.lock.json").read_text())
-    recipe_lock = json.loads((RUNTIME / pins / "container/versions.lock.json").read_text())
-    image_lock = json.loads(Path("/opt/build/versions.lock.json").read_text())
+    models_lock = exl3_layout.read_object(recipe / "config/models.lock.json")
+    recipe_lock = exl3_layout.read_object(RUNTIME / pins / "container/versions.lock.json")
+    image_lock = exl3_layout.read_object(Path("/opt/build/versions.lock.json"))
     if image_lock != recipe_lock:
         raise RuntimeError("Image pins differ from checkout; rebuild the recipe image")
     folders = [("model", models_lock["target"], "")]
@@ -182,16 +181,9 @@ def main() -> None:
     if args.check_config:
         return
     verify_preparation(config, args.draft == "on", recipe, pins)
-    # Probe in a child process so visibility is set before the server initializes HIP.
-    probe = (
-        "import torch,json; "
-        "print(json.dumps([torch.cuda.get_device_name(i) "
-        "for i in range(torch.cuda.device_count())]))"
-    )
-    names = json.loads(subprocess.check_output([sys.executable, "-c", probe], text=True))
-    device = gpu.select_device(names)
+    device, name = gpu.selected_device()
     os.environ["HIP_VISIBLE_DEVICES"] = str(device)
-    print(f"Selected RX 9070 XT (original HIP index {device})", flush=True)
+    print(f"Selected {name} (original HIP index {device})", flush=True)
     runtime = prepare_runtime(Path("/opt/src/tabbyAPI"))
     (runtime / "logs").symlink_to(Path("/logs"), target_is_directory=True)
     destination = runtime / "config.yml"

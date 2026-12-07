@@ -82,7 +82,7 @@ def _parser() -> argparse.ArgumentParser:
         "--keep-running", action="store_true", help="Do not stop the server afterwards"
     )
     run.add_argument("--model", help="Served model ID (default: the only served model)")
-    run.add_argument("--gpu-pci", help="GPU PCI address (default: the AMD GPU with most VRAM)")
+    run.add_argument("--gpu-pci", help="PCI address to measure; must match the managed runtime")
     run.add_argument("--no-gpu", action="store_true", help="Skip GPU telemetry")
     run.add_argument("--image", type=Path, help="Vision image to use instead of the shared one")
     run.add_argument("--request-extra", help="JSON object merged into every request body")
@@ -350,21 +350,21 @@ class Plan:
     model: str | None = None
 
 
-def _system_facts() -> dict[str, object] | None:
+def _system_facts(architecture: str | None, address: str | None) -> dict[str, object] | None:
     """Host facts for ``meta.json``; a missing fact degrades to null instead of failing the run."""
     try:
-        return host_facts.collect()
+        return host_facts.collect(architecture=architecture, gpu_address=address)
     except OSError as error:
         _progress(f"Host facts unavailable: {error}")
         return None
 
 
-def _find_gpu(requested: str | None) -> tuple[str | None, list[str]]:
-    if requested:
-        return requested, [requested]
+def _find_gpu(requested: str | None, architecture: str | None) -> tuple[str | None, list[str]]:
     try:
-        return sources.find_gpu()
+        return sources.find_gpu(architecture=architecture, address=requested)
     except SourceError as error:
+        if architecture or requested:
+            raise
         _progress(f"GPU telemetry disabled: {error}")
         return None, []
 
@@ -537,6 +537,7 @@ def _run_config(
     extra: dict[str, Any],
     gpu_address: str | None,
     candidates: list[str],
+    architecture: str | None,
 ) -> RunConfig:
     """Assemble the run record inputs from the validated command line and the plan."""
     gpu_device = Path("/sys/bus/pci/devices") / gpu_address if gpu_address else None
@@ -546,7 +547,7 @@ def _run_config(
             "revision": host.repository_revision(root),
             "python": platform.python_version(),
             "kernel": platform.release(),
-            "system": _system_facts(),
+            "system": _system_facts(architecture, gpu_address),
         },
         "workload": {"image": str(args.image or "assets/checks/amdgpu-top.png")},
         "gpu": {"address": gpu_address, "candidates": candidates},
@@ -634,7 +635,10 @@ def _run_command(args: argparse.Namespace, suite: SuiteConfig, root: Path, recip
         print(str(error), file=sys.stderr)
         return ExitCode.USAGE
     try:
-        gpu_address, candidates = (None, []) if args.no_gpu else _find_gpu(args.gpu_pci)
+        architecture = recipe.gpu_architecture() if recipe is not None else None
+        gpu_address, candidates = (
+            (None, []) if args.no_gpu else _find_gpu(args.gpu_pci, architecture)
+        )
         if recipe is not None:
             try:
                 refresh_sudo_ticket()
@@ -650,7 +654,7 @@ def _run_command(args: argparse.Namespace, suite: SuiteConfig, root: Path, recip
         print(f"Preflight failed: {error}", file=sys.stderr)
         return ExitCode.PREFLIGHT_FAILED if not isinstance(error, ValueError) else ExitCode.USAGE
     config = _run_config(
-        args, plan, suite, root, corpus, expectations, extra, gpu_address, candidates
+        args, plan, suite, root, corpus, expectations, extra, gpu_address, candidates, architecture
     )
     sampler = Sampler(plan.monitoring.sources, suite.sample_interval_s, writer.append_sample)
     runner = Runner(

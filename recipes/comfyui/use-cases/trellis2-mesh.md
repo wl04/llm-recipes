@@ -1,6 +1,6 @@
 # Generate a mesh with TRELLIS.2
 
-Start with a single, centered image of a figurine on a plain background. The bundled **Pixal3D & TRELLIS.2: Image to Model** template can export a textured asset or, with one extra output node, the shape alone for printing. This graph still needs a workstation test on the recipe’s RX 9070 XT. [Upstream workflow guide](https://docs.comfy.org/tutorials/3d/trellis2)
+Start with a single, centered image of a figurine on a plain background. The bundled **Pixal3D & TRELLIS.2: Image to Model** template can export a textured asset or, with one extra output node, the shape alone for printing. This graph still needs a workstation test on the target GPU. [Upstream workflow guide](https://docs.comfy.org/tutorials/3d/trellis2)
 
 ## Open the workflow
 

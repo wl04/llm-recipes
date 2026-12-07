@@ -279,17 +279,23 @@ def rows(
             yield f"| {cell(label)} | {value_cell(value)} |"
 
 
+def model_format_slug(recipe_name: str) -> str:
+    """Return the model-format portion of a neutral or hardware-suffixed recipe path."""
+    return re.sub(r"-(?:rx|rtx|gtx|arc|mi)-.+-\d+-gb-vram$", "", recipe_name)
+
+
 def profile_identity(data: Mapping[str, object]) -> tuple[str, str]:
     caption = data.get("id")
     if not isinstance(caption, str):
-        raise ValueError("Profile id must be Model / Format / Hardware / Memory")
+        raise ValueError("Profile id must be Model / Format")
     parts = caption.split(" / ")
-    if len(parts) != 4 or any(not part.strip() for part in parts):
-        raise ValueError(
-            "Profile id must have four nonempty parts: Model / Format / Hardware / Memory"
-        )
+    if len(parts) not in (2, 4) or any(not part.strip() for part in parts):
+        raise ValueError("Profile id must be Model / Format or a four-part hardware-specific id")
     slug = "-".join(re.sub(r"[^a-z0-9.-]+", "-", part.lower()).strip("-") for part in parts)
-    return caption, slug
+    folder = data.get("recipe_folder", slug)
+    if not isinstance(folder, str) or (folder != slug and not folder.startswith(f"{slug}-")):
+        raise ValueError(f"Recipe folder must match the model and format: {slug}")
+    return " / ".join(parts[:2]), folder
 
 
 def display_label(path: str, overrides: Mapping[str, object]) -> str:
@@ -522,7 +528,7 @@ def render(result: Path) -> str:
     suite = suite_version(result)
     lines = [f"# {cell(caption)}", ""]
     for key, value in data.items():
-        if key in {"labels", "id", "title"} or empty(value):
+        if key in {"labels", "id", "recipe_folder", "title"} or empty(value):
             continue
         if key == "settings":
             continue
@@ -673,9 +679,18 @@ def _with_unit(value: object, unit: str) -> str:
     return "" if empty(value) else str(value)
 
 
+def _measured_gpu(data: Mapping[str, object]) -> str:
+    hardware = _group(data, "hardware")
+    memory = _group(hardware, "memory")
+    parts = [str(hardware["gpu"])] if not empty(hardware.get("gpu")) else []
+    for field, label in (("dedicated_vram_gib", "VRAM"), ("unified_memory_gib", "unified")):
+        if not empty(capacity := memory.get(field)):
+            parts.append(f"{capacity} GiB {label}")
+    return " · ".join(parts)
+
+
 def _run_configuration(data: Mapping[str, object]) -> str:
     runtime, backend = _stack(data)
-    hardware = _group(data, "hardware")
     model = _group(data, "model")
     settings = _group(data, "settings")
     serving = _group(settings, "serving")
@@ -701,7 +716,7 @@ def _run_configuration(data: Mapping[str, object]) -> str:
     thinking = _group(settings, "thinking").get("enabled")
     fields = (
         ("Runtime", (runtime,)),
-        ("GPU stack", (backend, hardware.get("gpu"))),
+        ("GPU stack", (backend, _measured_gpu(data))),
         ("Model", (model_name, quantization)),
         (
             "Context and cache",
@@ -793,8 +808,8 @@ def update_index(
     lines = [
         "## Experiments",
         "",
-        "| Experiment | Runtime | Configuration | Results |",
-        "|---|---|---|---|",
+        "| Experiment | GPU and memory | Runtime | Configuration | Results |",
+        "|---|---|---|---|---|",
     ]
     profiles = list(recipe.glob("*/profile.yaml"))
     if additional is not None:
@@ -815,7 +830,7 @@ def update_index(
             raise ValueError(f"{profile}: expected a YAML mapping")
         stack = " / ".join(filter(None, _stack(data)))
         lines.append(
-            f"| {cell(titles[0])} | {cell(stack or None)} | "
+            f"| {cell(titles[0])} | {cell(_measured_gpu(data) or None)} | {cell(stack or None)} | "
             f"[Configuration]({result.name}/configuration.md) | "
             f"[Results]({result.name}/summary.md) |"
         )

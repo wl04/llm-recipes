@@ -2,6 +2,7 @@ import hashlib
 import json
 import runpy
 import struct
+import subprocess
 import time
 import zlib
 from http.client import RemoteDisconnected
@@ -31,10 +32,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_check_service_retries_disconnected_socket_during_startup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    lock = {"gpu_name": "RX 9070 XT", "comfyui_version": "0.46.4", "torch_version": "2.15.0"}
+    lock = {"comfyui_version": "0.46.4", "torch_version": "2.15.0+rocm10.2.0"}
     stats = {
-        "system": {"comfyui_version": "0.46.4", "pytorch_version": "2.15.0"},
-        "devices": [{"name": "AMD RX 9070 XT"}],
+        "system": {"comfyui_version": "0.46.4", "pytorch_version": "2.15.0+rocm10.2.0"},
+        "devices": [{"name": "cuda:0 Radeon AI PRO R9700", "type": "cuda"}],
     }
     failures = iter([RemoteDisconnected("starting"), ConnectionResetError("starting")])
 
@@ -47,6 +48,17 @@ def test_check_service_retries_disconnected_socket_during_startup(
     monkeypatch.setattr(time, "sleep", lambda _: None)
 
     assert comfy.check_service("http://127.0.0.1:8188", lock, 5.0) == stats
+
+
+@pytest.mark.parametrize("types", [[], ["cpu"], ["cuda", "cuda"]])
+def test_check_service_rejects_unexpected_device_set(
+    monkeypatch: pytest.MonkeyPatch, types: list[str]
+) -> None:
+    stats = {"system": {}, "devices": [{"name": kind, "type": kind} for kind in types]}
+    monkeypatch.setattr(comfy, "api_request", lambda *_args: stats)
+
+    with pytest.raises(ValueError, match="one HIP device"):
+        comfy.check_service("http://127.0.0.1:8188", {}, 1.0)
 
 
 def test_start_resolves_comfyui_again_while_holding_data_guard(
@@ -81,6 +93,27 @@ def test_start_resolves_comfyui_again_while_holding_data_guard(
 
     assert launch.main(["start", "comfyui", "--models", str(tmp_path)]) == 0
     assert seen == ["initial lookup", "comfyui:candidate"]
+
+
+def test_serve_checks_mounted_device_probe_when_image_lock_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = ROOT / "runtimes/comfyui"
+    serve = runpy.run_path(str(runtime / "scripts/serve.py"))
+    monkeypatch.setattr(Path, "read_bytes", lambda _path: b"same build pins")
+    probes = []
+
+    def reject(command: list[str], **_kwargs: object) -> None:
+        probes.append(Path(command[1]))
+        raise subprocess.CalledProcessError(1, command, stderr="Expected one gfx1201 device")
+
+    monkeypatch.setattr(subprocess, "run", reject)
+    log = tmp_path / "server.log"
+    args = ["--runtime-lock", "lock", "--port", "8188", "--models", str(tmp_path)]
+
+    assert serve["main"](args, log=log) == 1
+    assert probes == [runtime / "container/check_image.py"]
+    assert "Expected one gfx1201 device" in log.read_text()
 
 
 def test_serve_persists_error_when_runtime_lock_is_missing(

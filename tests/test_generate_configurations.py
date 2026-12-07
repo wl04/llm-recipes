@@ -66,7 +66,7 @@ def test_main_rewrites_stale_document_and_preserves_authored_content(
     document = configuration_path(tmp_path).read_text()
     assert "Authored overview." in document
     assert "Authored footer." in document
-    assert f"# {CAPTION}" in document
+    assert "# Test Model / FMT\n" in document
     assert "| Test GPU |" in document
 
 
@@ -197,7 +197,9 @@ def test_update_index_orders_same_day_experiments_by_sequence_and_links_them(
     recipe = write_recipe_tree(tmp_path)
     second = recipe / "002-2026-01-01-second"
     second.mkdir()
-    (second / "profile.yaml").write_text(PROFILE.format(caption=CAPTION))
+    profile = yaml.safe_load(PROFILE.format(caption=CAPTION))
+    profile["hardware"] = {"gpu": "Radeon AI PRO R9700", "memory": {"dedicated_vram_gib": 32}}
+    (second / "profile.yaml").write_text(yaml.safe_dump(profile))
     (second / "summary.md").write_text("# 002 · 2026-01-01 — Second\n")
     (second / "configuration.md").write_text(CONFIGURATION)
 
@@ -208,6 +210,9 @@ def test_update_index_orders_same_day_experiments_by_sequence_and_links_them(
     assert index.index("002 · 2026-01-01 — Second") < index.index("001 · 2026-01-01 — Test")
     assert "[Configuration](001-2026-01-01-test/configuration.md)" in index
     assert "[Results](002-2026-01-01-second/summary.md)" in index
+    rows = index.splitlines()
+    assert any("002 ·" in row and "Radeon AI PRO R9700 · 32 GiB VRAM" in row for row in rows)
+    assert any("001 ·" in row and "Test GPU" in row and "R9700" not in row for row in rows)
 
 
 def test_update_index_fails_when_result_is_missing_configuration(

@@ -2,7 +2,7 @@
 
 ## Runtime and capacity
 
-Allow 110 GiB of free disk space for model preparation. The tested system had 16 GB VRAM and 64 GB RAM. From the repository root, build the pinned image and check GPU access:
+Allow 110 GiB of free disk space for model preparation. See the [experiment table](recipe.md#experiments) for measured GPUs and capacities. From the repository root, build the pinned image and check GPU access:
 
 ```bash
 recipe=qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram

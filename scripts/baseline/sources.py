@@ -122,17 +122,19 @@ def read_gpu(device: Path) -> Reading:
     return reading
 
 
-def find_gpu(pci_root: Path = Path("/sys/bus/pci/devices")) -> tuple[str, list[str]]:
-    """Choose the AMD device with the most VRAM, and list all AMD candidates by VRAM.
-
-    Raises:
-        SourceError: no AMD GPU with a readable VRAM size was found.
-    """
+def find_gpu(
+    pci_root: Path = Path("/sys/bus/pci/devices"),
+    *,
+    architecture: str | None = None,
+    address: str | None = None,
+) -> tuple[str, list[str]]:
+    """Choose the measured PCI device and list all AMD candidates by VRAM."""
     devices = host_facts.amd_devices(pci_root)
-    if not devices:
-        raise SourceError("No AMD GPU with readable VRAM was found")
-    candidates = [name for _, name in devices]
-    return candidates[0], candidates
+    try:
+        _, selected = host_facts.select_amd_device(pci_root, devices, architecture, address)
+    except host_facts.HostFactsError as error:
+        raise SourceError(str(error)) from error
+    return selected, [name for _, name in devices]
 
 
 def _kib(value: str) -> int:

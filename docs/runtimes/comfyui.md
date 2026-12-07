@@ -1,6 +1,6 @@
 # ComfyUI on ROCm
 
-[Build and run the recipe](../../recipes/comfyui/setup.md). This runtime targets a single Radeon RX 9070 XT (`gfx1201`) on a Linux workstation, including hosts with an integrated Radeon. It selects the discrete GPU before starting ComfyUI and uses upstream attention and dynamic VRAM defaults. Keep the unauthenticated browser service on loopback. The server runs with custom and partner nodes disabled and the frontend in offline mode.
+[Build and run the recipe](../../recipes/comfyui/setup.md). The image probe requires exactly one visible GPU matching the build lock's `gpu_arch` (`gfx1201`), even on hosts with an integrated Radeon. It selects the discrete GPU before starting ComfyUI and uses upstream attention and dynamic VRAM defaults. Keep the unauthenticated browser service on loopback. The server runs with custom and partner nodes disabled and the frontend in offline mode.
 
 ## Build pins
 
@@ -28,7 +28,7 @@ The launcher creates the directories on start. Different instances of this recip
 
 ## Workstation acceptance
 
-**Status: passed on the RX 9070 XT.** Run the [setup commands](../../recipes/comfyui/setup.md) on the RX 9070 XT, then record:
+**Status: passed on the RX 9070 XT.** Run the [setup commands](../../recipes/comfyui/setup.md) on each GPU to validate it, then record:
 
 1. Save the image ID from the build or instance `facts.json`, plus the Torch/HIP versions, device name, attention backend and dynamic VRAM status from `server.log`. Confirm the browser opens on `http://127.0.0.1:8188/` and `--service-only` identifies the discrete GPU before preparing the checkpoint.
 2. Prepare the checkpoint and run the check against a freshly started, idle server. The [native API graph](../../runtimes/comfyui/workflows/smoke.json) samples with `KSampler`, decodes with `VAEDecode`, and persists with `SaveImage`. Seeds `42101` (cold) and `42102` (warm) force sampling and decode on both runs. Record the separate elapsed times, reported 512 × 512 PNG paths, and any memory warnings or tiled VAE fallback from `server.log`.

@@ -2,7 +2,7 @@
 
 Use **HY 3D 2.1** to generate an untextured mesh from a single image. The native ComfyUI graph produces a GLB file. Blender and your slicer handle mesh repair, physical scale, and print preparation. A figurine with a broad base and a clear silhouette makes a good first subject. Single-view generation infers the hidden surfaces, so inspect the back before printing.
 
-**Hardware and validation.** Tencent reports 10 GB VRAM for shape generation in its implementation. This makes the shape workflow a candidate for the RX 9070 XT with 16 GB VRAM. The recipe’s workstation check covers image generation; mesh generation and a physical print still need verification. For an object you can photograph from several angles, the native **Hunyuan3D-2mv** workflow takes front, left, back, and right views to constrain the geometry. It uses a different checkpoint. [Tencent requirements](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1#readme) · [ComfyUI workflow comparison](https://docs.comfy.org/tutorials/3d/hunyuan3D-2)
+**Hardware and validation.** Tencent reports 10 GB VRAM for shape generation in its implementation. The recipe’s workstation check covers image generation; mesh generation and a physical print still need verification. For an object you can photograph from several angles, the native **Hunyuan3D-2mv** workflow takes front, left, back, and right views to constrain the geometry. It uses a different checkpoint. [Tencent requirements](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1#readme) · [ComfyUI workflow comparison](https://docs.comfy.org/tutorials/3d/hunyuan3D-2)
 
 ## Generate the mesh
 

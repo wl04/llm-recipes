@@ -34,20 +34,10 @@ FACTS_NAME = "facts.json"
 ENGINE_DISPLAY = {"exllamav3": "ExLlamaV3", "strata": "Strata"}
 SERVER_DISPLAY = {"tabbyapi": "TabbyAPI", "strata": "Strata"}
 
-# Recipe folder tokens that begin the hardware and format sections of the name
-# ``<model>-<format>-<hardware>-<memory>`` documented in docs/authoring.md.
-GPU_HEAD_TOKENS = frozenset({"rx", "rtx", "arc", "gtx", "mi"})
 FORMAT_HEAD_TOKENS = frozenset({"gguf", "exl3", "exl2", "awq", "mlx", "gptq"})
 # Slug tokens whose generated display form is spelled in capitals.
 UPPERCASE_TOKENS = frozenset(
     {
-        "gb",
-        "vram",
-        "xt",
-        "rx",
-        "rtx",
-        "arc",
-        "gtx",
         "gguf",
         "exl3",
         "exl2",
@@ -65,7 +55,6 @@ UPPERCASE_TOKENS = frozenset(
         "mtp",
     }
 )
-MEMORY_TAIL = re.compile(r"^(?P<rest>.+)-(?P<size>\d+)-gb-vram$")
 RUN_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 FOLDER_NUMBER = re.compile(r"^(\d{3})-")
 SUFFIX_RULE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
@@ -146,50 +135,29 @@ def _display_token(token: str) -> str:
     return token[:1].upper() + token[1:]
 
 
-def recipe_identity(recipe_dir: Path) -> str:
-    """Profile id shared by all experiments of one recipe.
-
-    Reuses the id of the recipe's earliest existing experiment so the identity
-    never splits over wording drift; folder-derived parts serve only the first
-    experiment of a recipe.
-    """
+def recipe_identity(recipe_dir: Path) -> dict[str, str]:
+    """Reuse the model/format caption while retaining the operational folder name."""
     for profile in sorted(recipe_dir.glob("*/profile.yaml")):
         try:
             existing = yaml.safe_load(profile.read_text(encoding="utf-8"))
         except OSError, yaml.YAMLError:
             continue
-        identifier = existing.get("id") if isinstance(existing, dict) else None
-        if isinstance(identifier, str) and identifier.strip():
-            return identifier.strip()
-    model, format_part, hardware, memory = experiment_identity(recipe_dir.name)
-    return f"{model} / {format_part} / {hardware} / {memory}"
+        if isinstance(existing, dict) and existing.get("id"):
+            caption, folder = generator.profile_identity(existing)
+            if folder != recipe_dir.name:
+                raise ValueError(f"{profile}: recipe folder must be {folder}")
+            break
+    else:
+        caption = " / ".join(experiment_identity(recipe_dir.name))
+    fields = {"id": caption}
+    if generator.profile_identity(fields)[1] != recipe_dir.name:
+        fields["recipe_folder"] = recipe_dir.name
+    return fields
 
 
-def experiment_identity(recipe_name: str) -> tuple[str, str, str, str]:
-    """Split ``<model>-<format>-<hardware>-<memory>`` into the four profile id parts.
-
-    The generated parts re-slug to the recipe folder name, so the generator accepts
-    the profile without a custom ``id``. Raises ValueError when the folder name does
-    not follow the documented naming rule.
-    """
-    memory = MEMORY_TAIL.fullmatch(recipe_name)
-    if memory is None:
-        raise ValueError(
-            f"{recipe_name}: the folder name must end with a memory part, "
-            "such as 16-gb-vram (see the naming rule in docs/authoring.md)"
-        )
-    head = memory["rest"].split("-")
-    memory_part = f"{memory['size']} GB VRAM"
-    gpu_at = next(
-        (i for i, token in enumerate(head) if token in GPU_HEAD_TOKENS),
-        None,
-    )
-    if gpu_at is None or gpu_at == 0:
-        raise ValueError(
-            f"{recipe_name}: no hardware part such as rx-9070-xt before the memory part"
-        )
-    hardware = " ".join(_display_token(token) for token in head[gpu_at:])
-    model_and_format = head[:gpu_at]
+def experiment_identity(recipe_name: str) -> tuple[str, str]:
+    """Derive a model and format for the first experiment in a recipe."""
+    model_and_format = generator.model_format_slug(recipe_name).split("-")
     format_at = next(
         (i for i, token in enumerate(model_and_format) if token in FORMAT_HEAD_TOKENS),
         None,
@@ -200,7 +168,7 @@ def experiment_identity(recipe_name: str) -> tuple[str, str, str, str]:
         raise ValueError(f"{recipe_name}: no model part before the format part")
     model = "-".join(_display_token(token) for token in model_and_format[:format_at])
     format_part = " ".join(_display_token(token) for token in model_and_format[format_at:])
-    return model, format_part, hardware, memory_part
+    return model, format_part
 
 
 def _gpu_sku(description: str) -> str:
@@ -663,13 +631,13 @@ def build_profile(
     )
     runtime = _obj(_dig(facts, "runtime_inputs", "descriptor")) or runtime
     lock = _obj(_dig(facts, "runtime_inputs", "versions")) or lock
-    _, format_part, _, _ = experiment_identity(recipe_dir.name)
+    identity = recipe_identity(recipe_dir)
     return {
-        "id": recipe_identity(recipe_dir),
+        **identity,
         "hardware": hardware_block(system),
         "os": os_block(system, meta),
         "software": software_block(meta, facts, runtime, lock, system, recipe_dir.parents[1]),
-        "model": model_block(recipe_dir, format_part),
+        "model": model_block(recipe_dir, identity["id"].split(" / ")[1]),
         "settings": settings_block(meta, results, facts, recipe_dir, adapter),
     }
 
@@ -732,7 +700,7 @@ def session_profile(
     )
     runtime = _obj(_dig(facts, "runtime_inputs", "descriptor")) or runtime
     lock = _obj(_dig(facts, "runtime_inputs", "versions")) or lock
-    _, format_part, _, _ = experiment_identity(recipe_dir.name)
+    identity = recipe_identity(recipe_dir)
     options = _obj(facts.get("options"))
     serving: dict[str, Any] = {}
     if isinstance(adapter, str):
@@ -745,11 +713,11 @@ def session_profile(
     if image.get("image_digests"):
         serving["image_digest"] = image["image_digests"][0]
     return {
-        "id": recipe_identity(recipe_dir),
+        **identity,
         "hardware": hardware_block(system),
         "os": os_block(system, meta),
         "software": software_block(meta, facts, runtime, lock, system, root),
-        "model": model_block(recipe_dir, format_part),
+        "model": model_block(recipe_dir, identity["id"].split(" / ")[1]),
         "settings": {
             "serving": serving,
             "sampling": dict(sampling) if sampling else None,

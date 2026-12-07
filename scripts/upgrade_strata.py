@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and check an isolated Strata release on the RX 9070 XT workstation."""
+"""Prepare and check an isolated Strata release on the target workstation."""
 
 import argparse
 import fcntl

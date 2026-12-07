@@ -1,6 +1,6 @@
 # ExLlamaV3 / TabbyAPI runtime
 
-The shared runtime builds ExLlamaV3 against AMD's ROCm/PyTorch image and serves through TabbyAPI. It targets `gfx1201` and selects the RX 9070 XT by name. Recipes provide target/draft locks, conversion options, native TabbyAPI settings, and Pi metadata.
+The shared runtime builds ExLlamaV3 against AMD's ROCm/PyTorch image and serves through TabbyAPI. Preparation, serving and the image check require exactly one visible GPU matching the build lock's `gpu_arch` (`gfx1201`). A matching architecture is not a model-loading or generation test; run the recipe checks on each new card. Recipes provide target/draft locks, conversion options, native TabbyAPI settings, and Pi metadata.
 
 ## Build and check
 

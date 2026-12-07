@@ -127,6 +127,25 @@ def test_find_gpu_prefers_the_device_with_most_vram_and_lists_candidates(tmp_pat
     assert candidates == ["0000:03:00.0", "0000:12:00.0"]
 
 
+def test_find_gpu_selects_locked_architecture_over_larger_card(tmp_path: Path) -> None:
+    target = make_gpu(tmp_path, "0000:03:00.0", vram_total=32 * 1024**3)
+    other = make_gpu(tmp_path, "0000:04:00.0", vram_total=48 * 1024**3)
+    write(target / "device", "0x7551\n")
+    write(other / "device", "0x744c\n")
+
+    address, _ = sources.find_gpu(tmp_path, architecture="gfx1201")
+
+    assert address == target.name
+
+
+def test_find_gpu_rejects_ambiguous_locked_architecture(tmp_path: Path) -> None:
+    for address in ("0000:03:00.0", "0000:04:00.0"):
+        write(make_gpu(tmp_path, address) / "device", "0x7551\n")
+
+    with pytest.raises(sources.SourceError, match="gfx1201"):
+        sources.find_gpu(tmp_path, architecture="gfx1201")
+
+
 def test_find_gpu_rejects_machine_without_amd_gpu(tmp_path: Path) -> None:
     write(tmp_path / "0000:00:1f.0" / "vendor", "0x8086\n")
 

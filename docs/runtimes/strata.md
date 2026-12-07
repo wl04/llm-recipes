@@ -32,7 +32,7 @@ Both recipes start with a GPU-resident KV window of 32,768 tokens. Strata can sh
 
 To pin 40,960 tokens, set `"user_args": ["--kv-resident", "40960"]` in the recipe’s `config/strata.json`. If `user_args` already exists, append the flag and value to it. Remove the pair to restore automatic fitting. When using the installed launcher, run `python3 scripts/install.py install` after editing the checkout, then restart the instance.
 
-## Upgrade Strata on the RX 9070 XT
+## Upgrade Strata
 
 For a release already selected on `main`, pull and reinstall with serving instances stopped. If you already prepared that build on this machine, you can start the recipe immediately. For a fresh machine, follow the recipe setup above.
 

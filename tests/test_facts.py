@@ -166,7 +166,7 @@ def drive_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: str) -> P
     monkeypatch.setattr(launch, "refresh_sudo_ticket", lambda: None)
     monkeypatch.setattr(launch, "gpu_groups", list)
     monkeypatch.setattr(launch, "run_command", fake_start)
-    monkeypatch.setattr(host_facts, "collect", lambda: dict(HOST))
+    monkeypatch.setattr(host_facts, "collect", lambda **_kwargs: dict(HOST))
 
     def fake_inspect(command: list[str]) -> subprocess.CompletedProcess[str]:
         if command[3] == "container":

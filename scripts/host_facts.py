@@ -16,9 +16,8 @@ from pathlib import Path
 GIB = 1024**3
 AMD_VENDOR = "0x1002"
 
-#: PCI device IDs whose AMD gfx architecture is established; matches the ROCm
-#: device maps used by vLLM and ROCm tooling (0x7550 = Navi 48, gfx1201).
-GFX_ARCH_BY_DEVICE = {"0x7550": "gfx1201"}
+#: Reviewed Navi 48 PCI IDs: consumer Radeon and Radeon AI PRO, respectively.
+GFX_ARCH_BY_DEVICE = {"0x7550": "gfx1201", "0x7551": "gfx1201"}
 
 _GPU_LINE = re.compile(
     r"^(?P<addr>[0-9a-f:.]+)\s+\S.*?:\s+(?P<desc>.+)\s+\[(?P<ids>[0-9a-f]{4}:[0-9a-f]{4})\]"
@@ -87,11 +86,7 @@ def memory_total_gib(proc: Path = Path("/proc")) -> float:
 
 
 def amd_devices(pci_root: Path) -> list[tuple[int, str]]:
-    """AMD PCI devices with a readable VRAM size, largest VRAM first, PCI name as tie-break.
-
-    This is the machine's GPU selection rule: the first entry is the discrete GPU to measure
-    and to report, and every entry is a candidate for the same role.
-    """
+    """AMD PCI devices with readable VRAM, sorted by capacity then PCI address."""
     found: list[tuple[int, str]] = []
     if pci_root.is_dir():
         for device in pci_root.iterdir():
@@ -107,6 +102,31 @@ def amd_devices(pci_root: Path) -> list[tuple[int, str]]:
             found.append((vram, device.name))
     found.sort(key=lambda item: (-item[0], item[1]))
     return found
+
+
+def select_amd_device(
+    pci_root: Path,
+    devices: list[tuple[int, str]],
+    architecture: str | None,
+    address: str | None = None,
+) -> tuple[int, str]:
+    """Match the runtime's architecture, or an attached server's requested PCI address."""
+    if not devices:
+        raise HostFactsError(f"No AMD GPU with readable VRAM found under {pci_root}")
+    matches = devices
+    if architecture:
+        matches = [
+            (size, name)
+            for size, name in devices
+            if GFX_ARCH_BY_DEVICE.get(_read_text(pci_root / name / "device")) == architecture
+        ]
+        if len(matches) != 1:
+            raise HostFactsError(f"Expected one {architecture} PCI device, found {matches}")
+    if address is not None:
+        matches = [device for device in matches if device[1] == address]
+        if not matches:
+            raise HostFactsError(f"PCI address {address} does not match the selected GPU")
+    return matches[0]
 
 
 def _lspci() -> str:
@@ -128,17 +148,18 @@ def parse_gpu_description(lspci_output: str, pci_address: str) -> str | None:
 def gpu_block(
     sys_root: Path = Path("/sys"),
     lspci: Callable[[], str] | None = None,
+    *,
+    architecture: str | None = None,
+    address: str | None = None,
 ) -> dict[str, object]:
     """Discrete GPU facts: description, gfx architecture, VRAM, and kernel driver.
 
     The description falls back to ``None`` when ``lspci`` is unavailable; architecture
     is ``None`` for device IDs missing from the reviewed table.
     """
-    devices = amd_devices(sys_root / "bus/pci/devices")
-    if not devices:
-        raise HostFactsError(f"No AMD GPU with readable VRAM found under {sys_root}")
-    vram_bytes, pci_name = devices[0]
-    device = sys_root / "bus/pci/devices" / pci_name
+    pci_root = sys_root / "bus/pci/devices"
+    vram_bytes, pci_name = select_amd_device(pci_root, amd_devices(pci_root), architecture, address)
+    device = pci_root / pci_name
     try:
         device_id = _read_text(device / "device")
     except HostFactsError:
@@ -158,6 +179,7 @@ def gpu_block(
         "vram_total_gib": round(vram_bytes / GIB, 2),
         "driver": driver,
         "pci_device": device_id,
+        "pci_address": pci_name,
     }
 
 
@@ -168,6 +190,8 @@ def collect(
     etc_root: Path = Path("/etc"),
     hostname: Callable[[], str] = socket.gethostname,
     lspci: Callable[[], str] | None = _lspci,
+    architecture: str | None = None,
+    gpu_address: str | None = None,
 ) -> dict[str, object]:
     """Gather the host block: identity, OS, kernel, CPU, memory, and GPU.
 
@@ -181,5 +205,5 @@ def collect(
         "kernel": kernel_release(proc),
         "cpu": cpu_block(proc),
         "memory": {"total_gib": memory_total_gib(proc)},
-        "gpu": gpu_block(sys_root, lspci),
+        "gpu": gpu_block(sys_root, lspci, architecture=architecture, address=gpu_address),
     }

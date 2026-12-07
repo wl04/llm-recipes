@@ -87,7 +87,7 @@ def test_build_matches_locked_base_image_for_runtime(runtime: Path) -> None:
 
 @pytest.mark.parametrize("container", [False, True], ids=["desktop", "container"])
 def test_templates_generate_current_guides_for_new_recipe(tmp_path: Path, container: bool) -> None:
-    recipe = tmp_path / "model-format-hardware-memory"
+    recipe = tmp_path / "model-format"
     shutil.copytree(ROOT / "templates/recipe", recipe)
     if container:
         shutil.copytree(ROOT / "templates/container", recipe, dirs_exist_ok=True)
@@ -108,7 +108,7 @@ def test_templates_generate_current_guides_for_new_recipe(tmp_path: Path, contai
 
 
 def test_baseline_summary_template_renders_results_and_is_index_compatible(tmp_path: Path) -> None:
-    recipe = tmp_path / "model-format-hardware-memory"
+    recipe = tmp_path / "model-format"
     shutil.copytree(ROOT / "templates/recipe", recipe)
     result = recipe / "002-2026-11-13-baseline"
     (recipe / "NNN-YYYY-MM-DD-description").rename(result)

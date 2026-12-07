@@ -103,11 +103,9 @@ def quantize(root: Path, prepared: Path, lock: dict[str, Any], build: dict[str, 
     verify(source, lock["draft"])
     prepared.mkdir(parents=True, exist_ok=True)
 
-    import torch  # pyright: ignore[reportMissingImports]
     from exllamav3.conversion.convert_model import main, parser, prepare  # pyright: ignore[reportMissingImports]
 
-    names = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
-    device = gpu.select_device(names)
+    device, _ = gpu.selected_device()
     arguments = [
         "-i",
         str(source),

@@ -125,7 +125,7 @@ def test_session_cli_writes_results_block_and_seeds_profile(
     assert "Human narrative." in summary
     assert "### Session activity" in summary
     profile = yaml.safe_load((experiment / "profile.yaml").read_text())
-    assert profile["id"] == "Qwen3.8-27B / EXL3 / RX 9070 XT / 16 GB VRAM"
+    assert profile["id"] == "Qwen3.8-27B / EXL3"
     assert profile["settings"]["sampling"]["top_p"] == 0.95
     assert profile["settings"]["serving"]["context_length_tokens"] == 65536
     assert profile["software"]["python"] == "3.12.3"

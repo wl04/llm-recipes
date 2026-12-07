@@ -10,6 +10,8 @@ llm-recipes-baseline run <recipe>
 
 For a container recipe, stop other launcher instances and free the GPU first. The runner starts the server with the recipe defaults and stops it after the run. For a desktop recipe, load the model and start its API server first. The runner prompts for the connection and process details.
 
+Managed runs measure the PCI device matching the runtime's locked GPU architecture. With GPU telemetry enabled, a missing or ambiguous match fails preflight rather than attributing the run to the wrong card. For an attached desktop server, pass `--gpu-pci <address>` when it uses a different card from the AMD GPU with the most VRAM.
+
 Managed runs ask for sudo credentials up front and renew the ticket without prompting while the suite runs. If cleanup cannot use sudo, the runner keeps the measurements and reports the container ID and manual stop command.
 
 Results go to `~/llm-recipes/baselines/<recipe>/<date-time>/` by default. Ctrl+C keeps partial results. Use `llm-recipes-baseline run --help` for options.
@@ -24,7 +26,7 @@ python3 scripts/run_baseline.py run <recipe>
 
 The suite checks text, tool calls and vision, then measures sustained coding output, uncached prompts from 8K to 120K tokens where context permits, conversation cache reuse, and a separate reasoning request. Performance cases request thinking off. Use `--request-extra` to override request settings. Coding throughput measures how quickly the model writes a response. Code correctness is unscored.
 
-For comparisons, match the suite version, Python version, model settings and replay tier. The long prompts use the running interpreter’s standard-library source. Suite v3 tests conversation reuse at 64K when possible, then falls back to 32K or a short conversation.
+For comparisons, check the recorded GPU and memory as well as the suite version, Python version, model settings and replay tier. To compare hardware, hold the other variables fixed; to compare software, use the same hardware. The long prompts use the running interpreter’s standard-library source. Suite v3 tests conversation reuse at 64K when possible, then falls back to 32K or a short conversation.
 
 ## Reading results
 

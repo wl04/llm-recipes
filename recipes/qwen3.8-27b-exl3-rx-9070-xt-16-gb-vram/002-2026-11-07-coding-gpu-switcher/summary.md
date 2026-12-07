@@ -7,7 +7,7 @@
 | Setting | Value |
 |---|---|
 | Runtime | ExLlamaV3 1.6.6 |
-| GPU stack | ROCm 10.1.0 · AMD Radeon RX 9070 XT (gfx1201) |
+| GPU stack | ROCm 10.1.0 · AMD Radeon RX 9070 XT (gfx1201) · 16 GiB VRAM |
 | Model | Qwen3.8-27B · SC_3.00bpw_H4 |
 | Context and cache | 131,072 tokens · Q4 KV |
 | Drafting and vision | DFlash2 · Vision on |

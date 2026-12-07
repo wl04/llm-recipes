@@ -1,18 +1,14 @@
-#!/usr/bin/env python3
-"""Select the RX 9070 XT for the shared runtime scripts."""
+"""Probe the visible devices without initializing HIP in the serving process."""
 
-from collections.abc import Sequence
+import json
+import subprocess
+import sys
+from pathlib import Path
 
-GPU_NAME = "RX 9070 XT"
 
-
-def select_device(names: Sequence[str]) -> int:
-    """Return the index of the single visible GPU whose name contains GPU_NAME.
-
-    Raises:
-        RuntimeError: when zero or more than one visible GPU matches.
-    """
-    matches = [index for index, name in enumerate(names) if GPU_NAME in name]
-    if len(matches) != 1:
-        raise RuntimeError(f"Expected one {GPU_NAME}, found {matches}")
-    return matches[0]
+def selected_device() -> tuple[int, str]:
+    """Return the logical index and name of the single device matching the build lock."""
+    probe = Path(__file__).resolve().parents[1] / "container/check_image.py"
+    command = [sys.executable, str(probe), "--device-info"]
+    info = json.loads(subprocess.check_output(command, text=True))
+    return info["index"], info["gpu"]

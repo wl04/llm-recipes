@@ -1,6 +1,6 @@
 <!-- BEGIN GENERATED CONFIGURATIONS -->
 
-# Qwen3.8-Flash-Next / GGUF ISTA IQ3_XXS / RX 9070 XT / 16 GB VRAM
+# Qwen3.8-Flash-Next / GGUF ISTA IQ3_XXS
 
 
 ## Hardware

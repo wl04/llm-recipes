@@ -1,4 +1,4 @@
-# Model / Format / Hardware
+# Model / Format
 
 Describe the current recipe briefly.
 

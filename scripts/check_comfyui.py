@@ -188,8 +188,9 @@ def check_service(base: str, lock: dict[str, Any], timeout: float) -> dict[str, 
         raise TimeoutError("Timed out waiting for /system_stats")
     system = stats["system"]
     devices = stats["devices"]
-    if len(devices) != 1 or lock["gpu_name"] not in devices[0]["name"]:
-        raise ValueError(f"Expected only the {lock['gpu_name']} in /system_stats; found {devices}")
+    # HIP PyTorch reports its device type as cuda; the in-image probe checks the architecture.
+    if len(devices) != 1 or devices[0].get("type") != "cuda":
+        raise ValueError(f"Expected one HIP device in /system_stats; found {devices}")
     if (
         system["comfyui_version"] != lock["comfyui_version"]
         or system["pytorch_version"] != lock["torch_version"]

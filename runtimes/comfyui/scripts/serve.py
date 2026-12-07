@@ -21,7 +21,11 @@ def main(argv: list[str] | None = None, *, log: Path = Path("/logs/server.log"))
         if args.runtime_lock.read_bytes() != Path("/opt/build/versions.lock.json").read_bytes():
             raise ValueError("Image lock differs from the selected runtime; rebuild the image")
         probe = subprocess.run(
-            [sys.executable, "/opt/comfyui-runtime/check_image.py", "--device-info"],
+            [
+                sys.executable,
+                str(Path(__file__).resolve().parents[1] / "container/check_image.py"),
+                "--device-info",
+            ],
             check=True,
             capture_output=True,
             text=True,
