@@ -33,7 +33,7 @@ software:
   host_python: 3.14.8
   running_image_id: sha256:47847b9fcc7647901ebfcf6472a8b56be975fc2cd17dfc4d090571cf8c24b2bf
 model:
-  name: Qwen3.8-Flash-Next UD-IQ3_XXS · Strata
+  name: Qwen3.8-Flash-Next-UD-IQ3_XXS
   format: GGUF Unsloth UD IQ3 XXS
   quantization: UD-IQ3_XXS
   repository: https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF

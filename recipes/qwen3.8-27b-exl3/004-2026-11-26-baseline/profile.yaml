@@ -34,7 +34,7 @@ software:
   host_python: 3.14.8
   running_image_id: sha256:19db105c74ec1378bebbcad682b88682abf4f447962275ba99f19df7f81a8a4c
 model:
-  name: Qwen3.8-27B EXL3
+  name: Qwen3.8-27B-exl3-SC_3.00bpw_H4
   format: EXL3
   quantization: null
   repository: https://huggingface.co/turboderp/Qwen3.8-27B-exl3

@@ -55,13 +55,11 @@ When extension versions or settings materially affect an experiment, record them
 
 ## Configure a recipe
 
-Merge the recipe's `config/pi.models.json` provider entries into `~/.pi/agent/models.json`, preserving existing providers. Match these fields to the running server:
+Start the recipe with `llm-recipes start` or the TUI. When the launcher finds the `pi` executable on your PATH and Docker confirms the container is running, it creates or refreshes the recipe’s model entry in `~/.pi/agent/models.json`. Set `PI_CODING_AGENT_DIR` to use another agent directory. With nvm, use a shell where `command -v pi` finds the executable. Installing Pi after launching a model takes effect on the next launch.
 
-- `baseUrl`: API address, including the host port.
-- `contextWindow`: configured server context capacity.
-- `input`: use `["text"]` with vision off, or `["text", "image"]` with vision enabled.
+The entry uses the published host port, selected context window, and image input when vision is enabled. Named instances share the recipe’s provider and model ID, so the last launch sets the endpoint. Existing credentials and custom thinking settings are preserved. If other models share the provider and its URL would change, the launcher reports a conflict. Give independently served models separate provider keys.
 
-Keep the recipe's model identifier and compatibility settings. Optional startup defaults in `~/.pi/agent/settings.json` are `defaultProvider`, `defaultModel`, and `defaultThinkingLevel`.
+Wait for the API to be ready before sending a request. In an existing session, open `/model` and select the checkpoint after the catalog refreshes. Restart Pi if your installed version still shows the previous context. Optional session defaults live in `~/.pi/agent/settings.json`.
 
 ## Start a session
 

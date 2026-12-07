@@ -32,7 +32,7 @@ software:
   host_python: 3.14.8
   running_image_id: sha256:118c6aa85e1f40568a0f1023002d321f267ef251b5a6ca7d8678cbf90524c5c6
 model:
-  name: Qwen3.8-27B
+  name: Qwen3.8-27B-exl3-SC_3.00bpw_H4
   format: EXL3
   quantization: SC_3.00bpw_H4
   repository: turboderp/Qwen3.8-27B-exl3

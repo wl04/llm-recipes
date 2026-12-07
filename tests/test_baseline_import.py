@@ -671,3 +671,29 @@ def test_import_links_setup_only_when_recipe_has_setup(tmp_path: Path, is_contai
         document = (folder / name).read_text()
         assert ("[Build and run](../setup.md)" in document) is is_container
         assert "[Results data](results.json)" in document
+
+
+def test_build_profile_selects_display_name_by_recorded_model_id(tmp_path: Path) -> None:
+    root = _make_repo(tmp_path)
+    recipe = root / "recipes" / RECIPE
+    models = [{"name": "Other", "id": "other"}, {"name": "Model-Q4", "id": "served"}]
+    (recipe / "config/pi.models.json").write_text(
+        json.dumps({"providers": {"local": {"models": models}}})
+    )
+    results = _results()
+    results["server"]["model"] = "served"
+    assert importer.build_profile(tmp_path, results, _meta(), recipe)["model"]["name"] == "Model-Q4"
+    results["server"]["model"] = "another"
+    assert importer.build_profile(tmp_path, results, _meta(), recipe)["model"]["name"] == "another"
+
+
+def test_model_block_uses_updated_label_for_matching_archived_weights(tmp_path: Path) -> None:
+    root = _make_repo(tmp_path)
+    recipe = root / "recipes" / RECIPE
+    archived = tmp_path / "trial"
+    shutil.copytree(recipe, archived)
+    metadata = recipe / "config/pi.models.json"
+    metadata.write_text(metadata.read_text().replace("Qwen3.8-27B EXL3", "Qwen3.8-27B-exl3-3bpw"))
+    assert importer.model_block(archived, "EXL3", "m", recipe)["name"] == "Qwen3.8-27B-exl3-3bpw"
+    (archived / "config/models.lock.json").write_text("{}")
+    assert importer.model_block(archived, "EXL3", "m", recipe)["name"] == "Qwen3.8-27B EXL3"

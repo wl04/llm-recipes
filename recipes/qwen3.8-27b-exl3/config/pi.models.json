@@ -7,7 +7,7 @@
       "models": [
         {
           "id": "qwen3.8-27b-exl3-3bpw",
-          "name": "Qwen3.8-27B EXL3",
+          "name": "Qwen3.8-27B-exl3-SC_3.00bpw_H4",
           "reasoning": true,
           "input": [
             "text",

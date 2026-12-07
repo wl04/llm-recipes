@@ -322,20 +322,34 @@ def software_block(
     }
 
 
-def model_block(recipe_dir: Path, format_part: str) -> dict[str, Any]:
+def model_block(
+    recipe_dir: Path,
+    format_part: str,
+    served_id: object,
+    destination: Path | None = None,
+) -> dict[str, Any]:
     lock = _read_optional(recipe_dir / "config" / "models.lock.json")
     target = _obj(lock.get("target"))
     draft = _obj(lock.get("draft"))
-    providers = _obj(_read_optional(recipe_dir / "config" / "pi.models.json").get("providers"))
-    names = [
+    labels = recipe_dir / "config/pi.models.json"
+    if lock and destination is not None and destination != recipe_dir:
+        current = destination / "config/pi.models.json"
+        # A newer display label is safe for an archived run with the same locked weights.
+        if current.is_file() and _read_optional(destination / "config/models.lock.json") == lock:
+            labels = current
+    providers = _obj(_read_optional(labels).get("providers"))
+    known_id = isinstance(served_id, str) and served_id not in ("", "unknown")
+    names = {
         model["name"]
         for provider in providers.values()
         if isinstance(provider, Mapping)
         for model in _seq(provider.get("models"))
-        if isinstance(model, Mapping) and isinstance(model.get("name"), str)
-    ]
+        if isinstance(model, Mapping)
+        and isinstance(model.get("name"), str)
+        and (not known_id or model.get("id") == served_id)
+    }
     model: dict[str, Any] = {
-        "name": names[0] if names else None,
+        "name": next(iter(names)) if len(names) == 1 else served_id if known_id else None,
         "format": format_part,
         "quantization": None,
         "repository": f"https://huggingface.co/{target['repo_id']}"
@@ -644,7 +658,12 @@ def build_profile(
         "hardware": hardware_block(system),
         "os": os_block(system, meta),
         "software": software_block(meta, facts, runtime, lock, system, recipe_dir.parents[1]),
-        "model": model_block(recipe_dir, identity["id"].split(" / ")[1]),
+        "model": model_block(
+            recipe_dir,
+            identity["id"].split(" / ")[1],
+            _dig(results, "server", "model"),
+            destination_recipe,
+        ),
         "settings": settings_block(meta, results, facts, recipe_dir, adapter),
     }
 
@@ -726,7 +745,12 @@ def session_profile(
         "hardware": hardware_block(system),
         "os": os_block(system, meta),
         "software": software_block(meta, facts, runtime, lock, system, root),
-        "model": model_block(recipe_dir, identity["id"].split(" / ")[1]),
+        "model": model_block(
+            recipe_dir,
+            identity["id"].split(" / ")[1],
+            facts.get("served_model_id"),
+            destination_recipe,
+        ),
         "settings": {
             "serving": serving,
             "sampling": dict(sampling) if sampling else None,

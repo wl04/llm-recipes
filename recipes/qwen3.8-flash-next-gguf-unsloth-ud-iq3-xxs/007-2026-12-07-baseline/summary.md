@@ -8,7 +8,7 @@
 |---|---|
 | Runtime | Strata 0.1.70 (v0.2.23) |
 | GPU stack | ROCm 10.2.0 · Radeon AI PRO R9700 · 32 GiB VRAM |
-| Model | Qwen3.8-Flash-Next UD-IQ3_XXS · Strata |
+| Model | Qwen3.8-Flash-Next-UD-IQ3_XXS |
 | Context and cache | 131,072 tokens · INT8 KV · 32,768 configured GPU-resident cells |
 | Drafting and vision | MTP · 4 draft tokens · CPU vision · 1,024 image tokens |
 | Thinking | Off |

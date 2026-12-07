@@ -54,7 +54,7 @@
 
 | Setting | Value |
 |---|---|
-| Model name | Qwen3.8-27B |
+| Model name | Qwen3.8-27B-exl3-SC_3.00bpw_H4 |
 | Model format | EXL3 |
 | Weight quantization | SC_3.00bpw_H4 |
 | Model repository | turboderp/Qwen3.8-27B-exl3 |

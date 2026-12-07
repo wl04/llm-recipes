@@ -57,7 +57,7 @@
 
 | Setting | Value |
 |---|---|
-| Model name | Qwen3.8-Flash-Next IQ3_XXS · Strata |
+| Model name | Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS |
 | Model format | GGUF ISTA IQ3 XXS |
 | Weight quantization | IQ3_XXS |
 | Model repository | [https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) |

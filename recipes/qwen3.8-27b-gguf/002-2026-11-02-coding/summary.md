@@ -8,7 +8,7 @@
 |---|---|
 | Runtime | llama.cpp (LM Studio runtime 2.67) |
 | GPU stack | Vulkan · AMD Radeon RX 9070 XT · 16 GiB VRAM |
-| Model | Qwen3.8-27B · IQ3_XXS |
+| Model | Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp |
 | Context and cache | 131,072 tokens · Q8_0 / Q8_0 |
 | Drafting and vision | MTP |
 | Thinking | On |

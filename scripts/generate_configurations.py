@@ -699,7 +699,10 @@ def _run_configuration(data: Mapping[str, object]) -> str:
     serving = _group(settings, "serving")
     model_name = model.get("name")
     quantization = model.get("quantization")
-    if isinstance(quantization, str) and quantization in str(model_name):
+    if isinstance(quantization, str) and (
+        quantization in str(model_name)
+        or str(model_name).endswith("-" + quantization.split(" ")[-1])
+    ):
         quantization = None
     cache = serving.get("kv_cache") or serving.get("target_cache")
     draft = serving.get("speculative_decoding")

@@ -1,0 +1,21 @@
+{
+  "providers": {
+    "lmstudio-local": {
+      "baseUrl": "http://127.0.0.1:1234/v1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "models": [
+        {
+          "id": "qwen3.8-27b-gsq-rco",
+          "name": "Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 131072
+        }
+      ]
+    }
+  }
+}

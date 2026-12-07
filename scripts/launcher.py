@@ -17,6 +17,7 @@ from pathlib import Path
 
 import host_facts
 import paths
+import pi_config
 
 
 @dataclass(frozen=True)
@@ -697,9 +698,10 @@ def start_with_facts(
         argv[index:index] = ["--cidfile", str(cidfile)]
         finished = threading.Event()
         failure: str | None = None
+        pi_warning: str | None = None
 
         def publish() -> bool:
-            nonlocal failure
+            nonlocal failure, pi_warning
             try:
                 try:
                     container_id = cidfile.read_text().strip()
@@ -725,6 +727,24 @@ def start_with_facts(
                 running, image_id = result.stdout.split()
                 if running != "true":
                     return False
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                failure = str(error)
+                return True
+
+            if ADAPTER_CAPABILITIES[recipe.adapter].llm_options:
+                try:
+                    pi_config.sync_recipe(
+                        recipe.directory / "config/pi.models.json",
+                        options.port,
+                        options.context,
+                        options.vision,
+                    )
+                except ValueError as error:
+                    if options.detached:
+                        pi_warning = f"warning: {error}"
+                    else:
+                        print(f"warning: {error}", file=sys.stderr, flush=True)
+            try:
                 record_start_facts(recipe, options, container_id=container_id, image_id=image_id)
                 failure = None
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -751,4 +771,4 @@ def start_with_facts(
                 watcher.join()
 
         warning = f"warning: {FACTS_NAME} was not written: {failure}" if failure else None
-        return status, warning
+        return status, "\n".join(filter(None, (warning, pi_warning))) or None

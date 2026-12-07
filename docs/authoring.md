@@ -41,6 +41,8 @@ Folders sort by sequence in GitHub and file browsers; the recipe index shows the
 
 ## Experiment profile
 
+Use the target checkpoint’s display name in `model.name`. For GGUF, take the published weight filename and remove the directory, shard suffix and extension, as in `Qwen3.8-Flash-Next-UD-IQ3_XXS`. For generic safetensors shards, use the published repository name and the target’s recorded quantization, as in `Qwen3.8-27B-exl3-SC_3.00bpw_H4`. Record the engine and server in the software fields.
+
 `profile.yaml` supplies the configuration guide, the Run configuration block in `summary.md`, and the GPU, memory and runtime labels in the recipe index. Edit the profile and keep the generated markers. Generation uses the recorded fields in a fixed order, with no lookup of active runtime pins. Leave unknown values empty. For a manual session, fill the same software, model and effective serving fields from the running setup.
 
 | Section | Content |
@@ -59,6 +61,8 @@ Folders sort by sequence in GitHub and file browsers; the recipe index shows the
 Keys inside the `sampling`, `thinking`, and `requests` groups come from fixed whitelists — an unknown key is a generation error, so extend the generator's registry in a code change when the domain grows. Values already recorded by `results.json` (baseline sampling policy) must not be duplicated in the profile; the generator renders them from the run. A baseline experiment's whole profile comes from `run_baseline.py import`; a session experiment's from `run_baseline.py session` — hand-editing is then a deliberate correction, not the normal path.
 
 ## Container recipes
+
+For automatic Pi registration, supply one provider with one named target model in `config/pi.models.json`. Give each independently served recipe its own provider key. Set the model ID to the API ID and use the same display name as the profile. The launcher uses the recipe file as defaults and updates the user entry at launch. Manual recipes may also supply this mapping for report imports.
 
 Copy `templates/container/` into the recipe alongside the base template. Select an existing shared runtime in `config/launch.json` and provide model locks, native server settings, and Pi metadata.
 

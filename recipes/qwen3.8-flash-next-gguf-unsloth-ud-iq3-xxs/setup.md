@@ -45,7 +45,7 @@ llm-recipes-baseline run "$recipe"
 
 ## Pi
 
-For Pi, follow [client setup](../../docs/clients/pi.md#configure-a-recipe) with [this recipe’s model entry](config/pi.models.json) and select `strata-unsloth` with `/model`.
+With [Pi installed](../../docs/clients/pi.md#configure-a-recipe), launch the recipe and select `strata-unsloth` / `Qwen3.8-Flash-Next-UD-IQ3_XXS` in Pi’s model picker. [Provider settings](config/pi.models.json)
 
 ## Logs and stopping
 

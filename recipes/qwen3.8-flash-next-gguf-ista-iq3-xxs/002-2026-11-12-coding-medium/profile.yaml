@@ -28,7 +28,7 @@ software:
   vision_revision: https://github.com/ggml-org/llama.cpp/commit/3cf03257f219afbe7334045ff7c6a06ac68c627d
   host_python: 3.14.8
 model:
-  name: Qwen3.8-Flash-Next
+  name: Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS
   format: GGUF
   quantization: GSQ-RCO IQ3_XXS
   repository: ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF

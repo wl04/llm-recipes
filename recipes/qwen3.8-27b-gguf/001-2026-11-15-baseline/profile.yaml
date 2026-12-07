@@ -23,7 +23,7 @@ software:
   gpu_driver: Mesa RADV
   gpu_driver_version: 26.2.4-1ubuntu1
 model:
-  name: Qwen3.8-27B
+  name: Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp
   format: GGUF
   quantization: IQ3_XXS
   repository: https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF

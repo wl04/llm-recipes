@@ -36,7 +36,7 @@ Add launch options only where the launch command above differs from the manifest
 
 ## Pi
 
-Link to [Pi setup](../../docs/clients/pi.md#configure-a-recipe) and `config/pi.models.json`. Name the provider/model and the context and vision configuration that the example matches.
+Link to [Pi setup](../../docs/clients/pi.md#configure-a-recipe) and `config/pi.models.json`. Name the provider and checkpoint users select after launch. The launcher syncs the effective port, context and vision settings when Pi is installed.
 
 ## Logs and stopping
 

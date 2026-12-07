@@ -32,7 +32,7 @@ software:
   server: TabbyAPI
   server_version: https://github.com/theroyallab/tabbyAPI/commit/8f92fac5d9307bf1e09668c3715b32ff46ad0333
 model:
-  name: Qwen3.8-27B
+  name: Qwen3.8-27B-exl3-SC_3.00bpw_H4
   format: EXL3
   quantization: SC_3.00bpw_H4
   repository: turboderp/Qwen3.8-27B-exl3

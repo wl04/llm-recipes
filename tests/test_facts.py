@@ -296,3 +296,36 @@ def test_foreground_start_publishes_only_after_docker_reports_running(
     monkeypatch.setattr(launcher, "record_start_facts", lambda *args, **kwargs: published.set())
 
     assert launcher.start_with_facts(recipe, options, ["sudo", "docker", "run"], run) == (0, None)
+
+
+def test_start_registers_effective_pi_model_when_pi_is_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    executable = tmp_path / "pi"
+    executable.touch(mode=0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    drive_start(tmp_path, monkeypatch, "18123")
+
+    config = json.loads((agent / "models.json").read_text())
+    provider = config["providers"]["tabby-local"]
+    assert provider["baseUrl"] == "http://127.0.0.1:18123/v1"
+    (model,) = provider["models"]
+    assert (model["id"], model["contextWindow"]) == ("qwen3.8-27b-exl3-3bpw", 65536)
+    assert model["input"] == ["text", "image"]
+
+
+def test_start_keeps_facts_and_reports_malformed_pi_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    models = agent / "models.json"
+    models.write_text("malformed")
+    (tmp_path / "pi").touch(mode=0o700)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert drive_start(tmp_path, monkeypatch, "18123").is_file()
+    assert str(models) in capsys.readouterr().err
+    assert models.read_text() == "malformed"

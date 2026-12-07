@@ -26,7 +26,7 @@ software:
   base_image: null # Image reference with digest.
   running_image_id: null
 model:
-  name: Model name
+  name: Target checkpoint name # Preserve the published variant and quantization.
   format: Format name
   quantization: null
   repository: null

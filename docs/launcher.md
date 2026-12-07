@@ -116,6 +116,8 @@ The command creates no directories, downloads nothing, and starts no containers.
 
 Use `stop <instance>` to stop a background server. Rerun its start command to restart it. Containers are removed on exit; mounted model files, caches, and file logs remain on the host.
 
+When Pi is installed, a successful CLI or TUI start registers the model with its effective port, context and vision support. See [Pi configuration](clients/pi.md#configure-a-recipe).
+
 ## Launch options
 
 Explicit CLI options override the recipe's launch defaults.

@@ -8,7 +8,7 @@
 |---|---|
 | Runtime | ExLlamaV3 1.6.7 (v1.6.7) |
 | GPU stack | ROCm 10.2.0 · Radeon RX 9070/9070 XT/9070 GRE (gfx1201) · 16 GiB VRAM |
-| Model | Qwen3.8-27B EXL3 |
+| Model | Qwen3.8-27B-exl3-SC_3.00bpw_H4 |
 | Context and cache | 131,072 tokens · Q4 KV |
 | Drafting and vision | Drafting on · Vision on |
 | Thinking | Off |

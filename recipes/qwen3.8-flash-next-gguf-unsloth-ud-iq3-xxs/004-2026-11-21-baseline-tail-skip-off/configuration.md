@@ -56,7 +56,7 @@
 
 | Setting | Value |
 |---|---|
-| Model name | Qwen3.8-Flash-Next UD-IQ3_XXS · Strata |
+| Model name | Qwen3.8-Flash-Next-UD-IQ3_XXS |
 | Model format | GGUF Unsloth UD IQ3 XXS |
 | Weight quantization | UD-IQ3_XXS |
 | Model repository | [https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) |

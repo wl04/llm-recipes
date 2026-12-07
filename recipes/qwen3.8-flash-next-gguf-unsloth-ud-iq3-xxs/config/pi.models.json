@@ -7,7 +7,7 @@
       "models": [
         {
           "id": "qwen3.8-flash-next-ud-iq3_xxs",
-          "name": "Qwen3.8-Flash-Next UD-IQ3_XXS · Strata",
+          "name": "Qwen3.8-Flash-Next-UD-IQ3_XXS",
           "reasoning": true,
           "input": [
             "text",

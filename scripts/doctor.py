@@ -231,6 +231,8 @@ def check_configuration(recipe: Recipe) -> Finding:
             port, model = _tabby_endpoints(folder, lock, root, recipe, yaml)
         if port != recipe.port:
             raise ValueError("Native port differs from launch.json; align the container ports")
+        if not (folder / "pi.models.json").exists():
+            return Finding("Configuration", "PASS", "Model paths and API port agree")
         context_mismatch = _pi_metadata(folder, port, model, recipe)
         if context_mismatch is not None:
             return context_mismatch
@@ -310,8 +312,7 @@ def _pi_metadata(folder: Path, port: int, model: str, recipe: Recipe) -> Finding
         return Finding(
             "Configuration",
             "WARN",
-            "Pi context differs from launch defaults; match it to your actual --context "
-            "(see setup.md).",
+            "Pi template context differs from the recipe default. The launcher syncs it at start.",
         )
     return None
 

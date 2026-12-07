@@ -59,7 +59,7 @@
 
 | Setting | Value |
 |---|---|
-| Model name | Qwen3.8-27B EXL3 |
+| Model name | Qwen3.8-27B-exl3-SC_3.00bpw_H4 |
 | Model format | EXL3 |
 | Model repository | [https://huggingface.co/turboderp/Qwen3.8-27B-exl3](https://huggingface.co/turboderp/Qwen3.8-27B-exl3) |
 | Model revision | [86b95530](https://huggingface.co/turboderp/Qwen3.8-27B-exl3/commit/86b95530f9d365d90dd24d01a997a8de0cdf6c55) |

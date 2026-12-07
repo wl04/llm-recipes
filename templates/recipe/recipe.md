@@ -1,6 +1,6 @@
 # Model / Format
 
-Describe what the recipe serves and the defaults it requests. Report observed allocations in the dated experiment and cite their source.
+Identify the published target checkpoint and describe what the recipe serves and the defaults it requests. Report observed allocations in the dated experiment and cite their source.
 
 <!-- For recipes with setup.md, add: [**Build and run this recipe**](setup.md) -->
 

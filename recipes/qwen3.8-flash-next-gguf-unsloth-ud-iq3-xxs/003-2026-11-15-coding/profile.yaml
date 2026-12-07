@@ -37,7 +37,7 @@ software:
   vision_version: https://github.com/ggml-org/llama.cpp/releases/tag/b11062
   vision_revision: https://github.com/ggml-org/llama.cpp/commit/3cf03257f219afbe7334045ff7c6a06ac68c627d
 model:
-  name: Qwen3.8-Flash-Next UD-IQ3_XXS · Strata
+  name: Qwen3.8-Flash-Next-UD-IQ3_XXS
   format: GGUF Unsloth UD IQ3 XXS
   quantization: null
   repository: null

@@ -8,7 +8,7 @@
 |---|---|
 | Runtime | Strata 0.1.59.1 (v0.2.13 + 95 commits) |
 | GPU stack | ROCm 10.1.0 · AMD Radeon RX 9070 XT (gfx1201) · 16 GiB VRAM |
-| Model | Qwen3.8-Flash-Next · GSQ-RCO IQ3_XXS |
+| Model | Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS |
 | Context and cache | 131,072 tokens · INT8 K AND V KV · 32,768 configured GPU-resident cells |
 | Drafting and vision | MTP enabled · 4 draft tokens · CPU; 8 threads · 1,024 image tokens |
 | Thinking | Off |

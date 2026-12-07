@@ -65,7 +65,7 @@ Results and the server logs go to `~/llm-recipes/baselines/<recipe>/<date-time>/
 
 ## Pi
 
-Follow [Pi setup](../../docs/clients/pi.md#configure-a-recipe) using [`config/pi.models.json`](config/pi.models.json). Select `tabby-local` / `qwen3.8-27b-exl3-3bpw`. The provider matches the recipe defaults for context and image input.
+With [Pi installed](../../docs/clients/pi.md#configure-a-recipe), launch the recipe and select `tabby-local` / `Qwen3.8-27B-exl3-SC_3.00bpw_H4` in Pi’s model picker. [Provider settings](config/pi.models.json)
 
 ## Logs and stopping
 

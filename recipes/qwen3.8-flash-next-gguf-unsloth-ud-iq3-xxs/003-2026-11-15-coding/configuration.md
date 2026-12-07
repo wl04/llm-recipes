@@ -60,7 +60,7 @@
 
 | Setting | Value |
 |---|---|
-| Model name | Qwen3.8-Flash-Next UD-IQ3_XXS · Strata |
+| Model name | Qwen3.8-Flash-Next-UD-IQ3_XXS |
 | Model format | GGUF Unsloth UD IQ3 XXS |
 
 

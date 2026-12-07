@@ -55,7 +55,7 @@
 
 | Setting | Value |
 |---|---|
-| Model name | Qwen3.8-Flash-Next |
+| Model name | Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS |
 | Model format | GGUF |
 | Weight quantization | GSQ-RCO IQ3_XXS |
 | Model repository | ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF |

@@ -51,7 +51,7 @@
 
 | Setting | Value |
 |---|---|
-| Model name | Qwen3.8-27B |
+| Model name | Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp |
 | Model format | GGUF |
 | Weight quantization | IQ3_XXS |
 | Model repository | [https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF) |

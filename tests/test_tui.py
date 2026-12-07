@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import launcher
+import pi_config
 import pytest
 import tui
 from launcher import LaunchOptions, Recipe
@@ -204,6 +205,8 @@ def test_main_authenticates_before_opening_dashboard(monkeypatch: pytest.MonkeyP
 
 def test_start_records_facts_after_container_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded: list[str] = []
+    syncs = []
+    monkeypatch.setattr(pi_config, "sync_recipe", lambda *args: syncs.append(args))
     monkeypatch.setattr(tui, "gpu_groups", list)
     monkeypatch.setattr(tui, "prepare_start", lambda *args: None)
     monkeypatch.setattr(
@@ -237,6 +240,14 @@ def test_start_records_facts_after_container_confirmation(monkeypatch: pytest.Mo
             await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)
             await pilot.pause()
             assert recorded == ["abc123"]
+            assert syncs == [
+                (
+                    RECIPE.directory / "config/pi.models.json",
+                    RECIPE.port,
+                    RECIPE.context,
+                    RECIPE.vision,
+                )
+            ]
             assert "Started alpha" in str(app.query_one("#status", Static).render())
 
     asyncio.run(scenario())

@@ -33,7 +33,7 @@ software:
   host_python: 3.14.8
   running_image_id: sha256:df7b3ef6d4f55a2951383a29c6eb322f8e5c8f2b1e3caf94e557576ed5029c4b
 model:
-  name: Qwen3.8-Flash-Next IQ3_XXS · Strata
+  name: Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS
   format: GGUF ISTA IQ3 XXS
   quantization: IQ3_XXS
   repository: https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF
