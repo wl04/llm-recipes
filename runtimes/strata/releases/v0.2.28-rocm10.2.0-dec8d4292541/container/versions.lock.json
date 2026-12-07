@@ -1,0 +1,20 @@
+{
+  "base_image": "rocm/dev-ubuntu-24.04@sha256:21801c0ba1bc4aba31f81ab11fe576c43daa7f2c7f42bac7baaa4d2f75273f86",
+  "base_tag": "10.2.0-full",
+  "architecture": "gfx1201",
+  "sources": {
+    "strata": {
+      "repository": "Niko1221/Strata",
+      "revision": "e654c31512de7dce66cd767c210ffb28d8e26fb9",
+      "sha256": "f657f1a5226c3b25b5be7cb79ef56b4037fdec82c9a733c627ecd334a98ca119"
+    },
+    "llama_cpp": {
+      "repository": "ggml-org/llama.cpp",
+      "revision": "3cf03257f219afbe7334045ff7c6a06ac68c627d",
+      "sha256": "c076d7534afa0e5d0ec2a0d425b11e791c16f3de0d727221aea071cef156a280"
+    }
+  },
+  "layout": "engine-terminal",
+  "engine_options": {},
+  "build_inputs_sha256": "9fc0464bd1831482baf97a85f53c4892807dc7ce636f0fdd843352c0835da741"
+}

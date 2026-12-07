@@ -1,0 +1,7 @@
+{
+  "adapter": "strata",
+  "engine": "strata",
+  "engine_version": "0.1.75.0",
+  "engine_source_version": "v0.2.28",
+  "image": "llm-recipes/strata-rdna4:v0.2.28-rocm10.2.0-dec8d4292541"
+}
