@@ -30,6 +30,7 @@ The author's shared Pi setup uses these extensions across recipes and projects:
 | [context-mode](https://github.com/mksglu/context-mode) | Process and index large tool outputs, then retrieve relevant portions into the conversation. |
 | [rpiv-ask-user-question](https://github.com/juicesharp/rpiv-mono/tree/main/packages/rpiv-ask-user-question) | Ask structured questions with selectable answers. |
 | [rpiv-todo](https://github.com/juicesharp/rpiv-mono/tree/main/packages/rpiv-todo) | Track tasks in a live overlay that survives reload and compaction. |
+| [pi-subagents](https://github.com/nicobailon/pi-subagents) | Delegate work to subagents and run multi-agent workflows. |
 
 Install the upstream packages into Pi's shared user configuration:
 
@@ -41,6 +42,7 @@ pi install npm:pi-hashline-edit-pro
 pi install npm:context-mode
 pi install npm:@juicesharp/rpiv-ask-user-question
 pi install npm:@juicesharp/rpiv-todo
+pi install npm:pi-subagents
 ```
 
 Installation of some of the packages might need running:
