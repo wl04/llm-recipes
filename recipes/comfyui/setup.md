@@ -4,12 +4,17 @@ From the checkout, build the pinned image and run the model-free GPU check. The 
 
 ```bash
 python3 scripts/build_runtime.py comfyui --recipe comfyui --check
-python3 scripts/install.py install
-llm-recipes doctor comfyui
+```
+
+## Launch
+
+```bash
 llm-recipes start comfyui --detach
 ```
 
-Open <http://127.0.0.1:8188/>. Use `llm-recipes logs comfyui --follow` to watch startup and `llm-recipes stop comfyui` to stop the server. The browser can also be opened from the Instances tab of `llm-recipes tui`.
+Open <http://127.0.0.1:8188/>. [Launcher commands](../../docs/launcher.md#recipes-and-instances)
+
+## Check generation
 
 ```bash
 python3 scripts/check_comfyui.py --service-only

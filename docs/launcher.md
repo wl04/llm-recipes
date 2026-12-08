@@ -1,6 +1,6 @@
 # Launcher guide
 
-Serving normally runs through the installed `llm-recipes` command (the `~/.llm-recipes` snapshot; see [machine roots](project-instructions.md#machine-roots)). From the development checkout, run the equivalent `python3 scripts/launch.py` commands below from the repository root using Python 3.14 or later and `sudo docker`. Build the image and prepare models following the selected recipe's `setup.md`.
+[Install the launcher](../README.md#quick-start) to use `llm-recipes` from any directory. From the development checkout, run the equivalent `python3 scripts/launch.py` commands below from the repository root using Python 3.14 or later and `sudo docker`. Build the image and prepare models following the selected recipe's `setup.md`.
 
 ## Recipes and instances
 

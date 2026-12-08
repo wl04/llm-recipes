@@ -19,13 +19,21 @@ The builder chooses the source layout from the runtime lock. CMake uses the phys
 
 ## Preparation
 
-The data root defaults to `~/llm-recipes`. Set `LLM_RECIPES_HOME` before preparation and launch to use another location. Preparation verifies the published GGUF shards under `recipes/<recipe>/models/`. Before downloading a missing shard, preparation checks local model files of the same size against the target SHA-256. Matching files can have different names or publishers. Preparation hard-links verified matches where possible and can copy across filesystems. Recipes using the same pinned checkpoint share the verified BF16 MTP source under `.cache/strata/mtp/<repository>/<revision>/`.
+The data root defaults to `~/llm-recipes`. Set `LLM_RECIPES_HOME` before preparation and launch to use another location. Preparation downloads the pinned GGUF shards into `recipes/<recipe>/models/` and verifies their size and SHA-256. If a matching file exists in the data root’s recipe or projector directories, preparation reuses it automatically by hard link, reflink or copy. Recipes using the same pinned checkpoint share the verified BF16 MTP source under `.cache/strata/mtp/<repository>/<revision>/`.
 
 The Qwen3.8-Flash-Next recipes serve the same Q8_0 CPU projector under `<data root>/projectors/`. Preparation builds the quantizer from the image's pinned llama.cpp source on first use and checks the output against the model lock. It can add the projector to an existing preparation without repacking the model or regenerating MTP. The pinned BF16 source lives beside Q8_0 in `projectors/`.
 
-Each recipe keeps its generated pack, tokenizer, Q2_0 draft and receipt in `recipes/<recipe>/prepared/<version>/`. Repeating preparation reuses a completed matching receipt and resumes partial downloads.
+The Unsloth recipes convert small tensors to BF16 and retain the experts’ published formats. Each recipe keeps its generated pack, tokenizer, Q2_0 draft and receipt in `recipes/<recipe>/prepared/<version>/`. Repeating preparation reuses a completed matching receipt and resumes partial downloads.
 
 ## Serving
+
+The default API endpoint is `http://127.0.0.1:8080/v1`. After a detached start, this command waits for model readiness.
+
+```bash
+curl --retry 90 --retry-delay 2 --retry-all-errors -fsS http://127.0.0.1:8080/health
+```
+
+The Unsloth recipes set `STRATA_ROUTE_TAIL_SKIP=0` to include all routed experts during draft verification, including GPU cache misses.
 
 The server publishes its API on loopback. `server.log` contains API output and `engine.log` contains engine and vision diagnostics. Both survive container removal under `<data root>/logs/<instance>/`. Baseline runs keep their own logs in the run directory. See the [launcher controls](../launcher.md#foreground-and-background-execution) and [baseline guide](../baseline.md).
 

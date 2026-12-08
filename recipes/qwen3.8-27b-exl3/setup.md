@@ -35,46 +35,35 @@ Prepared folders under `~/llm-recipes/recipes/qwen3.8-27b-exl3/`:
 
 Use the final component of `runtime` in the selected [launch manifest](config/launch.json) for `<build-key>`. See [preparation and retry behavior](../../docs/runtimes/exllamav3-tabbyapi.md#preparation).
 
-## Test a runtime upgrade
-
-With this recipe already prepared and the GPU free, run `python3 scripts/upgrade_runtime.py qwen3.8-27b-exl3` from the repository root. The upgrader checks that the candidate loads and generates, then prints separate adopt, discard, and optional baseline commands. See [runtime upgrades](../../docs/launcher.md#upgrade-a-container-runtime).
-
 ## Launch
 
 ```bash
-sudo -v
-llm-recipes doctor qwen3.8-27b-exl3
 llm-recipes start qwen3.8-27b-exl3 --detach
 ```
 
-The instance name defaults to the recipe identifier; file logs land in `<models root>/logs/<instance>`.
+API `http://127.0.0.1:5000/v1` · [Model status](http://127.0.0.1:5000/ui/status) · [Chat](http://127.0.0.1:5000/ui/)
 
-API: `http://127.0.0.1:5000/v1`; browser chat: `/ui/`; model status: `/ui/status`; the API serves `qwen3.8-27b-exl3-3bpw`.
-
-The [launch defaults](config/launch.json) use a 131,072-token context, DFlash2 drafting, and GPU-resident vision. Use `--context`, `--draft`, or `--vision` to [override them for one launch](../../docs/launcher.md#launch-options). Edit [tabby.yml](config/tabby.yml) for sampling and other native defaults. Thinking is enabled by default, and clients control effort and reasoning budget.
+[Launch defaults](config/launch.json) · [Native settings](config/tabby.yml) · [Launcher commands](../../docs/launcher.md#recipes-and-instances)
 
 ## Baseline
-
-Run with the installed command:
 
 ```bash
 llm-recipes-baseline run qwen3.8-27b-exl3
 ```
 
-Results and the server logs go to `~/llm-recipes/baselines/<recipe>/<date-time>/`. See the [baseline guide](../../docs/baseline.md) for preconditions, the phases, and how to publish a result.
+[Baseline prerequisites and results](../../docs/baseline.md#run-a-baseline)
 
 ## Pi
 
-With [Pi installed](../../docs/clients/pi.md#configure-a-recipe), launch the recipe and select `tabby-local` / `qwen3.8-27b-exl3-3bpw` in Pi’s model picker. [Provider settings](config/pi.models.json)
+Thinking is enabled by default. Clients can set reasoning effort and budget. Select `tabby-local` / `qwen3.8-27b-exl3-3bpw` in Pi. [Pi setup](../../docs/clients/pi.md#configure-a-recipe) · [Provider settings](config/pi.models.json)
 
-## Logs and stopping
+## Test a runtime upgrade
 
 ```bash
-llm-recipes logs qwen3.8-27b-exl3 --follow
-llm-recipes stop qwen3.8-27b-exl3
+python3 scripts/upgrade_runtime.py qwen3.8-27b-exl3
 ```
 
-See [launcher controls](../../docs/launcher.md#foreground-and-background-execution) and [TabbyAPI file logs](../../docs/runtimes/exllamav3-tabbyapi.md#serving).
+[Runtime upgrade procedure](../../docs/launcher.md#upgrade-a-container-runtime)
 
 ---
 
