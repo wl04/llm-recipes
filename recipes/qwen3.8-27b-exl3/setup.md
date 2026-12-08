@@ -1,4 +1,4 @@
-# Set up Qwen3.8-27B / EXL3
+# Set up Qwen3.8-27B / EXL3 turboderp 3 bpw
 
 ## Build the runtime
 

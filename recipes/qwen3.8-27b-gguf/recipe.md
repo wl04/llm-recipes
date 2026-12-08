@@ -1,6 +1,6 @@
-# Qwen3.8-27B / GGUF
+# Qwen3.8-27B / GGUF ISTA IQ3_XXS
 
-Run Qwen3.8-27B IQ3_XXS GGUF in LM Studio Bionic with the Vulkan backend. Recorded configurations include the model, hardware, and application settings.
+Run ISTA-DASLab’s GSQ-RCO IQ3_XXS quantization of Qwen3.8-27B in LM Studio Bionic with llama.cpp and Vulkan. The baseline uses a 131,072-token context, MTP drafting and the BF16 vision projector.
 
 <!-- BEGIN GENERATED EXPERIMENTS -->
 

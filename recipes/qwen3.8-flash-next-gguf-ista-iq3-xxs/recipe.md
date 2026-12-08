@@ -1,6 +1,6 @@
 # Qwen3.8-Flash-Next / GGUF ISTA IQ3_XXS
 
-Strata HIP container build and launch configuration for ISTA-DASLab GSQ-RCO IQ3_XXS, MTP drafting, INT8 K/V cache, and CPU vision. The default context is 131,072 tokens. Strata fits the KV cache to available VRAM, sizes the GPU expert cache automatically, and keeps the remaining experts in host RAM when they fit.
+Serve ISTA-DASLab’s GSQ-RCO IQ3_XXS quantization of Qwen3.8-Flash-Next with Strata on ROCm. The default launch uses a 131,072-token context, INT8 KV cache, Q2_0 MTP drafting and CPU vision.
 
 [**Build and run this recipe**](setup.md)
 

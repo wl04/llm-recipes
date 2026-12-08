@@ -27,7 +27,7 @@ A session experiment reports a real coding session against a launched instance i
 
 Both commands seed their marked report from `templates/recipe/baseline-summary.md` or `templates/recipe/session-summary.md`; `results.json` and `session-results.json` hold the machine-readable run data behind it. Each experiment uses one result type; folders containing both are rejected. Generated reports require exactly one matching, ordered marker pair.
 
-Describe the published model and launch defaults in `recipe.md` and keep its experiment markers. Write `setup.md` for an empty model data directory. Put shared preparation behavior in the runtime guide and machine-specific results in dated experiments. Omit local installation status, pending runs and decision history from recipe guides. Report what the runtime actually allocated in the dated experiment’s `summary.md`, citing the engine log or measurement rather than inferring it from a configured value. The generator builds its experiment table from report titles, ordered by folder number descending, and links to each configuration and summary. For container recipes, add a prominent setup link and a footer link to the shared runtime guide.
+Follow the [recipe page template](../templates/recipe/recipe.md). Title a text recipe `Model / Format Publisher Quantization` and a browser service with its service name. Open with the model or service, runtime and relevant defaults. For desktop recipes, attribute settings to the recorded configuration. Place the setup link directly below the introduction when available, then any use cases and the experiment markers. Write `setup.md` for an empty model data directory. Put shared preparation behavior in the runtime guide and machine-specific results in dated experiments. Omit local installation status, pending runs and decision history from recipe guides. Report what the runtime actually allocated in the dated experiment’s `summary.md`, citing the engine log or measurement rather than inferring it from a configured value. The generator builds its experiment table from report titles, ordered by folder number descending, and links to each configuration and summary. End with the catalog link and, for container recipes, the shared runtime guide.
 
 For example, three experiments in one recipe can be:
 
@@ -68,7 +68,7 @@ Copy `templates/container/` into the recipe alongside the base template. Select 
 
 For a browser-only recipe like [ComfyUI](../recipes/comfyui/recipe.md), use a [launch manifest](../recipes/comfyui/config/launch.json) with only `runtime` and `port`. Keep checkpoint pins and the acceptance workflow with the recipe or runtime. Pi metadata and an LLM baseline do not apply.
 
-For workflows that share the ComfyUI service, add one task-oriented guide under `recipes/comfyui/use-cases/<task>.md` and link it from the recipe’s **Use cases** section. Write the steps for the browser UI and reuse the recipe’s model-folder instructions. Identify the template, required files, settings, and expected output. For optional one-command preparation, list the workflow’s pinned artifacts in `recipes/comfyui/config/workflows/<workflow>.lock.json` and link the command from the guide. Use the Hugging Face path relative to the repository in `filename`: the host mirrors its model subfolder, or uses `checkpoints/` for a bare filename.
+For workflows that share the ComfyUI service, add one task-oriented guide under `recipes/comfyui/use-cases/<task>.md` and link it from the recipe’s **Use cases** section. Write the steps for the browser UI and reuse the recipe’s model-folder instructions. Identify the template, required files, settings, and expected output. Keep the browser steps together. If a preparation command is available, place it under **Optional model preparation** immediately after those steps. For one-command preparation, list the workflow’s pinned artifacts in `recipes/comfyui/config/workflows/<workflow>.lock.json` and link the command from the guide. Use the Hugging Face path relative to the repository in `filename`: the host mirrors its model subfolder, or uses `checkpoints/` for a bare filename.
 
 ```text
 recipes/<recipe-id>/
@@ -175,7 +175,7 @@ The profile identifier supplies the configuration guide’s title. Use this foot
 | Configuration | Recipe · Results · Build and run (container recipes) · Profile YAML · Results data (baseline only) |
 | Summary | Recipe · Configuration · Build and run (container recipes) · Profile YAML · Results data (baseline only) |
 
-The generator writes the configuration footer. The baseline importer adds **Build and run** when the recipe has `setup.md`. For authored summaries and imported session reports, use the container footer from the template when `setup.md` exists. Record speculative decoding under `settings.serving`.
+The generator writes the configuration footer. Baseline imports and session creation add **Build and run** when the recipe has `setup.md`. Use the same link order in hand-written summaries. Record speculative decoding under `settings.serving`.
 
 ## Recipe identity and folder name
 

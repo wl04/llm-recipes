@@ -1,6 +1,6 @@
-# Qwen3.8-27B / EXL3
+# Qwen3.8-27B / EXL3 turboderp 3 bpw
 
-Run Qwen3.8-27B with TabbyAPI and ExLlamaV3 on ROCm, using a 3 bpw target, DFlash2 drafting, and optional vision.
+Serve turboderp’s 3 bpw Qwen3.8-27B with ExLlamaV3 and TabbyAPI on ROCm. The default launch uses a 131,072-token context, DFlash2 drafting and GPU vision.
 
 [**Build and run this recipe**](setup.md)
 

@@ -8,7 +8,7 @@ State supported OS/GPU architecture and prerequisites. Link to `runtimes/<runtim
 
 Explain that `--check` verifies image startup and GPU access without loading weights. For runtimes supported by the shared upgrader, link to [upgrade a container runtime](../launcher.md#upgrade-a-container-runtime).
 
-## Model preparation
+## Preparation
 
 Describe the preparation helper, model lock schema, verification, resumability, retry behavior, and prepared file layout. Recipe setup pages supply runnable commands, model-specific conversion choices, and resource requirements.
 
@@ -18,7 +18,7 @@ Describe how `/runtime/scripts/serve.py --recipe /recipes/<recipe-id>` reads nat
 
 ## Baseline and clients
 
-Link to the [baseline guide](../baseline.md) and shared Pi setup where needed. Document engine-specific steps here only when the shared guides do not cover them. Put runnable baseline commands and Pi provider details in the recipe setup.
+For a browser service, describe its generation and persistence checks under **Workstation acceptance**. For text services, link to the [baseline guide](../baseline.md) and shared Pi setup where needed. Document engine-specific steps here only when the shared guides do not cover them. Put runnable baseline commands and Pi provider details in the recipe setup.
 
 ---
 

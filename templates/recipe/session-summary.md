@@ -21,8 +21,6 @@ truncation, interruptions, and adjustments.
 <!-- BEGIN GENERATED SESSION -->
 <!-- END GENERATED SESSION -->
 
-<!-- If ../setup.md exists, use this footer instead:
-[Recipe](../recipe.md) · [Configuration](configuration.md) · [Build and run](../setup.md) · [Profile YAML](profile.yaml)
--->
 ---
+
 [Recipe](../recipe.md) · [Configuration](configuration.md) · [Profile YAML](profile.yaml)

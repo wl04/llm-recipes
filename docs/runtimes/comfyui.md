@@ -52,7 +52,7 @@ Use `python3 scripts/upgrade_runtime.py comfyui --delete <key>` to discard an un
 
 ## Workstation acceptance
 
-**Status: passed on the RX 9070 XT.** Run the [setup commands](../../recipes/comfyui/setup.md) on each GPU to validate it, then record:
+Run the [setup checks](../../recipes/comfyui/setup.md#check-generation) on each GPU and record the results.
 
 1. Save the image ID from the build or instance `facts.json`, plus the Torch/HIP versions, device name, attention backend and dynamic VRAM status from `server.log`. Confirm the browser opens on `http://127.0.0.1:8188/` and `--service-only` identifies the discrete GPU before preparing the checkpoint.
 2. Prepare the checkpoint and run the check against a freshly started, idle server. The [native API graph](../../runtimes/comfyui/workflows/smoke.json) samples with `KSampler`, decodes with `VAEDecode`, and persists with `SaveImage`. Seeds `42101` (cold) and `42102` (warm) force sampling and decode on both runs. Record the separate elapsed times, reported 512 × 512 PNG paths, and any memory warnings or tiled VAE fallback from `server.log`.
@@ -64,8 +64,7 @@ Use `python3 scripts/upgrade_runtime.py comfyui --delete <key>` to discard an un
    python3 scripts/check_comfyui.py --service-only
    ```
 
-   Open the saved workflow and uploaded input in the browser. Verify that both PNG files still open from their reported host paths. Record the persistence result with the build and generation evidence before marking the runtime tested.
-
+   Open the saved workflow and uploaded input in the browser. Verify that both PNG files still open from their reported host paths. Record the persistence result with the build and generation evidence in the experiment report.
 
 ### RX 9070 XT generation result
 
@@ -79,3 +78,7 @@ The pinned ComfyUI 0.46.0 image `sha256:5c648912d363167e26ccb88d210ace49f882e946
 Elapsed time is measured by the acceptance command from submission through the completed history response. The output paths are relative to the recipe's data folder.
 
 The same image started again after the container was recreated. The saved workflow reopened with its uploaded input in the browser, and both original PNG files still passed the 512 × 512 image check on the host.
+
+---
+
+[All recipes](../../README.md) · [Launcher](../launcher.md) · [Authoring](../authoring.md)

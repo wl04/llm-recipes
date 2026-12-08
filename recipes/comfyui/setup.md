@@ -18,6 +18,14 @@ python3 scripts/check_comfyui.py --prepare
 
 [Model lock](config/models.lock.json) · [Model storage](../../docs/runtimes/comfyui.md#persistent-storage)
 
+### Add models from the browser
+
+1. Open the workflow in **Templates**. If it needs weights, open **View details → Missing Models** and click **Download** beside each missing file. In the self-hosted UI this starts a browser download.
+2. In your desktop file manager, open `~/llm-recipes/recipes/comfyui/models/`. If you set `LLM_RECIPES_HOME` or launched with `--models`, replace `~/llm-recipes` with that data root. Move each completed download into the subfolder shown by ComfyUI, creating it if needed. Keep the original filename. The running container reads these folders from the host.
+3. Click **Refresh** in the missing-models list, or press **R** on the canvas to refresh node definitions. Select the file in its loader if needed. [ComfyUI template and download instructions](https://docs.comfy.org/interface/features/template)
+
+Each use-case guide also includes an optional preparation command. It checks file sizes and SHA-256 hashes, reuses matching files (including browser downloads), and resumes interrupted transfers when the server supports byte ranges. Supply the same `--models` data root used at launch, or set `LLM_RECIPES_HOME`.
+
 ## Launch
 
 ```bash

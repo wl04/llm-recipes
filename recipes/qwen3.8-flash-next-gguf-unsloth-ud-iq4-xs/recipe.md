@@ -1,8 +1,6 @@
 # Qwen3.8-Flash-Next / GGUF Unsloth UD-IQ4_XS
 
-Serve Unsloth’s four-shard UD-IQ4_XS with Strata on ROCm. The recipe requests a 131,072-token context, automatic GPU expert and KV cache sizing, MTP drafting and CPU vision.
-
-Strata lists 55 GiB of expert weights for this quantization. [Upstream model guide](https://github.com/Niko1221/Strata/blob/e654c31512de7dce66cd767c210ffb28d8e26fb9/docs/MODELS.md#unsloths-files-ud-iq4_xs-to-q8_0)
+Serve Unsloth’s UD-IQ4_XS quantization of Qwen3.8-Flash-Next with Strata on ROCm. The default launch uses a 131,072-token context, INT8 KV cache, Q2_0 MTP drafting and CPU vision.
 
 [**Build and run this recipe**](setup.md)
 

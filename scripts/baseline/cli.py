@@ -311,7 +311,10 @@ def create_session_report(
     destination = session_destination(root, recipe, description, log_dir)
     with importer.staged_experiment(destination) as staged:
         template = root / "templates/recipe"
-        shutil.copyfile(template / "session-summary.md", staged / "summary.md")
+        summary = importer.experiment_summary_template(
+            template / "session-summary.md", destination.parent
+        )
+        (staged / "summary.md").write_text(summary)
         shutil.copyfile(
             template / "NNN-YYYY-MM-DD-description/configuration.md",
             staged / "configuration.md",

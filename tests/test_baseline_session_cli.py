@@ -310,13 +310,17 @@ def test_session_create_verifies_original_recipe_and_publishes_in_canonical_dire
 
 
 @pytest.mark.parametrize("instance", [runfixtures.RECIPE, "coding"])
+@pytest.mark.parametrize("has_setup", [False, True])
 def test_session_create_builds_the_experiment_from_templates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     instance: str,
+    has_setup: bool,
 ) -> None:
     root = runfixtures._make_repo(tmp_path)
+    if has_setup:
+        (root / "recipes" / runfixtures.RECIPE / "setup.md").write_text("# Setup\n")
     monkeypatch.setattr(importer, "_repository_url", lambda _root: None)
     monkeypatch.setenv("LLM_RECIPES_HOME", str(tmp_path / "data"))
     logs = tmp_path / "data" / "logs" / instance
@@ -331,6 +335,8 @@ def test_session_create_builds_the_experiment_from_templates(
     assert (experiment / "session-results.json").is_file()
     assert (experiment / "profile.yaml").is_file()
     summary = (experiment / "summary.md").read_text()
+    footer = summary.rstrip().splitlines()[-1]
+    assert ("[Build and run](../setup.md)" in footer) is has_setup
     assert summary.startswith("# 001 · 2026-11-15 — Coding session\n")
     assert "Workload / variant" not in summary
     assert "## Statistics" not in summary

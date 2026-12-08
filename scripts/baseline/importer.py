@@ -831,6 +831,15 @@ def publish_experiment(staged: Path, destination: Path) -> None:
     staged.rename(destination)
 
 
+def experiment_summary_template(template: Path, recipe: Path) -> str:
+    """Read a new report template with navigation for its destination recipe."""
+    summary = template.read_text()
+    if (recipe / "setup.md").is_file():
+        profile_link = " · [Profile YAML](profile.yaml)"
+        summary = summary.replace(profile_link, " · [Build and run](../setup.md)" + profile_link, 1)
+    return summary
+
+
 def import_run(
     run_dir: Path,
     root: Path,
@@ -871,12 +880,9 @@ def import_run(
 
     with staged_experiment(destination) as staged:
         shutil.copyfile(run_dir / RESULTS_NAME, staged / RESULTS_NAME)
-        summary = (root / "templates/recipe/baseline-summary.md").read_text()
-        if (recipe_dir / "setup.md").is_file():
-            profile_link = " · [Profile YAML](profile.yaml)"
-            summary = summary.replace(
-                profile_link, " · [Build and run](../setup.md)" + profile_link, 1
-            )
+        summary = experiment_summary_template(
+            root / "templates/recipe/baseline-summary.md", recipe_dir
+        )
         (staged / "summary.md").write_text(summary)
         shutil.copyfile(
             root / "templates/recipe/NNN-YYYY-MM-DD-description/configuration.md",
