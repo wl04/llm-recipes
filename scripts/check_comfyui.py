@@ -245,7 +245,7 @@ def main() -> int:
             checkpoint = load_checkpoint(recipe)
             target = checkpoint.path(data)
             print(f"Preparing {checkpoint.size_bytes:,}-byte checkpoint: {target}", flush=True)
-            prepare_checkpoint(checkpoint, target)
+            prepare_checkpoint(checkpoint, target, data.parents[1])
             print(f"Verified SHA-256 {checkpoint.sha256}: {target}")
             return 0
         port = recipe.port if args.port is None else args.port

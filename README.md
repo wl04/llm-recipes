@@ -28,7 +28,7 @@ Already have Qwen model or baseline folders ending in `-rx-9070-xt-16-gb-vram`? 
    llm-recipes list
    ```
 
-2. Open the chosen recipe's `setup.md` (table below). It covers building the container image and preparing model weights — multi-gigabyte downloads with tens of gigabytes of free disk. Prepared models live under `~/llm-recipes/recipes/<recipe-id>/`. The Qwen3.8-27B GGUF recipe has no `setup.md`: it is served by LM Studio on the desktop, so its model comes from the app rather than the launcher.
+2. Open the chosen recipe's `setup.md` (table below). It covers building the container image and preparing model weights — multi-gigabyte downloads with tens of gigabytes of free disk. Prepared models live under `~/llm-recipes/recipes/<recipe-id>/`. For downloads with an expected SHA-256, the preparers can reuse matching files from other recipes or shared projectors in the same data root. The Qwen3.8-27B GGUF recipe has no `setup.md`: it is served by LM Studio on the desktop, so its model comes from the app rather than the launcher.
 
 3. Serve the model on localhost and check it:
 
@@ -61,6 +61,7 @@ Run `llm-recipes tui` to configure launches, manage instances, and follow logs. 
 | Qwen3.8-27B · 3 bpw EXL3 | TabbyAPI · ExLlamaV3 · ROCm | [Open recipe](recipes/qwen3.8-27b-exl3/recipe.md) |
 | Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs/recipe.md) |
 | Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/recipe.md) |
+| Qwen3.8-Flash-Next · Unsloth UD-IQ4_XS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs/recipe.md) |
 | Stable Diffusion v1.5 (smoke workflow) | ComfyUI · ROCm | [Open recipe](recipes/comfyui/recipe.md) |
 
 For example, the same Unsloth recipe has baselines on the [RX 9070 XT (006)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/006-2026-11-29-baseline/summary.md) and the [Radeon AI PRO R9700 (007)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/007-2026-12-07-baseline/summary.md).

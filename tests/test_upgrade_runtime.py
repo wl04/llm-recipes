@@ -243,7 +243,7 @@ def test_strata_recipes_share_image_pins_and_resume_offline(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     names = sorted(p.name for p in (checkout / "recipes").glob("*-flash-next-*"))
-    assert len(names) == 2
+    assert len(names) >= 2
     monkeypatch.setattr(upgrade, "registry_tags", lambda *args: [image("10.2.0-full")])
     monkeypatch.setattr(upgrade, "json_url", lambda url: {"tag_name": "v0.2.22"})
     monkeypatch.setattr(trials, "release", lambda *args: ("a" * 40, "b" * 64, "0.1.68"))

@@ -258,3 +258,19 @@ def test_local_upgrade_rebuilds_only_draft_when_quantization_changes(
     assert (tmp_path / "prepared/v1.0.1/converted" / ARTIFACT).read_bytes() == b"converted anew"
     assert (tmp_path / "target" / ARTIFACT).read_bytes() == PAYLOAD
     assert (donor / ARTIFACT).read_bytes() == PAYLOAD
+
+
+def test_download_reuses_lfs_weights_from_another_recipe(
+    tmp_path: Path, preparation: ModuleType, hub: ModuleType, model_spec: dict[str, str | list[str]]
+) -> None:
+    old = tmp_path / "recipes/donor/models/elsewhere.gguf"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(PAYLOAD)
+    root = tmp_path / "recipes/new"
+    root.mkdir()
+    stage_download(hub, checksum=CHECKSUM)
+    hub.__dict__["hf_hub_download"] = lambda *a, **kw: pytest.fail("Unexpected payload download")
+
+    preparation.download(root, model_spec, tmp_path)
+
+    assert (root / "model" / ARTIFACT).samefile(old)

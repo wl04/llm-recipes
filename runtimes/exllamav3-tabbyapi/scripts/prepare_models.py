@@ -51,8 +51,9 @@ def verify(root: Path, spec: dict[str, Any]) -> None:
             raise RuntimeError(f"Checksum mismatch: {root / filename}")
 
 
-def download(root: Path, spec: dict[str, Any]) -> None:
+def download(root: Path, spec: dict[str, Any], data_root: Path | None = None) -> None:
     from huggingface_hub import HfApi, hf_hub_download  # pyright: ignore[reportMissingImports]
+    from model_artifacts import reuse_download
 
     destination = root / spec["directory"]
     marker = destination / "source.json"
@@ -73,6 +74,21 @@ def download(root: Path, spec: dict[str, Any]) -> None:
     hashes = {}
     for filename in spec["files"]:
         item = metadata[filename]
+        path = destination / filename
+        if (
+            item.lfs
+            and data_root is not None
+            and (
+                (
+                    path.is_file()
+                    and path.stat().st_size == item.size
+                    and digest(path) == item.lfs.sha256
+                )
+                or reuse_download(data_root, path, item.size, item.lfs.sha256)
+            )
+        ):
+            hashes[filename] = item.lfs.sha256
+            continue
         path = Path(
             hf_hub_download(
                 spec["repo_id"], filename, revision=spec["revision"], local_dir=destination
@@ -304,8 +320,9 @@ def cli() -> None:
     # One preparation process per mounted model directory, including downloads.
     with preparation_lock(args.models):
         if args.action == "download":
+            sys.path.append("/repo-scripts")
             for name in ("target", "draft"):
-                download(args.models, lock[name])
+                download(args.models, lock[name], args.models.parents[1])
         elif args.action == "quantize-draft":
             quantize(args.models, exl3_layout.prepared_root(args.models, pins), lock, image_lock)
         else:

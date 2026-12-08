@@ -231,7 +231,7 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
                 (recipe.runtime_directory / "container/versions.lock.json").read_text()
             )
             upgrade.save(directory / "prepared.json", {"models": weights, "image": versions})
-            for filename in _strata_required_files(True):
+            for filename in _strata_required_files(True, Path("packs/iq3_xxs")):
                 path = directory / filename
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"x")

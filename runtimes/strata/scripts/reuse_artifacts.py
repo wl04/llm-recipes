@@ -14,11 +14,11 @@ from model_artifacts import (
     sha256,
     stage_files,
     staged_preparation,
+    strata_pack_path,
     verify_inventory,
 )
 from mtp_source import cache_path, validate
 
-PACK = Path("packs/iq3_xxs")
 MTP = Path("mtp/rt")
 VOCAB = "draft_vocab.bin"
 PACK_FILES = {
@@ -235,6 +235,7 @@ class LocalPreparation:
         self.tensors = tensors
         self.allow_copy = allow_copy
         self.verify = verify
+        self.pack_path = strata_pack_path(lock)
         self.pack = pack_inputs(lock, projector)
         self.mtp = mtp_inputs(lock)
         # The split image exposes its terminal tree through /opt/src/strata.
@@ -264,7 +265,7 @@ class LocalPreparation:
             self.prepare_projector(self.projector, projector, known.get("projector", {}))
         if existing:
             output_inventory(
-                self.final / PACK,
+                self.final / self.pack_path,
                 PACK_FILES,
                 known.get("pack", {}).get("files"),
                 verify=self.verify,
@@ -272,7 +273,7 @@ class LocalPreparation:
             output_inventory(
                 self.final / MTP, MTP_FILES, known.get("mtp", {}).get("files"), verify=self.verify
             )
-            validate_pack(self.final / PACK, self.pack)
+            validate_pack(self.final / self.pack_path, self.pack)
             validate_mtp(self.final / MTP, self.mtp["expert_quantization"])
             if sha256(self.final / MTP / VOCAB) != sha256(self.vocab):
                 raise ValueError(
@@ -340,9 +341,9 @@ class LocalPreparation:
             # Legacy receipts excluded the projector but could include its BF16 source.
             previous = pack_inputs(old["models"], self.projector)
             record = {"inputs": previous, "tools": tools, "producer": old["image"]}
-        dest = stage / PACK
+        dest = stage / self.pack_path
         if record and record["inputs"] == self.pack and record["tools"] == tools:
-            source = self.donor / PACK
+            source = self.donor / self.pack_path
             source_files = output_inventory(
                 source, PACK_FILES, record.get("files"), verify=self.verify
             )

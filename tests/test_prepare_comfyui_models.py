@@ -30,7 +30,12 @@ def test_prepare_resumes_an_interrupted_workflow_and_reuses_browser_files(
         "sha256": hashlib.sha256(payload).hexdigest(),
     }
     (directory / "trial.lock.json").write_text(
-        json.dumps([pin, {**pin, "filename": "clip_vision/second.safetensors"}])
+        json.dumps(
+            [
+                {**pin, "sha256": hashlib.sha256(payload[::-1]).hexdigest()},
+                {**pin, "filename": "clip_vision/second.safetensors"},
+            ]
+        )
     )
     monkeypatch.setattr(prepare, "LOCKS", directory)
     data = tmp_path / "data"
@@ -38,7 +43,7 @@ def test_prepare_resumes_an_interrupted_workflow_and_reuses_browser_files(
     models = data / "recipes/comfyui/models"
     first = models / "vae/first.safetensors"
     first.parent.mkdir(parents=True)
-    first.write_bytes(payload)
+    first.write_bytes(payload[::-1])
     second = models / "clip_vision/second.safetensors"
     requests: list[str | None] = []
 
@@ -64,3 +69,24 @@ def test_prepare_resumes_an_interrupted_workflow_and_reuses_browser_files(
 def test_workflow_locks_resolve_to_distinct_model_files(workflow: str, count: int) -> None:
     pins = prepare.load_workflow(prepare.LOCKS / f"{workflow}.lock.json")
     assert len(pins) == len({pin.path(Path("/models")) for pin in pins}) == count
+
+
+def test_workflow_reuses_verified_weights_across_runtimes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "recipes/other-runtime/models/another-filename"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"weights")
+    model = prepare.Checkpoint(
+        "other/publisher",
+        "f" * 40,
+        "renamed.safetensors",
+        7,
+        hashlib.sha256(b"weights").hexdigest(),
+    )
+    target = model.path(tmp_path / "recipes/comfyui")
+    monkeypatch.setattr(prepare, "urlopen", lambda *a, **kw: pytest.fail("Unexpected download"))
+
+    prepare.prepare_checkpoint(model, target, tmp_path)
+
+    assert target.samefile(source)

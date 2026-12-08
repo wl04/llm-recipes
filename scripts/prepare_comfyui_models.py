@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import paths
-from model_artifacts import artifact_path, sha256
+from model_artifacts import artifact_path, reuse_download, sha256
 
 LOCKS = Path(__file__).resolve().parents[1] / "recipes/comfyui/config/workflows"
 
@@ -88,7 +88,7 @@ def download_remaining(checkpoint: Checkpoint, stage: Path, offset: int) -> None
                 raise ValueError(f"Incomplete download, rerun to resume: {checkpoint.filename}")
 
 
-def prepare_checkpoint(checkpoint: Checkpoint, path: Path) -> None:
+def prepare_checkpoint(checkpoint: Checkpoint, path: Path, data_root: Path | None = None) -> None:
     """Resume a partial file and publish verified bytes without replacing existing models."""
     path.parent.mkdir(parents=True, exist_ok=True)
     directory = os.open(path.parent, os.O_DIRECTORY)
@@ -100,6 +100,11 @@ def prepare_checkpoint(checkpoint: Checkpoint, path: Path) -> None:
         stage = artifact_path(path.parent, f".{path.name}.{checkpoint.sha256}.part")
         offset = stage.stat().st_size if stage.exists() else 0
         if offset < checkpoint.size_bytes:
+            if data_root is not None and reuse_download(
+                data_root, path, checkpoint.size_bytes, checkpoint.sha256
+            ):
+                stage.unlink(missing_ok=True)
+                return
             download_remaining(checkpoint, stage, offset)
         try:
             verify_checkpoint(checkpoint, stage)
@@ -128,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             target = pin.path(root)
             action = "Verifying" if target.exists() else "Preparing"
             print(f"[{index}/{len(pins)}] {action} {target} ({pin.size_bytes:,} bytes)", flush=True)
-            prepare_checkpoint(pin, target)
+            prepare_checkpoint(pin, target, root.parents[1])
     except (OSError, HTTPException, ValueError, TypeError) as error:
         print(f"Model preparation failed: {error}", file=sys.stderr)
         return 1

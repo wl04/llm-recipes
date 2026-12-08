@@ -162,9 +162,9 @@ def main() -> int:
             raise ValueError(prepare_hint("Prepared model lock differs", recipe.name))
         if "artifact_schema" in receipt:
             sys.path.append("/repo-scripts")
-            from model_artifacts import verify_output_receipt
+            from model_artifacts import strata_pack_path, verify_output_receipt
 
-            layout = {"pack": "packs/iq3_xxs"}
+            layout = {"pack": str(strata_pack_path(models))}
             if options.draft == "on":
                 layout["mtp"] = "mtp/rt"
             try:

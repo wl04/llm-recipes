@@ -32,8 +32,7 @@ if [[ $action == quantize-draft || $action == upgrade-local ]]; then
     mapfile -t gpu_args <<<"$gpu_access"
 fi
 if [[ $action == upgrade-local ]]; then
-    local_args=(--network=none --pull=never --env HF_HUB_OFFLINE=1
-        --mount "type=bind,src=$scripts_dir,dst=/repo-scripts,readonly")
+    local_args=(--network=none --pull=never --env HF_HUB_OFFLINE=1)
     action_args=("${@:4}")
 fi
 sudo docker run --rm \
@@ -43,6 +42,7 @@ sudo docker run --rm \
     --env HF_HOME=/models/.cache/huggingface \
     --env XDG_CACHE_HOME=/models/.cache \
     --env TRITON_CACHE_DIR=/models/.cache/triton \
+    --mount "type=bind,src=$scripts_dir,dst=/repo-scripts,readonly" \
     --env PYTHONUNBUFFERED=1 \
     --mount "type=bind,src=$recipe_dir,dst=$container_recipe,readonly" \
     --mount "type=bind,src=$runtime_dir,dst=/runtime,readonly" \

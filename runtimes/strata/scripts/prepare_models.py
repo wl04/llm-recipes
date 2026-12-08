@@ -32,8 +32,10 @@ def verify(path: Path, size: int, digest: str) -> None:
         raise ValueError(f"SHA-256 checksum mismatch: {path}; move the file aside before retrying")
 
 
-def download(url: str, path: Path, size: int, digest: str) -> None:
+def download(url: str, path: Path, size: int, digest: str, data_root: Path | None = None) -> None:
     """Resume into a .part file, then atomically publish only verified bytes."""
+    from model_artifacts import reuse_download
+
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         verify(path, size, digest)
@@ -43,6 +45,9 @@ def download(url: str, path: Path, size: int, digest: str) -> None:
     if offset > size:
         raise ValueError(f"Oversized partial download: {partial}")
     if offset < size:
+        if data_root is not None and reuse_download(data_root, path, size, digest):
+            partial.unlink(missing_ok=True)
+            return
         headers = {"Range": f"bytes={offset}-"} if offset else {}
         request = urllib.request.Request(url, headers=headers)
         print(f"Downloading {path.name}: {offset:,}/{size:,} bytes", flush=True)
@@ -82,6 +87,8 @@ def pinned_mtp_revision(source: Path) -> str:
 
 def pack_arguments(lock: dict[str, Any], root: Path, output: Path | None = None) -> list[str]:
     """Select the first shard for any split count and the locked conversion options."""
+    from model_artifacts import strata_pack_path
+
     first = [item for item in lock["files"] if re.search(r"-00001-of-\d{5}\.gguf$", item["path"])]
     if len(first) != 1:
         raise ValueError("Model lock must contain exactly one first shard")
@@ -89,7 +96,7 @@ def pack_arguments(lock: dict[str, Any], root: Path, output: Path | None = None)
         "--gguf",
         str(root / "models" / first[0]["path"]),
         "--out",
-        str((output or root) / "packs/iq3_xxs"),
+        str((output or root) / strata_pack_path(lock)),
     ]
     if lock.get("pack", {}).get("compat_bf16", False):
         args.append("--compat-bf16")
@@ -155,9 +162,9 @@ def prepare_weights(root: Path, lock: dict[str, Any], projector: dict[str, Any] 
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.with_suffix(".lock").open("a") as guard:
                 fcntl.flock(guard, fcntl.LOCK_EX)
-                download(url, path, item["size_bytes"], item["sha256"])
+                download(url, path, item["size_bytes"], item["sha256"], root.parents[1])
         else:
-            download(url, path, item["size_bytes"], item["sha256"])
+            download(url, path, item["size_bytes"], item["sha256"], root.parents[1])
 
 
 def prepare(
@@ -169,6 +176,8 @@ def prepare(
     verify_local: bool = False,
 ) -> None:
     """Prepare the locked target, CPU projector, tokenizer, and Q2_0 MTP runtime."""
+    from model_artifacts import strata_pack_path
+
     config, _ = recipe_paths(recipe)
     lock = json.loads((config / "models.lock.json").read_text())
     # The projector has its own checksum and is independent of the pack and MTP receipt.
@@ -221,7 +230,7 @@ def prepare(
             return
         final = root / "prepared" / key if key else root
         if key and final.exists():
-            validate_outputs(final)
+            validate_outputs(final, strata_pack_path(lock))
             saved = json.loads((final / "prepared.json").read_text())
             if saved.get("models") != lock or saved.get("image") != versions:
                 raise ValueError(f"Conflicting preparation at {final}")
@@ -251,7 +260,7 @@ def prepare(
         receipt.unlink(missing_ok=True)
         if not key:
             # Converters must never open a hard-linked donor payload for writing.
-            outputs = [output / "packs/iq3_xxs", output / "mtp/rt"]
+            outputs = [output / strata_pack_path(lock), output / "mtp/rt"]
             if any(path.resolve() != path for path in outputs):
                 raise ValueError(f"Redirected preparation output under {output}")
             for path in outputs:
@@ -282,7 +291,7 @@ def prepare(
         shutil.copyfile(
             tools.parent / "data" / lock["mtp"]["draft_vocabulary"], mtp / "rt/draft_vocab.bin"
         )
-        validate_outputs(output)
+        validate_outputs(output, strata_pack_path(lock))
         if projector:
             prepare_projector(projector, root.parents[1])
         temporary = receipt.with_suffix(".tmp")
@@ -296,8 +305,8 @@ def prepare(
         )
 
 
-def validate_outputs(root: Path) -> None:
-    pack = root / "packs/iq3_xxs"
+def validate_outputs(root: Path, pack_path: Path) -> None:
+    pack = root / pack_path
     mtp = root / "mtp"
     required = [
         pack / "native_experts.txt",
@@ -335,8 +344,7 @@ def main() -> int:
     try:
         config, folder = recipe_paths(recipe)
         if args.inside_container:
-            if args.local_only:
-                sys.path.append("/repo-scripts")
+            sys.path.append("/repo-scripts")
             prepare(
                 recipe,
                 Path("/models") / folder,
@@ -377,14 +385,8 @@ def main() -> int:
             f"type=bind,src={models},dst=/models",
             "--mount",
             f"type=bind,src={models / '.cache'},dst=/cache",
-            *(
-                [
-                    "--mount",
-                    f"type=bind,src={RUNTIME.parents[1] / 'scripts'},dst=/repo-scripts,readonly",
-                ]
-                if args.local_only
-                else []
-            ),
+            "--mount",
+            f"type=bind,src={RUNTIME.parents[1] / 'scripts'},dst=/repo-scripts,readonly",
             image,
             "python3",
             "/runtime/scripts/prepare_models.py",

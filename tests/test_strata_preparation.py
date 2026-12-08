@@ -133,7 +133,7 @@ def test_prepare_records_selected_lock_without_touching_baseline(
             return json.dumps(versions)
         return original_read(path)
 
-    def download(url: str, path: Path, size: int, digest: str) -> None:
+    def download(url: str, path: Path, size: int, digest: str, data_root: Path) -> None:
         if not path.exists():
             urls.append(url)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -268,3 +268,36 @@ def test_shared_projector_is_converted_once_and_checked_on_reuse(tmp_path: Path)
         with pytest.raises(ValueError, match="checksum"):
             prepare.prepare_projector(projector, tmp_path)
     run.assert_called_once()
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_prepare_weights_reuses_only_verified_sibling_shards(tmp_path: Path, matches: bool) -> None:
+    root = tmp_path / "recipes/new"
+    sibling = tmp_path / "recipes/old/models/quant/old-00004.gguf"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_bytes(b"weights" if matches else b"dAMaged")
+    filename = "other/new-00004.gguf"
+    item = {
+        "path": filename,
+        "size_bytes": 7,
+        "sha256": hashlib.sha256(b"weights").hexdigest(),
+    }
+    lock = {"repository": "test/weights", "revision": "rev", "files": [item]}
+    target = root / "models" / filename
+    with patch.object(prepare.urllib.request, "urlopen") as request:
+        request.return_value.__enter__.return_value.read.side_effect = [b"weights", b""]
+        prepare.prepare_weights(root, lock, None)
+        assert request.call_count == (0 if matches else 1)
+    assert target.read_bytes() == b"weights"
+    assert target.samefile(sibling) == matches
+    assert sibling.read_bytes() == (b"weights" if matches else b"dAMaged")
+
+
+def test_iq4_recipe_uses_its_own_pack_directory() -> None:
+    import json
+
+    recipe = UNSLOTH.with_name("qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs")
+    lock = json.loads((recipe / "config/models.lock.json").read_text())
+    args = prepare.pack_arguments(lock, Path("/models/new"))
+    assert args[3] == "/models/new/packs/iq4_xs"
+    assert "--compat-bf16" in args

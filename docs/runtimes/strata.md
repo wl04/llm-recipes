@@ -2,10 +2,11 @@
 
 Strata serves GGUF models through its own API on Ubuntu x86_64 with Docker and a gfx1201 GPU. Start with the setup guide for your model. Each guide gives the commands for its pinned image, weights, and Pi provider.
 
-| Recipe | Pinned Strata build | Setup |
-|---|---|---|
-| Unsloth UD-IQ3_XXS | [v0.2.23](../../runtimes/strata/releases/v0.2.23-rocm10.2.0-af5f886e7baf/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/setup.md) |
-| ISTA IQ3_XXS | [v0.2.23](../../runtimes/strata/releases/v0.2.23-rocm10.2.0-af5f886e7baf/runtime.json) | [Build and run](../../recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs/setup.md) |
+| Recipe | Setup |
+|---|---|
+| Unsloth UD-IQ3_XXS | [Build and run](../../recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/setup.md) |
+| Unsloth UD-IQ4_XS | [Build and run](../../recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs/setup.md) |
+| ISTA IQ3_XXS | [Build and run](../../recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs/setup.md) |
 
 ## Build and check
 
@@ -18,9 +19,9 @@ The builder chooses the source layout from the runtime lock. CMake uses the phys
 
 ## Preparation
 
-The data root defaults to `~/llm-recipes`. Set `LLM_RECIPES_HOME` before preparation and launch to use another location. Preparation verifies the published GGUF shards under `recipes/<recipe>/models/`. Recipes using the same pinned checkpoint share the verified BF16 MTP source under `.cache/strata/mtp/<repository>/<revision>/`.
+The data root defaults to `~/llm-recipes`. Set `LLM_RECIPES_HOME` before preparation and launch to use another location. Preparation verifies the published GGUF shards under `recipes/<recipe>/models/`. Before downloading a missing shard, preparation checks local model files of the same size against the target SHA-256. Matching files can have different names or publishers. Preparation hard-links verified matches where possible and can copy across filesystems. Recipes using the same pinned checkpoint share the verified BF16 MTP source under `.cache/strata/mtp/<repository>/<revision>/`.
 
-Both Qwen3.8-Flash-Next recipes serve the same Q8_0 CPU projector under `<data root>/projectors/`. Preparation builds the quantizer from the image's pinned llama.cpp source on first use and checks the output against the model lock. It can add the projector to an existing preparation without repacking the model or regenerating MTP. The pinned BF16 source lives beside Q8_0 in `projectors/`.
+The Qwen3.8-Flash-Next recipes serve the same Q8_0 CPU projector under `<data root>/projectors/`. Preparation builds the quantizer from the image's pinned llama.cpp source on first use and checks the output against the model lock. It can add the projector to an existing preparation without repacking the model or regenerating MTP. The pinned BF16 source lives beside Q8_0 in `projectors/`.
 
 Each recipe keeps its generated pack, tokenizer, Q2_0 draft and receipt in `recipes/<recipe>/prepared/<version>/`. Repeating preparation reuses a completed matching receipt and resumes partial downloads.
 

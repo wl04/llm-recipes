@@ -50,9 +50,10 @@ def test_recipe_matches_preparation_and_client_with_native_configuration(name: s
             assert Path(args[args.index(flag) + 1]) in locked_files
         assert root / "models" / lock["projector"]["source"] in locked_files
         assert Path(native["vision"]["mmproj"]) == Path("/models") / lock["projector"]["path"]
-        assert Path(args[args.index("--pack") + 1]) == root / "packs/iq3_xxs"
+        pack = root / "packs" / lock.get("pack", {}).get("directory", "iq3_xxs")
+        assert Path(args[args.index("--pack") + 1]) == pack
         assert Path(args[args.index("--mtp") + 1]) == root / "mtp/rt"
-        assert Path(native["tokenizer"]) == root / "packs/iq3_xxs/tokenizer"
+        assert Path(native["tokenizer"]) == pack / "tokenizer"
     else:
         native = yaml.safe_load((config / "tabby.yml").read_text())
         port, model = native["network"]["port"], native["model"]["model_name"]

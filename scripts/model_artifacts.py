@@ -5,12 +5,14 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
+import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 FICLONE = 0x40049409
 UNSUPPORTED_LINK = {errno.EXDEV, errno.EPERM, errno.EACCES, errno.EMLINK, errno.EOPNOTSUPP}
@@ -27,6 +29,47 @@ class FileRecord(TypedDict):
 def sha256(path: Path) -> str:
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def strata_pack_path(lock: Mapping[str, Any]) -> Path:
+    name = lock.get("pack", {}).get("directory", "iq3_xxs")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+        raise ValueError("Invalid Strata pack directory")
+    return Path("packs") / name
+
+
+def reuse_download(data_root: Path, target: Path, size: int, digest: str) -> bool:
+    """Publish a verified local payload, irrespective of its recipe, filename or publisher."""
+    if target.exists():
+        return False
+    for parent in (data_root / "recipes", data_root / "projectors"):
+        if parent.is_symlink():
+            continue
+        for folder, dirs, files in os.walk(parent):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d != "prepared"]
+            for name in files:
+                if name.startswith(".") or name.endswith((".part", ".lock", ".tmp", ".incomplete")):
+                    continue
+                source = Path(folder) / name
+                try:
+                    info = source.lstat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    print(f"Checking local file {source} for {target.name}…", flush=True)
+                    if info.st_dev != target.parent.stat().st_dev and sha256(source) != digest:
+                        continue
+                    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".reuse-") as stage:
+                        payload = Path(stage) / "payload"
+                        _stage_payload(source, payload, size, allow_copy=True)
+                        if payload.is_symlink() or sha256(payload) != digest:
+                            continue
+                        payload.rename(target)
+                except FileNotFoundError:
+                    continue
+                print(f"Reused {source} as {target}", flush=True)
+                return True
+    return False
 
 
 def artifact_path(root: Path, name: str) -> Path:

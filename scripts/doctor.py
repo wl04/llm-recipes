@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from check_comfyui import load_checkpoint, read_object
 from command_hints import command_hint
 from launcher import Recipe
-from model_artifacts import verify_inventory, verify_output_receipt
+from model_artifacts import strata_pack_path, verify_inventory, verify_output_receipt
 
 
 @dataclass(frozen=True)
@@ -60,19 +60,19 @@ def require_file(path: Path) -> None:
 
 
 STRATA_PACK_FILES = (
-    "packs/iq3_xxs/native_experts.txt",
-    "packs/iq3_xxs/index.txt",
-    "packs/iq3_xxs/dense.bin",
-    "packs/iq3_xxs/tokenizer/tokenizer.json",
-    "packs/iq3_xxs/tokenizer/chat_template.jinja",
-    "packs/iq3_xxs/tokenizer/vocab.json",
+    "native_experts.txt",
+    "index.txt",
+    "dense.bin",
+    "tokenizer/tokenizer.json",
+    "tokenizer/chat_template.jinja",
+    "tokenizer/vocab.json",
 )
 STRATA_DRAFT_FILES = ("experts.bin", "dense.bin", "dense.txt", "draft_vocab.bin")
 
 
-def _strata_required_files(draft: bool) -> list[str]:
+def _strata_required_files(draft: bool, pack: Path) -> list[str]:
     """Artifact paths a prepared strata recipe must contain."""
-    files: list[str] = list(STRATA_PACK_FILES)
+    files = [str(pack / name) for name in STRATA_PACK_FILES]
     if draft:
         files.extend(f"mtp/rt/{name}" for name in STRATA_DRAFT_FILES)
     return files
@@ -126,7 +126,7 @@ def _check_strata_preparation(
     if receipt.get("models") != pack_lock or receipt.get("image") != versions:
         raise ValueError("Preparation receipt differs from model or runtime lock")
     if "artifact_schema" in receipt:
-        layout = {"pack": "packs/iq3_xxs"}
+        layout = {"pack": str(strata_pack_path(lock))}
         if recipe.draft == "on":
             layout["mtp"] = "mtp/rt"
         verify_output_receipt(prepared, layout)
@@ -143,7 +143,7 @@ def _check_strata_preparation(
         require_file(path)
         if path.stat().st_size != item["size_bytes"]:
             raise ValueError(f"Size differs from model lock: {path}")
-    for filename in _strata_required_files(recipe.draft == "on"):
+    for filename in _strata_required_files(recipe.draft == "on", strata_pack_path(lock)):
         require_file(prepared / filename)
 
 
@@ -254,10 +254,10 @@ def _strata_endpoints(
     for flag in ("--native", "--ple-gguf"):
         if args[args.index(flag) + 1] not in files:
             raise ValueError(f"{flag} is not a locked model path")
-    for flag, suffix in (("--pack", "packs/iq3_xxs"), ("--mtp", "mtp/rt")):
+    for flag, suffix in (("--pack", strata_pack_path(lock)), ("--mtp", "mtp/rt")):
         if args[args.index(flag) + 1] != str(root / suffix):
             raise ValueError(f"{flag} differs from the preparation directory")
-    if native["tokenizer"] != str(root / "packs/iq3_xxs/tokenizer"):
+    if native["tokenizer"] != str(root / strata_pack_path(lock) / "tokenizer"):
         raise ValueError("Tokenizer differs from the preparation directory")
     if recipe.vision == "cpu":
         vision = native.get("vision", {})

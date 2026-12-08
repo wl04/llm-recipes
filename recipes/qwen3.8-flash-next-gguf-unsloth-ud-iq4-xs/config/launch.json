@@ -1,0 +1,7 @@
+{
+  "runtime": "strata/releases/v0.2.28-rocm10.2.0-dec8d4292541",
+  "port": 8080,
+  "context": 131072,
+  "draft": "on",
+  "vision": "cpu"
+}
