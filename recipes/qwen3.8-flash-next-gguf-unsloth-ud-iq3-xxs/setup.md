@@ -10,7 +10,7 @@ python3 scripts/build_runtime.py strata --recipe qwen3.8-flash-next-gguf-unsloth
 
 ## Prepare models
 
-The four target shards total 77.88 GiB. Allow 110 GiB for model preparation. The preparation command verifies the weights and prepares the model pack, tokenizer, Q8_0 CPU projector and Q2_0 MTP draft.
+The four target GGUF shards occupy **77.88 GiB on disk**. Budget about **110 GiB total** for a fresh model preparation, including the shards, model pack, tokenizer, Q8_0 CPU projector and files used to build the Q2_0 MTP draft.
 
 ```bash
 python3 runtimes/strata/scripts/prepare_models.py --recipe recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs
