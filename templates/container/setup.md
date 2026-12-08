@@ -1,14 +1,18 @@
-# Model setup
+# Set up <recipe title>
 
-<!-- Substitute the actual recipe ID and paths in every standalone command. A multi-command block may use a shell variable if it sets the variable before use in that block. Shared behavior belongs in runtime, launcher, and client guides. Remove authoring instructions after filling in this template. -->
+<!-- Use the title from recipe.md. Substitute the actual recipe ID and paths in every standalone command. A multi-command block may use a shell variable if it sets the variable before use in that block. Shared behavior belongs in runtime, launcher, and client guides. Remove authoring instructions after filling in this template. -->
 
-## Runtime and capacity
+## Build the runtime
 
-Link to `docs/runtimes/<runtime>.md#build-and-check`. For a versioned runtime, give the build command that follows the recipe manifest. Give storage needs for an empty model data directory. State hardware requirements from the model or runtime documentation. Link to the runtime guide for automatic file reuse.
+Build the pinned image and check GPU access from the repository root.
+
+```bash
+python3 scripts/build_runtime.py <runtime> --recipe <recipe> --check
+```
 
 ## Prepare models
 
-Provide the runtime preparation command with this recipe’s directory and the models root used by the launcher. Link `config/models.lock.json`; describe conversion choices and output location specific to this model. Link the runtime guide for verification, resume, and retry behavior.
+Give disk space for a fresh preparation and describe what the command downloads or converts. For optional weights, identify which check or workflow needs them. Follow the command with links to the model lock and the runtime’s preparation or storage section.
 
 ## Launch
 
@@ -24,7 +28,7 @@ Use the recipe’s literal identifier so the command works on its own. Include i
 llm-recipes-baseline run <recipe>
 ```
 
-Include any recipe-specific overrides. Link to [baseline prerequisites and results](../../docs/baseline.md#run-a-baseline).
+For a browser service, use **Check generation** here with its service and generation checks, and omit the Pi section. For a text model, include any recipe-specific overrides. Link to [baseline prerequisites and results](../../docs/baseline.md#run-a-baseline).
 
 ## Pi
 

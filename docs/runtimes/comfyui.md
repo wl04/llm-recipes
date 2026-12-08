@@ -26,6 +26,30 @@ Under `~/llm-recipes/recipes/comfyui/` by default:
 
 The launcher creates the directories on start. Different instances of this recipe share those directories; use a separate data root if you need isolation. `~/llm-recipes/logs/comfyui/server.log` retains the selected GPU record and upstream logs across restarts. The adjacent `facts.json` records the current image ID and launch configuration. Neither requires a running container to read. `doctor` warns if the optional smoke checkpoint is absent and checks its size when present; it never downloads or rehashes it.
 
+## Runtime upgrade
+
+Run these commands from the main checkout. Stage the latest stable release, or add `--release vX.Y.Z` to select an exact tag. Staging needs no Docker or checkpoint. It uses `uv` only when the upstream Python requirements change. ComfyUI retains the selected AMD image, Python, Torch, and torchvision; ROCm and Torch version overrides are not supported.
+
+```bash
+python3 scripts/upgrade_runtime.py comfyui --prepare-only
+python3 scripts/upgrade_runtime.py comfyui --resume <key> --image-only
+```
+
+Replace `<key>` with the printed candidate key. To build independently of the upgrader, run `python3 scripts/build_runtime.py comfyui --version <key> --check` from the printed candidate checkout. `--recipe comfyui` follows that checkout's recipe selection, and omitting `--recipe` and `--version` uses the top-level runtime pins. `--tag` overrides only the local image tag. `--check` never needs a model.
+
+Stop running launcher instances and prepare the checkpoint before running the full trial.
+
+```bash
+python3 scripts/check_comfyui.py --prepare
+python3 scripts/upgrade_runtime.py comfyui --resume <key>
+python3 scripts/install.py install
+python3 scripts/upgrade_runtime.py comfyui --adopt <key>
+```
+
+The full trial verifies the checkpoint and runs cold and warm generation. It recreates the candidate server and checks that the uploaded input, saved workflow, and generated images remain readable. Trial data, logs, and the acceptance receipt are under `<data root>/comfyui-trials/`; the server cannot write to your live ComfyUI data. Only a completed, matching trial can be adopted. Adoption backs up the live `user/` directory under `<data root>/comfyui-backups/`. Do not start another ComfyUI instance while adopting.
+
+Use `python3 scripts/upgrade_runtime.py comfyui --delete <key>` to discard an unpublished trial or roll back a local adoption. Stop any candidate instances first. Rollback restores the runtime selection, not the user-data backup; restore that backup separately if needed. Live checkpoints, inputs, outputs, and workflows are not removed.
+
 ## Workstation acceptance
 
 **Status: passed on the RX 9070 XT.** Run the [setup commands](../../recipes/comfyui/setup.md) on each GPU to validate it, then record:

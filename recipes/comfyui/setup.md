@@ -1,10 +1,22 @@
-# Build and run ComfyUI
+# Set up ComfyUI
 
-From the checkout, build the pinned image and run the model-free GPU check. The build command prints the image ID and the check prints the selected GPU and Torch/HIP versions.
+## Build the runtime
+
+Build the pinned image and check GPU access from the repository root.
 
 ```bash
 python3 scripts/build_runtime.py comfyui --recipe comfyui --check
 ```
+
+## Prepare models
+
+The browser service can start without a model. For the generation check, download and verify the 3.97 GiB Stable Diffusion v1.5 checkpoint.
+
+```bash
+python3 scripts/check_comfyui.py --prepare
+```
+
+[Model lock](config/models.lock.json) · [Model storage](../../docs/runtimes/comfyui.md#persistent-storage)
 
 ## Launch
 
@@ -12,40 +24,25 @@ python3 scripts/build_runtime.py comfyui --recipe comfyui --check
 llm-recipes start comfyui --detach
 ```
 
-Open <http://127.0.0.1:8188/>. [Launcher commands](../../docs/launcher.md#recipes-and-instances)
+[Browser UI](http://127.0.0.1:8188/) · [Launch defaults](config/launch.json) · [Launcher commands](../../docs/launcher.md#recipes-and-instances)
 
 ## Check generation
 
 ```bash
 python3 scripts/check_comfyui.py --service-only
-python3 scripts/check_comfyui.py --prepare
 python3 scripts/check_comfyui.py
 ```
 
-`--service-only` needs no checkpoint. `--prepare` explicitly downloads and verifies the 3.97 GiB checkpoint. The last command queues two jobs and reports the elapsed time and persistent PNG path for each. Use `--port` on both start and check for a nondefault host port, and `--models` on both for a nondefault data root (or set `LLM_RECIPES_HOME`).
+The first command checks readiness. The second runs two image jobs and reports their times and PNG paths. For a custom port or data root, use the same `--port` or `--models` value for launch and checks.
 
-## Upgrade ComfyUI
-
-Run these commands from the main checkout. Stage the latest stable release, or add `--release vX.Y.Z` to select an exact tag. Staging needs no Docker or checkpoint. It uses `uv` only when the upstream Python requirements change. ComfyUI retains the selected AMD image, Python, Torch, and torchvision; ROCm and Torch version overrides are not supported.
+## Test a runtime upgrade
 
 ```bash
 python3 scripts/upgrade_runtime.py comfyui --prepare-only
-python3 scripts/upgrade_runtime.py comfyui --resume <key> --image-only
 ```
 
-Replace `<key>` with the printed candidate key. To build independently of the upgrader, run `python3 scripts/build_runtime.py comfyui --version <key> --check` from the printed candidate checkout. `--recipe comfyui` follows that checkout's recipe selection, and omitting `--recipe` and `--version` uses the top-level runtime pins. `--tag` overrides only the local image tag. `--check` never needs a model.
+Use the printed candidate key for the build and generation checks. [Runtime upgrade procedure](../../docs/runtimes/comfyui.md#runtime-upgrade)
 
-Stop running launcher instances, prepare the pinned checkpoint explicitly if needed, and run the full trial:
+---
 
-```bash
-python3 scripts/check_comfyui.py --prepare
-python3 scripts/upgrade_runtime.py comfyui --resume <key>
-python3 scripts/install.py install
-python3 scripts/upgrade_runtime.py comfyui --adopt <key>
-```
-
-The full trial verifies the checkpoint and runs cold and warm generation. It recreates the candidate server and checks that the uploaded input, saved workflow, and generated images remain readable. Trial data, logs, and the acceptance receipt are under `<data root>/comfyui-trials/`; the server cannot write to your live ComfyUI data. Only a completed, matching trial can be adopted. Adoption backs up the live `user/` directory under `<data root>/comfyui-backups/`. Do not start another ComfyUI instance while adopting.
-
-Use `python3 scripts/upgrade_runtime.py comfyui --delete <key>` to discard an unpublished trial or roll back a local adoption. Stop any candidate instances first. Rollback restores the runtime selection, not the user-data backup; restore that backup separately if needed. Live checkpoints, inputs, outputs, and workflows are not removed.
-
-[Storage, exact pins, and workstation acceptance](../../docs/runtimes/comfyui.md) · [Recipe](recipe.md)
+[Recipe](recipe.md) · [Runtime](../../docs/runtimes/comfyui.md)

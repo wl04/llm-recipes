@@ -1,20 +1,16 @@
-# Qwen3.8-27B EXL3 setup
+# Set up Qwen3.8-27B / EXL3
 
-Run the 3 bpw target with a 3 bpw DFlash2 draft, optional GPU vision, and TabbyAPI. Tested on RX 9070 XT (16 GB VRAM), Ryzen 7 9800X3D, and 64 GB RAM.
+## Build the runtime
 
-## Runtime and capacity
-
-Build the image selected by this recipe and run the GPU check:
+Build the pinned image and check GPU access from the repository root.
 
 ```bash
 python3 scripts/build_runtime.py exllamav3-tabbyapi --recipe qwen3.8-27b-exl3 --check
 ```
 
-See the shared [ExLlamaV3 / TabbyAPI runtime](../../docs/runtimes/exllamav3-tabbyapi.md#build-and-check).
-
 ## Prepare models
 
-Allow approximately 16 GiB for downloads, plus space for converted weights, conversion working files, and the image/build cache. From the repository root:
+Allow approximately 16 GiB for the target and draft downloads, plus space for the image, build cache and draft conversion. Download both models and convert the DFlash2 draft to 3 bpw using the locked `mul1` codebook and output scales.
 
 ```bash
 recipe=recipes/qwen3.8-27b-exl3
@@ -22,18 +18,7 @@ bash runtimes/exllamav3-tabbyapi/scripts/prepare-models.sh "$recipe" download
 bash runtimes/exllamav3-tabbyapi/scripts/prepare-models.sh "$recipe" quantize-draft
 ```
 
-The optional third argument selects an external model directory, defaulting to the data root (`~/llm-recipes`, overridable with `LLM_RECIPES_HOME`). The launcher's `--models` uses the same default. The [model lock](config/models.lock.json) specifies source revisions and conversion options: a 3.0-bit draft target, `mul1` codebook, and output scales enabled.
-
-Prepared folders under `~/llm-recipes/recipes/qwen3.8-27b-exl3/`:
-
-| Folder | Contents |
-|---|---|
-| `qwen3.8-27b-exl3-3bpw` | Prepared target |
-| `qwen3.8-27b-dflash2-source` | Original draft |
-| `prepared/<build-key>/draft-conversion-work` | Conversion working files |
-| `prepared/<build-key>/qwen3.8-27b-dflash2-exl3-3bpw` | Converted draft and metadata |
-
-Use the final component of `runtime` in the selected [launch manifest](config/launch.json) for `<build-key>`. See [preparation and retry behavior](../../docs/runtimes/exllamav3-tabbyapi.md#preparation).
+[Model lock](config/models.lock.json) · [Preparation and file layout](../../docs/runtimes/exllamav3-tabbyapi.md#preparation)
 
 ## Launch
 
@@ -55,7 +40,7 @@ llm-recipes-baseline run qwen3.8-27b-exl3
 
 ## Pi
 
-Thinking is enabled by default. Clients can set reasoning effort and budget. Select `tabby-local` / `qwen3.8-27b-exl3-3bpw` in Pi. [Pi setup](../../docs/clients/pi.md#configure-a-recipe) · [Provider settings](config/pi.models.json)
+Select `tabby-local` / `qwen3.8-27b-exl3-3bpw` in Pi. Thinking is enabled by default. Clients can set reasoning effort and budget. [Pi setup](../../docs/clients/pi.md#configure-a-recipe) · [Provider settings](config/pi.models.json)
 
 ## Test a runtime upgrade
 

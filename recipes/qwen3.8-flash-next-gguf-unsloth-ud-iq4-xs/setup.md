@@ -1,8 +1,8 @@
-# Qwen3.8-Flash-Next / Unsloth UD-IQ4_XS
+# Set up Qwen3.8-Flash-Next / GGUF Unsloth UD-IQ4_XS
 
-## Runtime and capacity
+## Build the runtime
 
-The four target shards total 87.24 GiB. Allow additional disk space for the container image, vision projector, generated pack and MTP files. Build and check the pinned Strata image from the repository root.
+Build the pinned image and check GPU access from the repository root.
 
 ```bash
 python3 scripts/build_runtime.py strata --recipe qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs --check
@@ -10,11 +10,13 @@ python3 scripts/build_runtime.py strata --recipe qwen3.8-flash-next-gguf-unsloth
 
 ## Prepare models
 
+The four target shards total 87.24 GiB. Allow additional space for the prepared files. The preparation command verifies the weights and prepares the model pack, tokenizer, Q8_0 CPU projector and Q2_0 MTP draft.
+
 ```bash
 python3 runtimes/strata/scripts/prepare_models.py --recipe recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs
 ```
 
-Preparation downloads and verifies the locked weights, then prepares the model pack, tokenizer, Q8_0 CPU projector and Q2_0 draft. [Model lock](config/models.lock.json) · [Preparation and file reuse](../../docs/runtimes/strata.md#preparation)
+[Model lock](config/models.lock.json) · [Preparation and file layout](../../docs/runtimes/strata.md#preparation)
 
 ## Launch
 

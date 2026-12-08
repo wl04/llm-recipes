@@ -53,7 +53,7 @@ If interrupted, rerun `--apply` to finish, or stop users of the data and run `py
 
 ## Upgrade a container runtime
 
-The upgrader supports Strata, ExLlamaV3, and [ComfyUI](../recipes/comfyui/setup.md#upgrade-comfyui). Run it from the main checkout with the GPU free. For Strata and ExLlamaV3, a runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a supported recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.
+The upgrader supports Strata, ExLlamaV3, and [ComfyUI](../recipes/comfyui/setup.md#test-a-runtime-upgrade). Run it from the main checkout with the GPU free. For Strata and ExLlamaV3, a runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a supported recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.
 
 ```bash
 python3 scripts/upgrade_runtime.py strata
