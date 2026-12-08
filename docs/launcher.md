@@ -103,6 +103,30 @@ It returns 1 if a check fails and 0 otherwise; warnings require review. Docker i
 
 The command creates no directories, downloads nothing, and starts no containers. It checks recipe defaults, not a running instance or launch overrides. It does not inspect your installed Pi settings, rehash weights, verify the image's embedded build lock, execute GPU kernels, or estimate whether the model fits memory. Follow the runtime image check and recipe generation checks for workstation validation.
 
+## Check readiness before starting
+
+```bash
+llm-recipes readiness qwen3.8-27b-exl3
+llm-recipes readiness qwen3.8-27b-exl3 --draft off --vision off --json
+```
+
+`readiness` inspects the selected runtime, local image, host prerequisites, configuration, and prepared artifacts. It accepts `--models`, `--runtime-image`, `--context`, `--draft`, and `--vision`; explicit options describe the intended launch rather than changing recipe defaults. ComfyUI rejects text-generation overrides.
+
+| State | Meaning |
+| --- | --- |
+| `ready` | Required preflight checks passed; optional warnings remain visible. |
+| `needs-preparation` | An image or required model preparation is missing or invalid. |
+| `blocked` | A known host, runtime, or configuration problem prevents starting. |
+| `unknown` | A required check could not complete, for example because Docker access failed. |
+
+Known blockers take precedence over unknown checks, which take precedence over missing preparation. Every finding remains in the report regardless of the aggregate state. ComfyUI's optional smoke workflow and checkpoint findings do not block service startup.
+
+The command is read-only and noninteractive. It returns 0 when ready, 1 otherwise, and 2 for invalid arguments. `--json` returns a versioned object containing the state, effective model requirements, data root, image, observation timestamps, and all findings with their scope, required status, and separate action identifiers. Action identifiers describe the required follow-up; they are not shell commands.
+
+CLI and TUI starts perform fresh readiness checks before creating runtime directories or starting a container. Starting requires prepared artifacts and never downloads models, builds images, or repairs preparation. The TUI's cached table state cannot authorize a start. Dry runs print the launch command without readiness probes or directory creation. Docker remains the final authority for name and port conflicts.
+
+Readiness is not a guarantee that the model fits memory or serves requests. Checks do not execute GPU kernels, verify embedded image build locks, or rehash weights. Use the instance's readiness endpoint to distinguish model loading from a usable service. Coloured status labels remain readable without colour; redirected output and JSON contain no added ANSI formatting.
+
 ## Foreground and background execution
 
 | Command | Behavior | Ctrl+C |
@@ -146,17 +170,19 @@ The default directory is `<models root>/logs/<instance>`. The launcher takes the
 
 After Docker confirms the container, the launcher, dashboard, and baseline runner record its ID, image, effective launch options, configuration hashes, and host facts in `facts.json`. A rejected start preserves the previous file. An ordinary launch warns if facts cannot be written. A baseline run reports the failure and attempts to stop its own container. `run_baseline.py session <instance>` and `run_baseline.py import` read it; the [session report](baseline.md#report-a-coding-session) uses it to seed experiment profiles.
 
-Queries (`list`, `ps`, `status`) accept `--json` for machine-readable output. For the scripts that print copyable follow-up commands, see the [command catalog](project-instructions.md#commands-suggested-by-scripts).
+Queries (`list`, `ps`, `status`, `readiness`) accept `--json` for machine-readable output. For the scripts that print copyable follow-up commands, see the [command catalog](project-instructions.md#commands-suggested-by-scripts).
 
 ### Terminal dashboard
 
 Run `llm-recipes tui` after the normal installation. It asks for Docker credentials before opening.
 
+The Recipes table shows readiness independently of instance state. Select a recipe and press **d** for the complete report, including optional warnings, skipped verification, observation times, and follow-up actions. **Esc** closes the report. **r** starts a fresh inspection; older workers cannot overwrite its results. Docker and device observations are shared within each refresh.
+
 On the Recipes tab, select a recipe and press **s**. The form starts with the recipe defaults. Press **Enter** on **Start** to accept them, or use **Tab** and **Shift+Tab** to edit the instance name, context, drafting, vision, and host port. Type a value in **Context tokens**. Click its arrow or press **Down** to choose a preset from 32,768 to 262,144 in steps of 32,768. Strata recipes also offer an **Enable API request monitor** checkbox. The form previews the API address and log directory. **Reset defaults** restores the form, and **Esc** cancels before launch. Overrides apply to this instance.
 
 The ComfyUI form shows only the instance name and port, with a preview of its browser address.
 
-If Docker rejects the start, the form keeps your values and shows the error. After Docker accepts it, the dashboard switches to Instances and selects the new instance when it appears. The status shows its API address while the model loads. Select a running instance and open its dashboard link. Strata opens its web app with the Monitor tab, and TabbyAPI opens its status page. Use **l** to follow logs, **x** to stop the selected instance, **r** to refresh, and **q** to quit. **Esc** closes the log view. Closing the dashboard leaves running instances active.
+If readiness or Docker rejects the start, the form keeps your values and shows the error. After Docker accepts it, the dashboard switches to Instances and selects the new instance when it appears. The status shows its API address while the model loads. Select a running instance and open its dashboard link. Strata opens its web app with the Monitor tab, and TabbyAPI opens its status page. Use **l** to follow logs, **x** to stop the selected instance, **r** to refresh, and **q** to quit. **Esc** closes the log view. Closing the dashboard leaves running instances active.
 
 ![Terminal dashboard Instances tab with an example coding server](../assets/tui/dashboard.svg)
 
@@ -174,7 +200,7 @@ The launcher discovers `recipes/*/config/launch.json`. The recipe directory supp
 | `draft` | Default `on` or `off` |
 | `vision` | TabbyAPI: `on/off`; Strata: `cpu/off` |
 
-Container recipes can select `<runtime>/releases/<build-key>` to use release-specific pins with the shared serving scripts. Installed commands honor the recipe’s [locally adopted release](#upgrade-a-container-runtime). The selected runtime's `runtime.json` defines `adapter`, `engine`, and `image`. Set `engine_version` to the engine’s reported version. Use `engine_source_version` when the source tag or distance from that tag adds detail, such as `v0.2.13 + 95 commits`. Both `start` and `doctor` accept `--runtime-image` for a candidate image with the selected runtime lock. The launcher validates the runtime identifier and serving entry point before constructing a command. The recipe's data folder is `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name and not configurable. Native server settings remain recipe-local. Keep the native server port equal to the manifest port; `--port` changes only the host mapping. The [container recipe template](../templates/container/config/launch.json) selects the shared ExLlamaV3/TabbyAPI runtime.
+Container recipes can select `<runtime>/releases/<build-key>` to use release-specific pins with the shared serving scripts. Installed commands honor the recipe’s [locally adopted release](#upgrade-a-container-runtime). The selected runtime's `runtime.json` defines `adapter`, `engine`, and `image`. Set `engine_version` to the engine’s reported version. Use `engine_source_version` when the source tag or distance from that tag adds detail, such as `v0.2.13 + 95 commits`. `start`, `doctor`, and `readiness` accept `--runtime-image` for a candidate image with the selected runtime lock. The launcher validates the runtime identifier and serving entry point before constructing a command. The recipe's data folder is `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name and not configurable. Native server settings remain recipe-local. Keep the native server port equal to the manifest port; `--port` changes only the host mapping. The [container recipe template](../templates/container/config/launch.json) selects the shared ExLlamaV3/TabbyAPI runtime.
 
 ## Shared runtimes
 

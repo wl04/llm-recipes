@@ -164,6 +164,7 @@ def drive_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: str) -> P
     """Run ``launch.py start`` with every external process replaced by a fake."""
     (tmp_path / "models").mkdir()
     monkeypatch.setattr(launch, "refresh_sudo_ticket", lambda: None)
+    monkeypatch.setattr(launch, "require_ready", lambda *args: None)
     monkeypatch.setattr(launch, "gpu_groups", list)
     monkeypatch.setattr(launch, "run_command", fake_start)
     monkeypatch.setattr(host_facts, "collect", lambda **_kwargs: dict(HOST))
@@ -202,6 +203,7 @@ def test_facts_json_start_survives_a_missing_image_inspect(
 ) -> None:
     (tmp_path / "models").mkdir()
     monkeypatch.setattr(launch, "refresh_sudo_ticket", lambda: None)
+    monkeypatch.setattr(launch, "require_ready", lambda *args: None)
     monkeypatch.setattr(launch, "gpu_groups", list)
     monkeypatch.setattr(launch, "run_command", fake_start)
     monkeypatch.setattr(
@@ -260,6 +262,7 @@ def test_failed_start_preserves_existing_launch_facts(
     facts = logs / "facts.json"
     facts.write_text('{"container_id":"original"}')
     monkeypatch.setattr(launch, "refresh_sudo_ticket", lambda: None)
+    monkeypatch.setattr(launch, "require_ready", lambda *args: None)
     monkeypatch.setattr(launch, "gpu_groups", list)
     monkeypatch.setattr(launch, "run_command", lambda command: fake_start(command, status=125))
 

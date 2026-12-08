@@ -15,6 +15,7 @@ import paths
 from doctor import diagnose
 from launcher import (
     ADAPTER_CAPABILITIES,
+    LaunchOptions,
     Recipe,
     comfyui_data_guard,
     dashboard_url,
@@ -33,7 +34,9 @@ from launcher import (
     start_with_facts,
     status_query_command,
 )
+from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
+from terminal_output import status_line
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,6 +62,18 @@ def parser() -> argparse.ArgumentParser:
     doctor.add_argument("recipe", help="recipe directory name; see list")
     doctor.add_argument("--models", type=Path, default=paths.data_home())
     doctor.add_argument("--runtime-image", help="Use a local image with the selected runtime lock")
+    readiness = commands.add_parser(
+        "readiness", help="inspect effective prerequisites for starting"
+    )
+    readiness.add_argument("recipe", help="recipe directory name; see list")
+    readiness.add_argument("--models", type=Path, default=paths.data_home())
+    readiness.add_argument(
+        "--runtime-image", help="Use a local image with the selected runtime lock"
+    )
+    readiness.add_argument("--context", type=int)
+    readiness.add_argument("--draft", choices=("on", "off"))
+    readiness.add_argument("--vision", choices=("on", "off", "cpu"))
+    readiness.add_argument("--json", action="store_true", help="machine-readable output")
     start = commands.add_parser("start")
     start.add_argument("recipe", help="recipe directory name; see list")
     start.add_argument("--name", help="instance name (default: recipe directory name)")
@@ -216,7 +231,7 @@ def _doctor(recipe: Recipe, args: argparse.Namespace) -> int:
         )
     else:
         for item in findings:
-            print(f"{item.status}: {item.name}: {item.detail}")
+            print(status_line(item.status, item.name, item.detail, stream=sys.stdout))
         print(
             "Checks use recipe defaults. No GPU execution, image build-pin inspection, "
             "or weight rehashing performed."
@@ -224,11 +239,29 @@ def _doctor(recipe: Recipe, args: argparse.Namespace) -> int:
     return int(any(item.status == "FAIL" for item in findings))
 
 
-def _start(recipe: Recipe, args: argparse.Namespace) -> int:
-    """Validate the launch plan, then start the container after the host is prepared."""
+def _readiness(recipe: Recipe, args: argparse.Namespace) -> int:
+    report = inspect_recipe(
+        recipe, args.models, context=args.context, draft=args.draft, vision=args.vision
+    )
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=2))
+    else:
+        print(
+            status_line(report.state, recipe.name, f"Data root: {report.models}", stream=sys.stdout)
+        )
+        for item in report.findings:
+            detail = item.detail
+            if item.actions:
+                detail += " Separate actions: " + ", ".join(item.actions)
+            print(status_line(item.status, f"{item.scope}/{item.id}", detail, stream=sys.stdout))
+    return 0 if report.ready else 1
+
+
+def _start_options(recipe: Recipe, args: argparse.Namespace) -> LaunchOptions:
+    """Resolve CLI overrides without inspecting or changing the host."""
     name = args.name if args.name is not None else recipe.name
     models = args.models.expanduser().resolve()
-    options = resolve_launch_options(
+    return resolve_launch_options(
         recipe,
         name=name,
         models=models,
@@ -242,6 +275,12 @@ def _start(recipe: Recipe, args: argparse.Namespace) -> int:
         detached=args.detach,
         api_monitor=args.api_monitor,
     )
+
+
+def _start(recipe: Recipe, args: argparse.Namespace) -> int:
+    """Validate prerequisites before creating runtime directories or a container."""
+    options = _start_options(recipe, args)
+    name = options.name
     uid, gid = os.getuid(), os.getgid()
     # Validate the plan before host-device access or directory creation.
     command = start_command(recipe, options, groups=[], uid=uid, gid=gid)
@@ -249,9 +288,10 @@ def _start(recipe: Recipe, args: argparse.Namespace) -> int:
         print("# GPU group IDs are resolved from device nodes at launch.")
         print(shlex.join(command))
         return 0
+    refresh_sudo_ticket()
+    require_ready(recipe, options)
     command = start_command(recipe, options, groups=gpu_groups(), uid=uid, gid=gid)
     prepare_start(recipe, options)
-    refresh_sudo_ticket()
     print(f"Instance: {name}\nPersistent logs: {options.logs}", flush=True)
     if ADAPTER_CAPABILITIES[recipe.adapter].llm_options:
         print(f"API address: http://127.0.0.1:{options.port}/v1 (after model loading)", flush=True)
@@ -279,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
             return _ps(args)
         if args.action == "status" and args.json:
             return _status(args)
-        if args.action not in ("start", "list", "doctor"):
+        if args.action not in ("start", "list", "doctor", "readiness"):
             return _lifecycle(args)
         recipes = discover_recipes(ROOT / "recipes")
         if args.action == "list":
@@ -288,10 +328,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.recipe not in recipes:
             raise ValueError(f"Unknown recipe: {args.recipe}. Use 'list' to see available recipes.")
         recipe = select_image(recipes[args.recipe], args.runtime_image)
+        if args.action == "readiness":
+            return _readiness(recipe, args)
         if args.action == "doctor":
             return _doctor(recipe, args)
         if recipe.adapter == "comfyui" and not args.dry_run:
             models = args.models.expanduser().resolve()
+            refresh_sudo_ticket()
+            require_ready(recipe, _start_options(recipe, args))
             models.mkdir(parents=True, exist_ok=True)
             with comfyui_data_guard(models, exclusive=False):
                 selected = discover_recipes(ROOT / "recipes").get(recipe.name)
@@ -299,6 +343,9 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError(f"ComfyUI selection changed for {recipe.name}; try again")
                 return _start(select_image(selected, args.runtime_image), args)
         return _start(recipe, args)
+    except NotReadyError as error:
+        print(str(error), file=sys.stderr)
+        return 1
     except ValueError as error:
         cli.error(str(error))
     except OSError as error:

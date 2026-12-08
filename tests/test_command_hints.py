@@ -1,5 +1,8 @@
 import io
 import shlex
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from command_hints import command_hint, link_hint
@@ -43,3 +46,21 @@ def test_link_hint_highlights_unquoted_url_on_interactive_terminal(
     assert link_hint("Open the pull request", url, stream=io.StringIO()) == (
         f"\nOpen the pull request\n\n{url}"
     )
+
+
+def test_command_hint_imports_when_used_from_repository_namespace() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-E",
+            "-c",
+            "from scripts.command_hints import command_hint; print(command_hint('Next', ['pwd']))",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "\nNext\n\npwd\n"

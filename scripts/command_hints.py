@@ -6,6 +6,20 @@ from collections.abc import Sequence
 from typing import TextIO
 
 
+def colour_enabled(stream: TextIO | None) -> bool:
+    """Use colour only for interactive terminals that have not opted out."""
+    return (
+        stream is not None
+        and stream.isatty()
+        and "NO_COLOR" not in os.environ
+        and os.environ.get("TERM") != "dumb"
+    )
+
+
+def highlight(text: str, style: str, *, stream: TextIO | None = None) -> str:
+    return f"\033[{style}m{text}\033[0m" if colour_enabled(stream) else text
+
+
 def command_hint(label: str, *commands: Sequence[str], stream: TextIO | None = None) -> str:
     """Render copyable shell commands with a shared terminal highlight."""
     return _format_hint(label, [shlex.join(command) for command in commands], stream)
@@ -17,11 +31,5 @@ def link_hint(label: str, url: str, *, stream: TextIO | None = None) -> str:
 
 
 def _format_hint(label: str, lines: list[str], stream: TextIO | None) -> str:
-    if (
-        stream is not None
-        and stream.isatty()
-        and "NO_COLOR" not in os.environ
-        and os.environ.get("TERM") != "dumb"
-    ):
-        lines = [f"\033[1;33m{line}\033[0m" for line in lines]
+    lines = [highlight(line, "1;33", stream=stream) for line in lines]
     return "\n" + label + "\n\n" + "\n".join(lines)

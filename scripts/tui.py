@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import ClassVar
 
 import paths
-from doctor import diagnose
 from launcher import (
     ADAPTER_CAPABILITIES,
     LaunchOptions,
@@ -33,6 +32,9 @@ from launcher import (
     start_with_facts,
     validate_options,
 )
+from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe, require_ready
+from rich.text import Text
+from terminal_output import STATUS_STYLES
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -74,15 +76,13 @@ def load_instances() -> list[dict[str, str]]:
     return parse_instances(listing.stdout)
 
 
-def load_doctor(recipe: Recipe) -> tuple[int, int]:
-    """Run read-only recipe diagnostics; return (check_count, failure_count)."""
-    findings = diagnose(recipe, DEFAULT_MODELS)
-    return len(findings), sum(1 for item in findings if item.status == "FAIL")
+def load_readiness(recipe: Recipe, host: HostChecks) -> ReadinessReport:
+    """Keep complete observations for the selected recipe and data root."""
+    return inspect_recipe(recipe, DEFAULT_MODELS, host=host)
 
 
-def doctor_badge(failures: int) -> str:
-    """Render the doctor result as a compact table cell."""
-    return "ok" if failures == 0 else f"{failures} fail"
+def readiness_badge(report: ReadinessReport) -> Text:
+    return Text(report.state, style=STATUS_STYLES.get(report.state, ""))
 
 
 def noninteractive(command: list[str]) -> list[str]:
@@ -105,6 +105,44 @@ async def start_log_process(instance: str) -> asyncio.subprocess.Process:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
+
+
+class ReadinessScreen(ModalScreen[None]):
+    """A snapshot of every required and optional readiness observation."""
+
+    CSS = """
+    ReadinessScreen { align: center middle; }
+    #readiness-frame { width: 95%; height: 90%; border: thick $panel; padding: 1 2; }
+    #readiness-details { height: auto; }
+    """
+    BINDINGS: ClassVar = [("escape", "dismiss()", "Close")]
+
+    def __init__(self, report: ReadinessReport) -> None:
+        super().__init__()
+        self.report = report
+
+    def compose(self) -> ComposeResult:
+        report = self.report
+        content = Text(f"{report.recipe}: {report.state}\n", style="bold")
+        content.append(
+            f"Data root: {report.models}\nImage: {report.image}\n"
+            f"Observed: {report.observed_at}\nHost observed: {report.host_observed_at}\n"
+            f"Context: {report.context}  Draft: {report.draft}  Vision: {report.vision}\n",
+            style="default",
+        )
+        for finding in report.findings:
+            content.append(
+                f"\n[{finding.status.upper()}] {finding.scope}/{finding.id}",
+                style=STATUS_STYLES.get(finding.status, ""),
+            )
+            requirement = "required" if finding.required else "optional"
+            content.append(f" ({requirement})\n{finding.detail}\n", style="default")
+            if finding.actions:
+                content.append(
+                    "Separate actions: " + ", ".join(finding.actions) + "\n", style="default"
+                )
+        with VerticalScroll(id="readiness-frame"):
+            yield Static(content, id="readiness-details", markup=False)
 
 
 class LogStreamScreen(ModalScreen[None]):
@@ -159,6 +197,7 @@ class LogStreamScreen(ModalScreen[None]):
 
 def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
     """Start a detached instance and return any launch metadata warning."""
+    require_ready(recipe, options)
     guard: AbstractContextManager[None] = nullcontext()
     if recipe.adapter == "comfyui":
         options.models.mkdir(parents=True, exist_ok=True)
@@ -170,6 +209,7 @@ def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
             if current is None or current.adapter != "comfyui":
                 raise ValueError(f"ComfyUI selection changed for {recipe.name}; try again")
             selected = current
+            require_ready(selected, options)
         command = start_command(
             selected, options, groups=gpu_groups(), uid=os.getuid(), gid=os.getgid()
         )
@@ -426,7 +466,7 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
 
 
 class LlmRecipesApp(App[None]):
-    """Recipe dashboard with doctor badges and a live instance list."""
+    """Recipe dashboard with readiness details and an independent instance list."""
 
     CSS = """
     #instance-table { height: 1fr; }
@@ -434,6 +474,7 @@ class LlmRecipesApp(App[None]):
     """
     BINDINGS: ClassVar = [
         ("s", "start_selected", "Configure launch"),
+        ("d", "show_readiness", "Readiness details"),
         ("x", "stop_selected", "Stop instance"),
         ("l", "show_logs", "Show logs"),
         ("r", "refresh_all", "Refresh"),
@@ -443,6 +484,9 @@ class LlmRecipesApp(App[None]):
     def __init__(self) -> None:
         super().__init__()
         self._recipes: dict[str, Recipe] = {}
+        self._recipe_generation = 0
+        self._readiness_reports: dict[str, ReadinessReport] = {}
+        self._readiness_errors: dict[str, str] = {}
         self._instance_to_select: str | None = None
 
     def compose(self) -> ComposeResult:
@@ -464,7 +508,7 @@ class LlmRecipesApp(App[None]):
     def _setup_tables(self) -> None:
         recipes = self.query_one("#recipe-table", DataTable)
         recipes.add_columns("Recipe", "Runtime", "Engine", "Port")
-        recipes.add_column("Doctor", key="doctor")
+        recipes.add_column("Readiness", key="readiness")
         instances = self.query_one("#instance-table", DataTable)
         instances.add_columns("Instance", "Recipe", "Status", "Ports")
         for table in (recipes, instances):
@@ -474,25 +518,46 @@ class LlmRecipesApp(App[None]):
         self.load_instances()
 
     def refresh_all(self) -> None:
-        self.load_recipes()
+        self._recipe_generation += 1
+        self._reset_readiness()
+        self.load_recipes(self._recipe_generation)
         self.load_instances()
 
     def _status(self, message: str) -> None:
         self.query_one("#status", Static).update(message)
 
     @work(thread=True, exclusive=True, group="load_recipes")
-    def load_recipes(self) -> None:
+    def load_recipes(self, generation: int) -> None:
         try:
             recipes = load_recipes()
+            self.call_from_thread(self._fill_recipes, recipes, generation)
+            host = inspect_host()
         except Exception as error:  # noqa: BLE001 - the status bar reports worker failures
-            self.call_from_thread(self._status, f"Recipe discovery failed: {error}")
+            self.call_from_thread(self._discovery_error, generation, str(error))
             return
-        self.call_from_thread(self._fill_recipes, recipes)
         for recipe in recipes.values():
-            self.call_from_thread(self._check_doctor, recipe.name)
+            self.call_from_thread(self._check_readiness, recipe, host, generation)
 
-    def _fill_recipes(self, recipes: dict[str, Recipe]) -> None:
+    def _reset_readiness(self) -> None:
+        self._readiness_reports.clear()
+        self._readiness_errors.clear()
+        table = self.query_one("#recipe-table", DataTable)
+        for name in table.rows:
+            table.update_cell(name, "readiness", "checking…")
+
+    def _discovery_error(self, generation: int, message: str) -> None:
+        if generation == self._recipe_generation:
+            for name in self._recipes:
+                self._apply_readiness(name, generation, None, message)
+            self._status(f"Recipe inspection failed: {message}")
+
+    def _fill_recipes(self, recipes: dict[str, Recipe], generation: int | None = None) -> None:
+        if generation is None:
+            self._recipe_generation += 1
+        elif generation != self._recipe_generation:
+            return
         self._recipes = recipes
+        self._reset_readiness()
         self._update_dashboard_link()
         table = self.query_one("#recipe-table", DataTable)
         selected = table.cursor_row
@@ -510,22 +575,29 @@ class LlmRecipesApp(App[None]):
             table.move_cursor(row=selected)
 
     @work(thread=True)
-    def _check_doctor(self, name: str) -> None:
-        recipe = self._recipes[name]
+    def _check_readiness(self, recipe: Recipe, host: HostChecks, generation: int) -> None:
         try:
-            _, failures = load_doctor(recipe)
-        except Exception as error:  # noqa: BLE001 - the status bar reports worker failures
-            self.call_from_thread(self._status, f"Doctor failed for {name}: {error}")
-            badge = "error"
+            report = load_readiness(recipe, host)
+        except Exception as error:  # noqa: BLE001 - retain the failed observation for this refresh
+            self.call_from_thread(self._apply_readiness, recipe.name, generation, None, str(error))
         else:
-            badge = doctor_badge(failures)
+            self.call_from_thread(self._apply_readiness, recipe.name, generation, report)
 
-        def apply_badge() -> None:
-            table = self.query_one("#recipe-table", DataTable)
-            if name in table.rows:
-                table.update_cell(name, "doctor", badge)
-
-        self.call_from_thread(apply_badge)
+    def _apply_readiness(
+        self, name: str, generation: int, report: ReadinessReport | None, error: str = ""
+    ) -> None:
+        if generation != self._recipe_generation or name not in self._recipes:
+            return
+        table = self.query_one("#recipe-table", DataTable)
+        if report is None:
+            self._readiness_reports.pop(name, None)
+            self._readiness_errors[name] = error
+            table.update_cell(name, "readiness", Text("unknown", style=STATUS_STYLES["unknown"]))
+            self._status(f"Readiness failed for {name}: {error}")
+        else:
+            self._readiness_errors.pop(name, None)
+            self._readiness_reports[name] = report
+            table.update_cell(name, "readiness", readiness_badge(report))
 
     @work(thread=True, exclusive=True, group="load_instances")
     def load_instances(self) -> None:
@@ -581,6 +653,18 @@ class LlmRecipesApp(App[None]):
         if table.cursor_row is None or table.cursor_row >= table.row_count:
             return None
         return table.ordered_rows[table.cursor_row].key.value
+
+    def action_show_readiness(self) -> None:
+        if self.query_one(TabbedContent).active != "recipes":
+            return
+        name = self._selected_name("#recipe-table")
+        if name is None:
+            return
+        report = self._readiness_reports.get(name)
+        if report is None:
+            self._status(self._readiness_errors.get(name, "Readiness inspection is in progress."))
+        else:
+            self.push_screen(ReadinessScreen(report))
 
     def action_start_selected(self) -> None:
         if self.query_one(TabbedContent).active != "recipes":

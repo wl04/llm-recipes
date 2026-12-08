@@ -180,14 +180,6 @@ def test_start_selected_without_focused_row_does_not_run_any_command(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    ("failures", "expected"),
-    [(0, "ok"), (1, "1 fail"), (2, "2 fail")],
-)
-def test_doctor_badge_summarizes_failures(failures: int, expected: str) -> None:
-    assert tui.doctor_badge(failures) == expected
-
-
 def test_main_authenticates_before_opening_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
     authenticated = False
 
@@ -207,6 +199,7 @@ def test_start_records_facts_after_container_confirmation(monkeypatch: pytest.Mo
     recorded: list[str] = []
     syncs = []
     monkeypatch.setattr(pi_config, "sync_recipe", lambda *args: syncs.append(args))
+    monkeypatch.setattr(tui, "require_ready", lambda *args: None)
     monkeypatch.setattr(tui, "gpu_groups", list)
     monkeypatch.setattr(tui, "prepare_start", lambda *args: None)
     monkeypatch.setattr(
@@ -289,23 +282,6 @@ def test_logs_reaps_quiet_process_when_closed(
             if process.returncode is None:
                 process.kill()
                 await process.wait()
-
-    asyncio.run(scenario())
-
-
-def test_doctor_updates_recipe_badge(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tui, "load_doctor", lambda recipe: (3, 0))
-
-    async def scenario() -> None:
-        app = make_app()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            app._recipes = {"alpha": RECIPE}
-            app._fill_recipes(app._recipes)
-            worker = app._check_doctor("alpha")
-            await asyncio.wait_for(worker.wait(), timeout=5)
-            await pilot.pause()
-            assert app.query_one("#recipe-table", DataTable).get_cell("alpha", "doctor") == "ok"
 
     asyncio.run(scenario())
 

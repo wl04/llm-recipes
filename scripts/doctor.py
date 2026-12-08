@@ -22,6 +22,7 @@ class Finding:
     name: str
     status: str
     detail: str
+    code: str = ""
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -47,15 +48,39 @@ def inspect_command(name: str, arguments: list[str], fix: str) -> Finding:
             check=False,
         )
         if result.returncode:
-            return Finding(name, "FAIL", f"{result.stderr.strip() or 'Inspection failed'}. {fix}")
+            missing = arguments[:2] == ["image", "inspect"] and (
+                "no such image:" in result.stderr.lower()
+            )
+            return Finding(
+                name,
+                "FAIL",
+                f"{result.stderr.strip() or 'Inspection failed'}. {fix}",
+                code="missing" if missing else "unavailable",
+            )
         return Finding(name, "PASS", result.stdout.strip())
     except (OSError, subprocess.TimeoutExpired) as error:
-        return Finding(name, "FAIL", f"{error}. {fix}")
+        return Finding(name, "FAIL", f"{error}. {fix}", code="unavailable")
+
+
+def failure_code(error: BaseException) -> str:
+    """Preserve filesystem observation failures through contextual exception wrappers."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, FileNotFoundError):
+            return "missing"
+        if isinstance(cause, OSError):
+            return "unavailable"
+        cause = cause.__cause__
+    return "invalid"
 
 
 def require_file(path: Path) -> None:
     """Check that an artifact exists and is nonempty without reading model weights."""
-    if not path.is_file() or path.stat().st_size == 0:
+    try:
+        info = path.stat()
+    except FileNotFoundError as error:
+        raise ValueError(f"Missing or empty file: {path}") from error
+    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
         raise ValueError(f"Missing or empty file: {path}")
 
 
@@ -85,14 +110,16 @@ def check_prepared(recipe: Recipe, models: Path) -> Finding:
         if recipe.adapter == "comfyui":
             checkpoint = load_checkpoint(recipe)
             path = checkpoint.path(root)
-            if not path.is_file():
+            try:
+                info = path.stat()
+            except FileNotFoundError:
                 return Finding(
                     "Prepared models",
                     "WARN",
                     f"Optional checkpoint missing: {path}. "
-                    "ComfyUI can start; run scripts/check_comfyui.py --prepare to test generation.",
+                    "ComfyUI can start; prepare the optional checkpoint to test generation.",
                 )
-            if path.stat().st_size != checkpoint.size_bytes:
+            if not stat.S_ISREG(info.st_mode) or info.st_size != checkpoint.size_bytes:
                 raise ValueError(f"Checkpoint size differs from the lock: {path}")
             return Finding("Prepared models", "PASS", f"Checkpoint size verified: {path}")
         lock = read_json(recipe.directory / "config/models.lock.json")
@@ -103,9 +130,9 @@ def check_prepared(recipe: Recipe, models: Path) -> Finding:
             _check_exl3_preparation(lock, versions, root, recipe)
         return Finding("Prepared models", "PASS", f"Metadata and required artifacts: {root}")
     except (OSError, ValueError, KeyError, TypeError) as error:
-        return Finding(
-            "Prepared models", "FAIL", f"{error}. Follow this recipe's setup.md preparation steps."
-        )
+        code = failure_code(error)
+        action = "Check artifact access." if code == "unavailable" else "Preparation is required."
+        return Finding("Prepared models", "FAIL", f"{error}. {action}", code=code)
 
 
 def strata_weight_path(root: Path, lock: dict[str, Any], name: str) -> Path:
@@ -131,7 +158,7 @@ def _check_strata_preparation(
             layout["mtp"] = "mtp/rt"
         verify_output_receipt(prepared, layout)
     projector = lock.get("projector")
-    if projector:
+    if projector and recipe.vision == "cpu":
         path = root.parents[1] / projector["path"]
         require_file(path)
         if path.stat().st_size != projector["size_bytes"]:
@@ -227,6 +254,7 @@ def check_configuration(recipe: Recipe) -> Finding:
                     "WARN",
                     "TabbyAPI YAML check needs PyYAML; use the repository .venv Python "
                     "(see development setup).",
+                    code="unavailable",
                 )
             port, model = _tabby_endpoints(folder, lock, root, recipe, yaml)
         if port != recipe.port:
@@ -238,7 +266,8 @@ def check_configuration(recipe: Recipe) -> Finding:
             return context_mismatch
         return Finding("Configuration", "PASS", "Model paths, API port, and Pi metadata agree")
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
-        return Finding("Configuration", "FAIL", f"{error}. Review config/ files and setup.md.")
+        code = failure_code(error)
+        return Finding("Configuration", "FAIL", f"{error}. Review recipe configuration.", code=code)
 
 
 def _strata_endpoints(
@@ -254,7 +283,10 @@ def _strata_endpoints(
     for flag in ("--native", "--ple-gguf"):
         if args[args.index(flag) + 1] not in files:
             raise ValueError(f"{flag} is not a locked model path")
-    for flag, suffix in (("--pack", strata_pack_path(lock)), ("--mtp", "mtp/rt")):
+    prepared_paths = [("--pack", strata_pack_path(lock))]
+    if recipe.draft == "on":
+        prepared_paths.append(("--mtp", Path("mtp/rt")))
+    for flag, suffix in prepared_paths:
         if args[args.index(flag) + 1] != str(root / suffix):
             raise ValueError(f"{flag} differs from the preparation directory")
     if native["tokenizer"] != str(root / strata_pack_path(lock) / "tokenizer"):
@@ -317,6 +349,29 @@ def _pi_metadata(folder: Path, port: int, model: str, recipe: Recipe) -> Finding
     return None
 
 
+def check_devices(devices: Path = Path("/dev")) -> Finding:
+    """Inspect device nodes without executing GPU code."""
+    try:
+        nodes = [devices / "kfd", *sorted((devices / "dri").glob("renderD*"))]
+        if len(nodes) < 2 or any(not stat.S_ISCHR(node.stat().st_mode) for node in nodes):
+            raise ValueError("AMD character devices /dev/kfd and /dev/dri/renderD* are required")
+        return Finding(
+            "AMD devices", "PASS", "Device nodes present; launcher supplies their group IDs"
+        )
+    except (OSError, ValueError) as error:
+        code = (
+            "unavailable"
+            if isinstance(error, OSError) and not isinstance(error, FileNotFoundError)
+            else "missing"
+        )
+        return Finding(
+            "AMD devices",
+            "FAIL",
+            f"{error}. Check the host AMD driver and device nodes.",
+            code=code,
+        )
+
+
 def diagnose(recipe: Recipe, models: Path, *, devices: Path = Path("/dev")) -> list[Finding]:
     """Collect independent host and recipe checks without modifying files or running images."""
     docker = inspect_command(
@@ -336,18 +391,6 @@ def diagnose(recipe: Recipe, models: Path, *, devices: Path = Path("/dev")) -> l
         )
     else:
         findings.append(Finding("Image", "SKIP", "Docker access is required"))
-    try:
-        nodes = [devices / "kfd", *sorted((devices / "dri").glob("renderD*"))]
-        if len(nodes) < 2 or any(not stat.S_ISCHR(node.stat().st_mode) for node in nodes):
-            raise ValueError("AMD character devices /dev/kfd and /dev/dri/renderD* are required")
-        findings.append(
-            Finding(
-                "AMD devices", "PASS", "Device nodes present; launcher supplies their group IDs"
-            )
-        )
-    except (OSError, ValueError) as error:
-        findings.append(
-            Finding("AMD devices", "FAIL", f"{error}. Check the host AMD driver and device nodes.")
-        )
+    findings.append(check_devices(devices))
     findings.extend([check_configuration(recipe), check_prepared(recipe, models)])
     return findings

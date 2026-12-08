@@ -174,7 +174,7 @@ def test_diagnose_reports_unreadable_metadata_and_continues(
         ("Configuration", "FAIL"),
         ("Prepared models", "FAIL"),
     ]
-    assert "setup.md" in findings[-1].detail
+    assert findings[-1].code == ("missing" if payload is None else "invalid")
     assert not (tmp_path / "models").exists()
 
 
