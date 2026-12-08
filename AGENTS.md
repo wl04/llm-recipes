@@ -128,6 +128,13 @@ This pattern also applies to scenario names expressed as strings. Add any mandat
 6. Report changes, checks performed, and limitations; do not claim successful testing without running it.
 7. When commits are needed, keep them small and cohesive, following commit-message and branch conventions.
 
+## Pi tooling (apply only when these tools are present in the active session)
+
+- **Code navigation (`pi-lens`):** Prefer `symbol_search`, `lsp_navigation`, and `module_report` over raw `grep` or full-file reads when exploring unfamiliar code. Fix blocking `pi-lens` diagnostics immediately after edits before moving on.
+- **Subagents (`pi-subagents`):** Delegate broad read-only exploration (>5 files or unfamiliar subsystems) and diff reviews to `scout` / `reviewer` subagents to protect the main context window. Do not delegate trivial 1–2 file lookups. Run subagents **sequentially** (never in parallel) when using a local single-GPU backend, when using cloud provider run subagents in **parallel**. 
+- **Planning and clarification:** For tasks with 2 or more steps, maintain the plan in `rpiv-todo`. When stopping on ambiguity with concrete options, use `ask_user_question` instead of plain-text lists.
+- **External library docs (`context7` MCP):** Before writing or modifying code that uses external libraries, frameworks, or version-specific APIs, look up current documentation via the `context7` MCP server (resolve library ID, then query docs) instead of relying on memory. Fall back to `pi-web-access` only if Context7 does not cover the library or for non-library web research.
+
 ## Repository instructions
 
 Read and follow [project instructions](docs/project-instructions.md). Project-specific instructions take precedence over these general guidelines.
