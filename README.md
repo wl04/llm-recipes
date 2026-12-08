@@ -30,20 +30,21 @@ Already have Qwen model or baseline folders ending in `-rx-9070-xt-16-gb-vram`? 
 
 2. Open the chosen recipe's `setup.md` (table below). It covers building the container image and preparing model weights — multi-gigabyte downloads with tens of gigabytes of free disk. Prepared models live under `~/llm-recipes/recipes/<recipe-id>/`. For downloads with an expected SHA-256, the preparers can reuse matching files from other recipes or shared projectors in the same data root. The Qwen3.8-27B GGUF recipe has no `setup.md`: it is served by LM Studio on the desktop, so its model comes from the app rather than the launcher.
 
-3. Serve the model on localhost and check it:
+3. Serve the prepared model on localhost. This example uses the ExLlamaV3 recipe.
 
    ```bash
+   recipe=qwen3.8-27b-exl3
    sudo -v
-   llm-recipes doctor <recipe-id>
-   llm-recipes start <recipe-id> --detach
-   llm-recipes logs <recipe-id> --follow
-   llm-recipes stop <recipe-id>
+   llm-recipes doctor "$recipe"
+   llm-recipes start "$recipe" --detach
+   llm-recipes logs "$recipe" --follow
+   llm-recipes stop "$recipe"
    ```
 
    The text-generation API is OpenAI-compatible at `http://127.0.0.1:<port>/v1` (port per recipe: 8080 Strata, 5000 TabbyAPI). Connect [Pi](docs/clients/pi.md) from the recipe's `config/pi.models.json` or any OpenAI client.
    [ComfyUI](recipes/comfyui/setup.md) instead serves its browser app at <http://127.0.0.1:8188/> and has a separate image-generation check.
 
-4. Run `llm-recipes-baseline run <recipe-id>` to measure an LLM baseline. For a recipe served by a desktop app, start the app and its API server first — the same command opens a guided interview instead. Published measurements live in each recipe's dated experiment folders.
+4. For an ExLlamaV3 baseline, run `llm-recipes-baseline run qwen3.8-27b-exl3`. For the LM Studio recipe, load the model, start its API server, then run `llm-recipes-baseline run qwen3.8-27b-gguf` to open the guided interview. Published measurements live in each recipe's dated experiment folders.
 
 More detail: [launcher guide](docs/launcher.md) · [machine roots](docs/project-instructions.md#machine-roots) · [baseline contract](docs/baseline.md)
 

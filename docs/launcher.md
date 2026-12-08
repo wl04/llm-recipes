@@ -7,17 +7,18 @@
 A recipe defines a prepared model/server setup. An instance is one launch of that recipe. The API-server adapter controls startup; the inference engine performs inference. Supported combinations are `tabbyapi` / `exllamav3`, `strata` / `strata`, and `comfyui` / `comfyui`.
 
 ```bash
+recipe=qwen3.8-27b-exl3
 llm-recipes list
-llm-recipes start <recipe> --detach
+llm-recipes start "$recipe" --detach
 llm-recipes ps
-llm-recipes status <recipe>
-llm-recipes logs <recipe> --follow
-llm-recipes stop <recipe>
+llm-recipes status "$recipe"
+llm-recipes logs "$recipe" --follow
+llm-recipes stop "$recipe"
 ```
 
 `list` shows the selected engine release and exact Docker image for each recipe, including locally adopted upgrades. The columns align on wide terminals. Smaller terminals show one block per recipe with the full image tag. The list reads the recipe selections without querying Docker.
 
-Replace `<recipe>` with a directory identifier from `list`. Without `--name`, the recipe identifier becomes the instance name. Names contain up to 160 lowercase letters, digits, dots, dashes, or underscores and start with a letter or digit. Distinct instances require distinct names and available host ports. Docker reports name or port conflicts.
+Set `recipe` to the identifier of your prepared model from `llm-recipes list`. Without `--name`, the recipe identifier becomes the instance name. Names contain up to 160 lowercase letters, digits, dots, dashes, or underscores and start with a letter or digit. Distinct instances require distinct names and available host ports. Docker reports name or port conflicts.
 
 `ps` discovers running instances through Docker labels. `status` reports container state; use the recipe's readiness endpoint or status page to confirm the model has loaded. `status`, `logs`, and `stop` select an instance independently of recipe discovery.
 
@@ -74,11 +75,7 @@ The upgrader verifies one image per compatible build lock. The image check is th
 
 For Strata and ExLlamaV3, the upgrader starts and stops each candidate recipe in turn. It uses the recipe's normal launch settings and sends one short text request to confirm that the expected model loads and generates. It never replaces a running server. Server logs are under `<data root>/logs/model-smoke-<runtime>-<key>/<recipe>/`. This check does not measure performance or exercise image inputs, draft acceptance, or long prompts.
 
-Each candidate records its recipe list. Use its key to retry, even if the installed recipe list changes:
-
-```bash
-python3 scripts/upgrade_runtime.py strata --resume <key>
-```
+To retry, copy the resume command printed by the upgrader. It includes the candidate key and uses the recorded recipe list even if the installed recipes change.
 
 Once every recipe passes, the upgrader prints separate commands to adopt or discard the trial. Choose one; neither runs automatically. Adoption requires a matching image ID, recipe configuration, and preparation receipts. On failure the upgrader prints resume and discard commands instead. A trial staged with `--prepare-only` or `--image-only` must pass model smoke tests before it can be adopted.
 
@@ -91,7 +88,7 @@ Use `--delete <key>` to discard an unpublished trial or roll back the local sele
 ## Diagnose a recipe
 
 ```bash
-llm-recipes doctor <recipe>
+llm-recipes doctor qwen3.8-27b-exl3
 ```
 
 `doctor` reads the recipe defaults and reports `PASS`, `WARN`, `FAIL`, or `SKIP` for:

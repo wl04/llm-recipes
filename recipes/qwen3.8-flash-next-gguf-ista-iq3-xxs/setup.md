@@ -5,14 +5,13 @@
 Allow 100 GiB of free disk space for model preparation. The tested system had 16 GB VRAM and 64 GB RAM. From the repository root, build the pinned image and check GPU access:
 
 ```bash
-recipe=qwen3.8-flash-next-gguf-ista-iq3-xxs
-python3 scripts/build_runtime.py strata --recipe "$recipe" --check
+python3 scripts/build_runtime.py strata --recipe qwen3.8-flash-next-gguf-ista-iq3-xxs --check
 ```
 
 ## Prepare models
 
 ```bash
-python3 runtimes/strata/scripts/prepare_models.py --recipe "recipes/$recipe"
+python3 runtimes/strata/scripts/prepare_models.py --recipe recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs
 ```
 
 The [model lock](config/models.lock.json) selects two target shards, the shared Q8_0 CPU projector and Q2_0 MTP. See [prepared files and shared weights](../../docs/runtimes/strata.md#preparation).
@@ -30,7 +29,7 @@ API `http://127.0.0.1:8080/v1` · [Readiness](http://127.0.0.1:8080/health)
 ## Baseline
 
 ```bash
-llm-recipes-baseline run "$recipe"
+llm-recipes-baseline run qwen3.8-flash-next-gguf-ista-iq3-xxs
 ```
 
 [Baseline prerequisites and results](../../docs/baseline.md#run-a-baseline)
@@ -42,7 +41,7 @@ Select `strata-local` / `qwen3.8-flash-next-iq3_xxs` in Pi. [Pi setup](../../doc
 ## Test a runtime upgrade
 
 ```bash
-python3 scripts/upgrade_runtime.py "$recipe"
+python3 scripts/upgrade_runtime.py qwen3.8-flash-next-gguf-ista-iq3-xxs
 ```
 
 [Runtime upgrade procedure](../../docs/launcher.md#upgrade-a-container-runtime)

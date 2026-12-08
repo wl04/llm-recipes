@@ -1,6 +1,6 @@
 # Model setup
 
-<!-- Keep concrete recipe commands here. Shared behavior belongs in runtime, launcher, and client guides. Remove authoring instructions after filling in this template. -->
+<!-- Substitute the actual recipe ID and paths in every standalone command. A multi-command block may use a shell variable if it sets the variable before use in that block. Shared behavior belongs in runtime, launcher, and client guides. Remove authoring instructions after filling in this template. -->
 
 ## Runtime and capacity
 
