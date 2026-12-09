@@ -361,3 +361,158 @@ def test_create_job_synchronizes_reused_ancestors_after_bootstrap_failure(
         with create_job(prefix, selection, ("download",)) as job:
             assert tmp_path in synchronized
             assert read_job(job.directory).state == "pending"
+
+
+def test_run_stage_persists_identity_before_execution_and_streams_plain_log(
+    tmp_path: Path,
+    selection: PreparationSelection,
+) -> None:
+    import sys
+
+    from preparation_runner import run_stage
+
+    progress: list[str] = []
+    with create_job(tmp_path / "prefix", selection, ("download",)) as job:
+        command = (
+            sys.executable,
+            "-c",
+            "import json, sys; from pathlib import Path; "
+            "r = json.loads(Path(sys.argv[1]).read_text()); "
+            "assert r['stages'][0]['process']['pid'] > 0; "
+            "assert r['stages'][0]['container'] == 'owned-container'; "
+            "print('\\x1b[31mprogress\\x1b[0m'); print('done', file=sys.stderr, flush=True)",
+            str(job.directory / "record.json"),
+        )
+        run_stage(
+            job,
+            "download",
+            command,
+            verify=lambda: None,
+            confirm_stopped=lambda: None,
+            progress=progress.append,
+            container="owned-container",
+        )
+
+        assert read_job(job.directory).state == "completed"
+        log = job.log_path("download")
+        assert log.stat().st_mode & 0o777 == 0o600
+        assert sorted(log.read_text().splitlines()) == ["done", "progress"]
+        assert sorted("".join(progress).splitlines()) == ["done", "progress"]
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_run_stage_preserves_child_failure_and_requires_termination_evidence(
+    tmp_path: Path,
+    selection: PreparationSelection,
+    stopped: bool,
+) -> None:
+    import sys
+
+    from preparation_runner import StageFailed, run_stage
+
+    def confirm_stopped() -> None:
+        if not stopped:
+            raise ValueError("Container status uncertain")
+
+    with create_job(tmp_path / "prefix", selection, ("download",)) as job:
+        with pytest.raises(StageFailed, match="23"):
+            run_stage(
+                job,
+                "download",
+                (sys.executable, "-c", "raise SystemExit(23)"),
+                verify=lambda: pytest.fail("Failed stage verified"),
+                confirm_stopped=confirm_stopped,
+            )
+
+        record = read_job(job.directory)
+        assert record.state == ("failed" if stopped else "needs-recovery")
+        assert record.stages[0].returncode == 23
+
+
+def test_run_stage_keeps_guard_when_frontend_stops_observing(
+    tmp_path: Path,
+    selection: PreparationSelection,
+) -> None:
+    import sys
+    import time
+
+    from lifecycle_locks import file_guard
+    from preparation_runner import run_stage
+
+    guard = tmp_path / "guard.lock"
+    release = tmp_path / "release"
+    helper = (
+        "import sys, time; from pathlib import Path; deadline = time.monotonic() + 10\n"
+        "while not Path(sys.argv[1]).exists() and time.monotonic() < deadline: time.sleep(0.02)"
+    )
+    command = (
+        sys.executable,
+        "-c",
+        "import os, subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        "print(os.getpid(), flush=True)",
+        helper,
+        str(release),
+    )
+    exited_child: list[int] = []
+
+    def stop_observing(message: str) -> None:
+        exited_child.append(int(message))
+        raise RuntimeError("Frontend exited")
+
+    try:
+        with (
+            file_guard(guard, exclusive=True) as descriptor,
+            create_job(tmp_path / "prefix", selection, ("download",)) as job,
+            pytest.raises(RuntimeError, match="Frontend exited"),
+        ):
+            run_stage(
+                job,
+                "download",
+                command,
+                verify=lambda: None,
+                confirm_stopped=lambda: None,
+                guards=(descriptor,),
+                progress=stop_observing,
+            )
+
+        deadline = time.monotonic() + 5
+        while identify_process(exited_child[0]) is not None:
+            assert time.monotonic() < deadline, "Direct child never exited"
+            time.sleep(0.02)
+        with pytest.raises(ValueError, match="busy"), file_guard(guard, exclusive=True):
+            pytest.fail("Active worker lost guard")
+        assert read_job(job.directory).state == "needs-recovery"
+    finally:
+        release.touch()
+
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            with file_guard(guard, exclusive=True):
+                break
+        except ValueError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def test_run_stage_reports_launch_failure_without_child_exit_evidence(
+    tmp_path: Path,
+    selection: PreparationSelection,
+) -> None:
+    from preparation_runner import run_stage
+
+    with create_job(tmp_path / "prefix", selection, ("download",)) as job:
+        with pytest.raises(ValueError, match="did not report an exit"):
+            run_stage(
+                job,
+                "download",
+                (str(tmp_path / "missing-executable"),),
+                verify=lambda: None,
+                confirm_stopped=lambda: None,
+            )
+
+        assert "missing-executable" in job.log_path("download").read_text()
+        assert read_job(job.directory).stages[0].returncode is None

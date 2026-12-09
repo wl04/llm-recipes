@@ -221,9 +221,12 @@ class StageRecord:
     returncode: int | None = None
     verified: bool = False
     error: str | None = None
+    container: str | None = None
 
     def __post_init__(self) -> None:
         instance_name(self.name)
+        if self.container is not None:
+            instance_name(self.container)
         if self.state not in STAGE_STATES or type(self.verified) is not bool:
             raise ValueError("Invalid preparation stage state")
         if self.process is not None and not isinstance(self.process, ProcessIdentity):
@@ -427,7 +430,7 @@ class PreparationJournal:
         stages = tuple(stage if item.name == stage.name else item for item in self.record.stages)
         self._commit(replace(self.record, stages=stages, state=state, updated_at=_timestamp()))
 
-    def begin_stage(self, name: str) -> None:
+    def begin_stage(self, name: str, *, container: str | None = None) -> None:
         with self._lock:
             if self.record.state not in {"pending", "running"}:
                 raise ValueError("Preparation job cannot start another stage")
@@ -435,7 +438,7 @@ class PreparationJournal:
             if stage is None or stage.name != name or stage.state != "pending":
                 raise ValueError("Preparation stages must execute once, in order")
             verify_selection(self.record.selection)
-            self._update(replace(stage, state="running"))
+            self._update(replace(stage, state="running", container=container))
 
     def record_process(self, name: str, identity: ProcessIdentity) -> None:
         with self._lock:
