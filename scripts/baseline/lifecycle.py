@@ -5,9 +5,9 @@ commands, under a dedicated instance name so an instance the user started is nev
 """
 
 import os
-import re
 import shlex
 import shutil
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -19,7 +19,9 @@ from typing import Any
 import doctor
 import launcher
 from command_hints import command_hint
+from docker_endpoint import DockerEngine
 from launcher import LaunchOptions, Recipe
+from serving_start import ServingContainer, create_serving_container
 
 from baseline import host
 
@@ -82,11 +84,14 @@ class ContainerControl:
         slow_run: host.Run = lambda command: host.run_command(command, SLOW_COMMAND_TIMEOUT_S),
         diagnose: Callable[[Recipe, Path], list[doctor.Finding]] = doctor.diagnose,
         gpu_vram_gib: Callable[[], float | None] = lambda: None,
-        resolve: Callable[[str], host.ContainerInfo] = host.resolve_container,
+        resolve: Callable[[str], host.ContainerInfo] | None = None,
         gpu_groups: Callable[[], list[int]] = launcher.gpu_groups,
         sleep: Callable[[float], None] = time.sleep,
-        record_facts: Callable[[host.ContainerInfo], dict[str, object]] = lambda _: {},
+        record_facts: Callable[[host.ContainerInfo, DockerEngine], dict[str, object]] = (
+            lambda _info, _engine: {}
+        ),
         repo_scripts: Path | None = None,
+        docker_engine: Callable[[], DockerEngine] = lambda: DockerEngine.current(interactive=False),
     ) -> None:
         self._recipe = recipe
         self._options = options
@@ -99,7 +104,8 @@ class ContainerControl:
         self._sleep = sleep
         self._record_facts = record_facts
         self._repo_scripts = repo_scripts
-        self._container: str | None = None
+        self._docker_engine = docker_engine
+        self._container: ServingContainer | None = None
 
     def preflight(self) -> None:
         """Refuse to start unless the recipe is prepared and the machine is free for it.
@@ -163,19 +169,21 @@ class ContainerControl:
                 repo_scripts=self._repo_scripts,
             )
             launcher.prepare_start(self._recipe, self._options)
+            engine = self._docker_engine()
+            container = create_serving_container(command, engine)
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or "").strip() or "Docker did not create the container"
+            raise LifecycleError(f"Docker could not create the server: {detail}") from error
         except (ValueError, OSError) as error:
             raise LifecycleError(f"Cannot start {self._recipe.name}: {error}") from error
-        command = _non_interactive(command)
-        result = self._slow_run(command)
+        self._container = container
+        argv = container.start_command(attached=False)
+        result = self._slow_run(argv)
         if result.returncode:
             raise LifecycleError(f"Docker could not start the server: {result.stderr.strip()}")
-        container_id = result.stdout.strip()
-        if not re.fullmatch(r"[0-9a-f]{6,64}", container_id):
-            raise LifecycleError("Docker did not return a container ID for the baseline")
-        self._container = container_id
-        info = self._wait_for_container(container_id)
+        info = self._wait_for_container(container)
         try:
-            facts = self._record_facts(info)
+            facts = self._record_facts(info, container.engine)
         except (ValueError, OSError) as error:
             raise LifecycleError(f"Cannot record the start facts: {error}") from error
         return StartedServer(
@@ -186,64 +194,81 @@ class ContainerControl:
                 "image": info.image,
                 "image_id": info.image_id,
                 "logs": str(self._options.logs),
-                "launch_command": shlex.join(command),
+                "launch_command": shlex.join(_non_interactive(command)),
                 "launch_facts": facts or None,
             },
         )
 
-    def _wait_for_container(self, container_id: str) -> host.ContainerInfo:
+    def _wait_for_container(self, container: ServingContainer) -> host.ContainerInfo:
         last = ""
         for _ in range(RESOLVE_ATTEMPTS):
             try:
-                info = self._resolve(self._options.name)
+                if self._resolve is None:
+                    info = host.resolve_container(
+                        self._options.name,
+                        run=lambda command: self._run(container.engine.argv(*command[3:])),
+                    )
+                else:
+                    info = self._resolve(self._options.name)
             except host.HostError as error:
                 last = str(error)
                 self._sleep(0.5)
             else:
-                if not container_id.startswith(info.container_id):
+                if not container.identity.startswith(info.container_id):
                     raise LifecycleError("The baseline instance belongs to a different container")
                 return info
         raise LifecycleError(f"The container did not appear: {last}")
 
     def is_running(self) -> bool:
         """Whether the container is still running."""
-        if self._container is None:
+        return self._listed()
+
+    def _listed(self, *, include_stopped: bool = False) -> bool:
+        container = self._container
+        if container is None:
             return False
+        identity = container.identity
+        scope = ["--all"] if include_stopped else []
         result = self._run(
-            [
-                "sudo",
-                "-n",
-                "docker",
-                "ps",
-                "--no-trunc",
-                "--filter",
-                f"id={self._container}",
-                "--format",
-                "{{.ID}}",
-            ]
+            container.engine.argv(
+                "ps", *scope, "--no-trunc", "--filter", f"id={identity}", "--format", "{{.ID}}"
+            )
         )
         if result.returncode:
             detail = result.stderr.strip() or "Docker inspection failed"
             raise LifecycleError(
-                f"Cannot inspect baseline container {self._container}: {detail}."
+                f"Cannot inspect baseline container {identity}: {detail}."
                 + command_hint(
                     "After checking Docker and sudo access, stop the baseline container",
-                    ["sudo", "docker", "stop", self._container],
+                    DockerEngine(container.engine.endpoint, interactive=True).argv(
+                        "stop", identity
+                    ),
                 )
             )
-        return self._container in result.stdout.split()
+        return identity in result.stdout.split()
 
     def stop(self) -> None:
-        """Stop the owned container if still running."""
-        if self._container is None or not self.is_running():
+        """Stop and retire the owned container, including one that did not start."""
+        container = self._container
+        if container is None:
             return
-        result = self._slow_run(["sudo", "-n", "docker", "stop", self._container])
-        if result.returncode:
-            if not self.is_running():
-                return
+        if self.is_running():
+            self._retire(container, "stop")
+        if self._listed(include_stopped=True):
+            self._retire(container, "rm")
+            if self._listed(include_stopped=True):
+                raise LifecycleError(
+                    f"Container {container.identity} remains on {container.engine.endpoint}"
+                )
+
+    def _retire(self, container: ServingContainer, action: str) -> None:
+        identity = container.identity
+        result = self._slow_run(container.engine.argv("container", action, identity))
+        if result.returncode and self._listed(include_stopped=action == "rm"):
+            engine = DockerEngine(container.engine.endpoint, interactive=True)
             raise LifecycleError(
-                f"Docker could not stop the server ({result.stderr.strip()})."
+                f"Docker could not {action} {identity} ({result.stderr.strip()})."
                 + command_hint(
-                    "Stop the baseline container", ["sudo", "docker", "stop", self._container]
+                    "Resolve the baseline container", engine.argv("container", action, identity)
                 )
             )

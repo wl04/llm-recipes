@@ -87,6 +87,10 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
         scripts / "check_comfyui.py",
         scripts / "comfyui_smoke.py",
         scripts / "launcher.py",
+        Path(__file__).with_name("docker_endpoint.py"),
+        Path(__file__).with_name("serving_start.py"),
+        Path(__file__).with_name("launcher.py"),
+        Path(__file__).with_name("baseline") / "lifecycle.py",
         scripts / "baseline/lifecycle.py",
         scripts / "container_process.py",
         Path(__file__),
@@ -143,11 +147,12 @@ def running(recipe: Recipe, image_id: str, data: Path, logs: Path) -> Iterator[s
         options,
         repo_scripts=recipe.runtime_source.parents[1] / "scripts",
         gpu_vram_gib=lambda: gpu_vram_gib(lock["gpu_arch"]),
-        record_facts=lambda info: record_start_facts(
+        record_facts=lambda info, engine: record_start_facts(
             selected,
             options,
             container_id=info.container_id,
             image_id=info.image_id,
+            engine=engine,
         ),
     )
     control.preflight()

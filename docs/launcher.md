@@ -131,6 +131,8 @@ The command is read-only and noninteractive. It returns 0 when ready, 1 otherwis
 
 CLI and TUI starts perform fresh readiness checks before creating runtime directories or starting a container. Starting requires prepared artifacts and never downloads models, builds images, or repairs preparation. The TUI's cached table state cannot authorize a start. Dry runs print the launch command without readiness probes or directory creation. Docker remains the final authority for name and port conflicts.
 
+The CLI, dashboard, and baseline runner create a container on a local Docker Unix socket before starting it by its full container ID. They use only an image already present on that daemon. If a launch is interrupted between creation and startup, `sudo docker ps --all` can show a container in the `Created` state. Check its full ID and mounts on the launch daemon before removing it with `docker container rm`; do not force-remove a running container.
+
 Readiness is not a guarantee that the model fits memory or serves requests. Checks do not execute GPU kernels, verify embedded image build locks, or rehash weights. Use the instance's readiness endpoint to distinguish model loading from a usable service. Coloured status labels remain readable without colour; redirected output and JSON contain no added ANSI formatting.
 
 ## Prepare without starting

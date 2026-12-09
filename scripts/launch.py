@@ -18,7 +18,6 @@ from launcher import (
     ADAPTER_CAPABILITIES,
     LaunchOptions,
     Recipe,
-    comfyui_data_guard,
     dashboard_url,
     discover_recipes,
     gpu_groups,
@@ -31,14 +30,13 @@ from launcher import (
     run_command,
     running_command,
     select_image,
+    serving_guard,
     start_command,
     start_with_facts,
     status_query_command,
 )
-from lifecycle_locks import data_guard
 from local_artifacts import inventory_removal
 from preparation_cli import operation_command, prepare_command
-from preparation_recovery import require_no_interrupted_jobs
 from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
 from retained_artifacts import plan_preservation
@@ -324,10 +322,14 @@ def _start(recipe: Recipe, args: argparse.Namespace) -> int:
         return 0
     refresh_sudo_ticket()
     require_ready(recipe, options)
-    with data_guard(options.models, exclusive=False):
-        require_no_interrupted_jobs(paths.runtime_prefix().expanduser().resolve(), options.models)
-        require_ready(recipe, options)
-        return _launch_ready(recipe, options)
+    with serving_guard(recipe, options.models):
+        selected = discover_recipes(ROOT / "recipes").get(recipe.name)
+        if selected is None or selected.adapter != recipe.adapter:
+            raise ValueError(f"Selection changed for {recipe.name}; try again")
+        selected = select_image(selected, args.runtime_image)
+        options = _start_options(selected, args)
+        require_ready(selected, options)
+        return _launch_ready(selected, options)
 
 
 def _launch_ready(recipe: Recipe, options: LaunchOptions) -> int:
@@ -435,16 +437,6 @@ def main(argv: list[str] | None = None) -> int:
             return _readiness(recipe, args)
         if args.action == "doctor":
             return _doctor(recipe, args)
-        if recipe.adapter == "comfyui" and not args.dry_run:
-            models = args.models.expanduser().resolve()
-            refresh_sudo_ticket()
-            require_ready(recipe, _start_options(recipe, args))
-            models.mkdir(parents=True, exist_ok=True)
-            with comfyui_data_guard(models, exclusive=False):
-                selected = discover_recipes(ROOT / "recipes").get(recipe.name)
-                if selected is None or selected.adapter != "comfyui":
-                    raise ValueError(f"ComfyUI selection changed for {recipe.name}; try again")
-                return _start(select_image(selected, args.runtime_image), args)
         return _start(recipe, args)
     except NotReadyError as error:
         print(str(error), file=sys.stderr)

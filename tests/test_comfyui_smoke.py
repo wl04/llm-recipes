@@ -13,7 +13,7 @@ from urllib.request import Request
 import comfyui_smoke as smoke
 import pytest
 from check_comfyui import Generation
-from launcher import Recipe, discover_recipes
+from launcher import Recipe, discover_recipes, file_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "sha256:" + "a" * 64
@@ -49,6 +49,28 @@ def test_checked_checkpoint_identifies_selected_recipe_in_preparation_hint(
     assert "--recipe" in message
     assert str(recipe.directory) in message
     assert "--smoke" in message
+
+
+@pytest.mark.parametrize("module", ["launcher.py", "baseline/lifecycle.py"])
+def test_fingerprint_changes_when_only_the_host_launch_code_changes(
+    recipe: Recipe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
+    live = tmp_path / "live"
+    host_module = ROOT / "scripts" / module
+    digests: dict[Path, str] = {}
+    original_digest = file_sha256
+    monkeypatch.setattr(
+        smoke,
+        "file_sha256",
+        lambda path: (
+            original_digest(path) if path.is_relative_to(live) else digests.get(path, "a" * 64)
+        ),
+    )
+    before = smoke.fingerprint(recipe, live)
+
+    digests[host_module] = "f" * 64
+
+    assert smoke.fingerprint(recipe, live) != before
 
 
 @pytest.mark.parametrize("missing_workflow", [False, True])

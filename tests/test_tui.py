@@ -11,7 +11,9 @@ import launcher
 import pi_config
 import pytest
 import tui
+from docker_endpoint import DockerEngine
 from launcher import LaunchOptions, Recipe
+from serving_start import ServingContainer
 from textual.widgets import (
     Button,
     Checkbox,
@@ -196,6 +198,13 @@ def test_main_authenticates_before_opening_dashboard(monkeypatch: pytest.MonkeyP
 
 
 def test_start_records_facts_after_container_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
+    identity = "a" * 64
+    monkeypatch.setattr(tui, "load_recipes", lambda: {RECIPE.name: RECIPE})
+    engine = DockerEngine("unix:///fixture.sock", interactive=False)
+    monkeypatch.setattr(DockerEngine, "current", lambda **kwargs: engine)
+    monkeypatch.setattr(
+        launcher, "create_serving_container", lambda *args: ServingContainer(identity, engine)
+    )
     recorded: list[str] = []
     syncs = []
     monkeypatch.setattr(pi_config, "sync_recipe", lambda *args: syncs.append(args))
@@ -215,7 +224,7 @@ def test_start_records_facts_after_container_confirmation(monkeypatch: pytest.Mo
 
     def execute(command: list[str]) -> int:
         assert not recorded
-        Path(command[command.index("--cidfile") + 1]).write_text("abc123")
+        assert command[-3:] == ["container", "start", identity]
         return 0
 
     monkeypatch.setattr(tui, "execute", execute)
@@ -232,7 +241,7 @@ def test_start_records_facts_after_container_confirmation(monkeypatch: pytest.Mo
             await pilot.press("enter")
             await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)
             await pilot.pause()
-            assert recorded == ["abc123"]
+            assert recorded == [identity]
             assert syncs == [
                 (
                     RECIPE.directory / "config/pi.models.json",

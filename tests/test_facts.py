@@ -10,7 +10,21 @@ import host_facts
 import launch
 import launcher
 import pytest
+from docker_endpoint import DockerEngine
 from launcher import LaunchOptions, Recipe
+from serving_start import ServingContainer
+
+CONTAINER_ID = "a" * 64
+
+
+@pytest.fixture(autouse=True)
+def fake_docker_creation(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = DockerEngine("unix:///fixture.sock", interactive=False)
+    monkeypatch.setattr(DockerEngine, "current", lambda **kwargs: engine)
+    monkeypatch.setattr(
+        launcher, "create_serving_container", lambda *args: ServingContainer(CONTAINER_ID, engine)
+    )
+
 
 HOST: dict[str, object] = {"hostname": "bench", "kernel": "7.3.0-10-generic"}
 IMAGE: dict[str, object] = {
@@ -156,7 +170,7 @@ def start_argv(tmp_path: Path, port: str) -> list[str]:
 
 
 def fake_start(command: list[str], *, status: int = 0) -> int:
-    Path(command[command.index("--cidfile") + 1]).write_text("abc123")
+    assert command[-3:] == ["container", "start", CONTAINER_ID]
     return status
 
 
@@ -170,9 +184,9 @@ def drive_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: str) -> P
     monkeypatch.setattr(host_facts, "collect", lambda **_kwargs: dict(HOST))
 
     def fake_inspect(command: list[str]) -> subprocess.CompletedProcess[str]:
-        if command[3] == "container":
+        if "container" in command:
             return subprocess.CompletedProcess(command, 0, f"true {IMAGE['image_id']}", "")
-        assert command[:4] == ["sudo", "-n", "docker", "image"]
+        assert command[:6] == ["sudo", "-n", "docker", "--host", "unix:///fixture.sock", "image"]
         output = json.dumps({"Id": IMAGE["image_id"], "RepoDigests": IMAGE["image_digests"]})
         return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
@@ -190,7 +204,7 @@ def test_start_writes_facts_json_with_effective_options_in_instance_logs(
     path = drive_start(tmp_path, monkeypatch, "18123")
 
     facts = json.loads(path.read_text())
-    assert facts["container_id"] == "abc123"
+    assert facts["container_id"] == CONTAINER_ID
     assert facts["options"]["port"] == 18123
     assert facts["options"]["context"] == 65536
     assert facts["image"]["image_digests"] == ["registry/img@sha256:bbb"]
@@ -288,7 +302,7 @@ def test_foreground_start_publishes_only_after_docker_reports_running(
         return subprocess.CompletedProcess(command, 0, f"{state} sha256:accepted", "")
 
     def run(command: list[str]) -> int:
-        Path(command[command.index("--cidfile") + 1]).write_text("abc123")
+        assert command[-4:] == ["container", "start", "--attach", CONTAINER_ID]
         assert observed.wait(5)
         assert not published.is_set()
         running.set()

@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 from collections import deque
-from contextlib import AbstractContextManager, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import ClassVar
@@ -17,7 +16,6 @@ from launcher import (
     ADAPTER_CAPABILITIES,
     LaunchOptions,
     Recipe,
-    comfyui_data_guard,
     dashboard_url,
     discover_recipes,
     gpu_groups,
@@ -28,12 +26,11 @@ from launcher import (
     prepare_start,
     refresh_sudo_ticket,
     resolve_launch_options,
+    serving_guard,
     start_command,
     start_with_facts,
     validate_options,
 )
-from lifecycle_locks import data_guard
-from preparation_recovery import require_no_interrupted_jobs
 from preparation_tui import PreparationJobsScreen, PreparationScreen
 from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe, require_ready
 from rich.text import Text
@@ -201,26 +198,21 @@ class LogStreamScreen(ModalScreen[None]):
 def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
     """Start a detached instance and return any launch metadata warning."""
     require_ready(recipe, options)
-    guard: AbstractContextManager[int | None] = nullcontext()
-    if recipe.adapter == "comfyui":
-        options.models.mkdir(parents=True, exist_ok=True)
-        guard = comfyui_data_guard(options.models, exclusive=False)
-    with guard, data_guard(options.models, exclusive=False):
-        require_no_interrupted_jobs(paths.runtime_prefix().expanduser().resolve(), options.models)
-        selected = recipe
-        if recipe.adapter == "comfyui":
-            current = load_recipes().get(recipe.name)
-            if current is None or current.adapter != "comfyui":
-                raise ValueError(f"ComfyUI selection changed for {recipe.name}; try again")
-            selected = current
+    with serving_guard(recipe, options.models):
+        selected = load_recipes().get(recipe.name)
+        if selected is None or selected != recipe:
+            raise ValueError(
+                f"Selection changed for {recipe.name}; close the form, press r to refresh, "
+                "and reopen it"
+            )
         require_ready(selected, options)
         command = start_command(
             selected, options, groups=gpu_groups(), uid=os.getuid(), gid=os.getgid()
         )
         prepare_start(selected, options)
-        status, warning = start_with_facts(selected, options, command, execute)
+        status, warning = start_with_facts(selected, options, command, execute, interactive=False)
     if status:
-        raise RuntimeError(f"Docker start exited with {status}")
+        raise RuntimeError(warning or f"Docker start exited with {status}")
     return warning
 
 

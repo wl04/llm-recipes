@@ -123,6 +123,34 @@ def test_start_preserves_absent_root_when_image_inspection_is_unavailable(
     assert not models.exists()
 
 
+def test_start_refuses_artifact_writes_while_installer_owns_selection(
+    available_checks: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from lifecycle_locks import file_guard
+
+    prefix = tmp_path / "prefix"
+    models = tmp_path / "models"
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(prefix))
+    with (
+        file_guard(prefix / ".install.lock", exclusive=True),
+        patch("launch.refresh_sudo_ticket"),
+        patch("launch.gpu_groups", return_value=[]),
+        patch("launch.prepare_start") as prepare,
+        patch("launch.start_with_facts", return_value=(0, None)) as start,
+        pytest.raises(SystemExit) as exit_status,
+    ):
+        launch.main(["start", RECIPE.name, "--models", str(models)])
+
+    assert exit_status.value.code == 2
+    assert ".install.lock" in capsys.readouterr().err
+    prepare.assert_not_called()
+    start.assert_not_called()
+    assert not models.exists()
+
+
 def test_doctor_preserves_json_contract_when_findings_have_reason_codes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

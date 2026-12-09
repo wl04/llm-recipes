@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +16,8 @@ import pytest
 from baseline import cli, guided, host, lifecycle, schema
 from baseline.schema import ExitCode
 from fake_server import FakeServer
-from launcher import LaunchOptions, Recipe
-from test_baseline_lifecycle import FakeDocker, done, make_control
+from launcher import LaunchOptions, Recipe, discover_recipes
+from test_baseline_lifecycle import CONTAINER_ID, FakeDocker, done, make_control
 from test_baseline_runner import SUITE, FakeControl
 from test_baseline_sources import make_cgroup
 
@@ -142,10 +143,29 @@ def test_managed_run_renews_cleanup_authorization_during_workloads(
     assert all(not worker.is_alive() for worker in workers)
     assert code == expected
     if outcome == "revoked":
-        assert "sudo docker stop abc123" in " ".join(meta["problems"])
+        stop_hint = f"sudo docker --host unix:///fixture.sock stop {CONTAINER_ID}"
+        assert stop_hint in " ".join(meta["problems"])
         assert (output / "requests.jsonl").stat().st_size > 0
     else:
-        assert ["sudo", "-n", "docker", "stop", "abc123"] in docker.commands
+        stop = ["container", "stop", CONTAINER_ID]
+        assert any(command[-3:] == stop for command in docker.commands)
+
+
+def test_managed_run_refuses_output_when_selection_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recipe = discover_recipes(ROOT / "recipes")[RECIPE]
+    replacement = replace(recipe, image="local:replacement")
+    snapshots = iter([{RECIPE: recipe}, {RECIPE: replacement}])
+    output = tmp_path / "run"
+    monkeypatch.setattr(cli, "discover_recipes", lambda _: next(snapshots))
+
+    with FakeServer() as server:
+        code = cli.main(managed_argv(tmp_path, server, "--output", str(output)), suite=SUITE)
+
+    assert code == ExitCode.USAGE
+    assert "Selection changed" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_managed_run_writes_results_summary_and_raw_files(

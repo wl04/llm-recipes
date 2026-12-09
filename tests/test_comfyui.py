@@ -89,7 +89,7 @@ def test_start_resolves_comfyui_again_while_holding_data_guard(
         return 0
 
     monkeypatch.setattr(launch, "discover_recipes", discover)
-    monkeypatch.setattr(launch, "_start", start)
+    monkeypatch.setattr(launch, "_launch_ready", start)
     monkeypatch.setattr(launch, "refresh_sudo_ticket", lambda: None)
     monkeypatch.setattr(launch, "require_ready", lambda *args: None)
 

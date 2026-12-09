@@ -30,8 +30,9 @@ from launcher import (
     refresh_sudo_ticket,
     resolve_launch_options,
     select_image,
+    serving_guard,
 )
-from lifecycle_locks import baseline_guard, data_guard
+from lifecycle_locks import baseline_guard
 from local_artifacts import reserve_output
 from recipe_ids import canonical_recipe_id
 
@@ -455,8 +456,8 @@ def _managed_plan(
         recipe,
         options,
         gpu_vram_gib=lambda: _gpu_vram_gib(gpu_address),
-        record_facts=lambda info: record_start_facts(
-            recipe, options, container_id=info.container_id, image_id=info.image_id
+        record_facts=lambda info, engine: record_start_facts(
+            recipe, options, container_id=info.container_id, image_id=info.image_id, engine=engine
         ),
     )
     launch = {
@@ -671,7 +672,10 @@ def _run_scoped(
             return aborted
     try:
         if recipe is not None:
-            guards.enter_context(data_guard(models, exclusive=False))
+            guards.enter_context(serving_guard(recipe, models))
+            current = discover_recipes(recipes).get(recipe.name)
+            if current is None or select_image(current, args.runtime_image) != recipe:
+                return _usage(f"Selection changed for {recipe.name}; rerun the baseline")
         guards.enter_context(baseline_guard(paths.runtime_prefix(), exclusive=False))
         expectations = vision.load_expectations(root / "assets/checks/amdgpu-top.expected.json")
         corpus = workloads.load_corpus(workloads.default_corpus_directory())

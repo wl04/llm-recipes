@@ -7,10 +7,9 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,7 +17,10 @@ from pathlib import Path
 import host_facts
 import paths
 import pi_config
+from docker_endpoint import DockerEngine
+from lifecycle_locks import data_guard, file_guard
 from local_artifacts import reserve_output
+from serving_start import create_serving_container
 
 
 @dataclass(frozen=True)
@@ -335,6 +337,7 @@ def start_command(
         "docker",
         "run",
         "--rm",
+        "--pull=never",
         "--init",
         "--name",
         "llm-recipes-" + instance_name(options.name),
@@ -653,6 +656,7 @@ def record_start_facts(
     container_id: str | None = None,
     image_id: str | None = None,
     run: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+    engine: DockerEngine | None = None,
     host: Callable[[], dict[str, object]] | None = None,
     started_at: Callable[[], str] = lambda: datetime.now(UTC).isoformat(timespec="seconds"),
 ) -> dict[str, object]:
@@ -662,7 +666,10 @@ def record_start_facts(
     image or an unwritable log directory raises; callers decide whether to abort or warn.
     """
     inspect = run if run is not None else _capture_quiet
-    inspection = inspect(image_inspect_command(image_id or recipe.image))
+    command = image_inspect_command(image_id or recipe.image)
+    if engine is not None:
+        command = engine.argv(*command[3:])
+    inspection = inspect(command)
     if inspection.returncode:
         raise ValueError((inspection.stderr.strip() or "docker image inspect failed")[:200])
     facts = start_facts(
@@ -692,91 +699,105 @@ def comfyui_data_guard(models: Path, *, exclusive: bool) -> Iterator[int]:
         yield lock.fileno()
 
 
+@contextmanager
+def serving_guard(recipe: Recipe, models: Path) -> Iterator[tuple[int, ...]]:
+    """Exclude installation, conflicting artifact operations, and ComfyUI backups."""
+    from preparation_recovery import require_no_interrupted_jobs
+
+    prefix = paths.runtime_prefix().expanduser().resolve()
+    with ExitStack() as guards:
+        locks = [guards.enter_context(file_guard(prefix / ".install.lock", exclusive=False))]
+        if recipe.adapter == "comfyui":
+            models.mkdir(parents=True, exist_ok=True)
+            locks.append(guards.enter_context(comfyui_data_guard(models, exclusive=False)))
+        locks.append(guards.enter_context(data_guard(models, exclusive=False)))
+        require_no_interrupted_jobs(prefix, models)
+        yield tuple(locks)
+
+
 def start_with_facts(
     recipe: Recipe,
     options: LaunchOptions,
     command: list[str],
     run: Callable[[list[str]], int],
+    *,
+    interactive: bool = True,
 ) -> tuple[int, str | None]:
     """Publish facts once Docker starts the particular container created by this command."""
-    with tempfile.TemporaryDirectory(prefix="llm-recipes-start-") as directory:
-        cidfile = Path(directory) / "cid"
-        argv = list(command)
-        index = argv.index("run") + 1
-        argv[index:index] = ["--cidfile", str(cidfile)]
-        finished = threading.Event()
-        failure: str | None = None
-        pi_warning: str | None = None
+    try:
+        engine = DockerEngine.current(interactive=interactive)
+        container = create_serving_container(command, engine)
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or "").strip() or "Docker could not create the container"
+        return error.returncode, detail
+    argv = container.start_command(attached=not options.detached)
+    observe = DockerEngine(engine.endpoint, interactive=False)
+    finished = threading.Event()
+    failure: str | None = None
+    pi_warning: str | None = None
 
-        def publish() -> bool:
-            nonlocal failure, pi_warning
-            try:
-                try:
-                    container_id = cidfile.read_text().strip()
-                except FileNotFoundError:
-                    return False
-                if not re.fullmatch(r"[0-9a-f]{6,64}", container_id):
-                    return False
-                result = _capture_quiet(
-                    [
-                        "sudo",
-                        "-n",
-                        "docker",
-                        "container",
-                        "inspect",
-                        "--format",
-                        "{{.State.Running}} {{.Image}}",
-                        container_id,
-                    ]
+    def publish() -> bool:
+        nonlocal failure, pi_warning
+        try:
+            result = _capture_quiet(
+                observe.argv(
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{.State.Running}} {{.Image}}",
+                    container.identity,
                 )
-                if result.returncode:
-                    failure = result.stderr.strip() or "container inspection failed"
-                    return False
-                running, image_id = result.stdout.split()
-                if running != "true":
-                    return False
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                failure = str(error)
-                return True
-
-            if ADAPTER_CAPABILITIES[recipe.adapter].llm_options:
-                try:
-                    pi_config.sync_recipe(
-                        recipe.directory / "config/pi.models.json",
-                        options.port,
-                        options.context,
-                        options.vision,
-                    )
-                except ValueError as error:
-                    if options.detached:
-                        pi_warning = f"warning: {error}"
-                    else:
-                        print(f"warning: {error}", file=sys.stderr, flush=True)
-            try:
-                record_start_facts(recipe, options, container_id=container_id, image_id=image_id)
-                failure = None
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                failure = str(error)
+            )
+            if result.returncode:
+                failure = result.stderr.strip() or "container inspection failed"
+                return False
+            running, image_id = result.stdout.split()
+            if running != "true":
+                return False
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            failure = str(error)
             return True
 
-        def watch() -> None:
-            while not finished.is_set():
-                if publish():
-                    return
-                finished.wait(0.2)
-
-        if options.detached:
-            status = run(argv)
-            if status == 0 and not publish() and failure is None:
-                failure = "Docker did not confirm a running container"
-        else:
-            watcher = threading.Thread(target=watch, name="launch-facts")
-            watcher.start()
+        if ADAPTER_CAPABILITIES[recipe.adapter].llm_options:
             try:
-                status = run(argv)
-            finally:
-                finished.set()
-                watcher.join()
+                pi_config.sync_recipe(
+                    recipe.directory / "config/pi.models.json",
+                    options.port,
+                    options.context,
+                    options.vision,
+                )
+            except ValueError as error:
+                if options.detached:
+                    pi_warning = f"warning: {error}"
+                else:
+                    print(f"warning: {error}", file=sys.stderr, flush=True)
+        try:
+            record_start_facts(
+                recipe, options, container_id=container.identity, image_id=image_id, engine=observe
+            )
+            failure = None
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            failure = str(error)
+        return True
 
-        warning = f"warning: {FACTS_NAME} was not written: {failure}" if failure else None
-        return status, "\n".join(filter(None, (warning, pi_warning))) or None
+    def watch() -> None:
+        while not finished.is_set():
+            if publish():
+                return
+            finished.wait(0.2)
+
+    if options.detached:
+        status = run(argv)
+        if status == 0 and not publish() and failure is None:
+            failure = "Docker did not confirm a running container"
+    else:
+        watcher = threading.Thread(target=watch, name="launch-facts")
+        watcher.start()
+        try:
+            status = run(argv)
+        finally:
+            finished.set()
+            watcher.join()
+
+    warning = f"warning: {FACTS_NAME} was not written: {failure}" if failure else None
+    return status, "\n".join(filter(None, (warning, pi_warning))) or None

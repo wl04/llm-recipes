@@ -39,13 +39,14 @@ def run_process(command: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def running_instances() -> list[str]:
-    """Launcher-managed container names; empty when nothing is serving."""
+    """Launcher-managed container names, including interrupted starts and stopped containers."""
     probe = run_process(
         [
             "sudo",
             "-n",
             "docker",
             "ps",
+            "--all",
             "--filter",
             "label=io.llm-recipes.managed=true",
             "--format",
@@ -55,7 +56,7 @@ def running_instances() -> list[str]:
     if probe.returncode:
         detail = probe.stderr.strip() or "docker inspection failed"
         raise RuntimeError(
-            f"cannot check running instances ({detail}); check Docker availability and sudo access"
+            f"cannot check launcher containers ({detail}); check Docker and sudo access"
         )
     return [name for name in probe.stdout.splitlines() if name.strip()]
 
@@ -301,8 +302,8 @@ def install(root: Path, prefix: Path, *, force: bool, with_dependencies: bool) -
         if not force and (instances := running_instances()):
             log(
                 command_hint(
-                    "Stop the running recipe containers before installing",
-                    ["sudo", "docker", "stop", *instances],
+                    "Resolve these recipe containers before installing",
+                    ["sudo", "docker", "container", "inspect", *instances],
                     stream=sys.stdout,
                 )
             )

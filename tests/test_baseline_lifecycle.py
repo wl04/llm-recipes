@@ -5,14 +5,17 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from baseline import host, lifecycle
+from docker_endpoint import DockerEngine
 from doctor import Finding
 from launcher import LaunchOptions, discover_recipes
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE = discover_recipes(ROOT / "recipes")["qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs"]
+CONTAINER_ID = "abc123" + "0" * 58
 
 
 def done(output: str = "", code: int = 0, error: str = "") -> subprocess.CompletedProcess[str]:
@@ -25,25 +28,36 @@ class FakeDocker:
     def __init__(self) -> None:
         self.commands: list[list[str]] = []
         self.managed = ""  # output of the managed-instance listing
-        self.run_result = done("abc123\n")
+        self.create_result = done(CONTAINER_ID)
+        self.start_result = done()
         self.running = True
+        self.present = True
         self.stop_result = done()
         self.inspect_error: str | None = None
 
     def __call__(self, command: list[str]) -> subprocess.CompletedProcess[str]:
         self.commands.append(command)
         if "ps" in command:
-            if "id=abc123" in command:
+            if f"id={CONTAINER_ID}" in command:
                 if self.inspect_error:
                     return done("", 1, self.inspect_error)
-                return done("abc123\n" if self.running else "")
+                visible = self.running or ("--all" in command and self.present)
+                return done(CONTAINER_ID + "\n" if visible else "")
             return done(self.managed)
-        if "run" in command:
-            return self.run_result
+        if "info" in command:
+            return done("fixture-daemon")
+        if "create" in command:
+            return self.create_result
+        if "start" in command:
+            return self.start_result
         if "stop" in command:
             if self.stop_result.returncode == 0:
                 self.running = False
+                self.present = False
             return self.stop_result
+        if "rm" in command:
+            self.present = False
+            return done()
         raise AssertionError(command)
 
 
@@ -53,7 +67,9 @@ def make_control(
     *,
     findings: list[Finding] | None = None,
     vram_gib: float | None = 0.2,
-    record_facts: Callable[[host.ContainerInfo], dict[str, object]] = lambda _: {},
+    record_facts: Callable[[host.ContainerInfo, DockerEngine], dict[str, object]] = (
+        lambda _info, _engine: {}
+    ),
 ) -> lifecycle.ContainerControl:
     options = LaunchOptions(
         "baseline", tmp_path / "models", tmp_path / "logs", 131072, "on", "cpu", 8080, True
@@ -62,6 +78,17 @@ def make_control(
 
     def resolve(instance: str) -> host.ContainerInfo:
         return host.ContainerInfo("abc123", 77, tmp_path / "cg", "sha256:img", "repo/image:tag")
+
+    engine = Mock(spec=DockerEngine, endpoint="unix:///fixture.sock")
+    engine.argv.side_effect = DockerEngine(engine.endpoint, interactive=False).argv
+
+    def observe(*args: str) -> str:
+        result = docker(engine.argv(*args))
+        result.check_returncode()
+        return result.stdout.strip()
+
+    engine.observe.side_effect = observe
+    engine.identity.side_effect = lambda: observe("info")
 
     return lifecycle.ContainerControl(
         RECIPE,
@@ -73,6 +100,7 @@ def make_control(
         resolve=resolve,
         gpu_groups=lambda: [44, 105],
         record_facts=record_facts,
+        docker_engine=lambda: engine,
     )
 
 
@@ -118,9 +146,11 @@ def test_start_runs_a_detached_labeled_container_and_resolves_its_cgroup(tmp_pat
 
     started = make_control(tmp_path, docker).start()
 
-    command = next(c for c in docker.commands if "run" in c)
-    assert command[:4] == ["sudo", "-n", "docker", "run"]
-    assert "--detach" in command
+    command = next(c for c in docker.commands if "create" in c)
+    assert command[:5] == ["sudo", "-n", "docker", "--host", "unix:///fixture.sock"]
+    assert "--detach" not in command
+    start = next(c for c in docker.commands if "start" in c)
+    assert start[-3:] == ["container", "start", CONTAINER_ID]
     assert "io.llm-recipes.instance=baseline" in command
     assert f"{tmp_path / 'logs'}:/logs" in " ".join(command) or str(tmp_path / "logs") in " ".join(
         command
@@ -135,13 +165,15 @@ def test_start_runs_a_detached_labeled_container_and_resolves_its_cgroup(tmp_pat
 def test_start_attaches_recorded_facts_to_the_started_meta(tmp_path: Path) -> None:
     facts = {"started_at": "2026-11-15T12:00:00+00:00", "host": {"hostname": "bench"}}
 
-    started = make_control(tmp_path, FakeDocker(), record_facts=lambda _: dict(facts)).start()
+    started = make_control(
+        tmp_path, FakeDocker(), record_facts=lambda _info, _engine: dict(facts)
+    ).start()
 
     assert started.meta["launch_facts"] == facts
 
 
 def test_start_reports_failure_when_facts_cannot_be_recorded(tmp_path: Path) -> None:
-    def broken_facts(_info: host.ContainerInfo) -> dict[str, object]:
+    def broken_facts(_info: host.ContainerInfo, _engine: DockerEngine) -> dict[str, object]:
         raise OSError("log directory is not writable")
 
     docker = FakeDocker()
@@ -149,12 +181,12 @@ def test_start_reports_failure_when_facts_cannot_be_recorded(tmp_path: Path) -> 
     with pytest.raises(lifecycle.LifecycleError, match="start facts"):
         make_control(tmp_path, docker, record_facts=broken_facts).start()
 
-    assert any("run" in command for command in docker.commands)
+    assert any("start" in command for command in docker.commands)
 
 
 def test_start_reports_a_failed_launch_with_docker_output(tmp_path: Path) -> None:
     docker = FakeDocker()
-    docker.run_result = done("", 125, "port is already allocated")
+    docker.start_result = done("", 125, "port is already allocated")
 
     with pytest.raises(lifecycle.LifecycleError, match="port is already allocated"):
         make_control(tmp_path, docker).start()
@@ -170,7 +202,7 @@ def test_start_rejects_invalid_options_before_running_docker(tmp_path: Path) -> 
     with pytest.raises(lifecycle.LifecycleError, match="context"):
         control.start()
 
-    assert not any("run" in command for command in docker.commands)
+    assert not any("start" in command for command in docker.commands)
 
 
 def test_is_running_asks_docker_about_the_container(tmp_path: Path) -> None:
@@ -190,12 +222,14 @@ def test_stop_targets_the_owned_container_id(tmp_path: Path) -> None:
     control.start()
     control.stop()
 
-    assert ["sudo", "-n", "docker", "stop", "abc123"] in docker.commands
+    engine = DockerEngine("unix:///fixture.sock", interactive=False)
+    assert engine.argv("container", "stop", CONTAINER_ID) in docker.commands
 
 
 def test_stop_does_nothing_when_the_container_is_already_gone(tmp_path: Path) -> None:
     docker = FakeDocker()
     docker.running = False
+    docker.present = False
 
     control = make_control(tmp_path, docker)
     control.start()
@@ -210,8 +244,9 @@ def test_stop_failure_says_which_command_to_run(tmp_path: Path) -> None:
 
     control = make_control(tmp_path, docker)
     control.start()
-    with pytest.raises(lifecycle.LifecycleError, match="sudo docker stop abc123"):
+    with pytest.raises(lifecycle.LifecycleError) as error:
         control.stop()
+    assert f"docker --host unix:///fixture.sock container stop {CONTAINER_ID}" in str(error.value)
 
 
 def test_stop_reports_expired_sudo_for_owned_container(tmp_path: Path) -> None:
@@ -224,9 +259,20 @@ def test_stop_reports_expired_sudo_for_owned_container(tmp_path: Path) -> None:
         control.stop()
 
 
+def test_stop_removes_an_owned_created_container_when_it_never_started(tmp_path: Path) -> None:
+    docker = FakeDocker()
+    docker.running = False
+    control = make_control(tmp_path, docker)
+    control.start()
+
+    control.stop()
+
+    assert any(command[-3:] == ["container", "rm", CONTAINER_ID] for command in docker.commands)
+
+
 def test_stop_does_not_touch_an_unowned_container_after_start_failure(tmp_path: Path) -> None:
     docker = FakeDocker()
-    docker.run_result = done("", 125, "name is already in use")
+    docker.create_result = done("", 125, "name is already in use")
     control = make_control(tmp_path, docker)
     with pytest.raises(lifecycle.LifecycleError, match="already in use"):
         control.start()

@@ -185,6 +185,27 @@ def test_launch_recipe_refuses_before_directory_creation_when_image_is_unknown(
     assert not models.exists()
 
 
+def test_launch_recipe_refuses_stale_selection_when_recipe_changes(tmp_path: Path) -> None:
+    recipe = next(iter(discover_recipes(ROOT / "recipes", local=False).values()))
+    options = resolve_launch_options(
+        recipe, name=recipe.name, models=tmp_path / "models", logs=tmp_path / "logs", detached=True
+    )
+    replacement = replace(recipe, image="local:replacement")
+
+    with (
+        patch("tui.require_ready"),
+        patch("tui.load_recipes", return_value={recipe.name: replacement}),
+        patch("tui.gpu_groups", return_value=[]),
+        patch("tui.prepare_start") as prepare,
+        patch("tui.start_with_facts", return_value=(0, None)) as start,
+        pytest.raises(ValueError, match="Selection changed"),
+    ):
+        tui.launch_recipe(recipe, options)
+
+    prepare.assert_not_called()
+    start.assert_not_called()
+
+
 def test_load_recipes_shares_host_observation_when_refresh_contains_multiple_recipes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
