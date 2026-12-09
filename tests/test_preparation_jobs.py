@@ -363,6 +363,27 @@ def test_create_job_synchronizes_reused_ancestors_after_bootstrap_failure(
             assert read_job(job.directory).state == "pending"
 
 
+def test_run_stage_preserves_terminal_session_in_an_isolated_process_group(
+    tmp_path: Path, selection: PreparationSelection
+) -> None:
+    import sys
+
+    from preparation_runner import run_stage
+
+    with create_job(tmp_path / "prefix", selection, ("download",)) as job:
+        run_stage(
+            job,
+            "download",
+            (sys.executable, "-c", "import os; print(os.getsid(0), os.getpgrp())"),
+            verify=lambda: None,
+            confirm_stopped=lambda: None,
+        )
+
+        session, group = map(int, job.log_path("download").read_text().split())
+        assert session == os.getsid(0)
+        assert group != os.getpgrp()
+
+
 def test_run_stage_persists_identity_before_execution_and_streams_plain_log(
     tmp_path: Path,
     selection: PreparationSelection,

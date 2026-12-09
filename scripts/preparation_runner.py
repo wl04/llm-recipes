@@ -112,7 +112,7 @@ def _run_child(
     except (OSError, ValueError) as error:
         raise _PreflightFailed(str(error)) from error
 
-    # We signal only our own session's group and remain alive to reap its children.
+    # Signal the worker group without interrupting the frontend or abandoning its children.
     signal.signal(signal.SIGTERM, lambda _number, _frame: None)
     sent = False
     cancel_error: OSError | ValueError | None = None
@@ -175,8 +175,8 @@ def _waiter(
     command: list[str],
     guards: tuple[int, ...],
 ) -> int:
-    if os.getpid() != os.getpgrp() or os.getpid() != os.getsid(0):
-        raise ValueError("Preparation waiter requires its own session")
+    if os.getpid() != os.getpgrp():
+        raise ValueError("Preparation waiter requires its own process group")
     # EOF is deliberately not permission to run: the frontend may have crashed before journaling.
     with os.fdopen(log_fd, "wb") as log:
         if sys.stdin.buffer.read(1) != b"1":
@@ -258,7 +258,8 @@ def _execute(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             pass_fds=(*guards, descriptor),
-            start_new_session=True,
+            # Keep the terminal-scoped sudo ticket while isolating job cancellation.
+            process_group=0,
             env=environment,
             bufsize=0,
         )
