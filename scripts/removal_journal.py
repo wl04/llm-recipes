@@ -91,6 +91,40 @@ class DeletionJournal:
         self._progress = None
 
 
+def require_no_removal_operations(prefix: Path) -> None:
+    """Block writers while any published journal awaits final verification or recovery."""
+    directory = _journal_root(prefix)
+    if directory != directory.resolve():
+        raise ValueError(f"Redirected deletion journal directory: {directory}")
+    try:
+        observed = directory.lstat()
+    except FileNotFoundError:
+        return
+    with _pinned_directory(directory) as descriptor:
+        if not os.path.samestat(observed, os.fstat(descriptor)):
+            raise ValueError(f"Deletion journal directory changed: {directory}")
+        try:
+            for name in sorted(os.listdir(descriptor)):
+                if re.fullmatch(r"[0-9a-f]{32}", name):
+                    raise ValueError(f"Removal operation {name} requires reconciliation")
+                if _unpublished_directory(descriptor, name):
+                    continue
+                raise ValueError(f"Unrecognized removal journal entry: {directory / name}")
+        except OSError as error:
+            raise ValueError(f"Cannot inspect removal journals: {directory}: {error}") from error
+        _check_named_directory(directory, descriptor)
+
+
+def _unpublished_directory(descriptor: int, name: str) -> bool:
+    if not re.fullmatch(r"\.new-[0-9a-f]{32}", name):
+        return False
+    try:
+        info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+    except OSError as error:
+        raise ValueError(f"Cannot verify unpublished removal journal: {name}") from error
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not (info.st_mode & 0o077)
+
+
 def read_deletions(prefix: Path, operation: str) -> DeletionProgress:
     """Read a consistent journal snapshot without locking or mutating state."""
     directory = _journal_directory(prefix, operation)
@@ -183,9 +217,13 @@ def _operation_id(value: str) -> None:
 
 def _journal_directory(prefix: Path, operation: str) -> Path:
     _operation_id(operation)
+    return _journal_root(prefix) / operation
+
+
+def _journal_root(prefix: Path) -> Path:
     if not prefix.is_absolute() or prefix != prefix.resolve():
         raise ValueError(f"Redirected deletion journal prefix: {prefix}")
-    return prefix / "operations" / "removal" / operation
+    return prefix / "operations" / "removal"
 
 
 def _lease(prefix: Path, operation: str) -> Path:

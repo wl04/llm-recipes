@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from preparation_recovery import require_no_interrupted_jobs
 from removal_entries import pin_removal_entry
 from removal_journal import create_deletion_journal, open_deletion_journal, read_deletions
 
@@ -138,6 +139,64 @@ def test_deletion_journal_refuses_to_open_a_redirected_record(tmp_path: Path) ->
 
     assert target.is_dir()
     assert external.is_file()
+
+
+@pytest.mark.parametrize("entries_removed", [False, True])
+def test_require_no_interrupted_jobs_blocks_writers_until_removal_is_retired(
+    tmp_path: Path, entries_removed: bool
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / "artifact"
+    target.mkdir(parents=True)
+    info = target.lstat()
+    entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
+    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+        if entries_removed:
+            journal.remove_entries()
+
+    with pytest.raises(ValueError, match=f"Removal operation {OPERATION} requires reconciliation"):
+        require_no_interrupted_jobs(prefix, models)
+
+
+def test_require_no_interrupted_jobs_ignores_unpublished_removal_intent(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    staged = prefix / "operations" / "removal" / f".new-{OPERATION}"
+    staged.mkdir(parents=True)
+    record = staged / "deletion.json"
+    record.write_text("unpublished")
+
+    require_no_interrupted_jobs(prefix, models)
+
+    assert record.read_text() == "unpublished"
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink", "public directory"])
+def test_require_no_interrupted_jobs_rejects_untrusted_removal_staging(
+    tmp_path: Path, kind: str
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    staged = prefix / "operations" / "removal" / f".new-{OPERATION}"
+    staged.parent.mkdir(parents=True)
+    if kind == "file":
+        staged.write_text("not a staging directory")
+    elif kind == "symlink":
+        staged.symlink_to(tmp_path, target_is_directory=True)
+    else:
+        staged.mkdir()
+        staged.chmod(0o755)
+
+    with pytest.raises(ValueError, match="Unrecognized removal journal entry"):
+        require_no_interrupted_jobs(prefix, models)
+
+
+def test_require_no_interrupted_jobs_rejects_redirected_removal_registry(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    directory = prefix / "operations" / "removal"
+    directory.parent.mkdir(parents=True)
+    directory.symlink_to(tmp_path / "missing", target_is_directory=True)
+
+    with pytest.raises(ValueError, match="Redirected deletion journal directory"):
+        require_no_interrupted_jobs(prefix, models)
 
 
 def test_deletion_journal_rejects_out_of_order_durable_progress(tmp_path: Path) -> None:
