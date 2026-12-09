@@ -101,6 +101,11 @@ def parser() -> argparse.ArgumentParser:
     sources = recover.add_mutually_exclusive_group()
     sources.add_argument("--direct", action="store_true", help="reconcile a direct Docker writer")
     sources.add_argument("--serving", action="store_true", help="reconcile container creation")
+    recover.add_argument(
+        "--confirm-not-created",
+        action="store_true",
+        help="with --serving, confirm the create request finished without creating a container",
+    )
     sources.add_argument("--removal", action="store_true", help="converge a journaled removal")
     recover.add_argument(
         "--models", type=Path, help="data root for direct writer or removal recovery"
@@ -403,6 +408,8 @@ def main(argv: list[str] | None = None) -> int:
     """Resolve CLI inputs and invoke reusable launch operations."""
     cli = parser()
     args = cli.parse_args(argv)
+    if args.action == "recover" and args.confirm_not_created and not args.serving:
+        cli.error("--confirm-not-created requires --serving")
     try:
         if args.action == "tui":
             from tui import main as run_tui

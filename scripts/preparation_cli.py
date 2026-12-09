@@ -159,7 +159,9 @@ def _serving_operation(args: argparse.Namespace, prefix: Path) -> int:
             return 0
         if args.models is not None:
             raise ValueError("--models requires --direct")
-        container = reconcile_serving_create(prefix, identifier)
+        container = reconcile_serving_create(
+            prefix, identifier, confirm_not_created=args.confirm_not_created
+        )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         detail = str(error)
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
@@ -174,6 +176,8 @@ def _serving_operation(args: argparse.Namespace, prefix: Path) -> int:
         return 1
     if args.json:
         print(json.dumps({"schema_version": 1, "operation": identifier, "container_id": container}))
+    elif container is None:
+        print(status_line("success", identifier, "No container created; record retired"))
     else:
         print(status_line("success", identifier, f"Creation verified: {container}"))
     return 0

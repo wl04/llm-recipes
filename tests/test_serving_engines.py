@@ -124,6 +124,50 @@ def test_reconcile_serving_create_retires_only_positive_evidence(
         assert serving_creations(tmp_path) == observations
 
 
+def test_recover_retires_failed_creation_when_operator_confirms_and_daemon_is_empty(
+    tmp_path: Path,
+    engines: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    engine = DockerEngine("unix:///first.sock", interactive=False)
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path))
+    with (
+        pytest.raises(RuntimeError, match="create conflict"),
+        pending_serving_create(tmp_path, engine, "daemon-a") as operation,
+    ):
+        raise RuntimeError("create conflict")
+    monkeypatch.setattr(DockerEngine, "observe", Mock(return_value=""))
+
+    code = launch.main(["recover", operation, "--serving", "--confirm-not-created", "--json"])
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["container_id"] is None
+    assert not serving_creations(tmp_path)
+
+
+def test_recover_preserves_failed_creation_record_when_daemon_has_a_match(
+    tmp_path: Path,
+    engines: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    engine = DockerEngine("unix:///first.sock", interactive=False)
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path))
+    with (
+        pytest.raises(RuntimeError, match="create conflict"),
+        pending_serving_create(tmp_path, engine, "daemon-a") as operation,
+    ):
+        raise RuntimeError("create conflict")
+    monkeypatch.setattr(DockerEngine, "observe", Mock(return_value="a" * 64))
+
+    code = launch.main(["recover", operation, "--serving", "--confirm-not-created", "--json"])
+
+    assert code == 1
+    assert "found a matching container" in json.loads(capsys.readouterr().out)["error"]
+    assert [item.operation for item in serving_creations(tmp_path)] == [operation]
+
+
 def test_serving_creations_keeps_listing_when_one_creation_completes_during_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

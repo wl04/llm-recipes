@@ -144,6 +144,8 @@ llm-recipes recover <creation-id> --serving
 
 `jobs --serving` is read-only. `recover --serving` checks the daemon and requires exactly one container with the recorded creation label and a verified full ID. It retires the record without starting, stopping, or removing the container. If the evidence is missing or ambiguous, recovery returns 1 and keeps the record; authenticate separately with `llm-recipes authenticate` if Docker access expired. Both commands accept `--json`.
 
+If Docker definitively rejected the create request (for example, with a container-name conflict), use `llm-recipes recover <creation-id> --serving --confirm-not-created`. The recorded daemon must still be reachable and have no container with the creation label. Do not use this option after a timeout or interruption when the create outcome is unknown.
+
 Readiness is not a guarantee that the model fits memory or serves requests. Checks do not execute GPU kernels, verify embedded image build locks, or rehash weights. Use the instance's readiness endpoint to distinguish model loading from a usable service. Coloured status labels remain readable without colour; redirected output and JSON contain no added ANSI formatting.
 
 ## Prepare without starting

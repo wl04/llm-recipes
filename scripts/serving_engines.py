@@ -270,8 +270,10 @@ def verify_created_container(
         raise ValueError("Cannot verify the created container on its Docker daemon")
 
 
-def reconcile_serving_create(prefix: Path, operation: str) -> str:
-    """Retire an interrupted create record only on positive evidence from its daemon."""
+def reconcile_serving_create(
+    prefix: Path, operation: str, *, confirm_not_created: bool = False
+) -> str | None:
+    """Retire verified creation evidence, or confirm absence after a known failed request."""
     if not re.fullmatch(r"[a-f0-9]{32}", operation):
         raise ValueError("Invalid serving creation ID")
     matching = [item for item in serving_creations(prefix) if item.operation == operation]
@@ -296,12 +298,23 @@ def reconcile_serving_create(prefix: Path, operation: str) -> str:
             "--filter",
             f"label={CREATION_LABEL}={operation}",
         ).split()
-        if len(identities) != 1:
-            raise ValueError(
-                f"Cannot establish what Docker created for {operation}; record retained"
-            )
-        (identity,) = identities
-        verify_created_container(engine, creation.daemon, operation, identity)
+        if confirm_not_created:
+            if identities:
+                raise ValueError(
+                    f"Docker found a matching container for {operation}; record retained"
+                )
+            if engine.identity() != creation.daemon:
+                raise ValueError(
+                    f"Cannot confirm serving daemon {creation.daemon} at {engine.endpoint}"
+                )
+            identity = None
+        else:
+            if len(identities) != 1:
+                raise ValueError(
+                    f"Cannot establish what Docker created for {operation}; record retained"
+                )
+            (identity,) = identities
+            verify_created_container(engine, creation.daemon, operation, identity)
         if _read_creation(directory, name) != creation:
             raise ValueError(f"Serving creation record changed: {operation}")
         try:
