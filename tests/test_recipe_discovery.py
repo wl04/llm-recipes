@@ -61,7 +61,7 @@ def write_recipe(root: Path, name: str) -> None:
 def test_discover_returns_distinct_recipes_with_shared_adapter(tmp_path: Path) -> None:
     write_recipe(tmp_path / "recipes", "model-a")
     write_recipe(tmp_path / "recipes", "model-b")
-    (tmp_path / "recipes/desktop").mkdir()
+    (tmp_path / "recipes/without-manifest").mkdir()
 
     recipes = discover_recipes(tmp_path / "recipes")
 

@@ -386,29 +386,23 @@ def test_import_requires_an_existing_recipe(tmp_path: Path) -> None:
         importer.import_run(run_dir, root)
 
 
-def test_import_desktop_run_without_facts_leaves_unobserved_fields_null(
-    tmp_path: Path,
-) -> None:
+def test_import_uses_recipe_settings_without_launch_facts(tmp_path: Path) -> None:
     root = _make_repo(tmp_path)
-    launch = root / "recipes" / RECIPE / "config" / "launch.json"
-    launch.write_text(json.dumps({"runtime": "lmstudio", "port": 1234, "context": 32768}))
-    results = _results()
-    results["server"]["kind"] = "lmstudio"
-    results["server"]["model"] = "qwen3.8-27b"
-    meta = _meta(container=None, launch_facts=None, launch=None)
-    meta["host"] = {"hostname": "x", "python": "3.13.7", "kernel": "7.0.0"}
-    run_dir = _make_run(tmp_path, results=results, meta=meta)
+    meta = _meta(launch_facts=None, launch=None)
+    meta["host"] = {"python": "3.13.7", "kernel": "7.0.0"}
+    run_dir = _make_run(tmp_path, meta=meta)
 
     folder = importer.import_run(run_dir, root)
 
     profile = yaml.safe_load((folder / "profile.yaml").read_text())
     assert profile["hardware"]["gpu"] is None
-    assert profile["software"]["base_image"] is None
+    assert profile["software"]["running_image_id"] is None
     assert profile["software"]["host_python"] == "3.13.7"
     assert profile["os"]["kernel"] == "7.0.0"
-    assert profile["settings"]["requests"]["token_counting"] is None
-    assert profile["settings"]["serving"]["context_length_tokens"] == 65536
-    assert "cache_capacity" not in profile["settings"]["serving"]
+    assert profile["settings"]["requests"]["token_counting"] == "/v1/token/encode"
+    serving = profile["settings"]["serving"]
+    assert serving["target_cache"] == "q4_0"
+    assert serving["cache_capacity"] == serving["context_length_tokens"] == 65536
 
 
 @pytest.mark.parametrize(
@@ -703,7 +697,6 @@ def test_model_block_uses_updated_label_for_matching_archived_weights(tmp_path: 
     ("folder", "model_id", "checkpoint"),
     [
         ("qwen3.8-27b-exl3", "qwen3.8-27b-exl3-3bpw", "Qwen3.8-27B-exl3-SC_3.00bpw_H4"),
-        ("qwen3.8-27b-gguf", "qwen3.8-27b-gsq-rco", "Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp"),
         (
             "qwen3.8-flash-next-gguf-ista-iq3-xxs",
             "qwen3.8-flash-next-iq3_xxs",

@@ -55,7 +55,6 @@ select = [
 "tests/*.py" = ["ANN401"]
 # Test doubles keep the parameter names of the interfaces they satisfy.
 "tests/fake_server.py" = ["ARG002"]
-"tests/test_baseline_guided.py" = ["ARG002"]
 
 [tool.mypy]
 mypy_path = "$MYPY_CONFIG_FILE_DIR/scripts"

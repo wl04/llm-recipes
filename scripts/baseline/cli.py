@@ -1,8 +1,4 @@
-"""Command line for the baseline runner: ``run`` a suite against a recipe, or ``render`` a run.
-
-Container recipes are started and stopped by the runner. Desktop recipes need the app to
-be running; without ``--base-url``/``--context`` the run is set up by the guided interview.
-"""
+"""Run a baseline suite against a managed recipe, render or import a run, or report a session."""
 
 import argparse
 import json
@@ -12,8 +8,8 @@ import signal
 import sys
 import threading
 import uuid
-from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass, field
+from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -38,8 +34,6 @@ from recipe_ids import canonical_recipe_id
 
 from baseline import (
     aggregate,
-    api,
-    guided,
     host,
     importer,
     lifecycle,
@@ -60,7 +54,6 @@ from baseline.sources import SourceError
 from baseline.workloads import SuiteConfig
 
 ROOT = Path(__file__).resolve().parents[2]
-SERVER_KINDS = schema.SERVER_KINDS
 GIB = 1024**3
 
 
@@ -90,17 +83,6 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--no-gpu", action="store_true", help="Skip GPU telemetry")
     run.add_argument("--image", type=Path, help="Vision image to use instead of the shared one")
     run.add_argument("--request-extra", help="JSON object merged into every request body")
-    desktop = run.add_argument_group("desktop recipes (the app must already be running)")
-    desktop.add_argument("--base-url", help="Server URL, with or without /v1")
-    desktop.add_argument("--pid", type=int, help="Any process ID of the app")
-    desktop.add_argument(
-        "--server-kind", choices=SERVER_KINDS, help="API server (default: lmstudio)"
-    )
-    desktop.add_argument(
-        "--yes",
-        action="store_true",
-        help="with a guided setup, accept every determinable default",
-    )
     render = commands.add_parser("render", help="Render results.json and summary.md for a run")
     render.add_argument("run_dir", type=Path)
     import_command = commands.add_parser(
@@ -239,7 +221,7 @@ def _session_run(
     if profile.exists():
         importer.validate_launch_facts(facts, original)
     else:
-        if not facts and engine != "lm-studio":
+        if not facts:
             raise ValueError(f"{log_dir} has no facts.json; cannot seed {profile}")
         profile.write_text(
             yaml.safe_dump(
@@ -348,24 +330,6 @@ def default_output(models: Path, recipe: str, now: datetime | None = None) -> Pa
     return models.expanduser() / "baselines" / recipe / stamp
 
 
-def _normalize_url(url: str) -> str:
-    return url.rstrip("/").removesuffix("/v1").rstrip("/")
-
-
-def _ask(question: str, default: str | None) -> str:
-    """One interactive answer; empty input means the default."""
-    suffix = f" [{default}]" if default is not None else " (Enter to skip)"
-    try:
-        return input(f"[baseline] {question}{suffix}: ").strip()
-    except (EOFError, OSError) as error:
-        raise guided.GuidedAborted("input closed before an answer") from error
-
-
-def _served_model_ids(base_url: str) -> list[str]:
-    data = api.post_json(base_url, "/v1/models", None, timeout=10)
-    return [m["id"] for m in data.get("data", []) if isinstance(m, dict) and "id" in m]
-
-
 @dataclass
 class Plan:
     """What a run needs from its recipe: where the server is and how it is controlled."""
@@ -373,10 +337,10 @@ class Plan:
     kind: str
     base_url: str
     context: int
-    control: ServerControl | None
+    control: ServerControl
     monitoring: monitor.Monitoring
-    meta_extra: dict[str, Any] = field(default_factory=dict)
-    model: str | None = None
+    meta_extra: dict[str, Any]
+    model: str | None
 
 
 def _system_facts(architecture: str | None, address: str | None) -> dict[str, object] | None:
@@ -386,34 +350,6 @@ def _system_facts(architecture: str | None, address: str | None) -> dict[str, ob
     except OSError as error:
         _progress(f"Host facts unavailable: {error}")
         return None
-
-
-def _find_gpu(requested: str | None, architecture: str | None) -> tuple[str | None, list[str]]:
-    try:
-        return sources.find_gpu(architecture=architecture, address=requested)
-    except SourceError as error:
-        if architecture or requested:
-            raise
-        _progress(f"GPU telemetry disabled: {error}")
-        return None, []
-
-
-def _check_scope(cgroup: Path) -> None:
-    """Say what a desktop app's cgroup contains, so shared scopes are noticed."""
-    names = sorted({_comm(pid) for pid in sources.cgroup_pids(cgroup)})
-    _progress(f"Measuring cgroup {cgroup.name}: {', '.join(names) or 'no readable processes'}")
-    if not cgroup.name.startswith(("app-", "docker-")):
-        _progress(
-            "Warning: the server is not in its own application scope; CPU and memory "
-            "include everything in that cgroup"
-        )
-
-
-def _comm(pid: int) -> str:
-    try:
-        return (Path("/proc") / str(pid) / "comm").read_text().strip()
-    except OSError:
-        return str(pid)
 
 
 def _gpu_vram_gib(gpu_address: str | None) -> float | None:
@@ -478,43 +414,6 @@ def _managed_plan(
     )
 
 
-def _attached_plan(
-    args: argparse.Namespace, recipe: Recipe | None, gpu_address: str | None
-) -> Plan:
-    """A desktop recipe: the app is already running with its model loaded and server started."""
-    if args.base_url is None or args.context is None:
-        raise ValueError("A desktop recipe needs --base-url and --context")
-    cgroup = None
-    if args.pid is not None:
-        cgroup = host.cgroup_path_of(args.pid)
-        _check_scope(cgroup)
-    monitoring = monitor.build_monitoring(cgroup=cgroup, gpu_address=gpu_address)
-    return Plan(
-        kind=args.server_kind or "lmstudio",
-        base_url=_normalize_url(args.base_url),
-        context=args.context,
-        control=None,
-        monitoring=monitoring,
-        meta_extra={"desktop": {"pid": args.pid}},
-    )
-
-
-def _argument_refusal(args: argparse.Namespace, recipe: Recipe | None, recipes: Path) -> int | None:
-    """Refuse combinations of arguments that belong to another kind of recipe."""
-    if recipe is None and not (recipes / args.recipe).is_dir():
-        return _usage(f"Unknown recipe: {args.recipe}")
-    if recipe is not None and (args.pid is not None or args.base_url):
-        return _usage(
-            "Container recipes are started by the runner; --pid and --base-url are for desktop "
-            "recipes"
-        )
-    if recipe is None and args.runtime_image is not None:
-        return _usage("--runtime-image belongs to container recipes")
-    if recipe is not None and args.yes:
-        return _usage("--yes belongs to the guided desktop setup")
-    return None
-
-
 def _usage(message: str) -> int:
     """Report an unusable command line."""
     print(message, file=sys.stderr)
@@ -533,27 +432,6 @@ def _request_extra(args: argparse.Namespace) -> dict[str, Any] | None:
         _usage("--request-extra must be a non-empty JSON object")
         return None
     return {str(key): value for key, value in parsed.items()}
-
-
-def _desktop_setup(args: argparse.Namespace) -> int | None:
-    """Complete a desktop run through the guided interview; None when it proceeded."""
-    try:
-        setup = guided.guide(
-            _served_model_ids,
-            guided.find_app_pids,
-            _ask,
-            _progress,
-            yes=args.yes,
-            base_url=args.base_url,
-            model=args.model,
-            context=args.context,
-            pid=args.pid,
-        )
-    except guided.GuidedAborted as error:
-        return _usage(f"Guided setup stopped: {error}")
-    args.base_url, args.model = setup.base_url, setup.model
-    args.context, args.pid = setup.context, setup.pid
-    return None
 
 
 def _run_config(
@@ -586,7 +464,7 @@ def _run_config(
         recipe=args.recipe,
         kind=plan.kind,
         base_url=plan.base_url,
-        model=plan.model or args.model,
+        model=plan.model,
         context_tokens=plan.context,
         suite=suite,
         corpus=corpus,
@@ -647,16 +525,16 @@ def _run_scoped(
         return ExitCode.USAGE
     args.recipe = canonical_recipe_id(args.recipe)
     recipe = found.get(args.recipe)
-    if recipe is not None and recipe.adapter == "comfyui":
+    if recipe is None:
+        return _usage(
+            f"Unknown recipe: {args.recipe} (run requires a managed recipe with config/launch.json)"
+        )
+    if recipe.adapter == "comfyui":
         return _usage("ComfyUI does not expose an OpenAI API; use scripts/check_comfyui.py")
-    refusal = _argument_refusal(args, recipe, recipes)
-    if refusal is not None:
-        return refusal
-    if recipe is not None:
-        try:
-            recipe = select_image(recipe, args.runtime_image)
-        except ValueError as error:
-            return _usage(str(error))
+    try:
+        recipe = select_image(recipe, args.runtime_image)
+    except ValueError as error:
+        return _usage(str(error))
     models = models_dir(args.models).expanduser().resolve()
     output = (
         args.output.expanduser() if args.output is not None else default_output(models, args.recipe)
@@ -666,16 +544,11 @@ def _run_scoped(
     extra = _request_extra(args)
     if extra is None:
         return ExitCode.USAGE
-    if recipe is None and (args.yes or args.base_url is None or args.context is None):
-        aborted = _desktop_setup(args)
-        if aborted is not None:
-            return aborted
     try:
-        if recipe is not None:
-            guards.enter_context(serving_guard(recipe, models))
-            current = discover_recipes(recipes).get(recipe.name)
-            if current is None or select_image(current, args.runtime_image) != recipe:
-                return _usage(f"Selection changed for {recipe.name}; rerun the baseline")
+        guards.enter_context(serving_guard(recipe, models))
+        current = discover_recipes(recipes).get(recipe.name)
+        if current is None or select_image(current, args.runtime_image) != recipe:
+            return _usage(f"Selection changed for {recipe.name}; rerun the baseline")
         guards.enter_context(baseline_guard(paths.runtime_prefix(), exclusive=False))
         expectations = vision.load_expectations(root / "assets/checks/amdgpu-top.expected.json")
         corpus = workloads.load_corpus(workloads.default_corpus_directory())
@@ -689,21 +562,18 @@ def _run_scoped(
         print(str(error), file=sys.stderr)
         return ExitCode.USAGE
     try:
-        architecture = recipe.gpu_architecture() if recipe is not None else None
+        architecture = recipe.gpu_architecture()
         gpu_address, candidates = (
-            (None, []) if args.no_gpu else _find_gpu(args.gpu_pci, architecture)
+            (None, [])
+            if args.no_gpu
+            else sources.find_gpu(address=args.gpu_pci, architecture=architecture)
         )
-        if recipe is not None:
-            try:
-                refresh_sudo_ticket()
-            except ValueError as error:
-                print(f"Preflight failed: {error}", file=sys.stderr)
-                return ExitCode.PREFLIGHT_FAILED
-        plan = (
-            _managed_plan(args, models, recipe, writer, gpu_address)
-            if recipe is not None
-            else _attached_plan(args, recipe, gpu_address)
-        )
+        try:
+            refresh_sudo_ticket()
+        except ValueError as error:
+            print(f"Preflight failed: {error}", file=sys.stderr)
+            return ExitCode.PREFLIGHT_FAILED
+        plan = _managed_plan(args, models, recipe, writer, gpu_address)
     except (host.HostError, SourceError, ValueError) as error:
         print(f"Preflight failed: {error}", file=sys.stderr)
         return ExitCode.PREFLIGHT_FAILED if not isinstance(error, ValueError) else ExitCode.USAGE
@@ -721,10 +591,7 @@ def _run_scoped(
     )
     previous = signal.signal(signal.SIGTERM, _terminate)
     try:
-        credentials = (
-            lifecycle.maintain_sudo_ticket(_progress) if recipe is not None else nullcontext()
-        )
-        with credentials:
+        with lifecycle.maintain_sudo_ticket(_progress):
             code = runner.run()
     finally:
         signal.signal(signal.SIGTERM, previous)

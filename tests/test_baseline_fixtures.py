@@ -12,12 +12,6 @@ from baseline import api, functional
 FIXTURES = Path(__file__).parent / "fixtures"
 SYNTHETIC = FIXTURES / "synthetic-openai"
 
-# Servers whose forced tool-call stream produced tool-call frames; a server that
-# does not support forced calls (or whose capture predates the fix) is skipped.
-TOOL_STREAMS = [
-    path for path in sorted(FIXTURES.glob("*/tools.sse")) if '"tool_calls"' in path.read_text()
-]
-
 
 class Ticker:
     """Deterministic clock: each reading is 0.1 s after the previous one."""
@@ -61,9 +55,9 @@ def test_read_stream_assembles_stored_tool_call() -> None:
     assert json.loads(result.tool_calls[0]["function"]["arguments"]) == {"city": "Belgrade"}
 
 
-@pytest.mark.parametrize("path", TOOL_STREAMS, ids=lambda p: p.parent.name)
-def test_read_stream_assembles_stored_real_forced_tool_call(path: Path) -> None:
-    result = api.read_stream(lines_of(path), Ticker(), started=0.0)
+@pytest.mark.parametrize("kind", ["strata", "tabbyapi"])
+def test_read_stream_assembles_stored_real_forced_tool_call(kind: str) -> None:
+    result = api.read_stream(lines_of(FIXTURES / kind / "tools.sse"), Ticker(), started=0.0)
 
     assert result.finish_reason == "tool_calls"
     functional.check_tool_call(result.tool_calls)

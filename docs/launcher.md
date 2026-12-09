@@ -29,7 +29,7 @@ exit with code 0. Docker or authentication failures return `"status": "error"` w
 
 ## Migrate local Qwen folders
 
-The four Qwen recipe IDs in the [catalog](../README.md#recipes) identify model and format, not hardware. Their spellings ending in `-rx-9070-xt-16-gb-vram` are accepted as **recipe operands**. `list` and the dashboard show only canonical names. A new default instance takes the canonical name. Explicit `--name`, `status`, `logs`, `stop`, and `session` still use the exact instance name, including for historical logs.
+The [catalog](../README.md#recipes) uses hardware-independent recipe IDs. The suffix `-rx-9070-xt-16-gb-vram` is accepted on **recipe operands** for `qwen3.8-27b-exl3`, `qwen3.8-flash-next-gguf-ista-iq3-xxs`, and `qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs`. `list` and the dashboard show only canonical names. A new default instance takes the canonical name. Explicit `--name`, `status`, `logs`, `stop`, and `session` still use the exact instance name, including for historical logs.
 
 On Linux, run the preview from your development checkout as your normal user. It uses `LLM_RECIPES_HOME` (default `~/llm-recipes`) and `LLM_RECIPES_RUNTIME` (default `~/.llm-recipes`). If you serve from a custom `--models` root, set `LLM_RECIPES_HOME` to that absolute path. Run separately for each data root.
 

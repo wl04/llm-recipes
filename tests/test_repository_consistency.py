@@ -20,6 +20,12 @@ ROOT = Path(__file__).resolve().parents[1]
 RECIPES = discover_recipes(ROOT / "recipes")
 
 
+def test_discover_recipes_includes_every_published_recipe() -> None:
+    published = {page.parent.name for page in (ROOT / "recipes").glob("*/recipe.md")}
+
+    assert set(RECIPES) == published
+
+
 def test_runtime_dependencies_match_pins_in_project_installer_and_dev_requirements() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     development_pins = set((ROOT / "dev-requirements.txt").read_text().splitlines())
@@ -86,12 +92,10 @@ def test_build_matches_locked_base_image_for_runtime(runtime: Path) -> None:
     assert f"BASE_IMAGE={lock['base_image']}" in command
 
 
-@pytest.mark.parametrize("container", [False, True], ids=["desktop", "container"])
-def test_templates_generate_current_guides_for_new_recipe(tmp_path: Path, container: bool) -> None:
+def test_templates_generate_current_guides_for_new_recipe(tmp_path: Path) -> None:
     recipe = tmp_path / "model-format"
     shutil.copytree(ROOT / "templates/recipe", recipe)
-    if container:
-        shutil.copytree(ROOT / "templates/container", recipe, dirs_exist_ok=True)
+    shutil.copytree(ROOT / "templates/container", recipe, dirs_exist_ok=True)
     result = recipe / "001-2026-11-13-check"
     (recipe / "NNN-YYYY-MM-DD-description").rename(result)
     summary = result / "summary.md"
@@ -104,7 +108,7 @@ def test_templates_generate_current_guides_for_new_recipe(tmp_path: Path, contai
 
     assert gen.update(result)[1] == gen.update(result)[2]
     assert gen.update_index(recipe)[1] == gen.update_index(recipe)[2]
-    assert ("[Build and run](../setup.md)" in rendered) == container
+    assert "[Build and run](../setup.md)" in rendered
     assert "[Configuration](001-2026-11-13-check/configuration.md)" in rendered_index
 
 

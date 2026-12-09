@@ -536,12 +536,12 @@ def test_engine_metrics_are_unavailable_without_an_engine_log() -> None:
     assert "no engine log" in case["metrics"]["engine_decode_tok_s"]["unavailable"]
 
 
-def test_engine_metrics_are_unavailable_for_servers_without_a_log_parser() -> None:
-    server = {"kind": "lmstudio", "model": "m", "context_tokens": 4096}
+def test_engine_metrics_are_unavailable_when_log_lacks_per_request_lines() -> None:
+    server = {"kind": "tabbyapi", "model": "m", "context_tokens": 4096}
 
-    case = case_of(results(two_requests(), engine_log=ENGINE_LOG, server=server), "c")
+    case = case_of(results(two_requests(), engine_log="Server ready", server=server), "c")
 
-    assert "not parsed for lmstudio" in case["metrics"]["engine_decode_tok_s"]["unavailable"]
+    assert "no per-request lines" in case["metrics"]["engine_decode_tok_s"]["unavailable"]
 
 
 def test_phase_too_short_to_sample_reports_only_its_duration() -> None:

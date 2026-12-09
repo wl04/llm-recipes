@@ -64,20 +64,6 @@ SERVING_KEYS = (
     "draft_cache",
     "chunk_size",
     "max_batch_size",
-    "parallel_predictions",
-    "auto_hardware_optimization",
-    "gpu_offload",
-    "cpu_thread_pool",
-    "eval_batch_size",
-    "physical_batch_size",
-    "flash_attention",
-    "kv_cache_quantization",
-    "kv_gpu_offload_unified",
-    "ctx_checkpoints",
-    "memory_map",
-    "draft_token_limits",
-    "context_overflow",
-    "on_demand_tensor_loading",
     "kv_cache",
     "gpu_resident_kv_cells",
     "expert_cache",
@@ -168,20 +154,6 @@ LABELS: dict[str, str] = {
     "serving.draft_cache": "Draft cache",
     "serving.chunk_size": "Chunk size",
     "serving.max_batch_size": "Maximum batch size",
-    "serving.parallel_predictions": "Concurrent predictions",
-    "serving.auto_hardware_optimization": "Automatic hardware optimization",
-    "serving.gpu_offload": "GPU offload",
-    "serving.cpu_thread_pool": "CPU thread pool",
-    "serving.eval_batch_size": "Evaluation batch size",
-    "serving.physical_batch_size": "Physical batch size",
-    "serving.flash_attention": "Flash Attention",
-    "serving.kv_cache_quantization": "K / V cache quantization",
-    "serving.kv_gpu_offload_unified": "KV cache GPU offload / Unified KV cache",
-    "serving.ctx_checkpoints": "Context checkpoints",
-    "serving.memory_map": "Keep model in memory / mmap",
-    "serving.draft_token_limits": "Max / min draft tokens / draft probability",
-    "serving.context_overflow": "Context overflow",
-    "serving.on_demand_tensor_loading": "On-demand tensor loading",
     "serving.kv_cache": "KV cache",
     "serving.gpu_resident_kv_cells": "Configured GPU-resident KV cells",
     "serving.expert_cache": "Expert cache",
@@ -661,8 +633,6 @@ def _stack(data: Mapping[str, object]) -> tuple[str, str]:
             version = path.rsplit("/", 1)[-1].removeprefix("v")
         elif "/commit/" in path:
             version = ""
-    if version and str(software.get("engine_version_note", "")).startswith("LM Studio-specific"):
-        version = f"(LM Studio runtime {version})"
     runtime = " ".join(str(value) for value in (engine, version) if not empty(value))
     source_version = software.get("engine_source_version")
     if isinstance(source_version, str) and source_version.strip():
@@ -728,7 +698,7 @@ def _run_configuration(data: Mapping[str, object]) -> str:
             "Context and cache",
             (
                 _with_unit(serving.get("context_length_tokens"), "tokens"),
-                f"{str(cache).upper()} KV" if cache else serving.get("kv_cache_quantization"),
+                f"{str(cache).upper()} KV" if cache else None,
                 _with_unit(serving.get("gpu_resident_kv_cells"), "configured GPU-resident cells"),
             ),
         ),

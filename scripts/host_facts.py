@@ -110,7 +110,7 @@ def select_amd_device(
     architecture: str | None,
     address: str | None = None,
 ) -> tuple[int, str]:
-    """Match the runtime's architecture, or an attached server's requested PCI address."""
+    """Match the runtime architecture and any explicitly requested PCI address."""
     if not devices:
         raise HostFactsError(f"No AMD GPU with readable VRAM found under {pci_root}")
     matches = devices

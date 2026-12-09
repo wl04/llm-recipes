@@ -1,11 +1,9 @@
-"""The command line: managed and desktop runs, render, argument validation, and output."""
+"""The command line: managed runs, render, argument validation, and output."""
 
 import json
-import os
 import shlex
 import subprocess
 import threading
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,10 +11,11 @@ from typing import Any
 import generate_configurations as generator
 import paths
 import pytest
-from baseline import cli, guided, host, lifecycle, schema
+from baseline import cli, host, lifecycle, schema
 from baseline.schema import ExitCode
 from fake_server import FakeServer
 from launcher import LaunchOptions, Recipe, discover_recipes
+from local_artifacts import inventory_removal
 from test_baseline_lifecycle import CONTAINER_ID, FakeDocker, done, make_control
 from test_baseline_runner import SUITE, FakeControl
 from test_baseline_sources import make_cgroup
@@ -197,6 +196,17 @@ def test_managed_run_writes_results_summary_and_raw_files(
     assert "[baseline]" not in captured.out
 
 
+def test_managed_run_registers_its_output_for_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with FakeServer() as server:
+        code, _ = run_managed(tmp_path, server, monkeypatch)
+
+    assert code == ExitCode.OK
+    inventory = inventory_removal(paths.runtime_prefix(), paths.data_home(), RECIPE)
+    assert any(item.path == tmp_path / "run" for item in inventory.artifacts)
+
+
 def test_managed_run_passes_recipe_defaults_and_log_location_to_the_launcher(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -237,6 +247,8 @@ def test_managed_run_records_launch_settings_and_host_facts(
     assert meta["container"]["instance"] == "baseline"
     assert "uptime_s" in meta["boot"]["metrics"]
     assert meta["host"]["python"]
+    assert meta["server"]["model"] == "test-model"
+    assert meta["workload"]["image"].endswith("amdgpu-top.png")
     assert meta["workload"]["corpus_sha256"]
 
 
@@ -304,51 +316,10 @@ def test_run_without_output_writes_under_the_data_home(
     assert json.loads((runs[0] / "results.json").read_text())["recipe"] == RECIPE
 
 
-@pytest.fixture
-def desktop_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Resolve any --pid to a fake application scope so tests do not read the real cgroup."""
-    cgroup = make_cgroup(tmp_path / "cgroups", name="app-test-1.scope")
-    (cgroup / "cgroup.procs").write_text(f"{os.getpid()}\n")
-    monkeypatch.setattr(host, "cgroup_path_of", lambda pid: cgroup)
-    return cgroup
-
-
-def test_desktop_recipe_runs_against_a_running_app_without_sudo(
-    tmp_path: Path, desktop_scope: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def unexpected_sudo(*_args: object) -> None:
-        pytest.fail("attached runs must not request or renew sudo credentials")
-
-    monkeypatch.setattr(cli, "refresh_sudo_ticket", unexpected_sudo)
-    monkeypatch.setattr(lifecycle, "maintain_sudo_ticket", unexpected_sudo)
-    recipes = tmp_path / "recipes"
-    (recipes / "desktop-recipe").mkdir(parents=True)
-    with FakeServer() as server:
-        argv = [
-            "run", "desktop-recipe", "--output", str(tmp_path / "run"),
-            "--base-url", server.base_url + "/v1", "--model", "test-model", "--context", "2048",
-            "--no-gpu", "--pid", str(os.getpid()),
-        ]  # fmt: skip
-        code = cli.main(argv, suite=SUITE, recipes=recipes)
-
-    meta = json.loads((tmp_path / "run" / "meta.json").read_text())
-    document = json.loads((tmp_path / "run" / "results.json").read_text())
-    assert code == ExitCode.OK
-    assert meta["server"]["kind"] == "lmstudio"
-    assert meta["workload"]["image"].endswith("amdgpu-top.png")
-    assert [p["id"] for p in document["phases"]] == ["settle", "loaded_idle"]
-    from local_artifacts import inventory_removal
-
-    inventory = inventory_removal(paths.runtime_prefix(), paths.data_home(), "desktop-recipe")
-    assert any(item.path == tmp_path / "run" for item in inventory.artifacts)
-
-
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
         (["run", "no-such-recipe", "--output", "{out}"], "Unknown recipe"),
-        (["run", RECIPE, "--output", "{out}", "--pid", "1"], "started by the runner"),
-        (["run", RECIPE, "--output", "{out}", "--base-url", "http://x"], "started by the runner"),
         (["run", RECIPE, "--output", "{out}", "--request-extra", "[1]"], "--request-extra"),
         (["run", RECIPE, "--output", "{out}", "--request-extra", "nope"], "--request-extra"),
         (["run", RECIPE, "--output", str(ROOT / "result")], "outside the repository"),
@@ -365,25 +336,39 @@ def test_run_rejects_invalid_arguments_with_usage_exit_code(
     assert message in capsys.readouterr().err
 
 
-def test_instance_option_no_longer_exists() -> None:
+@pytest.mark.parametrize(
+    "option",
+    [
+        ["--instance", "coding"],
+        ["--base-url", "http://x"],
+        ["--pid", "1"],
+        ["--server-kind", "llama.cpp"],
+        ["--yes"],
+    ],
+)
+def test_run_rejects_unsupported_options_during_argument_parsing(
+    option: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
     with pytest.raises(SystemExit) as raised:
-        cli.main(["run", RECIPE, "--instance", "coding"], suite=SUITE)
+        cli.main(["run", RECIPE, *option], suite=SUITE)
 
     assert raised.value.code == 2
+    assert f"unrecognized arguments: {option[0]}" in capsys.readouterr().err
 
 
-def test_run_without_endpoint_starts_the_guided_interview_and_stops_without_input(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_run_refuses_manifestless_recipe_before_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recipes = tmp_path / "recipes"
-    (recipes / "desktop-recipe").mkdir(parents=True)
+    (recipes / "unmanaged").mkdir(parents=True)
+    output = tmp_path / "run"
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected interactive setup"))
 
-    code = cli.main(
-        ["run", "desktop-recipe", "--output", str(tmp_path / "out")], suite=SUITE, recipes=recipes
-    )
+    code = cli.main(["run", "unmanaged", "--output", str(output)], recipes=recipes)
 
     assert code == ExitCode.USAGE
-    assert "Guided setup stopped" in capsys.readouterr().err
+    assert "Unknown recipe: unmanaged" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_run_refuses_to_reuse_an_output_directory(
@@ -427,7 +412,12 @@ def test_render_rebuilds_results_and_keeps_authored_summary_text(
     code = cli.main(["render", str(tmp_path / "run")])
 
     assert code == ExitCode.OK
-    assert (tmp_path / "run" / "results.json").is_file()
+    document = json.loads((tmp_path / "run" / "results.json").read_text())
+    assert [(check["id"], check["status"]) for check in document["functional"]] == [
+        ("text", "pass"),
+        ("tools", "pass"),
+        ("vision", "pass"),
+    ]
     assert "My own notes" in summary.read_text()
 
 
@@ -435,136 +425,6 @@ def test_render_rejects_a_directory_that_is_not_a_run(tmp_path: Path) -> None:
     (tmp_path / "empty").mkdir()
 
     assert cli.main(["render", str(tmp_path / "empty")]) == ExitCode.USAGE
-
-
-def _in_order(answers: list[str]) -> Callable[[str], str]:
-    remaining = list(answers)
-
-    def answer(prompt: str) -> str:
-        return remaining.pop(0)
-
-    return answer
-
-
-@pytest.fixture
-def no_app_processes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep host process detection out of tests; the app is not running on CI."""
-    monkeypatch.setattr(guided, "find_app_pids", list)
-
-
-def desktop_recipe_dir(tmp_path: Path) -> Path:
-    recipes = tmp_path / "recipes"
-    (recipes / "desktop-recipe").mkdir(parents=True)
-    return recipes
-
-
-def test_guided_desktop_run_answers_prompts_and_completes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_app_processes: None
-) -> None:
-    recipes = desktop_recipe_dir(tmp_path)
-    with FakeServer() as server:
-        monkeypatch.setattr("builtins.input", _in_order([server.base_url, "", "2048", "", ""]))
-        code = cli.main(
-            ["run", "desktop-recipe", "--output", str(tmp_path / "run"), "--no-gpu"],
-            suite=SUITE,
-            recipes=recipes,
-        )
-
-    meta = json.loads((tmp_path / "run" / "meta.json").read_text())
-    assert code == ExitCode.OK
-    assert meta["server"]["kind"] == "lmstudio"
-    assert meta["server"]["model"] == "test-model"
-    assert meta["server"]["context_tokens"] == 2048
-    assert meta["desktop"]["pid"] is None
-
-
-def test_guided_yes_accepts_every_default_against_the_fake_server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_app_processes: None
-) -> None:
-    recipes = desktop_recipe_dir(tmp_path)
-
-    def forbidden_input(prompt: str) -> str:
-        raise AssertionError(f"--yes asked interactively: {prompt!r}")
-
-    monkeypatch.setattr("builtins.input", forbidden_input)
-    with FakeServer() as server:
-        code = cli.main(
-            [
-                "run",
-                "desktop-recipe",
-                "--output",
-                str(tmp_path / "run"),
-                "--no-gpu",
-                "--base-url",
-                server.base_url,
-                "--yes",
-            ],
-            suite=SUITE,
-            recipes=recipes,
-        )
-
-    meta = json.loads((tmp_path / "run" / "meta.json").read_text())
-    assert code == ExitCode.OK
-    assert meta["server"]["model"] == "test-model"
-    assert meta["server"]["context_tokens"] == guided.DEFAULT_CONTEXT
-
-
-def test_guided_yes_stops_when_several_models_are_listed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    no_app_processes: None,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    recipes = desktop_recipe_dir(tmp_path)
-    with FakeServer() as server:
-        server.models = ["model-a", "model-b"]
-        code = cli.main(
-            [
-                "run",
-                "desktop-recipe",
-                "--output",
-                str(tmp_path / "run"),
-                "--no-gpu",
-                "--base-url",
-                server.base_url,
-                "--yes",
-            ],
-            suite=SUITE,
-            recipes=recipes,
-        )
-
-    assert code == ExitCode.USAGE
-    assert "pass --model" in capsys.readouterr().err
-    assert not (tmp_path / "run").exists()
-
-
-def test_guided_declining_the_summary_cancels_before_the_run(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    no_app_processes: None,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    recipes = desktop_recipe_dir(tmp_path)
-    with FakeServer() as server:
-        monkeypatch.setattr("builtins.input", _in_order([server.base_url, "", "2048", "", "n"]))
-        code = cli.main(
-            ["run", "desktop-recipe", "--output", str(tmp_path / "run"), "--no-gpu"],
-            suite=SUITE,
-            recipes=recipes,
-        )
-
-    assert code == ExitCode.USAGE
-    assert "cancelled" in capsys.readouterr().err
-    assert not (tmp_path / "run").exists()
-
-
-def test_yes_option_is_rejected_for_container_recipes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    code = cli.main(["run", RECIPE, "--output", str(tmp_path / "out"), "--yes"], suite=SUITE)
-
-    assert code == ExitCode.USAGE
-    assert "--yes" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("explicit", [False, True])

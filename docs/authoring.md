@@ -1,6 +1,6 @@
 # Adding recipes and results
 
-Create `recipes/<model-format>/` and copy `recipe.md` and the `NNN-YYYY-MM-DD-description/` folder from `templates/recipe/`. The importer uses the shared baseline and session summary templates directly. Choose a descriptive lowercase folder name, such as `qwen3.8-27b-gguf`.
+Create `recipes/<model-format>/` and copy `recipe.md` and the `NNN-YYYY-MM-DD-description/` folder from `templates/recipe/`. The importer uses the shared baseline and session summary templates directly. Choose a descriptive lowercase folder name, such as `qwen3.8-27b-exl3`.
 
 ```text
 recipes/<model-format>/
@@ -27,7 +27,7 @@ A session experiment reports a real coding session against a launched instance i
 
 Both commands seed their marked report from `templates/recipe/baseline-summary.md` or `templates/recipe/session-summary.md`; `results.json` and `session-results.json` hold the machine-readable run data behind it. Each experiment uses one result type; folders containing both are rejected. Generated reports require exactly one matching, ordered marker pair.
 
-Follow the [recipe page template](../templates/recipe/recipe.md). Title a text recipe `Model / Format Publisher Quantization` and a browser service with its service name. Open with the model or service, runtime and relevant defaults. For desktop recipes, attribute settings to the recorded configuration. Place the setup link directly below the introduction when available, then any use cases and the experiment markers. Write `setup.md` for an empty model data directory. Put shared preparation behavior in the runtime guide and machine-specific results in dated experiments. Omit local installation status, pending runs and decision history from recipe guides. Report what the runtime actually allocated in the dated experiment’s `summary.md`, citing the engine log or measurement rather than inferring it from a configured value. The generator builds its experiment table from report titles, ordered by folder number descending, and links to each configuration and summary. End with the catalog link and, for container recipes, the shared runtime guide.
+Follow the [recipe page template](../templates/recipe/recipe.md). Title a text recipe `Model / Format Publisher Quantization` and a browser service with its service name. Open with the model or service, runtime and relevant defaults. Place the setup link directly below the introduction when available, then any use cases and the experiment markers. Write `setup.md` for an empty model data directory. Put shared preparation behavior in the runtime guide and machine-specific results in dated experiments. Omit local installation status, pending runs and decision history from recipe guides. Report what the runtime actually allocated in the dated experiment’s `summary.md`, citing the engine log or measurement rather than inferring it from a configured value. The generator builds its experiment table from report titles, ordered by folder number descending, and links to each configuration and summary. End with the catalog link and, for container recipes, the shared runtime guide.
 
 For example, three experiments in one recipe can be:
 
@@ -62,7 +62,7 @@ Keys inside the `sampling`, `thinking`, and `requests` groups come from fixed wh
 
 ## Container recipes
 
-For automatic Pi registration, supply one provider with one target model in `config/pi.models.json`. Give each independently served recipe its own provider key. Use the served API ID as `id` and omit `name`. Pi displays the ID. Experiment profiles identify the published checkpoint. The launcher uses the recipe file as defaults and updates the user entry at launch. Manual recipes may also supply this mapping for report imports.
+For automatic Pi registration, supply one provider with one target model in `config/pi.models.json`. Give each independently served recipe its own provider key. Use the served API ID as `id` and omit `name`. Pi displays the ID. Experiment profiles identify the published checkpoint. The launcher uses the recipe file as defaults and updates the user entry at launch.
 
 Copy `templates/container/` into the recipe alongside the base template. Select an existing shared runtime in `config/launch.json` and provide model locks, native server settings, and Pi metadata.
 
@@ -179,7 +179,7 @@ The generator writes the configuration footer. Baseline imports and session crea
 
 ## Recipe identity and folder name
 
-Use `Model / Format` for `id`, for example `Qwen3.8-27B / GGUF`. Qualify independently maintained quantizations in the format, such as `GGUF Unsloth UD-IQ3_XXS`. Lowercase the parts, replace runs of characters other than letters, digits, periods and hyphens with a hyphen, trim outer hyphens, and join the parts with a hyphen: `qwen3.8-27b-gguf`.
+Use `Model / Format` for `id`, for example `Qwen3.8-27B / EXL3`. Qualify independently maintained quantizations in the format, such as `GGUF Unsloth UD-IQ3_XXS`. Lowercase the parts, replace runs of characters other than letters, digits, periods and hyphens with a hyphen, trim outer hyphens, and join the parts with a hyphen: `qwen3.8-27b-exl3`.
 
 Keep the same folder and numbering when the GPU or its capacity changes. Record the observed GPU and memory in each experiment's `hardware` section; leave unknowns null. The folder is also the launcher ID and model-data path. Historical four-part profiles remain readable, but do not supply measured hardware. See [local Qwen folder migration](launcher.md#migrate-local-qwen-folders) for hardware-suffixed paths.
 

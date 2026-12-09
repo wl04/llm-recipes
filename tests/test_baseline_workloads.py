@@ -45,7 +45,6 @@ def test_functional_policy_uses_temperature_zero() -> None:
     [
         ("strata", "max_completion_tokens", "max_tokens"),
         ("tabbyapi", "max_tokens", "max_completion_tokens"),
-        ("lmstudio", "max_tokens", "max_completion_tokens"),
     ],
 )
 def test_request_payload_uses_the_token_limit_field_the_server_kind_accepts(
@@ -301,27 +300,13 @@ def test_request_payload_user_extra_wins_over_case_extra() -> None:
 
 def test_reasoning_request_records_the_enabling_control_per_kind() -> None:
     assert workloads.reasoning_request("strata", {}) == {"reasoning_effort": "high"}
-    assert workloads.reasoning_request("lmstudio", {}) == {"reasoning_effort": "high"}
+    assert workloads.reasoning_request("tabbyapi", {}) == {
+        "chat_template_kwargs": {"enable_thinking": True}
+    }
     assert workloads.reasoning_request("strata", {"enable_thinking": False}) == {
         "reasoning_effort": "high",
         "enable_thinking": False,
     }
     assert workloads.reasoning_request("strata", {"reasoning_effort": "minimal"}) == {
-        "reasoning_effort": "minimal"
-    }
-
-
-def test_request_payload_disables_thinking_for_lmstudio_with_reasoning_effort_none() -> None:
-    payload = workloads.request_payload(
-        "lmstudio", "m", [], workloads.PERFORMANCE, max_tokens=7, extra={}, stream=False
-    )
-
-    assert payload["reasoning_effort"] == "none"
-    assert "chat_template_kwargs" not in payload
-
-
-def test_thinking_request_records_lmstudio_reasoning_effort_none() -> None:
-    assert workloads.thinking_request("lmstudio", {}) == {"reasoning_effort": "none"}
-    assert workloads.thinking_request("lmstudio", {"reasoning_effort": "minimal"}) == {
         "reasoning_effort": "minimal"
     }

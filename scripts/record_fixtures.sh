@@ -6,7 +6,6 @@
 #
 #   scripts/record_fixtures.sh strata      # default http://127.0.0.1:8080
 #   scripts/record_fixtures.sh tabbyapi    # default http://127.0.0.1:5000
-#   scripts/record_fixtures.sh lmstudio    # default http://127.0.0.1:1234
 #   scripts/record_fixtures.sh <server> <base-url>   # custom port
 #
 # Container recipes (run from a terminal; Strata loads for 1-3 minutes):
@@ -14,7 +13,6 @@
 #   sudo python3 scripts/launch.py start qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs
 #   python3 scripts/launch.py ps                      # instance names
 #   sudo python3 scripts/launch.py stop <instance>    # free the GPU before the next server
-# LM Studio: open the app, load the recipe's model, start the developer server.
 #
 # The served model id comes from /v1/models; override with MODEL=<id>.
 # LOG=<file-or-directory> additionally snapshots the engine's own log (with its
@@ -31,15 +29,14 @@ die() {
 }
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then
-    echo "usage: $0 <strata|tabbyapi|lmstudio> [base-url]" >&2
+    echo "usage: $0 <strata|tabbyapi> [base-url]" >&2
     exit 2
 fi
 kind=$1
 case $kind in
     strata) base=${2:-http://127.0.0.1:8080} ;;
     tabbyapi) base=${2:-http://127.0.0.1:5000} ;;
-    lmstudio) base=${2:-http://127.0.0.1:1234} ;;
-    *) die "unknown server '$kind' (expected strata, tabbyapi, or lmstudio)" ;;
+    *) die "unknown server '$kind' (expected strata or tabbyapi)" ;;
 esac
 base=${base%/}
 out=tests/fixtures/$kind
@@ -103,7 +100,7 @@ if len(served) != 1:
     sys.exit(f"{len(served)} served candidates: {served or 'none'}")
 print(served[0])
 PY
-) || die "could not determine the served model uniquely from $out/models.json; set MODEL=<id> and rerun. LM Studio lists every downloaded model without a loaded flag, so it needs MODEL= explicitly."
+) || die "could not determine the served model uniquely from $out/models.json; set MODEL=<id> and rerun."
 fi
 [[ -n $model ]] || die "empty model id; set MODEL=<id> and rerun"
 echo "model: $model"
@@ -116,11 +113,6 @@ fi
 samplers='"temperature":0.0,"top_k":20,"top_p":0.95,"min_p":0.0,"repetition_penalty":1.0,"presence_penalty":0.0'
 if [[ $kind == strata ]]; then
     limit_field=max_completion_tokens
-    thinking=',"reasoning_effort":"none"'
-elif [[ $kind == lmstudio ]]; then
-    # "none" disables thinking; "off" answers HTTP 400. See probe_lmstudio_thinking.sh
-    # for every control this server accepts.
-    limit_field=max_tokens
     thinking=',"reasoning_effort":"none"'
 else
     limit_field=max_tokens
@@ -141,12 +133,6 @@ grep -qi 'data: *\[' "$out/stream.sse" || warn "stream.sse has no terminal 'data
 tools_schema='"tools":[{"type":"function","function":{"name":"get_temperature","description":"Read a city temperature.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}}}]'
 tools_choice='"tool_choice":{"type":"function","function":{"name":"get_temperature"}}'
 tools_messages='"messages":[{"role":"user","content":"Use get_temperature for Belgrade, then report its returned temperature."}]'
-# LM Studio accepts only the string tool_choice values none, auto, and required.
-if [[ $kind == lmstudio ]]; then
-    tools_choice='"tool_choice":"required"'
-else
-    tools_choice='"tool_choice":{"type":"function","function":{"name":"get_temperature"}}'
-fi
 tools_base="{\"model\":\"$model\",$tools_messages,\"$limit_field\":256,$samplers$thinking,$tools_schema,$tools_choice"
 tools_body="$tools_base,\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
 status=$(send "$out/tools.sse" POST /v1/chat/completions "$tools_body" stream) ||
@@ -193,33 +179,6 @@ case $kind in
         fi
         token_note="/v1/token/encode -> $status"
         ;;
-    lmstudio)
-        # No documented tokenize route; probe plausible ones and record the outcome.
-        attempts=()
-        body_text="{\"text\":[{\"role\":\"user\",\"content\":\"$count_text\"}],\"template_vars\":{}}"
-        body_count="{\"model\":\"$model\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"$count_text\"}]}"
-        body_v0="{\"model\":\"$model\",\"text\":\"$count_text\"}"
-        for route_body in "/v1/token/encode:$body_text" "/v1/messages/count_tokens:$body_count" "/api/v0/tokenize:$body_v0"; do
-            route=${route_body%%:*}
-            body=${route_body#*:}
-            if status=$(send "$out/.probe" POST "$route" "$body"); then
-                if [[ $status == 2* ]] && ! grep -qiE '"(error|not found)"' "$out/.probe"; then
-                    mv "$out/.probe" "$out/token_count.json"
-                    token_note="$route -> $status (saved as token_count.json)"
-                    break
-                fi
-                attempts+=("$route -> $status; body: $(head -c 160 "$out/.probe" | tr -d '\r\n')")
-            else
-                attempts+=("$route -> curl error")
-            fi
-        done
-        rm -f "$out/.probe"
-        if [[ ! -e "$out/token_count.json" ]]; then
-            printf 'No token-count route answered with a usable response.\nAttempts:\n%s\n' "$(printf '  %s\n' "${attempts[@]}")" \
-                > "$out/token_count.unavailable.txt"
-            token_note="unavailable (${attempts[*]})"
-        fi
-        ;;
 esac
 
 # 6. capture.txt — the server identity note required beside recorded fixtures.
@@ -234,7 +193,7 @@ esac
     echo "GET /v1/models response headers:"
     cat "$headers"
     echo
-    echo "Add here: engine and server version, image digest or app build."
+    echo "Add here: engine version, server version, and image digest."
 } > "$out/capture.txt"
 
 # Optional engine-log snapshot: LOG=<file-or-directory> keeps the lines verbatim,

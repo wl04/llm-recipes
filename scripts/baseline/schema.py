@@ -13,7 +13,7 @@ SCHEMA_VERSION = 1
 SUITE_VERSION = "3"
 
 RUN_STATUSES = ("complete", "interrupted", "failed")
-SERVER_KINDS = ("strata", "tabbyapi", "lmstudio")
+SERVER_KINDS = ("strata", "tabbyapi")
 CASE_STATUSES = ("ok", "insufficient_sample", "failed", "skipped")
 FUNCTIONAL_STATUSES = ("pass", "fail", "unparsed", "skipped")
 PHASE_STATUSES = ("ok", "failed", "skipped", "interrupted")
@@ -185,7 +185,7 @@ def validate_results(document: object) -> None:
 
 SESSION_SCHEMA_VERSION = 1
 SESSION_KIND = "session"
-SESSION_ENGINES = ("strata", "tabbyapi", "lm-studio")
+SESSION_ENGINES = SERVER_KINDS
 SESSION_COUNT_KEYS = (
     "requests",
     "cancelled",

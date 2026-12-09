@@ -19,6 +19,10 @@ from paths import BASELINES_DIRNAME, RECIPES_SUBPATH, data_home, runtime_prefix
 from recipe_ids import LEGACY_RECIPE_IDS
 
 JOURNAL = ".recipe-id-migration-v1.json"
+V1_RECIPE_IDS = {
+    **LEGACY_RECIPE_IDS,
+    "qwen3.8-27b-gguf-rx-9070-xt-16-gb-vram": "qwen3.8-27b-gguf",
+}
 CHECKOUT = Path(__file__).resolve().parents[1]
 
 
@@ -73,7 +77,7 @@ def docker(*args: str) -> str:
 
 def check_containers(paths: list[Path]) -> None:
     """Reject affected recipe labels and running bind mounts (including the whole data root)."""
-    names = set(LEGACY_RECIPE_IDS) | set(LEGACY_RECIPE_IDS.values())
+    names = set(V1_RECIPE_IDS) | set(V1_RECIPE_IDS.values())
     listing = docker("ps", "--format", '{{.ID}}|{{.Label "io.llm-recipes.recipe"}}')
     for row in listing.splitlines():
         container, sep, recipe = row.partition("|")
@@ -166,7 +170,7 @@ def migrate(home: Path, prefix: Path, *, apply: bool, rollback: bool) -> None:
     pairs = {
         str(group / old): (home / group / old, home / group / new)
         for group in (RECIPES_SUBPATH, Path(BASELINES_DIRNAME))
-        for old, new in LEGACY_RECIPE_IDS.items()
+        for old, new in V1_RECIPE_IDS.items()
     }
     if directory_id(home) is None:
         print(f"No data root at {home}; nothing to move.")
@@ -184,6 +188,8 @@ def migrate(home: Path, prefix: Path, *, apply: bool, rollback: bool) -> None:
         plan = []
         entries = {}
         for key, (old, new) in pairs.items():
+            if old.name not in LEGACY_RECIPE_IDS and (recorded is None or key not in recorded):
+                continue
             if rollback and recorded is not None and key not in recorded:
                 continue
             direct_path(old.parent)
@@ -215,7 +221,7 @@ def migrate(home: Path, prefix: Path, *, apply: bool, rollback: bool) -> None:
             stream = stack.enter_context(lock.open("a"))
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check_trial_checkouts(home)
-        for name in (*LEGACY_RECIPE_IDS, *LEGACY_RECIPE_IDS.values()):
+        for name in (*V1_RECIPE_IDS, *V1_RECIPE_IDS.values()):
             direct_path(prefix / "selections" / f"{name}.json")
             if local_selections(name, prefix=prefix):
                 raise ValueError(f"Resolve the local runtime selection for {name} before migrating")

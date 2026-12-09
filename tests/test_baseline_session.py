@@ -135,7 +135,7 @@ def test_validate_session_rejects_unknown_engine() -> None:
     document = session.session_stats(entries(), engine="tabbyapi")
     document["engine"] = "vllm"
 
-    with pytest.raises(ValueError, match="engine"):
+    with pytest.raises(ValueError, match=r"engine must be one of: strata, tabbyapi$"):
         schema.validate_session(document)
 
 

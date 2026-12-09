@@ -174,7 +174,7 @@ def test_render_omits_empty_values_and_keeps_zero_and_false(
     profile = tmp_path / "recipes" / SLUG / "001-2026-01-01-test" / "profile.yaml"
     data = yaml.safe_load(profile.read_text())
     data["settings"] = {
-        "serving": {"max_batch_size": 0, "gpu_offload": None},
+        "serving": {"max_batch_size": 0, "target_cache": None},
         "thinking": {"enabled": False, "control": ""},
         "notes": "   ",
     }
@@ -187,7 +187,7 @@ def test_render_omits_empty_values_and_keeps_zero_and_false(
     assert "| Maximum batch size | 0 |" in document
     assert "| Thinking enabled | False |" in document
     assert "Notes" not in document
-    assert "GPU offload" not in document
+    assert "Target cache" not in document
     assert "Thinking control" not in document
 
 

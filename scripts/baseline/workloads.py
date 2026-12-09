@@ -16,22 +16,13 @@ VARIANT_STRIDE = 7
 FIT_TOLERANCE = 0.01
 FIT_ROUNDS = 8
 
-# Verified field names; other servers need their own settings supplied with --request-extra.
 THINKING_OFF: dict[str, dict[str, Any]] = {
     "strata": {"reasoning_effort": "none"},
     "tabbyapi": {"chat_template_kwargs": {"enable_thinking": False}},
-    # Live probe 2026-11-15 (Bionic 1.2.0): "none" disables the template's default thinking,
-    # "off" answers HTTP 400, and chat_template_kwargs, enable_thinking, and reasoning are
-    # accepted but inert. scripts/probe_lmstudio_thinking.sh re-checks all candidates.
-    "lmstudio": {"reasoning_effort": "none"},
 }
-# Verified enabling control for the reasoning case; other servers keep template defaults.
-# LM Studio lives in both maps: thinking is on by default, "none" disables it for every
-# other case, and the 2026-11-15 probe showed "high" is accepted and produces reasoning.
 THINKING_ON: dict[str, dict[str, Any]] = {
     "strata": {"reasoning_effort": "high"},
     "tabbyapi": {"chat_template_kwargs": {"enable_thinking": True}},
-    "lmstudio": {"reasoning_effort": "high"},
 }
 TOKEN_LIMIT_FIELD = {"strata": "max_completion_tokens"}
 # Servers with a tokenizer route that counts a prompt without running it.

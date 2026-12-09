@@ -5,16 +5,15 @@ processing, generation, draft counters, and cancellations. Metrics a server's lo
 cannot provide are reported as unavailable instead of guessed.
 """
 
-import re
 from datetime import datetime
 from pathlib import Path
 from statistics import median
 from typing import Any
 
-from baseline import engine_log
+from baseline import engine_log, schema
 from baseline.engine_log import EngineRequest
 
-ENGINE_KINDS = ("tabbyapi", "strata", "lm-studio")
+ENGINE_KINDS = schema.SESSION_ENGINES
 
 # Reviewed prompt-size bands; a request is counted in the first band it fits into.
 CONTEXT_BUCKETS: tuple[tuple[int, str], ...] = (
@@ -153,7 +152,6 @@ def session_stats(
 
 
 STRATA_MARKERS = ("engine.log", "server.log")
-LMSTUDIO_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.\d+\.log")
 
 
 def read_engine_logs(
@@ -161,35 +159,19 @@ def read_engine_logs(
 ) -> tuple[str, list[EngineRequest], int | None, tuple[str, ...], dict[str, object] | None]:
     """Parse every ``*.log`` file of an instance log directory.
 
-    The engine defaults to the file layout: Strata names its logs ``engine.log`` and
-    ``server.log``, LM Studio rotates dated files into month directories. Returns the
-    engine, entries in file order, Tabby-only unclosed request ids (None otherwise),
-    the file paths read relative to the directory, and sampler parameters the engine
-    echoed to its log.
-
-    Raises:
-        ValueError: the directory has no ``.log`` files or the engine is unknown.
+    With no launch facts, require a recognized filename or evidence from the TabbyAPI parser.
     """
     files = sorted(p for p in log_dir.iterdir() if p.is_file() and p.suffix == ".log")
     if not files:
-        files = sorted(p for p in log_dir.rglob("*.log") if p.is_file())
-    if not files:
         raise ValueError(f"{log_dir} contains no .log files")
-    names = tuple(p.relative_to(log_dir).as_posix() for p in files)
-    if engine is None:
-        if any(name in STRATA_MARKERS for name in names):
-            chosen = "strata"
-        elif any(LMSTUDIO_FILE.fullmatch(name.rsplit("/", 1)[-1]) for name in names):
-            chosen = "lm-studio"
-        else:
-            chosen = "tabbyapi"
-    else:
-        chosen = engine
+    names = tuple(p.name for p in files)
+    chosen = engine
+    if chosen is None:
+        chosen = "strata" if any(name in STRATA_MARKERS for name in names) else "tabbyapi"
     if chosen not in ENGINE_KINDS:
         raise ValueError(f"engine must be one of {', '.join(ENGINE_KINDS)}")
     parse = {
         "strata": engine_log.parse_strata,
-        "lm-studio": engine_log.parse_lmstudio,
         "tabbyapi": engine_log.parse_tabbyapi,
     }[chosen]
     entries: list[EngineRequest] = []
@@ -204,8 +186,8 @@ def read_engine_logs(
     joined = "\n".join(texts)
     if chosen == "tabbyapi":
         sampling = engine_log.tabby_sampling_from_log(joined)
-    elif chosen == "lm-studio":
-        sampling = engine_log.lmstudio_sampling_from_log(joined)
+        if engine is None and "tabbyapi.log" not in names and not (entries or unclosed or sampling):
+            raise ValueError(f"Cannot identify the engine from the logs in {log_dir}")
     else:
         sampling = engine_log.strata_sampling_from_log(joined)
     return chosen, entries, (unclosed if chosen == "tabbyapi" else None), names, sampling

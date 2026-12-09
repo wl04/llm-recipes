@@ -25,6 +25,10 @@ def test_unavailable_records_null_value_and_reason() -> None:
     assert metric == {"value": None, "unavailable": "sensor not readable"}
 
 
+def test_server_kinds_list_only_managed_servers() -> None:
+    assert set(schema.SERVER_KINDS) == {"strata", "tabbyapi"}
+
+
 def test_validate_results_accepts_complete_document() -> None:
     schema.validate_results(valid_results())
 

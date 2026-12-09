@@ -8,9 +8,9 @@ Use a recipe ID from `llm-recipes list`. For example, to measure the ExLlamaV3 r
 llm-recipes-baseline run qwen3.8-27b-exl3
 ```
 
-For a container recipe, stop other launcher instances and free the GPU first. The runner starts the server with the recipe defaults and stops it after the run. For a desktop recipe, load the model and start its API server first. The runner prompts for the connection and process details.
+Stop other launcher instances and free the GPU first. The runner starts the selected recipe’s server and stops it after the run.
 
-Managed runs measure the PCI device matching the runtime's locked GPU architecture. With GPU telemetry enabled, a missing or ambiguous match fails preflight rather than attributing the run to the wrong card. For an attached desktop server, pass `--gpu-pci <address>` when it uses a different card from the AMD GPU with the most VRAM.
+Managed runs measure the PCI device matching the runtime's locked GPU architecture. With GPU telemetry enabled, a missing or ambiguous match fails preflight rather than attributing the run to the wrong card.
 
 Managed runs ask for sudo credentials up front and renew the ticket without prompting while the suite runs. If cleanup cannot use sudo, the runner keeps the measurements and reports the container ID and manual stop command.
 

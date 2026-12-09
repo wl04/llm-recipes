@@ -55,6 +55,34 @@ def test_apply_and_rollback_preserve_payloads_and_skip_unjournaled_folders(home:
         assert not untouched.with_name(OLD).exists()
 
 
+def test_migrate_recovers_both_moves_from_mixed_v1_journal(home: Path) -> None:
+    retired = "qwen3.8-27b-gguf"
+    legacy = f"{retired}-rx-9070-xt-16-gb-vram"
+    moved = home / "recipes" / NEW
+    pending = home / "baselines" / legacy
+    moved.mkdir(parents=True)
+    pending.mkdir(parents=True)
+    assert migration.main(["--apply"]) == 0
+    assert not (home / migration.JOURNAL).exists()
+    assert pending.is_dir()
+    with migration.directory_fd(home) as fd:
+        migration.write_journal(
+            home / migration.JOURNAL,
+            {
+                f"recipes/{OLD}": [moved.stat().st_dev, moved.stat().st_ino],
+                f"baselines/{legacy}": [pending.stat().st_dev, pending.stat().st_ino],
+            },
+            fd,
+        )
+
+    assert migration.main(["--apply"]) == 0
+    assert moved.is_dir()
+    assert pending.with_name(retired).is_dir()
+    assert migration.main(["--rollback"]) == 0
+    assert moved.with_name(OLD).is_dir()
+    assert pending.is_dir()
+
+
 @pytest.mark.parametrize("blocker", ["collision", "symlink", "selection", "docker"])
 def test_apply_refuses_entire_plan_on_blocker(
     home: Path, monkeypatch: pytest.MonkeyPatch, blocker: str

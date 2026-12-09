@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from baseline import functional, schema, vision
+from baseline import schema, vision
 from baseline.aggregate import build_results
 from baseline.lifecycle import LifecycleError, StartedServer
 from baseline.rawlog import RawRun, RunWriter, read_run
@@ -675,9 +675,24 @@ def test_run_sizes_prompts_using_tabbyapi_chat_tokenizer(tmp_path: Path) -> None
     assert all(abs(r["counted_input_tokens"] - 200) <= 2 for r in probes)
 
 
-def test_run_enables_thinking_only_for_the_reasoning_request(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("kind", "control", "on_value", "off_value", "limit_field"),
+    [
+        ("strata", "reasoning_effort", "high", "none", "max_completion_tokens"),
+        (
+            "tabbyapi",
+            "chat_template_kwargs",
+            {"enable_thinking": True},
+            {"enable_thinking": False},
+            "max_tokens",
+        ),
+    ],
+)
+def test_run_enables_thinking_only_for_the_reasoning_request(
+    tmp_path: Path, kind: str, control: str, on_value: object, off_value: object, limit_field: str
+) -> None:
     with FakeServer() as server:
-        _, raw, _ = execute(tmp_path, server)
+        _, raw, _ = execute(tmp_path, server, kind=kind)
 
     def carries_snail(payload: dict[str, Any]) -> bool:
         return "snail" in str(payload["messages"][0]["content"])
@@ -685,23 +700,10 @@ def test_run_enables_thinking_only_for_the_reasoning_request(tmp_path: Path) -> 
     on = [p for p in server.requests if carries_snail(p)]
     off = [p for p in server.requests if not carries_snail(p)]
     assert len(on) == 1
-    assert on[0]["reasoning_effort"] == "high"
-    assert on[0]["max_completion_tokens"] == 1536
-    assert all(p.get("reasoning_effort") == "none" for p in off)
-    assert raw.meta["policy"]["reasoning_request"] == {"reasoning_effort": "high"}
-
-
-def test_run_enables_high_only_for_the_reasoning_request_on_lmstudio(tmp_path: Path) -> None:
-    with FakeServer() as server:
-        _, raw, _ = execute(tmp_path, server, kind="lmstudio")
-
-    on = [p for p in server.requests if p.get("reasoning_effort") == "high"]
-    assert len(on) == 1
-    assert on[0]["max_tokens"] == 1536
-    assert "chat_template_kwargs" not in on[0]
-    off = [p for p in server.requests if p.get("reasoning_effort") not in (None, "high")]
-    assert all(p["reasoning_effort"] == "none" for p in off)
-    assert raw.meta["policy"]["reasoning_request"] == {"reasoning_effort": "high"}
+    assert on[0][control] == on_value
+    assert on[0][limit_field] == 1536
+    assert all(p.get(control) == off_value for p in off)
+    assert raw.meta["policy"]["reasoning_request"] == {control: on_value}
 
 
 def test_run_reports_the_reasoning_case_with_visible_and_reasoning_text(tmp_path: Path) -> None:
@@ -725,42 +727,23 @@ def test_run_flags_reasoning_that_never_reaches_visible_output(tmp_path: Path) -
     assert any("reasoning without visible output" in p for p in raw.meta["problems"])
 
 
-def test_run_forces_tools_with_the_string_choice_form_when_server_rejects_objects(
-    tmp_path: Path,
-) -> None:
-    def behave(payload: dict[str, Any]) -> str | None:
-        if isinstance(payload.get("tool_choice"), dict):
-            return "reject_tool_choice"
-        return None
-
+@pytest.mark.parametrize("kind", ["strata", "tabbyapi"])
+def test_run_forces_tools_with_the_named_object_choice_form(tmp_path: Path, kind: str) -> None:
     with FakeServer() as server:
-        server.behave = behave
-        _, raw, _ = execute(tmp_path, server, kind="lmstudio")
+        _, raw, _ = execute(tmp_path, server, kind=kind)
 
-    forced = [p for p in server.requests if p.get("tool_choice") == "required"]
-    assert forced
-    tools = next(c for c in results_of(raw)["functional"] if c["id"] == "tools")
-    assert tools["status"] == "pass"
-
-
-def test_run_forces_tools_with_the_named_object_choice_form_for_strata(
-    tmp_path: Path,
-) -> None:
-    with FakeServer() as server:
-        _, raw, _ = execute(tmp_path, server, kind="strata")
-
-    forced = [p for p in server.requests if p.get("tool_choice") == functional.TOOL_CHOICE]
-    assert forced
+    choices = [p["tool_choice"] for p in server.requests if "tool_choice" in p]
+    assert {"type": "function", "function": {"name": "get_temperature"}} in choices
     tools = next(c for c in results_of(raw)["functional"] if c["id"] == "tools")
     assert tools["status"] == "pass"
 
 
 @pytest.mark.parametrize(
-    ("context", "tier", "kind"),
-    [(2048, "64k", "strata"), (1250, "32k", "strata"), (2048, "64k", "lmstudio")],
+    ("context", "tier", "counts_tokens"),
+    [(2048, "64k", True), (1250, "32k", True), (2048, "64k", False)],
 )
 def test_run_reuses_largest_fitting_cold_prompt(
-    tmp_path: Path, context: int, tier: str, kind: str
+    tmp_path: Path, context: int, tier: str, counts_tokens: bool
 ) -> None:
     from dataclasses import replace
 
@@ -768,7 +751,8 @@ def test_run_reuses_largest_fitting_cold_prompt(
 
     suite = replace(SUITE, contexts=(("context-32k", 400), ("context-64k", 1000)))
     with FakeServer() as server:
-        code, raw, _ = execute(tmp_path, server, suite=suite, context_tokens=context, kind=kind)
+        server.counts_tokens = counts_tokens
+        code, raw, _ = execute(tmp_path, server, suite=suite, context_tokens=context)
 
     assert code == ExitCode.OK
     cases = results_of(raw)["cases"]

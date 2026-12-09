@@ -7,7 +7,6 @@ Name a recipe for **the service it runs**, a model for **the source bundle it id
 | Current recipe ID | Target recipe ID |
 | --- | --- |
 | `qwen3.8-27b-exl3` | `tabbyapi-qwen3.8-27b-exl3` |
-| `qwen3.8-27b-gguf` | `lmstudio-qwen3.8-27b-gguf` |
 | `qwen3.8-flash-next-gguf-ista-iq3-xxs` | `strata-qwen3.8-flash-next-ista-iq3-xxs` |
 | `qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs` | `strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs` |
 | `qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs` | `strata-qwen3.8-flash-next-unsloth-ud-iq4-xs` |
@@ -37,7 +36,7 @@ Deliver numbered steps in order. For each: write a failing behavior test (or cha
 
 ### 1. Establish IDs and paths
 
-**Step 1.** Rename catalog directories using the table. Preserve experiment records and baseline/client identities; update references, templates and generated indexes. Map current IDs and supported hardware-suffixed aliases directly to the new IDs. Do not duplicate catalog rows or migrate local files. Check uniqueness, discovery, baseline lookup and links. Keep LM Studio desktop-only.
+**Step 1.** Rename catalog directories using the table. Preserve experiment records and baseline/client identities; update references, templates and generated indexes. Map current IDs and supported hardware-suffixed aliases directly to the new IDs. Do not duplicate catalog rows or migrate local files. Check uniqueness, discovery, baseline lookup and links.
 
 **Step 2.** Implement the layout for Strata, TabbyAPI and ComfyUI. Verify restored bundles against their source locks or trusted inventories. Coordinate concurrent writers; fetch only approved missing assets, never overwrite conflicting files. Mount sources read-only, write derived outputs separately, and document the exact IQ4_XS and EXL3 restore paths. Test incomplete shards, missing sidecars and recipe removal with a shared source.
 

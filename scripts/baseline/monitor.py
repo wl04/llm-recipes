@@ -51,7 +51,7 @@ def build_monitoring(
     proc: Path = Path("/proc"),
     pci_root: Path = Path("/sys/bus/pci/devices"),
 ) -> Monitoring:
-    """Choose sources for a server running in ``cgroup`` (a container or a desktop app's scope).
+    """Choose sources for a server running in ``cgroup``.
 
     System and GPU readings are always available. With a cgroup, the server's CPU, memory, and
     swap come from its cgroup files and its VRAM from the DRM fdinfo of the cgroup's current

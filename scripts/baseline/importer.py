@@ -576,10 +576,7 @@ def settings_block(
     serving: dict[str, Any] = {}
     if isinstance(served, str) and served != "unknown":
         serving["served_model_id"] = served
-    if adapter is not None:
-        # Static native rows describe the container server; a desktop run does not use them.
-        for row, value in _native_serving(recipe_dir).items():
-            serving[row] = value
+    serving.update(_native_serving(recipe_dir))
     context = _first(
         _dig(results, "server", "context_tokens"),
         _dig(facts, "options", "context"),
