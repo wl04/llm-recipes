@@ -299,7 +299,9 @@ def pin_transfer_inventory(
         raise ValueError(f"Retention transfer is outside its consumer: {transfer.link}")
     offset = transfer.link.relative_to(consumer_root)
     files = {
-        (offset / name).as_posix() for name, info in transfer.entries if stat.S_ISREG(info.mode)
+        (offset / name).as_posix(): info.size
+        for name, info in transfer.entries
+        if stat.S_ISREG(info.mode)
     }
     if not files:
         raise ValueError(f"Empty retained file inventory: {transfer.link}")
@@ -315,8 +317,12 @@ def pin_transfer_inventory(
             if name not in files:
                 raise ValueError(f"Missing recorded retained file: {location}")
             pinned[name] = _merge_claim(location, pinned.get(name), record)
-    if missing := sorted(files - pinned.keys()):
+    if missing := sorted(files.keys() - pinned.keys()):
         raise ValueError(f"Unrecorded retained file: {consumer_root / missing[0]}")
+    for name, claim in pinned.items():
+        if "size" in claim and claim["size"] != files[name]:
+            path = consumer_root / name
+            raise ValueError(f"Retained file size differs from planned payload: {path}")
     return dict(sorted(pinned.items()))
 
 

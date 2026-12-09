@@ -199,12 +199,19 @@ def runtime_identifier(value: object) -> str:
     return value
 
 
-def discover_recipes(directory: Path, *, local: bool = True) -> dict[str, Recipe]:
+def discover_recipes(
+    directory: Path, *, local: bool = True, name: str | None = None
+) -> dict[str, Recipe]:
     """Read recipe-local manifests; reject malformed or unsupported definitions."""
     recipes = {}
     common_fields = {"runtime", "port"}
     llm_fields = {"context", "draft", "vision"}
-    for default_manifest in sorted(directory.glob("*/config/launch.json")):
+    manifests = (
+        sorted(directory.glob("*/config/launch.json"))
+        if name is None
+        else [directory / instance_name(name) / "config/launch.json"]
+    )
+    for default_manifest in manifests:
         manifest = default_manifest
         try:
             if local and directory.resolve() == (paths.runtime_prefix() / "app/recipes").resolve():
