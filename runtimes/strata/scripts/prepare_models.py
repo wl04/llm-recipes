@@ -410,6 +410,7 @@ def main() -> int:
             return 0
         sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
         from preparation_commands import PreparationTarget, strata_command
+        from writer_intents import run_direct_writer
 
         models = args.models.expanduser().resolve()
         key = release_key(config)
@@ -417,20 +418,23 @@ def main() -> int:
         manifest = json.loads((pins / "runtime.json").read_text())
         image = manifest["image"] if args.runtime_image is None else args.runtime_image
         target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
-        command = strata_command(
-            target,
-            uid=os.getuid(),
-            gid=os.getgid(),
-            local_only=args.local_only,
-            donor=args.donor,
-            allow_copy=args.allow_copy,
-            verify=args.verify,
-            use_draft=not args.no_draft,
-            use_vision=not args.no_vision,
-        )
-        models.mkdir(parents=True, exist_ok=True)
-        (models / ".cache").mkdir(exist_ok=True)
-        return subprocess.run(command, check=False).returncode
+
+        def command(operation: str) -> list[str]:
+            (models / ".cache").mkdir(exist_ok=True)
+            return strata_command(
+                target,
+                uid=os.getuid(),
+                gid=os.getgid(),
+                local_only=args.local_only,
+                donor=args.donor,
+                allow_copy=args.allow_copy,
+                verify=args.verify,
+                use_draft=not args.no_draft,
+                use_vision=not args.no_vision,
+                operation_id=operation,
+            )
+
+        return run_direct_writer(models, recipe.name, command)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Preparation failed: {error}", file=sys.stderr)
         return 1

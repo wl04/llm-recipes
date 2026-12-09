@@ -60,7 +60,15 @@ def test_prepare_wrapper_targets_serving_model_root_for_shipped_recipe(
     root = RECIPE_SCRIPTS.parents[2]
     recipe = root / "recipes/qwen3.8-27b-exl3"
     sudo = tmp_path / "sudo"
-    sudo.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    sudo.write_text(
+        '#!/bin/sh\nset -eu\ncase "$*" in\n'
+        '  "docker context inspect "*) printf "unix:///tmp/engine.sock\\n";;\n'
+        '  "docker --host unix:///tmp/engine.sock info "*) printf "local-engine\\n";;\n'
+        '  "docker --host unix:///tmp/engine.sock create "*) printf "%s\\n" "$@" >&2; '
+        f'printf "%s\\n" {"c" * 64};;\n'
+        '  "docker --host unix:///tmp/engine.sock container "*) exit 0;;\n'
+        "  *) exit 99;;\nesac\n"
+    )
     python = tmp_path / "python3"
     python.write_text(
         '#!/bin/sh\ncase "$1" in\n'
@@ -80,7 +88,7 @@ def test_prepare_wrapper_targets_serving_model_root_for_shipped_recipe(
         timeout=10,
     )
 
-    arguments = result.stdout.splitlines()
+    arguments = result.stderr.splitlines()
     container_recipe = Path(arguments[arguments.index("--recipe") + 1])
     assert arguments[-1] == action
     assert f"type=bind,src={recipe},dst={container_recipe},readonly" in arguments

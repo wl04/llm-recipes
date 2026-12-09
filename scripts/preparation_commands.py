@@ -59,7 +59,7 @@ def _container(
         ]
     if offline:
         command.append("--network=none")
-    if offline or operation_id is not None:
+    if offline or (operation_id is not None and noninteractive):
         command.append("--pull=never")
     return [*command, "--init", "--user", f"{uid}:{gid}", "--env", "PYTHONUNBUFFERED=1"]
 

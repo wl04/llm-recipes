@@ -16,6 +16,7 @@ import paths
 from launcher import instance_name
 from lifecycle_locks import data_guard
 from model_artifacts import artifact_path, reuse_download, sha256
+from preparation_recovery import require_no_interrupted_jobs
 
 RECIPE = Path(__file__).resolve().parents[1] / "recipes/comfyui"
 LOCKS = RECIPE / "config/workflows"
@@ -153,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
             pins = load_workflow(locks / f"{args.workflow}.lock.json")
         inherited = args.data_guard_fd
         with data_guard(models, exclusive=inherited is not None, inherited=inherited):
+            if inherited is None:
+                require_no_interrupted_jobs(paths.runtime_prefix().expanduser().resolve(), models)
             for index, pin in enumerate(pins, 1):
                 target = pin.path(root)
                 action = "Verifying" if target.exists() else "Preparing"

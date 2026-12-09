@@ -8,12 +8,13 @@ from dataclasses import asdict
 from pathlib import Path
 
 from launcher import Recipe, refresh_sudo_ticket
-from paths import runtime_prefix
+from paths import data_home, runtime_prefix
 from preparation_jobs import job_directory, read_job
 from preparation_recovery import iter_jobs, reconcile_job, request_cancel
 from preparation_runner import StageCancelled, StageFailed
 from recipe_preparation import RecipePreparationPlan, plan_recipe_preparation, prepare_recipe
 from terminal_output import status_line
+from writer_intents import reconcile_writer
 
 
 def print_plan(plan: RecipePreparationPlan) -> None:
@@ -116,6 +117,24 @@ def prepare_command(recipe: Recipe, args: argparse.Namespace) -> int:
     return status
 
 
+def _recover_direct(args: argparse.Namespace) -> int:
+    models = (args.models if args.models is not None else data_home()).expanduser().resolve()
+    result = {"schema_version": 1, "operation": args.identifier, "models": str(models)}
+    try:
+        reconcile_writer(models, args.identifier)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if args.json:
+            print(json.dumps({**result, "error": str(error), "reconciled": False}))
+        else:
+            print(status_line("error", "Recovery", str(error), stream=sys.stderr), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({**result, "reconciled": True}))
+    else:
+        print(status_line("success", args.identifier, "Direct writer reconciled"))
+    return 0
+
+
 def operation_command(args: argparse.Namespace) -> int:
     if args.action == "authenticate":
         if not sys.stdin.isatty():
@@ -132,6 +151,10 @@ def operation_command(args: argparse.Namespace) -> int:
         )
         return 0
     if args.action == "recover":
+        if args.direct:
+            return _recover_direct(args)
+        if args.models is not None:
+            raise ValueError("--models requires --direct")
         directory = job_directory(prefix, identifier)
         try:
             records = [(directory, reconcile_job(prefix, identifier))]

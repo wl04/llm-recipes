@@ -219,6 +219,51 @@ def test_confirm_container_stopped_detects_relabelled_name_from_operation_filter
         preparation_recovery.confirm_container_stopped("example", name)
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_retire_preparation_container_only_removes_stopped_owned_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    running: bool,
+) -> None:
+    import json
+
+    import preparation_recovery
+
+    operation = "d" * 32 + "-direct"
+    identity = "c" * 64
+    retired: list[tuple[str, ...]] = []
+
+    def docker(*args: str, timeout: int = 15) -> str:
+        if args[:2] == ("container", "ls"):
+            return f"{identity}\tllm-recipes-prepare-{operation}\t{operation}"
+        if args == ("container", "inspect", identity):
+            return json.dumps(
+                [
+                    {
+                        "Id": identity,
+                        "State": {"Running": running, "Status": "running" if running else "exited"},
+                        "Config": {
+                            "Labels": {
+                                "io.llm-recipes.recipe": "example",
+                                "io.llm-recipes.operation": operation,
+                            }
+                        },
+                    }
+                ]
+            )
+        retired.append(args)
+        return identity
+
+    monkeypatch.setattr(preparation_recovery, "_docker", docker)
+
+    if running:
+        with pytest.raises(ValueError, match="not confirmed stopped"):
+            preparation_recovery.retire_preparation_container("example", operation=operation)
+        assert retired == []
+    else:
+        preparation_recovery.retire_preparation_container("example", operation=operation)
+        assert retired == [("container", "rm", identity)]
+
+
 def test_reconcile_job_recovers_waiter_that_never_received_launch_permission(
     tmp_path: Path,
     selection: PreparationSelection,

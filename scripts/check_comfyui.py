@@ -19,6 +19,7 @@ import paths
 from launcher import Recipe, discover_recipes
 from lifecycle_locks import data_guard
 from model_artifacts import artifact_path
+from preparation_recovery import require_no_interrupted_jobs
 from prepare_comfyui_models import (
     Checkpoint,
     parse_checkpoint,
@@ -248,6 +249,7 @@ def main() -> int:
             target = checkpoint.path(data)
             print(f"Preparing {checkpoint.size_bytes:,}-byte checkpoint: {target}", flush=True)
             with data_guard(models, exclusive=False):
+                require_no_interrupted_jobs(paths.runtime_prefix().expanduser().resolve(), models)
                 prepare_checkpoint(checkpoint, target, models)
             print(f"Verified SHA-256 {checkpoint.sha256}: {target}")
             return 0

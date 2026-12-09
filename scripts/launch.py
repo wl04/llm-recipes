@@ -98,6 +98,8 @@ def parser() -> argparse.ArgumentParser:
     jobs.add_argument("--json", action="store_true")
     recover = commands.add_parser("recover", help="reconcile abandoned preparation execution")
     recover.add_argument("identifier")
+    recover.add_argument("--direct", action="store_true", help="reconcile a direct Docker writer")
+    recover.add_argument("--models", type=Path, help="data root for direct writer recovery")
     recover.add_argument("--json", action="store_true")
     cancel = commands.add_parser("cancel", help="request cancellation of a preparation job")
     cancel.add_argument("identifier")

@@ -149,6 +149,8 @@ llm-recipes recover <job-id>
 
 Each job retains per-stage plain logs at the directory shown by `jobs`. `cancel` requests cancellation; `jobs <job-id>` distinguishes a confirmed stop from an unresolved operation. `recover` checks interrupted execution and leaves partial artifacts available for safe reuse; preview `prepare` again to retry. Recovery never starts a service or certifies an interrupted stage's artifacts. `prepare --json`, `jobs --json`, and `recover --json` emit structured output without progress escape codes. Preparation returns 0 on success or no missing artifacts, 1 when blocked or execution fails, and 130 on cancellation or interruption.
 
+Direct EXL3 and Strata preparation commands also hold an exclusive data-root lock. If a Docker client exits while its container continues, the data root stays blocked for conflicting launcher operations. Use `llm-recipes recover <operation-id> --direct --models <data-root>` after the container has stopped. Recovery checks the recorded Docker daemon and removes only the stopped container owned by the operation; it does not stop a live container or remove prepared data.
+
 ## Inspect local removal scope
 
 Run `llm-recipes remove <recipe> --dry-run` to inspect the canonical data root, recipe artifacts, registered external outputs, and retained shared resources. Use `--models` to select another root and `--json` for scripting. This inventory does not delete anything or certify that deletion is safe. Review blockers and the listed user-data paths, including ComfyUI inputs, outputs, and settings.

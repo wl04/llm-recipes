@@ -123,16 +123,20 @@ def test_comfyui_command_requires_explicit_asset_selection(target: PreparationTa
         comfyui_command(target, workflow="flux-test", smoke=True)
 
 
+@pytest.mark.parametrize("busy", [False, True])
 @pytest.mark.parametrize("adapter", ["tabbyapi", "strata"])
-def test_host_entry_points_import_shared_planner_from_unrelated_directory(
+def test_prepare_direct_uses_shared_planner_when_data_root_is_available(
     tmp_path: Path,
     adapter: str,
+    busy: bool,
 ) -> None:
     import os
     import subprocess
     import sys
+    from contextlib import nullcontext
 
     from launcher import discover_recipes
+    from lifecycle_locks import data_guard
 
     root = Path(__file__).resolve().parents[1]
     recipe = next(
@@ -142,10 +146,17 @@ def test_host_entry_points_import_shared_planner_from_unrelated_directory(
     )
     binaries = tmp_path / "bin"
     binaries.mkdir()
-    for name in ("sudo", "docker"):
-        executable = binaries / name
-        executable.write_text('#!/bin/sh\nset -eu\nprintf "%s\\n" "$@"\n')
-        executable.chmod(0o755)
+    sudo = binaries / "sudo"
+    sudo.write_text(
+        '#!/bin/sh\nset -eu\ncase "$*" in\n'
+        '  "docker context inspect "*) printf "unix:///tmp/engine.sock\\n";;\n'
+        '  "docker --host unix:///tmp/engine.sock info "*) printf "local-engine\\n";;\n'
+        '  "docker --host unix:///tmp/engine.sock create "*) printf "%s\\n" "$@" >&2; '
+        f'printf "%s\\n" {"c" * 64};;\n'
+        '  "docker --host unix:///tmp/engine.sock container "*) exit 0;;\n'
+        "  *) exit 99;;\nesac\n"
+    )
+    sudo.chmod(0o755)
     models = tmp_path / "model data"
     image = "sha256:" + "b" * 64
     environment = {**os.environ, "PATH": str(binaries), "LLM_RECIPES_RUNTIME_IMAGE": image}
@@ -164,19 +175,28 @@ def test_host_entry_points_import_shared_planner_from_unrelated_directory(
     else:
         command += ["--runtime-image", image]
 
-    result = subprocess.run(
-        command,
-        check=False,
-        cwd=tmp_path,
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
+    guard = data_guard(models, exclusive=True) if busy else nullcontext()
+    with guard:
+        result = subprocess.run(
+            command,
+            check=False,
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    if busy:
+        assert result.returncode == (2 if adapter == "tabbyapi" else 1)
+        assert "Operation is busy" in result.stderr
+        assert not result.stdout
+        assert not (models / ".cache").exists()
+        return
 
     assert result.returncode == 0, result.stderr
-    assert image in result.stdout.splitlines()
-    assert f"type=bind,src={models},dst=/models" in result.stdout.splitlines()
+    assert image in result.stderr.splitlines()
+    assert f"type=bind,src={models},dst=/models" in result.stderr.splitlines()
     assert models.is_dir()
 
 

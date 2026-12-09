@@ -62,8 +62,29 @@ def confirm_container_stopped(recipe: str, name: str, *, stop: bool = False) -> 
     raise ValueError(f"Preparation container is not confirmed stopped: {name}")
 
 
-def _preparation_identity(name: str, operation: str) -> str | None:
-    rows = _docker(
+def retire_preparation_container(
+    recipe: str,
+    *,
+    operation: str,
+    expected: str | None = None,
+    docker: Callable[..., str] | None = None,
+) -> None:
+    """Remove a stopped direct writer so an outstanding attach cannot start it later."""
+    name = CONTAINER_PREFIX + operation
+    identity = _preparation_identity(name, operation, docker=docker)
+    if identity is None:
+        return
+    if expected is not None and expected != identity:
+        raise ValueError(f"Preparation container changed: {name}")
+    if not _inspect_stopped(identity, recipe, operation, docker=docker):
+        raise ValueError(f"Preparation container is not confirmed stopped: {name}")
+    (docker or _docker)("container", "rm", identity)
+
+
+def _preparation_identity(
+    name: str, operation: str, *, docker: Callable[..., str] | None = None
+) -> str | None:
+    rows = (docker or _docker)(
         "container",
         "ls",
         "--all",
@@ -87,9 +108,11 @@ def _preparation_identity(name: str, operation: str) -> str | None:
     return identity
 
 
-def _inspect_stopped(identity: str, recipe: str, operation: str) -> bool:
+def _inspect_stopped(
+    identity: str, recipe: str, operation: str, *, docker: Callable[..., str] | None = None
+) -> bool:
     try:
-        raw = json.loads(_docker("container", "inspect", identity))
+        raw = json.loads((docker or _docker)("container", "inspect", identity))
         (container,) = raw
         labels = container["Config"]["Labels"]
         state = container["State"]
@@ -173,6 +196,9 @@ def iter_jobs(prefix: Path) -> Iterator[tuple[Path, JobRecord]]:
 
 
 def require_no_interrupted_jobs(prefix: Path, models: Path) -> None:
+    from writer_intents import require_no_writer_intents
+
+    require_no_writer_intents(models)
     for _, record in iter_jobs(prefix):
         if Path(record.selection.models) == models and record.state in UNRESOLVED:
             raise ValueError(f"Preparation job {record.identifier} requires reconciliation")

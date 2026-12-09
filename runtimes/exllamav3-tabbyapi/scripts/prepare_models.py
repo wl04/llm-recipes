@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -369,6 +368,7 @@ def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
     from launcher import gpu_groups
     from paths import data_home
     from preparation_commands import PreparationTarget, exl3_command
+    from writer_intents import run_direct_writer
 
     models = (args.models or data_home()).expanduser().resolve()
     selected_image = exl3_layout.read_object(RUNTIME / pins / "runtime.json")["image"]
@@ -377,19 +377,22 @@ def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
         args.action == "upgrade-local" and not args.no_draft
     )
     target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
-    command = exl3_command(
-        target,
-        args.action,
-        uid=os.getuid(),
-        gid=os.getgid(),
-        groups=gpu_groups() if needs_gpu else [],
-        use_draft=not args.no_draft,
-        donor=args.donor,
-        allow_copy=args.allow_copy,
-        verify=args.verify,
-    )
-    models.mkdir(parents=True, exist_ok=True)
-    return subprocess.run(command, check=False).returncode
+
+    def command(operation: str) -> list[str]:
+        return exl3_command(
+            target,
+            args.action,
+            uid=os.getuid(),
+            gid=os.getgid(),
+            groups=gpu_groups() if needs_gpu else [],
+            use_draft=not args.no_draft,
+            donor=args.donor,
+            allow_copy=args.allow_copy,
+            verify=args.verify,
+            operation_id=operation,
+        )
+
+    return run_direct_writer(models, recipe.name, command)
 
 
 def cli() -> None:

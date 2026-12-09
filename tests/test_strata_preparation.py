@@ -219,14 +219,26 @@ def test_prepare_host_mounts_runtime_and_selected_recipe(
     argv = ["prepare_models.py", "--recipe", str(UNSLOTH)]
     if override:
         argv.extend(["--models", str(models)])
-    with (
-        patch.object(sys, "argv", argv),
-        patch.object(
-            prepare.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
-        ) as run,
-    ):
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if command[2:4] == ["context", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, "unix:///tmp/engine.sock\n")
+        if "info" in command:
+            return subprocess.CompletedProcess(command, 0, "local-engine\n")
+        if command[4] == "create":
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "c" * 64)
+        assert command[4:7] == ["container", "start", "--attach"]
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("writer_intents.subprocess.run", run)
+    monkeypatch.setattr("writer_intents.retire_preparation_container", lambda *a, **kw: None)
+
+    with patch.object(sys, "argv", argv):
         assert prepare.main() == 0
-    command = run.call_args.args[0]
+
+    (command,) = calls
     assert f"type=bind,src={models},dst=/models" in command
     assert f"type=bind,src={UNSLOTH},dst=/recipes/{UNSLOTH.name},readonly" in command
     assert f"type=bind,src={RUNTIME},dst=/runtime,readonly" in command

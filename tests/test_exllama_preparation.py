@@ -609,6 +609,8 @@ def test_cli_host_download_uses_selected_image_and_shared_data_mount(
 ) -> None:
     import subprocess
 
+    from lifecycle_locks import data_guard
+
     recipe = tmp_path / "recipe"
     (recipe / "config").mkdir(parents=True)
     (recipe / "config/launch.json").write_text('{"runtime":"exllamav3-tabbyapi"}')
@@ -617,11 +619,24 @@ def test_cli_host_download_uses_selected_image_and_shared_data_mount(
     monkeypatch.setenv("LLM_RECIPES_RUNTIME_IMAGE", image)
     commands: list[list[str]] = []
 
-    def run(command: list[str], *, check: bool) -> subprocess.CompletedProcess[str]:
-        commands.append(command)
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if command[2:4] == ["context", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, "unix:///tmp/engine.sock\n")
+        if "info" in command:
+            return subprocess.CompletedProcess(command, 0, "local-engine\n")
+        if command[4] == "create":
+            with (
+                pytest.raises(ValueError, match="Operation is busy"),
+                data_guard(models, exclusive=False),
+            ):
+                pytest.fail("Unprotected create")
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 0, "c" * 64)
+        assert command[4:7] == ["container", "start", "--attach"]
         return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("writer_intents.subprocess.run", run)
+    monkeypatch.setattr("writer_intents.retire_preparation_container", lambda *a, **kw: None)
     monkeypatch.setattr("launcher.gpu_groups", lambda: pytest.fail("GPU probed"))
     monkeypatch.setattr(
         sys,
