@@ -137,6 +137,13 @@ The launcher retains the Unix endpoint and daemon identity before requesting cre
 
 An interrupted or unverified Docker creation also leaves a record under `<runtime-prefix>/serving-engines`. It does not prevent another launch on the same daemon, but unsafe trial cleanup remains blocked: a missing container on the current daemon does not establish what another daemon may have created.
 
+```bash
+llm-recipes jobs --serving
+llm-recipes recover <creation-id> --serving
+```
+
+`jobs --serving` is read-only. `recover --serving` checks the daemon and requires exactly one container with the recorded creation label and a verified full ID. It retires the record without starting, stopping, or removing the container. If the evidence is missing or ambiguous, recovery returns 1 and keeps the record; authenticate separately with `llm-recipes authenticate` if Docker access expired. Both commands accept `--json`.
+
 Readiness is not a guarantee that the model fits memory or serves requests. Checks do not execute GPU kernels, verify embedded image build locks, or rehash weights. Use the instance's readiness endpoint to distinguish model loading from a usable service. Coloured status labels remain readable without colour; redirected output and JSON contain no added ANSI formatting.
 
 ## Prepare without starting

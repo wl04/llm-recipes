@@ -1,9 +1,17 @@
+import json
+import os
 from pathlib import Path
 from unittest.mock import Mock
 
+import launch
 import pytest
 from docker_endpoint import DockerEngine
-from serving_engines import engine_observations, remember_serving_engine
+from serving_engines import (
+    engine_observations,
+    pending_serving_create,
+    remember_serving_engine,
+    serving_creations,
+)
 
 
 @pytest.fixture
@@ -38,6 +46,18 @@ def test_remember_serving_engine_refuses_conflicting_claim_without_losing_origin
     assert engine_observations(tmp_path, engine) == ((engine, "daemon-a"),)
 
 
+def test_engine_observations_rejects_a_modified_daemon_claim(
+    tmp_path: Path, engines: dict[str, str]
+) -> None:
+    engine = DockerEngine("unix:///first.sock", interactive=False)
+    remember_serving_engine(tmp_path, engine, "daemon-a")
+    (claim,) = (tmp_path / "serving-engines").glob("*.json")
+    claim.write_bytes(claim.read_bytes() + b"\n")
+
+    with pytest.raises(ValueError, match="does not match its identity"):
+        engine_observations(tmp_path, engine)
+
+
 def test_engine_observations_refuses_absence_when_a_saved_daemon_is_replaced(
     tmp_path: Path, engines: dict[str, str]
 ) -> None:
@@ -58,3 +78,90 @@ def test_engine_observations_refuses_to_skip_a_redirected_registry(tmp_path: Pat
 
     with pytest.raises(ValueError, match="Redirected serving engine registry"):
         engine_observations(tmp_path, current)
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_reconcile_serving_create_retires_only_positive_evidence(
+    tmp_path: Path,
+    engines: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    present: bool,
+) -> None:
+    engine = DockerEngine("unix:///first.sock", interactive=False)
+    identity = "a" * 64
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path))
+    with (
+        pytest.raises(KeyboardInterrupt),
+        pending_serving_create(tmp_path, engine, "daemon-a") as operation,
+    ):
+        raise KeyboardInterrupt
+    observations = serving_creations(tmp_path)
+    assert [item.operation for item in observations] == [operation]
+
+    def observe(actual: DockerEngine, *args: str) -> str:
+        assert actual == engine
+        if args[:2] == ("container", "ls"):
+            assert f"label=io.llm-recipes.serve-creation={operation}" in args
+            return identity if present else ""
+        assert args[:2] == ("container", "inspect")
+        assert args[-1] == identity
+        return f"{identity} {operation}"
+
+    monkeypatch.setattr(DockerEngine, "observe", observe)
+
+    code = launch.main(["recover", operation, "--serving", "--json"])
+
+    response = json.loads(capsys.readouterr().out)
+    assert response["operation"] == operation
+    if present:
+        assert code == 0
+        assert response["container_id"] == identity
+        assert not serving_creations(tmp_path)
+    else:
+        assert code == 1
+        assert "Cannot establish what Docker created" in response["error"]
+        assert serving_creations(tmp_path) == observations
+
+
+def test_serving_creations_keeps_listing_when_one_creation_completes_during_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = DockerEngine("unix:///first.sock", interactive=False)
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt), pending_serving_create(tmp_path, engine, "daemon-a"):
+            raise KeyboardInterrupt
+    completed, retained = serving_creations(tmp_path)
+    directory = tmp_path / "serving-engines"
+    (completed_file,) = directory.glob(f"*.{completed.operation}.creating")
+    list_directory = os.listdir
+
+    def list_then_finish(descriptor: int) -> list[str]:
+        names = list_directory(descriptor)
+        completed_file.unlink()
+        return names
+
+    monkeypatch.setattr(os, "listdir", list_then_finish)
+
+    assert serving_creations(tmp_path) == (retained,)
+
+
+def test_jobs_reports_unresolved_serving_creation_in_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path))
+    endpoint = "unix:///first.sock"
+    with (
+        pytest.raises(KeyboardInterrupt),
+        pending_serving_create(
+            tmp_path, DockerEngine(endpoint, interactive=False), "daemon-a"
+        ) as operation,
+    ):
+        raise KeyboardInterrupt
+
+    code = launch.main(["jobs", "--serving", "--json"])
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"schema_version": 1, "operation": operation, "endpoint": endpoint, "daemon": "daemon-a"}
+    ]

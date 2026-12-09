@@ -10,6 +10,7 @@ import re
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,6 +20,15 @@ from lifecycle_locks import file_guard
 _REGISTRY = "serving-engines"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _MAX_RECORD_BYTES = 4096
+CREATION_LABEL = "io.llm-recipes.serve-creation"
+_CREATION_RECORD = re.compile(r"[a-f0-9]{64}\.([a-f0-9]{32})\.creating")
+
+
+@dataclass(frozen=True)
+class ServingCreation:
+    endpoint: str
+    daemon: str
+    operation: str
 
 
 def _sync_parents(prefix: Path) -> None:
@@ -104,30 +114,40 @@ def _publish_record(directory: int, name: str, content: bytes) -> None:
             os.unlink(temporary, dir_fd=directory)
 
 
-def _read_record(directory: int, name: str) -> tuple[str, str]:
+def _read_bytes(directory: int, name: str) -> bytes:
     descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(descriptor, "rb") as record:
         if not stat.S_ISREG(os.fstat(record.fileno()).st_mode):
             raise ValueError("Serving engine record is not a file")
-        content = record.read(_MAX_RECORD_BYTES + 1)
+        return record.read(_MAX_RECORD_BYTES + 1)
+
+
+def _read_strings(content: bytes, count: int) -> tuple[str, ...]:
     try:
         value = json.loads(content) if len(content) <= _MAX_RECORD_BYTES else None
     except (ValueError, RecursionError) as error:
         raise ValueError("Invalid serving engine record") from error
     if (
         not isinstance(value, list)
-        or len(value) != 2
+        or len(value) != count
         or not all(isinstance(item, str) for item in value)
     ):
         raise ValueError("Invalid serving engine record")
-    endpoint, daemon = value
+    return tuple(value)
+
+
+def _read_record(directory: int, name: str) -> tuple[str, str]:
+    content = _read_bytes(directory, name)
+    endpoint, daemon = _read_strings(content, 2)
     if (name, content) != _record(endpoint, daemon):
         raise ValueError("Serving engine record does not match its identity")
     return endpoint, daemon
 
 
 @contextmanager
-def _claim_engine(prefix: Path, engine: DockerEngine, daemon: str) -> Iterator[tuple[int, str]]:
+def _claim_engine(
+    prefix: Path, engine: DockerEngine, daemon: str, *, new: bool = True
+) -> Iterator[tuple[int, str]]:
     name, content = _record(engine.endpoint, daemon)
     with (
         file_guard(prefix / "locks" / f"serving-{name}.lock", exclusive=True),
@@ -138,6 +158,8 @@ def _claim_engine(prefix: Path, engine: DockerEngine, daemon: str) -> Iterator[t
         try:
             _, previous = _read_record(directory, name)
         except FileNotFoundError:
+            if not new:
+                raise ValueError(f"Missing serving daemon claim: {engine.endpoint}") from None
             _publish_record(directory, name, content)
         else:
             if previous != daemon:
@@ -207,3 +229,86 @@ def engine_observations(
             raise ValueError(f"Cannot confirm serving daemon {expected} at {engine.endpoint}")
         observations.append((engine, actual))
     return tuple(sorted(observations, key=lambda result: result[0].endpoint))
+
+
+def _read_creation(directory: int, name: str) -> ServingCreation:
+    endpoint, daemon, operation = _read_strings(_read_bytes(directory, name), 3)
+    claim, _ = _record(endpoint, daemon)
+    match = _CREATION_RECORD.fullmatch(name)
+    if match is None or match[1] != operation or not name.startswith(Path(claim).stem + "."):
+        raise ValueError(f"Serving creation record does not match its identity: {name}")
+    return ServingCreation(endpoint, daemon, operation)
+
+
+def serving_creations(prefix: Path) -> tuple[ServingCreation, ...]:
+    """List unresolved creations without contacting Docker."""
+    with _registry(prefix, create=False) as directory:
+        if directory is None:
+            return ()
+        try:
+            pending: list[ServingCreation] = []
+            for name in sorted(os.listdir(directory)):
+                if name.endswith(".creating"):
+                    with suppress(FileNotFoundError):
+                        pending.append(_read_creation(directory, name))
+            return tuple(pending)
+        except OSError as error:
+            raise ValueError(f"Cannot read pending serving creations: {error}") from error
+
+
+def verify_created_container(
+    engine: DockerEngine, daemon: str, operation: str, identity: str
+) -> None:
+    """Confirm the creation label and full ID without starting or removing a container."""
+    if not re.fullmatch(r"[a-f0-9]{64}", identity):
+        raise ValueError("Docker did not return a full container ID")
+    if engine.identity() != daemon:
+        raise ValueError("Docker daemon changed before confirming the created container")
+    template = '{{.Id}} {{index .Config.Labels "' + CREATION_LABEL + '"}}'
+    inspected = engine.observe("container", "inspect", "--format", template, identity)
+    if inspected != f"{identity} {operation}" or engine.identity() != daemon:
+        raise ValueError("Cannot verify the created container on its Docker daemon")
+
+
+def reconcile_serving_create(prefix: Path, operation: str) -> str:
+    """Retire an interrupted create record only on positive evidence from its daemon."""
+    if not re.fullmatch(r"[a-f0-9]{32}", operation):
+        raise ValueError("Invalid serving creation ID")
+    matching = [item for item in serving_creations(prefix) if item.operation == operation]
+    if len(matching) != 1:
+        raise ValueError(f"Serving creation is missing or ambiguous: {operation}")
+    (creation,) = matching
+    engine = DockerEngine(creation.endpoint, interactive=False)
+    with _claim_engine(prefix, engine, creation.daemon, new=False) as (directory, claim):
+        name = f"{Path(claim).stem}.{operation}.creating"
+        if _read_creation(directory, name) != creation:
+            raise ValueError(f"Serving creation record changed: {operation}")
+        if engine.identity() != creation.daemon:
+            raise ValueError(
+                f"Cannot confirm serving daemon {creation.daemon} at {engine.endpoint}"
+            )
+        identities = engine.observe(
+            "container",
+            "ls",
+            "--all",
+            "--quiet",
+            "--no-trunc",
+            "--filter",
+            f"label={CREATION_LABEL}={operation}",
+        ).split()
+        if len(identities) != 1:
+            raise ValueError(
+                f"Cannot establish what Docker created for {operation}; record retained"
+            )
+        (identity,) = identities
+        verify_created_container(engine, creation.daemon, operation, identity)
+        if _read_creation(directory, name) != creation:
+            raise ValueError(f"Serving creation record changed: {operation}")
+        try:
+            os.unlink(name, dir_fd=directory)
+            os.fsync(directory)
+        except OSError as error:
+            raise ValueError(
+                f"Cannot retire serving creation record {operation}: {error}"
+            ) from error
+    return identity
