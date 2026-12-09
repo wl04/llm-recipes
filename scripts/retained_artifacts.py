@@ -5,11 +5,12 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import re
 import shutil
 import stat
 import tempfile
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -284,13 +285,12 @@ def _stage(
         _sync(dest_dir)
 
 
-def verify_transfer_inventory(
+def pin_transfer_inventory(
     transfer: Transfer,
-    payload: Path,
     consumer_root: Path,
-    records: Mapping[str, FileClaim | FileRecord],
-) -> None:
-    """Check a descriptor-backed payload against pinned claims at its consumer paths."""
+    sources: Iterable[Mapping[str, FileClaim | FileRecord]],
+) -> dict[str, FileClaim]:
+    """Require compatible pins covering every transferred file before staging."""
     if (
         not consumer_root.is_absolute()
         or ".." in consumer_root.parts
@@ -298,27 +298,64 @@ def verify_transfer_inventory(
     ):
         raise ValueError(f"Retention transfer is outside its consumer: {transfer.link}")
     offset = transfer.link.relative_to(consumer_root)
+    files = {
+        (offset / name).as_posix() for name, info in transfer.entries if stat.S_ISREG(info.mode)
+    }
+    if not files:
+        raise ValueError(f"Empty retained file inventory: {transfer.link}")
+    pinned: dict[str, FileClaim] = {}
+    for records in sources:
+        for name, record in records.items():
+            relative = Path(name)
+            location = consumer_root / relative
+            if relative.is_absolute() or ".." in relative.parts or relative.as_posix() != name:
+                raise ValueError(f"Invalid retained file record: {location}")
+            if not relative.is_relative_to(offset):
+                continue
+            if name not in files:
+                raise ValueError(f"Missing recorded retained file: {location}")
+            pinned[name] = _merge_claim(location, pinned.get(name), record)
+    if missing := sorted(files - pinned.keys()):
+        raise ValueError(f"Unrecorded retained file: {consumer_root / missing[0]}")
+    return dict(sorted(pinned.items()))
+
+
+def _merge_claim(
+    location: Path, previous: FileClaim | None, record: FileClaim | FileRecord
+) -> FileClaim:
+    digest = record["sha256"]
+    size = record.get("size")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"Invalid retained file checksum: {location}")
+    if "size" in record and (type(size) is not int or size <= 0):
+        raise ValueError(f"Invalid retained file size: {location}")
+    if previous is not None:
+        previous_size = previous.get("size")
+        if previous["sha256"] != digest or (
+            previous_size is not None and size is not None and previous_size != size
+        ):
+            raise ValueError(f"Conflicting retained claims: {location}")
+        if size is None:
+            size = previous_size
+    return {"sha256": digest} if size is None else {"sha256": digest, "size": size}
+
+
+def verify_transfer_inventory(
+    transfer: Transfer,
+    payload: Path,
+    consumer_root: Path,
+    records: Mapping[str, FileClaim | FileRecord],
+) -> None:
+    """Check a descriptor-backed payload against pinned claims at its consumer paths."""
+    pinned = pin_transfer_inventory(transfer, consumer_root, (records,))
+    offset = transfer.link.relative_to(consumer_root)
     entries = _entries(payload)
     expected_shape = [(name, stat.S_IFMT(info.mode)) for name, info in transfer.entries]
     if [(name, stat.S_IFMT(info.mode)) for name, info in entries] != expected_shape:
         raise ValueError(f"Retention payload layout differs from the plan: {transfer.link}")
-    files = {
-        (offset / name).as_posix(): payload / name
-        for name, info in entries
-        if stat.S_ISREG(info.mode)
-    }
-    if not files:
-        raise ValueError(f"Empty retained file inventory: {transfer.link}")
-    for name in records:
-        relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts or relative.as_posix() != name:
-            raise ValueError(f"Invalid retained file record: {consumer_root / relative}")
-        if relative.is_relative_to(offset) and name not in files:
-            raise ValueError(f"Missing recorded retained file: {consumer_root / relative}")
-    for consumer_name, staged_file in files.items():
-        if (record := records.get(consumer_name)) is None:
-            raise ValueError(f"Unrecorded retained file: {consumer_root / consumer_name}")
-        verify_file_record(staged_file, record, verify=True)
+    for name, info in entries:
+        if stat.S_ISREG(info.mode):
+            verify_file_record(payload / name, pinned[(offset / name).as_posix()], verify=True)
     if _entries(payload) != entries:
         raise ValueError(f"Retention payload changed during verification: {transfer.link}")
 

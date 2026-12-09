@@ -2,10 +2,11 @@ import os
 from pathlib import Path
 
 import pytest
-from model_artifacts import FileRecord
+from model_artifacts import FileClaim, FileRecord
 from retained_artifacts import (
     TransferPublication,
     materialize,
+    pin_transfer_inventory,
     plan_preservation,
     resume_materialization,
     verify_transfer_inventory,
@@ -99,6 +100,74 @@ def test_verify_transfer_inventory_checks_the_consumers_exact_staged_bytes(
             materialize(transfer, verify=verify, allow_copy=True)
         assert link.readlink() == source
     assert (source / "model.gguf").read_bytes() == (link / "model.gguf").read_bytes() == b"payload"
+
+
+@pytest.mark.parametrize("problem", [None, "missing", "digest", "size", "extra"])
+def test_pin_transfer_inventory_checks_coverage_and_compatible_consumer_pins(
+    tmp_path: Path, problem: str | None
+) -> None:
+    donor, consumer = tmp_path / "donor", tmp_path / "consumer"
+    donor.mkdir()
+    consumer.mkdir()
+    source = donor / "model.gguf"
+    source.write_bytes(b"payload")
+    link = consumer / "weights.gguf"
+    link.symlink_to(source)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    digest = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"
+    legacy: dict[str, FileClaim] = {"weights.gguf": {"sha256": digest}}
+    modern: dict[str, FileClaim] = {"weights.gguf": {"sha256": digest, "size": 7}}
+    if problem == "missing":
+        legacy.clear()
+        modern.clear()
+    elif problem == "digest":
+        modern["weights.gguf"] = {"sha256": "0" * 64, "size": 7}
+    elif problem == "size":
+        legacy["weights.gguf"] = {"sha256": digest, "size": 8}
+    elif problem == "extra":
+        modern["weights.gguf/shard.gguf"] = {"sha256": digest, "size": 7}
+
+    if problem is None:
+        pinned = pin_transfer_inventory(transfer, consumer, (legacy, modern))
+
+        assert pinned == modern
+        legacy.clear()
+        modern.clear()
+        expected: dict[str, FileClaim] = {"weights.gguf": {"sha256": digest, "size": 7}}
+        assert pinned == expected
+    else:
+        message = {
+            "missing": "Unrecorded retained file",
+            "digest": "Conflicting retained claims",
+            "size": "Conflicting retained claims",
+            "extra": "Missing recorded retained file",
+        }[problem]
+        with pytest.raises(ValueError, match=message):
+            pin_transfer_inventory(transfer, consumer, (legacy, modern))
+    assert link.readlink() == source
+    assert source.read_bytes() == b"payload"
+
+
+@pytest.mark.parametrize("include_second", [True, False])
+def test_pin_transfer_inventory_combines_complementary_claims_for_a_directory(
+    tmp_path: Path, include_second: bool
+) -> None:
+    donor = tmp_path / "donor/pack"
+    consumer = tmp_path / "consumer"
+    donor.mkdir(parents=True)
+    consumer.mkdir()
+    (donor / "weights.gguf").write_bytes(b"payload")
+    (donor / "index.txt").write_bytes(b"index")
+    (consumer / "pack").symlink_to(donor, target_is_directory=True)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    weights: dict[str, FileClaim] = {"pack/weights.gguf": {"size": 7, "sha256": "a" * 64}}
+    index: dict[str, FileClaim] = {"pack/index.txt": {"size": 5, "sha256": "b" * 64}}
+
+    if include_second:
+        assert pin_transfer_inventory(transfer, consumer, (weights, index)) == weights | index
+    else:
+        with pytest.raises(ValueError, match=r"Unrecorded retained file: .*/pack/index\.txt"):
+            pin_transfer_inventory(transfer, consumer, (weights,))
 
 
 def test_materialize_preserves_link_and_source_when_verification_fails(tmp_path: Path) -> None:
