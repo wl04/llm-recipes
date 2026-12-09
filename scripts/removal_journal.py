@@ -6,7 +6,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -67,6 +67,28 @@ class DeletionJournal:
             progress = self._remove_one(progress, index)
         self._progress = progress
 
+    def retire(self, *, verify: Callable[[], None]) -> None:
+        """Verify the final scope and durably remove the completed journal."""
+        progress = self._progress
+        if progress is None:
+            raise ValueError("Reopen the deletion journal before retrying")
+        _require_completed(progress)
+        self._progress = None
+        self._check_progress(progress)
+        _verify_deleted_entries(progress)
+        verify()
+        _verify_deleted_entries(progress)
+        marker = _retirement_marker(self._directory)
+        with _pinned_directory(self._directory.parent) as parent:
+            _check_named_directory(self._directory.parent, parent)
+            self._check_progress(progress)
+            if _directory_entries(self._directory, self._fd) != {_RECORD}:
+                raise ValueError(f"Unexpected deletion journal entries: {self._directory}")
+            rename_without_replacement(parent, self._directory.name, marker.name)
+            _check_named_directory(marker, self._fd)
+            _check_named_directory(marker.parent, parent)
+            _purge_retired_directory(marker, self._fd, parent, progress.operation)
+
     def _remove_one(self, progress: DeletionProgress, index: int) -> DeletionProgress:
         self._check_progress(progress)
 
@@ -105,8 +127,9 @@ def require_no_removal_operations(prefix: Path) -> None:
             raise ValueError(f"Deletion journal directory changed: {directory}")
         try:
             for name in sorted(os.listdir(descriptor)):
-                if re.fullmatch(r"[0-9a-f]{32}", name):
-                    raise ValueError(f"Removal operation {name} requires reconciliation")
+                operation = name.removeprefix(".retired-")
+                if re.fullmatch(r"[0-9a-f]{32}", operation):
+                    raise ValueError(f"Removal operation {operation} requires reconciliation")
                 if _unpublished_directory(descriptor, name):
                     continue
                 raise ValueError(f"Unrecognized removal journal entry: {directory / name}")
@@ -123,6 +146,88 @@ def _unpublished_directory(descriptor: int, name: str) -> bool:
     except OSError as error:
         raise ValueError(f"Cannot verify unpublished removal journal: {name}") from error
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not (info.st_mode & 0o077)
+
+
+def finish_deletion_retirement(prefix: Path, operation: str) -> None:
+    """Finish journal-only cleanup after a crash following verified retirement."""
+    directory = _journal_directory(prefix, operation)
+    marker = _retirement_marker(directory)
+    with (
+        file_guard(_lease(prefix, operation), exclusive=True),
+        _pinned_directory(directory.parent) as parent,
+    ):
+        try:
+            os.stat(directory.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError(f"Deletion journal still requires final verification: {directory}")
+        observed = _observe_marker(marker, parent)
+        if observed is None:
+            _check_named_directory(directory.parent, parent)
+            os.fsync(parent)
+            _check_named_directory(directory.parent, parent)
+            return
+        with _pinned_directory(marker) as descriptor:
+            if not os.path.samestat(observed, os.fstat(descriptor)):
+                raise ValueError(f"Deletion retirement marker changed: {marker}")
+            _purge_retired_directory(marker, descriptor, parent, operation)
+
+
+def _observe_marker(marker: Path, parent: int) -> os.stat_result | None:
+    try:
+        info = os.stat(marker.name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError(f"Invalid deletion retirement marker: {marker}")
+    return info
+
+
+def _retirement_marker(directory: Path) -> Path:
+    return directory.with_name(f".retired-{directory.name}")
+
+
+def _require_completed(progress: DeletionProgress) -> None:
+    if any(entry.state != "completed" for entry in progress.entries):
+        raise ValueError("Deletion entries are incomplete")
+
+
+def _verify_deleted_entries(progress: DeletionProgress) -> None:
+    def reject_transition(_: RemovalEntry) -> None:
+        raise ValueError("Unexpected change to completed deletion entry")
+
+    for entry in progress.entries:
+        remove_entry(entry, record=reject_transition)
+
+
+def _purge_retired_directory(marker: Path, descriptor: int, parent: int, operation: str) -> None:
+    try:
+        entries = _directory_entries(marker, descriptor)
+        if entries == {_RECORD}:
+            _require_completed(_read_progress(descriptor, operation))
+            os.fsync(parent)
+            _check_named_directory(marker, descriptor)
+            _check_named_directory(marker.parent, parent)
+            os.unlink(_RECORD, dir_fd=descriptor)
+        elif entries:
+            raise ValueError(f"Unexpected deletion retirement entries: {marker}")
+        os.fsync(descriptor)
+        _check_named_directory(marker, descriptor)
+        _check_named_directory(marker.parent, parent)
+        os.rmdir(marker.name, dir_fd=parent)
+        os.fsync(parent)
+    except OSError as error:
+        error.add_note(f"Cannot complete deletion retirement: {marker}")
+        raise
+
+
+def _directory_entries(path: Path, descriptor: int) -> set[str]:
+    try:
+        return set(os.listdir(descriptor))
+    except OSError as error:
+        error.add_note(f"Cannot inspect deletion journal directory: {path}")
+        raise
 
 
 def read_deletions(prefix: Path, operation: str) -> DeletionProgress:
@@ -161,6 +266,9 @@ def _publish_intent(directory: Path, progress: DeletionProgress) -> Iterator[int
     _encode_bounded(completed)
     staging = directory.with_name(f".new-{uuid4().hex}")
     with _pinned_directory(directory.parent) as parent:
+        marker = _retirement_marker(directory)
+        if _observe_marker(marker, parent) is not None:
+            raise ValueError(f"Deletion retirement requires reconciliation: {marker}")
         try:
             os.mkdir(staging.name, mode=0o700, dir_fd=parent)
         except OSError as error:

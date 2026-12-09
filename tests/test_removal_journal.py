@@ -5,11 +5,132 @@ from unittest.mock import patch
 import pytest
 from preparation_recovery import require_no_interrupted_jobs
 from removal_entries import pin_removal_entry
-from removal_journal import create_deletion_journal, open_deletion_journal, read_deletions
+from removal_journal import (
+    create_deletion_journal,
+    finish_deletion_retirement,
+    open_deletion_journal,
+    read_deletions,
+)
 
 pytestmark = pytest.mark.usefixtures("owner_only_umask")
 
 OPERATION = "b" * 32
+
+
+@pytest.mark.parametrize("final_verified", [True, False])
+def test_deletion_journal_retires_only_after_successful_final_verification(
+    tmp_path: Path, final_verified: bool
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / "artifact"
+    target.mkdir(parents=True)
+    info = target.lstat()
+    entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
+    registry = prefix / "operations/removal"
+
+    def verify() -> None:
+        assert not target.exists()
+        with pytest.raises(ValueError, match="requires reconciliation"):
+            require_no_interrupted_jobs(prefix, models)
+        if not final_verified:
+            raise ValueError("retained payload changed")
+
+    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+        with pytest.raises(ValueError, match="Deletion entries are incomplete"):
+            journal.retire(verify=verify)
+        journal.remove_entries()
+        if final_verified:
+            journal.retire(verify=verify)
+        else:
+            with pytest.raises(ValueError, match="retained payload changed"):
+                journal.retire(verify=verify)
+
+    if final_verified:
+        require_no_interrupted_jobs(prefix, models)
+        assert list(registry.iterdir()) == []
+    else:
+        assert read_deletions(prefix, OPERATION).entries[0].state == "completed"
+
+
+@pytest.mark.parametrize("interrupted", ["unlink", "rmdir"])
+def test_deletion_journal_recovers_interrupted_retirement_cleanup(
+    tmp_path: Path, interrupted: str
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / "artifact"
+    target.mkdir(parents=True)
+    info = target.lstat()
+    entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
+    registry = prefix / "operations/removal"
+    marker = registry / f".retired-{OPERATION}"
+
+    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+        journal.remove_entries()
+        with (
+            patch(
+                f"removal_journal.os.{interrupted}",
+                side_effect=OSError("retirement cleanup interrupted"),
+            ),
+            pytest.raises(OSError, match="retirement cleanup interrupted"),
+        ):
+            journal.retire(verify=lambda: None)
+
+    assert marker.is_dir()
+    assert (marker / "deletion.json").is_file() == (interrupted == "unlink")
+    with pytest.raises(ValueError, match="requires reconciliation"):
+        require_no_interrupted_jobs(prefix, models)
+    replacement = models / "replacement"
+    replacement.mkdir()
+    info = replacement.lstat()
+    another = pin_removal_entry(
+        replacement, (info.st_dev, info.st_ino), operation=OPERATION, index=0
+    )
+    with (
+        pytest.raises(ValueError, match="retirement requires reconciliation"),
+        create_deletion_journal(prefix, OPERATION, models, (another,)),
+    ):
+        pytest.fail("Reused an operation ID with incomplete retirement")
+    finish_deletion_retirement(prefix, OPERATION)
+
+    assert not marker.exists()
+    require_no_interrupted_jobs(prefix, models)
+
+
+def test_finish_deletion_retirement_syncs_registry_after_interrupted_final_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / "artifact"
+    target.mkdir(parents=True)
+    info = target.lstat()
+    entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
+    registry = prefix / "operations/removal"
+    marker = registry / f".retired-{OPERATION}"
+    sync = os.fsync
+
+    def sync_until_marker_is_removed(descriptor: int) -> None:
+        if os.readlink(f"/proc/self/fd/{descriptor}") == str(registry) and not marker.exists():
+            raise OSError("retirement registry sync interrupted")
+        sync(descriptor)
+
+    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+        journal.remove_entries()
+        with monkeypatch.context() as changed:
+            changed.setattr(os, "fsync", sync_until_marker_is_removed)
+            with pytest.raises(OSError, match="retirement registry sync interrupted"):
+                journal.retire(verify=lambda: None)
+    assert not marker.exists()
+
+    synced = []
+
+    def observe_sync(descriptor: int) -> None:
+        synced.append(os.readlink(f"/proc/self/fd/{descriptor}"))
+        sync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", observe_sync)
+    finish_deletion_retirement(prefix, OPERATION)
+
+    assert str(registry) in synced
 
 
 def test_deletion_journal_resumes_approved_entries_after_write_failure(tmp_path: Path) -> None:
