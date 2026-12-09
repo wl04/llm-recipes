@@ -11,7 +11,7 @@ import tempfile
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from model_artifacts import PAYLOAD_SUFFIXES, sha256, stage_payload
@@ -50,6 +50,16 @@ class Transfer:
 class PreservationPlan:
     transfers: tuple[Transfer, ...]
     blockers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TransferPublication:
+    link: Path
+    previous_link: Identity
+    staging: Path
+    staging_identity: tuple[int, int]
+    entries: tuple[tuple[Path, Identity], ...]
+    published: bool
 
 
 def _within(path: Path, roots: tuple[Path, ...]) -> bool:
@@ -266,11 +276,14 @@ def materialize(
     immutable: Callable[[Path, Path], bool] = lambda _source, _consumer: False,
     allow_copy: bool = False,
     staging: Path | None = None,
+    record_publication: Callable[[TransferPublication], None] | None = None,
 ) -> None:
     """Replace a retained symlink with verified bytes while leaving its donor untouched.
 
     The caller holds writer guards and validates the staged consumer contract through
     the descriptor-backed path. Only explicitly certified immutable endpoints share an inode.
+    An interrupted publication callback leaves the donor intact. After exchange, the old
+    link is retained in staging until the callback accepts the synced publication evidence.
     """
     _validate_transfer(transfer)
     parent = transfer.link.parent
@@ -296,7 +309,16 @@ def materialize(
         else:
             raise ValueError(f"Invalid retention staging path: {staging}")
         with _directory(staging.name, parent=parent_fd) as stage_fd:
-            _publish(transfer, staging, parent_fd, stage_fd, verify, immutable, allow_copy)
+            _publish(
+                transfer,
+                staging,
+                parent_fd,
+                stage_fd,
+                verify,
+                immutable,
+                allow_copy,
+                record_publication,
+            )
 
 
 @contextmanager
@@ -348,6 +370,7 @@ def _publish(
     verify: Callable[[Path], None],
     immutable: Callable[[Path, Path], bool],
     allow_copy: bool,
+    record_publication: Callable[[TransferPublication], None] | None,
 ) -> None:
     parent = transfer.link.parent
     pinned_stage = Path(f"/proc/self/fd/{stage_fd}")
@@ -370,10 +393,43 @@ def _publish(
             trusted = True
         if not _same_directory(parent_fd, parent):
             raise ValueError(f"Retention destination changed: {parent}")
-        _validate_transfer(transfer)
         os.fsync(stage_fd)
+        os.fsync(parent_fd)
+        evidence = None
+        if record_publication is not None:
+            identity = os.fstat(stage_fd)
+            evidence = TransferPublication(
+                transfer.link,
+                transfer.link_identity,
+                staging,
+                (identity.st_dev, identity.st_ino),
+                expected,
+                published=False,
+            )
+            trusted = False
+            record_publication(evidence)
+        if (
+            not _same_directory(parent_fd, parent)
+            or not _same_directory(stage_fd, staging)
+            or _entries(staged) != expected
+        ):
+            raise ValueError(f"Retention staging or destination changed: {staging}")
+        _validate_transfer(transfer)
         trusted = False
         _checked_exchange(transfer, parent_fd, stage_fd, expected)
+        os.fsync(stage_fd)
+        os.fsync(parent_fd)
+        if evidence is not None and record_publication is not None:
+            record_publication(replace(evidence, published=True))
+            published = Path(f"/proc/self/fd/{parent_fd}") / transfer.link.name
+            if _entries(published) != expected:
+                raise ValueError(f"Published retention payload changed: {transfer.link}")
+        if (
+            not _same_directory(parent_fd, parent)
+            or not _same_directory(stage_fd, staging)
+            or Identity.observe(staged) != transfer.link_identity
+        ):
+            raise ValueError(f"Cannot retire displaced retention link: {staging}")
         staged.unlink()
         trusted = True
         os.fsync(parent_fd)

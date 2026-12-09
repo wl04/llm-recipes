@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from retained_artifacts import materialize, plan_preservation
+from retained_artifacts import TransferPublication, materialize, plan_preservation
 
 
 def test_materialize_keeps_hardlinks_and_replaces_dependent_file_link(tmp_path: Path) -> None:
@@ -70,6 +70,44 @@ def test_materialize_preserves_link_and_source_when_verification_fails(tmp_path:
     assert retained.readlink() == Path("../a/model.gguf")
     assert source.read_bytes() == b"payload"
     assert list(retained.parent.iterdir()) == [retained]
+
+
+@pytest.mark.parametrize("after_exchange", [True, False])
+def test_materialize_retains_evidence_when_recording_publication_fails(
+    tmp_path: Path, after_exchange: bool
+) -> None:
+    donor = tmp_path / "donor"
+    donor.mkdir()
+    source = donor / "model.gguf"
+    source.write_bytes(b"payload")
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    link = kept / "model.gguf"
+    link.symlink_to(source)
+    staging = kept / ".lifecycle-transfer-evidence"
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    observed: list[TransferPublication] = []
+
+    def record(evidence: TransferPublication) -> None:
+        observed.append(evidence)
+        if evidence.published == after_exchange:
+            raise OSError("journal write interrupted")
+
+    with pytest.raises(OSError, match="journal write interrupted"):
+        materialize(
+            transfer,
+            verify=lambda _: None,
+            allow_copy=True,
+            staging=staging,
+            record_publication=record,
+        )
+
+    assert [item.published for item in observed] == ([False, True] if after_exchange else [False])
+    assert all(item.staging == staging and item.entries == observed[0].entries for item in observed)
+    displaced = staging / "payload"
+    assert displaced.is_symlink() == after_exchange
+    assert link.is_symlink() != after_exchange
+    assert displaced.read_bytes() == link.read_bytes() == source.read_bytes() == b"payload"
 
 
 def test_plan_preservation_orders_chains_outside_in(tmp_path: Path) -> None:
