@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import textwrap
-from dataclasses import asdict
 from pathlib import Path
 
 import paths
@@ -377,7 +376,21 @@ def _remove_preview(args: argparse.Namespace) -> int:
         print(
             json.dumps(
                 {
-                    **asdict(inventory),
+                    "prefix": inventory.prefix,
+                    "models": inventory.models,
+                    "recipe": inventory.recipe,
+                    "artifacts": [
+                        {
+                            "path": item.path,
+                            "kind": item.kind,
+                            "device": item.device,
+                            "inode": item.inode,
+                            "ownership": item.ownership,
+                        }
+                        for item in inventory.artifacts
+                    ],
+                    "shared": inventory.shared,
+                    "user_data": inventory.user_data,
                     **category_details,
                     "state": "preview",
                     "blockers": blockers,

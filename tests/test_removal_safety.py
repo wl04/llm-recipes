@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import pytest
 from docker_bindings import ContainerBinding
 from docker_endpoint import DockerEngine
-from lifecycle_locks import baseline_guard, data_guard, trial_guard
+from lifecycle_locks import baseline_guard, data_guard, file_guard, trial_guard
 from local_artifacts import reserve_output
 from removal_safety import guard_removal_scope, plan_removal
 
@@ -198,6 +198,38 @@ def test_guard_removal_scope_checks_record_for_an_owned_external_output(
 
     with guard_removal_scope(plan, engine=engine):
         inspection.assert_called_once_with((output, owner), prefix=prefix, current=engine)
+
+
+def test_guard_removal_scope_refuses_replaced_owner_record_after_preview(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    output = tmp_path / "external-logs"
+    reserve_output(prefix, models, "alpha", output, "logs")
+    plan = plan_removal(prefix, models, "alpha")
+    (owner,) = (prefix / "ownership/outputs").glob("*.json")
+    replacement = tmp_path / "replacement.json"
+    replacement.write_bytes(owner.read_bytes())
+    replacement.replace(owner)
+    engine = Mock(spec=DockerEngine)
+
+    with (
+        pytest.raises(ValueError, match="Removal scope changed"),
+        guard_removal_scope(plan, engine=engine),
+    ):
+        pytest.fail("Accepted a different ownership record")
+
+
+def test_guard_removal_scope_refuses_while_output_registration_holds_lock(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    plan = plan_removal(prefix, models, "alpha")
+    engine = Mock(spec=DockerEngine)
+    ownership_lock = prefix / "locks/output-ownership.lock"
+
+    with (
+        file_guard(ownership_lock, exclusive=True),
+        pytest.raises(ValueError, match="Operation is busy: output-ownership"),
+        guard_removal_scope(plan, engine=engine),
+    ):
+        pytest.fail("Accepted a scope with an active ownership writer")
 
 
 def test_guard_removal_scope_rejects_replaced_lock_after_docker_inspection(

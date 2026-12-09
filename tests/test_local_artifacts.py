@@ -116,6 +116,7 @@ def test_clean_dry_run_preserves_unselected_artifacts_and_their_donors(
     assert status == 0
     assert result["categories"] == ["baselines"]
     assert [item["path"] for item in result["artifacts"]] == [str(baseline)]
+    assert set(result["artifacts"][0]) == {"path", "kind", "device", "inode", "ownership"}
     assert result["excluded"] == [str(model.parent)]
     assert result["user_data"] == []
     assert result["transfers"] == []

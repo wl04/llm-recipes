@@ -107,6 +107,7 @@ def guard_removal_scope(plan: RemovalPlan, *, engine: DockerEngine | None = None
         comfyui_data_guard(models, exclusive=True) as comfyui,
         data_guard(models, exclusive=True) as data,
         baseline_guard(prefix, exclusive=True) as baseline,
+        file_guard(prefix / "locks/output-ownership.lock", exclusive=True) as ownership,
     ):
         require_no_interrupted_jobs(prefix, models)
         if plan_removal(prefix, models, recipe, categories=plan.categories) != plan:
@@ -134,6 +135,7 @@ def guard_removal_scope(plan: RemovalPlan, *, engine: DockerEngine | None = None
                 (models / ".comfyui-data.lock", comfyui),
                 (models / ".lifecycle.lock", data),
                 (prefix / "locks/baseline-writers.lock", baseline),
+                (prefix / "locks/output-ownership.lock", ownership),
             )
         )
         yield

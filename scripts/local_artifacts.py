@@ -24,6 +24,7 @@ class LocalArtifact:
     device: int
     inode: int
     ownership: Path | None = None
+    ownership_identity: tuple[int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -104,8 +105,8 @@ def _children(directory: Path) -> list[Path]:
         return []
 
 
-def _read_owners(prefix: Path) -> list[tuple[Path, OutputOwner]]:
-    result: list[tuple[Path, OutputOwner]] = []
+def _read_owners(prefix: Path) -> list[tuple[Path, OutputOwner, tuple[int, int, int]]]:
+    result: list[tuple[Path, OutputOwner, tuple[int, int, int]]] = []
     for record in _children(_records(prefix)):
         descriptor = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as stream:
@@ -132,7 +133,11 @@ def _read_owners(prefix: Path) -> list[tuple[Path, OutputOwner]]:
                     raise ValueError("Shared logs directory is not exclusive")
             except (TypeError, ValueError) as error:
                 raise ValueError(f"Invalid output ownership record: {record}") from error
-        result.append((record, owner))
+            current = record.lstat()
+            identity = (status.st_dev, status.st_ino, status.st_ctime_ns)
+            if identity != (current.st_dev, current.st_ino, current.st_ctime_ns):
+                raise ValueError(f"Output ownership record changed: {record}")
+        result.append((record, owner, identity))
     return result
 
 
@@ -179,7 +184,7 @@ def reserve_output(
     with file_guard(prefix / "locks/output-ownership.lock", exclusive=True):
         shared_logs = models / "logs"
         ambiguous = path == shared_logs
-        for _, owner in _read_owners(prefix):
+        for _, owner, _ in _read_owners(prefix):
             existing = Path(owner.path)
             if not _overlaps(path, existing):
                 continue
@@ -235,7 +240,11 @@ def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInvento
     registered: set[Path] = set()
 
     def add(
-        path: Path, kind: str, owner_file: Path | None = None, owner: OutputOwner | None = None
+        path: Path,
+        kind: str,
+        owner_file: Path | None = None,
+        owner: OutputOwner | None = None,
+        owner_identity: tuple[int, int, int] | None = None,
     ) -> None:
         try:
             device, inode = _identity(path)
@@ -247,13 +256,13 @@ def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInvento
         except (OSError, ValueError, RuntimeError) as error:
             blockers.append(str(error))
         else:
-            artifacts.append(LocalArtifact(path, kind, device, inode, owner_file))
+            artifacts.append(LocalArtifact(path, kind, device, inode, owner_file, owner_identity))
 
     add(models / "recipes" / recipe, "models")
     add(models / "baselines" / recipe, "baselines")
     try:
         owners = _read_owners(prefix)
-        for record_path, owner in owners:
+        for record_path, owner, record_identity in owners:
             path = Path(owner.path)
             if owner.verified:
                 registered.add(path)
@@ -261,7 +270,7 @@ def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInvento
                 if not owner.verified:
                     blockers.append(f"Unresolved legacy output ownership: {path}")
                     continue
-                add(path, owner.kind, record_path, owner)
+                add(path, owner.kind, record_path, owner, record_identity)
         for directory in _children(models / "logs"):
             if directory not in registered:
                 blockers.append(f"Unresolved log ownership: {directory}")
@@ -273,7 +282,7 @@ def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInvento
                     blockers.append(f"Preparation job {job.identifier} requires reconciliation")
                 else:
                     add(directory, "jobs")
-        for _, owner in owners:
+        for _, owner, _ in owners:
             path = Path(owner.path)
             if (owner.models != str(models) or owner.recipe != recipe) and any(
                 _overlaps(path, item.path) for item in artifacts
