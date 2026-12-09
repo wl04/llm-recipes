@@ -93,7 +93,7 @@ Preparation performs only approved missing or invalid stages:
 
 Reusing valid local files is preferred to downloading or converting again. Preparation uses the selected pinned release and never implicitly upgrades it. Host Docker and drivers are diagnosed, not installed automatically.
 
-[Launcher workflows and runtime selection](launcher-workflows.md) separates runtime builds from recipe preparation. Prepare uses the recipe’s selected release; Runtimes can build another release without selecting it. Verification and adoption apply to an explicit recipe and runtime pairing.
+[Launcher workflows, shared model sources, and runtime selection](launcher-workflows.md) phases in read-only source bundle references without replacing legacy link-preservation safeguards. Recipe removal retains a referenced user-owned bundle, even for the last consumer. Prepare uses the recipe’s selected release; Runtimes can build another release without selecting it. Verification and adoption apply to a specific model, recipe, runtime and feature scope.
 
 | Runtime | Preparation stages |
 | --- | --- |
