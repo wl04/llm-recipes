@@ -9,6 +9,7 @@ import pytest
 import removal_execution
 import removal_journal
 from docker_endpoint import DockerEngine
+from install import build_snapshot
 from launch import main
 from removal_journal import removal_operations
 from test_removal_execution import _consumer_link, _donor, _roots
@@ -101,6 +102,41 @@ def test_remove_dry_run_reports_consulted_trial_registries(
     assert status == 0
     assert Path(result["trial_registries"][0]) == registry.resolve()
     assert [item["path"] for item in result["artifacts"]] == [str(models / "recipes/alpha")]
+
+
+def test_remove_reports_source_trial_registry_when_running_from_installed_snapshot(
+    scope: tuple[Path, Path, Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prefix, checkout, models, registry, _tmp = scope
+    snapshot = prefix / "app"
+    build_snapshot(checkout, snapshot)
+    monkeypatch.setattr("launch.ROOT", snapshot)
+
+    status = main(["remove", "alpha", "--models", str(models), "--dry-run", "--json"])
+
+    assert status == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["trial_registries"] == [str(registry.resolve())]
+
+
+def test_remove_refuses_to_ignore_missing_source_registry_in_installed_snapshot(
+    scope: tuple[Path, Path, Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prefix, checkout, models, registry, _tmp = scope
+    snapshot = prefix / "app"
+    build_snapshot(checkout, snapshot)
+    monkeypatch.setattr("launch.ROOT", snapshot)
+    registry.rename(checkout / "moved-registry")
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["remove", "alpha", "--models", str(models), "--dry-run"])
+
+    assert stopped.value.code == 2
+    assert str(registry) in capsys.readouterr().err
 
 
 def test_remove_pins_every_supplied_trial_registry(

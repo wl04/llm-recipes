@@ -19,6 +19,7 @@ import paths
 from command_hints import command_hint
 from launcher import discover_recipes, file_sha256, local_selections, refresh_sudo_ticket
 from lifecycle_locks import OperationBusy, file_guard
+from trial_registry import git_common_directory
 
 RUNTIME_INCLUDES = ("scripts", "recipes", "runtimes", "assets", "templates")
 RUNTIME_REQUIREMENTS = ("PyYAML==6.0.3", "textual==8.2.8")
@@ -75,6 +76,12 @@ def repository_revision(root: Path) -> tuple[str | None, bool | None]:
 def build_snapshot(root: Path, destination: Path) -> None:
     """Copy the runtime trees and stamp the snapshot into ``destination``."""
     commit, dirty = repository_revision(root)
+    try:
+        trial_registry = str(git_common_directory(root))
+    except ValueError:
+        if commit is not None:
+            raise
+        trial_registry = None
     destination.mkdir(parents=True)
     for name in RUNTIME_INCLUDES:
         source = root / name
@@ -83,6 +90,7 @@ def build_snapshot(root: Path, destination: Path) -> None:
     stamp = {
         "repo_commit": commit,
         "repo_dirty": dirty,
+        "trial_registry": trial_registry,
         "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "version": "2",
         "comfyui_data_guard": True,

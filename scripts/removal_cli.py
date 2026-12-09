@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,29 +12,32 @@ from removal_execution import RemovalResult, execute_removal, recover_removal
 from removal_journal import removal_journal_state
 from removal_safety import RemovalPlan, plan_removal
 from terminal_output import status_line
+from trial_registry import git_common_directory
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 
 
-def git_common_directory(root: Path) -> Path:
-    """Resolve the Git common directory holding the retained trial records of ``root``."""
-    path = root.expanduser()
-    command = ["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"]
+def _default_trial_registry(checkout: Path) -> Path:
+    if checkout != (runtime_prefix() / "app").resolve():
+        return git_common_directory(checkout)
+
+    stamp = checkout / "VERSION"
     try:
-        output = subprocess.run(command, capture_output=True, check=True, text=True).stdout
-    except (OSError, subprocess.SubprocessError) as error:
-        detail = (getattr(error, "stderr", None) or "").strip()
-        guidance = (
-            f"Cannot identify retained trial records for {path}; --trial-registry must name a "
-            "checkout, worktree, or Git common directory"
-        )
-        raise ValueError(guidance + (f": {detail}" if detail else "")) from error
-    return Path(output.strip()).resolve(strict=True)
+        metadata = json.loads(stamp.read_text())
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot read {stamp}; reinstall from the source checkout") from error
+    recorded = metadata.get("trial_registry") if isinstance(metadata, dict) else None
+    if not isinstance(recorded, str) or not Path(recorded).is_absolute():
+        raise ValueError(f"No source trial registry in {stamp}; reinstall from the source checkout")
+    registry = Path(recorded)
+    if git_common_directory(registry) != registry:
+        raise ValueError(f"Recorded trial registry no longer resolves to {registry}")
+    return registry
 
 
 def trial_registries(checkout: Path, extra: Sequence[Path]) -> tuple[Path, ...]:
     """Pin this checkout's registry plus the registry of every explicitly supplied clone."""
-    registries = [git_common_directory(checkout)]
+    registries = [_default_trial_registry(checkout)]
     for supplied in extra:
         resolved = git_common_directory(supplied)
         if resolved not in registries:
