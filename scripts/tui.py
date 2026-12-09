@@ -32,6 +32,9 @@ from launcher import (
     start_with_facts,
     validate_options,
 )
+from lifecycle_locks import data_guard
+from preparation_recovery import require_no_interrupted_jobs
+from preparation_tui import PreparationJobsScreen, PreparationScreen
 from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe, require_ready
 from rich.text import Text
 from terminal_output import STATUS_STYLES
@@ -202,14 +205,15 @@ def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
     if recipe.adapter == "comfyui":
         options.models.mkdir(parents=True, exist_ok=True)
         guard = comfyui_data_guard(options.models, exclusive=False)
-    with guard:
+    with guard, data_guard(options.models, exclusive=False):
+        require_no_interrupted_jobs(paths.runtime_prefix().expanduser().resolve(), options.models)
         selected = recipe
         if recipe.adapter == "comfyui":
             current = load_recipes().get(recipe.name)
             if current is None or current.adapter != "comfyui":
                 raise ValueError(f"ComfyUI selection changed for {recipe.name}; try again")
             selected = current
-            require_ready(selected, options)
+        require_ready(selected, options)
         command = start_command(
             selected, options, groups=gpu_groups(), uid=os.getuid(), gid=os.getgid()
         )
@@ -355,6 +359,7 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
                 yield Static("", id="launch-error", markup=False)
             with Horizontal(id="launch-buttons"):
                 yield Button("Start", variant="primary", id="launch-start")
+                yield Button("Plan preparation", id="launch-prepare")
                 yield Button("Reset defaults", id="launch-reset")
                 yield Button("Cancel", id="launch-cancel")
 
@@ -433,6 +438,13 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
             if capabilities.api_monitor:
                 self.query_one("#launch-api-monitor", Checkbox).value = False
             self.query_one("#launch-error", Static).update("")
+        elif event.button.id == "launch-prepare":
+            try:
+                options = self._options()
+            except ValueError as error:
+                self.query_one("#launch-error", Static).update(str(error))
+                return
+            self.app.push_screen(PreparationScreen(self.recipe, options.models, options))
         elif event.button.id == "launch-start":
             error_box = self.query_one("#launch-error", Static)
             try:
@@ -475,6 +487,8 @@ class LlmRecipesApp(App[None]):
     BINDINGS: ClassVar = [
         ("s", "start_selected", "Configure launch"),
         ("d", "show_readiness", "Readiness details"),
+        ("p", "prepare_selected", "Prepare"),
+        ("j", "show_jobs", "Preparation jobs"),
         ("x", "stop_selected", "Stop instance"),
         ("l", "show_logs", "Show logs"),
         ("r", "refresh_all", "Refresh"),
@@ -665,6 +679,27 @@ class LlmRecipesApp(App[None]):
             self._status(self._readiness_errors.get(name, "Readiness inspection is in progress."))
         else:
             self.push_screen(ReadinessScreen(report))
+
+    def action_prepare_selected(self) -> None:
+        if self.query_one(TabbedContent).active != "recipes":
+            return
+        name = self._selected_name("#recipe-table")
+        if name is not None and (recipe := self._recipes.get(name)) is not None:
+            self.push_screen(PreparationScreen(recipe, DEFAULT_MODELS), self._preparation_closed)
+
+    def _preparation_closed(self, summary: str | None) -> None:
+        if summary:
+            self.refresh_all()
+            self._status(summary)
+
+    def action_show_jobs(self) -> None:
+        self.push_screen(PreparationJobsScreen())
+
+    async def action_quit(self) -> None:
+        if isinstance(self.screen, (PreparationScreen, PreparationJobsScreen)) and self.screen.busy:
+            self.screen.action_close()
+            return
+        await super().action_quit()
 
     def action_start_selected(self) -> None:
         if self.query_one(TabbedContent).active != "recipes":

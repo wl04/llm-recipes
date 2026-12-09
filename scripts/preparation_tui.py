@@ -1,0 +1,413 @@
+"""Preparation and job screens independent of the service launch form."""
+
+import os
+import stat
+from pathlib import Path
+from subprocess import SubprocessError
+from typing import ClassVar
+
+from launcher import ADAPTER_CAPABILITIES, LaunchOptions, Recipe, refresh_sudo_ticket
+from paths import runtime_prefix
+from preparation_jobs import JobRecord, job_directory, read_job
+from preparation_recovery import iter_jobs, reconcile_job, request_cancel
+from preparation_runner import StageCancelled
+from recipe_preparation import RecipePreparationPlan, plan_recipe_preparation, prepare_recipe
+from rich.text import Text
+from terminal_output import STATUS_STYLES
+from textual import work
+from textual.app import ComposeResult
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, RichLog, Select, Static
+
+
+class PreparationScreen(ModalScreen[str]):
+    BINDINGS: ClassVar = [("escape", "close", "Close")]
+    CSS = """
+    PreparationScreen { align: center middle; }
+    #prep-dialog { width: 94%; height: 90%; border: round $accent; padding: 0 1; }
+    #prep-details { height: 1fr; }
+    #prep-log { height: 1fr; }
+    #prep-buttons { height: 3; }
+    #prep-buttons Button { margin-right: 1; min-width: 8; }
+    """
+
+    def __init__(self, recipe: Recipe, models: Path, options: LaunchOptions | None = None) -> None:
+        super().__init__()
+        self.recipe = recipe
+        self.models = models
+        self.options = options
+        self.plan: RecipePreparationPlan | None = None
+        self.busy = False
+        self._job: Path | None = None
+        self._summary = ""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="prep-dialog"):
+            yield Static(f"Prepare {self.recipe.name} (does not start a service)", markup=False)
+            yield Input(str(self.models), id="prep-root", compact=True)
+            if self.recipe.adapter == "comfyui":
+                locks = self.recipe.directory / "config/workflows"
+                workflows = sorted(
+                    path.name.removesuffix(".lock.json") for path in locks.glob("*.lock.json")
+                )
+                yield Select(
+                    [
+                        ("Service image", "service"),
+                        ("Smoke assets", "smoke"),
+                        *((name, f"workflow:{name}") for name in workflows),
+                    ],
+                    allow_blank=False,
+                    value="service",
+                    id="prep-asset",
+                    compact=True,
+                )
+            with VerticalScroll(id="prep-details"):
+                yield Static("Preview the plan before approving it.", id="prep-plan", markup=False)
+            yield RichLog(id="prep-log", max_lines=160, wrap=True, min_width=8)
+            yield Static("", id="prep-status", markup=False)
+            with Horizontal(id="prep-buttons"):
+                yield Button("Preview", id="prep-preview")
+                yield Button("Prepare", variant="primary", id="prep-confirm", disabled=True)
+                yield Button("Cancel job", variant="warning", id="prep-cancel", disabled=True)
+                yield Button("Authenticate", id="prep-auth")
+                yield Button("Close", id="prep-close")
+
+    def on_mount(self) -> None:
+        self.set_interval(0.5, self._show_job)
+
+    def _status(self, message: str, style: str = "step") -> None:
+        self.query_one("#prep-status", Static).update(Text(message, style=STATUS_STYLES[style]))
+
+    def _enable_buttons(self) -> None:
+        for selector in ("#prep-preview", "#prep-root", "#prep-auth"):
+            self.query_one(selector).disabled = self.busy
+        for asset_field in self.query("#prep-asset"):
+            asset_field.disabled = self.busy
+        self.query_one("#prep-confirm", Button).disabled = (
+            self.busy or self.plan is None or bool(self.plan.blockers) or not self.plan.stages
+        )
+        self.query_one("#prep-cancel", Button).disabled = not self.busy or self._job is None
+
+    def _invalidate_plan(self) -> None:
+        if not self.busy:
+            self.plan = None
+            self._enable_buttons()
+
+    def on_input_changed(self) -> None:
+        self._invalidate_plan()
+
+    def on_select_changed(self) -> None:
+        self._invalidate_plan()
+
+    def action_close(self) -> None:
+        if self.busy:
+            self._status("Wait for the operation, or choose Cancel job before closing.", "warning")
+        else:
+            self.dismiss(self._summary)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        action = event.button.id
+        if action == "prep-close":
+            self.action_close()
+        elif action == "prep-cancel" and self._job is not None and self.busy:
+            self._cancel(self._job)
+        elif action == "prep-auth" and not self.busy:
+            try:
+                with self.app.suspend():
+                    refresh_sudo_ticket()
+            except (OSError, ValueError, RuntimeError) as error:
+                self._status(str(error), "error")
+            else:
+                self._invalidate_plan()
+                self._status("Authenticated. Preview again.", "success")
+        elif action == "prep-preview" and not self.busy:
+            root = self.query_one("#prep-root", Input).value.strip()
+            if not root:
+                self._status("Enter a data root.", "error")
+                return
+            asset = (
+                str(self.query_one("#prep-asset", Select).value)
+                if self.recipe.adapter == "comfyui"
+                else "service"
+            )
+            self.plan = None
+            self.busy = True
+            self._enable_buttons()
+            self._status("Inspecting the selected inputs…")
+            self._preview(Path(root), None if asset == "service" else asset)
+        elif action == "prep-confirm" and self.plan is not None and not self.busy:
+            self.busy = True
+            self._job = None
+            self._enable_buttons()
+            self.query_one("#prep-log", RichLog).clear()
+            self._status("Rechecking the approved plan…")
+            self._prepare(self.plan)
+
+    @work(thread=True)
+    def _preview(self, models: Path, asset: str | None) -> None:
+        options = self.options if ADAPTER_CAPABILITIES[self.recipe.adapter].llm_options else None
+        try:
+            plan = plan_recipe_preparation(
+                self.recipe,
+                models,
+                asset=asset,
+                context=options.context if options else None,
+                draft=options.draft if options else None,
+                vision=options.vision if options else None,
+            )
+        except (OSError, ValueError, KeyError, TypeError, SubprocessError) as error:
+            self.app.call_from_thread(self._previewed, None, str(error))
+        else:
+            self.app.call_from_thread(self._previewed, plan, "")
+
+    def _previewed(self, plan: RecipePreparationPlan | None, error: str) -> None:
+        self.plan = plan
+        self.busy = False
+        self._enable_buttons()
+        if plan is None:
+            self._status(error, "error")
+            return
+        selected = plan.selection
+        text = Text(
+            f"{selected.runtime_directory}\n{selected.image}\nData root: {selected.models}\n"
+            f"Context: {selected.context}; draft: {selected.draft}; vision: {selected.vision}\n"
+        )
+        for step in plan.stages:
+            space = "unknown" if step.peak_bytes is None else f"{step.peak_bytes:,} bytes"
+            text.append(
+                f"{step.name}: network {'yes' if step.network else 'no'}, "
+                f"GPU {'yes' if step.gpu else 'no'}, extra disk {space}\n",
+                style="cyan",
+            )
+        for warning in plan.warnings:
+            text.append(f"Warning: {warning}\n", style="yellow")
+        for blocker in plan.blockers:
+            text.append(f"Blocked: {blocker}\n", style="bold red")
+        self.query_one("#prep-plan", Static).update(text)
+        if plan.blockers:
+            self._status("Preparation is blocked.", "blocked")
+        elif plan.stages:
+            self._status("Choose Prepare to approve the displayed stages.")
+        else:
+            self._status("No missing selected artifacts.", "success")
+
+    @work(thread=True)
+    def _prepare(self, plan: RecipePreparationPlan) -> None:
+        try:
+            _, readiness = prepare_recipe(
+                plan,
+                started=lambda path: self.app.call_from_thread(self._started, path),
+                progress=lambda chunk: self.app.call_from_thread(self._log, chunk),
+            )
+        except StageCancelled as error:
+            self.app.call_from_thread(self._finished, str(error), "warning")
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, SubprocessError) as error:
+            self.app.call_from_thread(self._finished, str(error), "error")
+        else:
+            self.app.call_from_thread(
+                self._finished, f"Preparation verified; readiness: {readiness}", "success"
+            )
+
+    def _started(self, directory: Path) -> None:
+        self._job = directory
+        self._enable_buttons()
+        self._show_job()
+
+    def _log(self, chunk: str) -> None:
+        self.query_one("#prep-log", RichLog).write(chunk)
+
+    def _show_job(self) -> None:
+        if self._job is not None and self.busy:
+            try:
+                job = read_job(self._job)
+            except (OSError, ValueError) as error:
+                self._status(str(error), "warning")
+            else:
+                stages = ", ".join(f"{item.name}: {item.state}" for item in job.stages)
+                self._status(f"{job.identifier}: {stages}")
+
+    @work(thread=True, exclusive=True, group="request-cancel")
+    def _cancel(self, directory: Path) -> None:
+        try:
+            request_cancel(directory)
+        except (OSError, ValueError) as error:
+            self.app.call_from_thread(self._status, str(error), "error")
+        else:
+            self.app.call_from_thread(
+                self._status, "Cancellation requested; waiting for termination.", "warning"
+            )
+
+    def _finished(self, summary: str, style: str) -> None:
+        self.busy = False
+        self.plan = None
+        self._summary = summary
+        self._enable_buttons()
+        location = f" · Logs: {self._job}" if self._job else ""
+        self._status(summary + location, style)
+
+
+def _log_tail(directory: Path, record: JobRecord) -> str:
+    for stage in reversed(record.stages):
+        path = directory / f"{stage.name}.log"
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"Not a regular job log: {path}")
+            return os.pread(descriptor, 8192, max(0, info.st_size - 8192)).decode(
+                "utf-8", "replace"
+            )
+        finally:
+            os.close(descriptor)
+    return ""
+
+
+class PreparationJobsScreen(ModalScreen[None]):
+    BINDINGS: ClassVar = [("escape", "close", "Close")]
+    CSS = """
+    PreparationJobsScreen { align: center middle; }
+    #jobs-dialog { width: 94%; height: 90%; border: round $accent; padding: 0 1; }
+    #jobs-log { height: 1fr; }
+    #jobs-actions { height: 3; }
+    #jobs-actions Button { margin-right: 1; }
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.busy = False
+        self._revision = 0
+        self.prefix = runtime_prefix().expanduser().resolve()
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="jobs-dialog"):
+            yield Static("Preparation jobs", markup=False)
+            yield Select[str]([], id="jobs-list", compact=True)
+            yield Static("", id="jobs-status", markup=False)
+            yield RichLog(id="jobs-log", max_lines=100, min_width=8, wrap=True)
+            with Horizontal(id="jobs-actions"):
+                yield Button("Refresh", id="jobs-refresh")
+                yield Button("Cancel job", id="jobs-cancel", variant="warning")
+                yield Button("Reconcile", id="jobs-recover")
+                yield Button("Close", id="jobs-close")
+
+    def on_mount(self) -> None:
+        self._refresh(self._revision)
+
+    def action_close(self) -> None:
+        if not self.busy:
+            self.dismiss()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if not self.busy and isinstance(event.value, str):
+            self._inspect(event.value, "show")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        action = event.button.id
+        selection = self.query_one("#jobs-list", Select).value
+        if self.busy:
+            return
+        if action == "jobs-close":
+            self.action_close()
+        elif action == "jobs-refresh":
+            self._revision += 1
+            self._refresh(self._revision)
+        elif isinstance(selection, str) and action in {"jobs-cancel", "jobs-recover"}:
+            self._set_busy(True)
+            self._inspect(selection, action)
+
+    @work(thread=True, exclusive=True, group="job-list")
+    def _refresh(self, revision: int) -> None:
+        try:
+            jobs = sorted(
+                (record for _, record in iter_jobs(self.prefix)),
+                key=lambda record: record.created_at,
+                reverse=True,
+            )
+        except (OSError, ValueError) as error:
+            self.app.call_from_thread(self._show, revision, None, str(error), "", False)
+        else:
+            self.app.call_from_thread(self._list, revision, jobs)
+
+    def _list(self, revision: int, records: list[JobRecord]) -> None:
+        if not self.is_mounted or revision != self._revision or self.busy:
+            return
+        widget = self.query_one("#jobs-list", Select)
+        current = widget.value
+        widget.set_options(
+            [
+                (
+                    f"{record.selection.recipe} · {record.state} · {record.identifier}",
+                    record.identifier,
+                )
+                for record in records
+            ]
+        )
+        if records:
+            widget.value = (
+                current
+                if any(record.identifier == current for record in records)
+                else records[0].identifier
+            )
+            if widget.value == current and isinstance(current, str):
+                self._inspect(current, "show")
+        else:
+            self._display("No preparation jobs.", "")
+
+    def _set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self.query_one("#jobs-list", Select).disabled = busy
+        for button in self.query("#jobs-actions Button").results(Button):
+            button.disabled = busy
+
+    def _inspect(self, identifier: str, action: str) -> None:
+        self._revision += 1
+        self._read_details(identifier, action, self._revision)
+
+    @work(thread=True, group="job-details")
+    def _read_details(self, identifier: str, action: str, revision: int) -> None:
+        directory = job_directory(self.prefix, identifier)
+        try:
+            if action == "jobs-cancel":
+                request_cancel(directory)
+            if action == "jobs-recover":
+                reconcile_job(self.prefix, identifier)
+            record = read_job(directory)
+            text = f"{record.state} · {record.selection.models} · Logs: {directory}\n"
+            text += "\n".join(
+                f"{stage.name}: {stage.state}" + (f" — {stage.error}" if stage.error else "")
+                for stage in record.stages
+            )
+            if action == "jobs-cancel":
+                text += (
+                    "\nCancellation requested if active; reconcile interrupted work when stopped."
+                )
+            log = _log_tail(directory, record)
+        except (OSError, ValueError, SubprocessError) as error:
+            text, log = str(error), ""
+        self.app.call_from_thread(self._show, revision, identifier, text, log, action != "show")
+
+    def _show(
+        self,
+        revision: int,
+        identifier: str | None,
+        text: str,
+        log: str,
+        mutation: bool,
+    ) -> None:
+        if not self.is_mounted or revision != self._revision:
+            return
+        if mutation:
+            self._set_busy(False)
+        if identifier is None or self.query_one("#jobs-list", Select).value == identifier:
+            self._display(text, log)
+
+    def _display(self, text: str, log: str) -> None:
+        self.query_one("#jobs-status", Static).update(text)
+        widget = self.query_one("#jobs-log", RichLog)
+        widget.clear()
+        if log:
+            widget.write(log)

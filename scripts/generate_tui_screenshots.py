@@ -5,9 +5,13 @@ import argparse
 import asyncio
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from command_hints import command_hint
+from preparation_jobs import capture_selection
+from preparation_tui import PreparationScreen
+from recipe_preparation import PreparationStep, RecipePreparationPlan
 from textual.widgets import TabbedContent
 from tui import LaunchScreen, LlmRecipesApp, load_recipes
 
@@ -60,7 +64,36 @@ async def capture() -> dict[str, str]:
         await pilot.pause()
         launch = app.export_screenshot(title="llm-recipes launch settings")
 
-    return {"dashboard.svg": instances, "launch-settings.svg": launch}
+        await app.pop_screen()
+        screen = PreparationScreen(strata, DEMO_MODELS)
+        await app.push_screen(screen)
+        await pilot.pause()
+        selected = capture_selection(
+            strata,
+            DEMO_MODELS,
+            scripts=ROOT / "scripts",
+            inputs=(strata.directory / "config/models.lock.json",),
+        )
+        selected = replace(
+            selected, runtime_directory="/home/user/.llm-recipes/app/runtimes/strata"
+        )
+        plan = RecipePreparationPlan(
+            strata,
+            selected,
+            None,
+            None,
+            (PreparationStep("build", network=True), PreparationStep("models", network=True)),
+            (),
+        )
+        screen._previewed(plan, "")
+        await pilot.pause()
+        preparation = app.export_screenshot(title="llm-recipes preparation plan")
+
+    return {
+        "dashboard.svg": instances,
+        "launch-settings.svg": launch,
+        "preparation.svg": preparation,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -200,6 +200,10 @@ Run `llm-recipes tui` after the normal installation. It asks for Docker credenti
 
 The Recipes table shows readiness independently of instance state. Select a recipe and press **d** for the complete report, including optional warnings, skipped verification, observation times, and follow-up actions. **Esc** closes the report. **r** starts a fresh inspection; older workers cannot overwrite its results. Docker and device observations are shared within each refresh.
 
+Press **p** for a separate preparation preview, or choose **Plan preparation** from the launch form to keep its effective options. Approving a plan opens the live job view without starting a service. Choose **Cancel job** or wait before closing an active job. **j** opens retained job details and logs, with cancellation and reconciliation actions. Use **Authenticate** on the preparation screen to refresh sudo access outside its worker.
+
+![Preparation plan in the terminal dashboard](../assets/tui/preparation.svg)
+
 On the Recipes tab, select a recipe and press **s**. The form starts with the recipe defaults. Press **Enter** on **Start** to accept them, or use **Tab** and **Shift+Tab** to edit the instance name, context, drafting, vision, and host port. Type a value in **Context tokens**. Click its arrow or press **Down** to choose a preset from 32,768 to 262,144 in steps of 32,768. Strata recipes also offer an **Enable API request monitor** checkbox. The form previews the API address and log directory. **Reset defaults** restores the form, and **Esc** cancels before launch. Overrides apply to this instance.
 
 The ComfyUI form shows only the instance name and port, with a preview of its browser address.
