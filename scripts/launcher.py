@@ -18,6 +18,7 @@ from pathlib import Path
 import host_facts
 import paths
 import pi_config
+from local_artifacts import reserve_output
 
 
 @dataclass(frozen=True)
@@ -425,7 +426,14 @@ def prepare_start(recipe: Recipe, options: LaunchOptions) -> None:
     if not (recipe.runtime_source / "scripts/serve.py").is_file():
         raise ValueError(f"Missing serving entry point in {recipe.directory}")
     (options.models / ".cache").mkdir(exist_ok=True)
-    options.logs.mkdir(parents=True, exist_ok=True)
+    reserve_output(
+        paths.runtime_prefix(),
+        options.models,
+        recipe.name,
+        options.logs,
+        "logs",
+        allow_legacy=True,
+    )
 
 
 def lifecycle_command(action: str, name: str, follow: bool = False) -> list[str]:

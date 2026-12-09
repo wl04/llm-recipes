@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+from dataclasses import asdict
 from pathlib import Path
 
 import paths
@@ -35,6 +36,7 @@ from launcher import (
     status_query_command,
 )
 from lifecycle_locks import data_guard
+from local_artifacts import inventory_removal
 from preparation_cli import operation_command, prepare_command
 from preparation_recovery import require_no_interrupted_jobs
 from readiness import NotReadyError, inspect_recipe, require_ready
@@ -99,6 +101,11 @@ def parser() -> argparse.ArgumentParser:
     cancel = commands.add_parser("cancel", help="request cancellation of a preparation job")
     cancel.add_argument("identifier")
     commands.add_parser("authenticate", help="reauthenticate for noninteractive Docker commands")
+    remove = commands.add_parser("remove", help="inspect local recipe removal scope")
+    remove.add_argument("recipe")
+    remove.add_argument("--models", type=Path, default=paths.data_home())
+    remove.add_argument("--dry-run", action="store_true", required=True)
+    remove.add_argument("--json", action="store_true")
     start = commands.add_parser("start")
     start.add_argument("recipe", help="recipe directory name; see list")
     start.add_argument("--name", help="instance name (default: recipe directory name)")
@@ -339,6 +346,28 @@ def _launch_ready(recipe: Recipe, options: LaunchOptions) -> int:
     return status
 
 
+def _remove_preview(args: argparse.Namespace) -> int:
+    inventory = inventory_removal(
+        paths.runtime_prefix().expanduser(),
+        args.models.expanduser(),
+        canonical_recipe_id(args.recipe),
+    )
+    if args.json:
+        print(json.dumps({**asdict(inventory), "state": "preview"}, default=str))
+    else:
+        print(f"Removal inventory for {inventory.recipe} in {inventory.models}")
+        for item in inventory.artifacts:
+            print(f"  {item.kind}: {item.path}")
+        for path in inventory.shared:
+            print(f"  retained: {path}")
+        for path in inventory.user_data:
+            print(f"  user data (destructive): {path}")
+        for blocker in inventory.blockers:
+            print(status_line("blocked", "Removal", blocker))
+        print("Inventory only; no artifacts changed.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Resolve CLI inputs and invoke reusable launch operations."""
     cli = parser()
@@ -348,6 +377,8 @@ def main(argv: list[str] | None = None) -> int:
             from tui import main as run_tui
 
             return run_tui()
+        if args.action == "remove":
+            return _remove_preview(args)
         if args.action == "ps":
             return _ps(args)
         if args.action == "status" and args.json:

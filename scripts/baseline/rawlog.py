@@ -7,6 +7,7 @@ partially written line can be damaged, and readers ignore it.
 import json
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,9 +21,12 @@ ENGINE_LOG = "server-logs/engine.log"
 class RunWriter:
     """Create a new run directory and append records to it from any thread."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, reserve: Callable[[Path], None] | None = None) -> None:
         try:
-            directory.mkdir(parents=True, exist_ok=False)
+            if reserve is None:
+                directory.mkdir(parents=True, exist_ok=False)
+            else:
+                reserve(directory)
         except FileExistsError as error:
             raise ValueError(f"Run directory already exists: {directory}") from error
         self._directory = directory

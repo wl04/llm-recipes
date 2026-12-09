@@ -1,0 +1,304 @@
+"""Inventory scoped recipe payloads without following unowned paths."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+import tempfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal
+
+from lifecycle_locks import file_guard
+
+OutputKind = Literal["logs", "baselines"]
+
+
+@dataclass(frozen=True)
+class LocalArtifact:
+    path: Path
+    kind: str
+    device: int
+    inode: int
+    ownership: Path | None = None
+
+
+@dataclass(frozen=True)
+class RemovalInventory:
+    prefix: Path
+    models: Path
+    recipe: str
+    artifacts: tuple[LocalArtifact, ...]
+    shared: tuple[Path, ...]
+    blockers: tuple[str, ...]
+    user_data: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class OutputOwner:
+    models: str
+    recipe: str
+    path: str
+    kind: OutputKind
+    device: int
+    inode: int
+    verified: bool
+
+
+def _recipe_name(name: str) -> None:
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
+        raise ValueError(f"Invalid recipe identifier: {name!r}")
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    if path != path.resolve():
+        raise ValueError(f"Redirected artifact directory: {path}")
+    status = path.lstat()
+    if not stat.S_ISDIR(status.st_mode):
+        raise ValueError(f"Expected an artifact directory: {path}")
+    return status.st_dev, status.st_ino
+
+
+def _overlaps(a: Path, b: Path) -> bool:
+    return a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def _validate_output_scope(
+    prefix: Path,
+    models: Path,
+    recipe: str,
+    path: Path,
+    kind: OutputKind,
+) -> None:
+    if _overlaps(path, prefix) or models.is_relative_to(path):
+        raise ValueError(f"Unsafe output ownership path: {path}")
+    if not path.is_relative_to(models):
+        return
+    common_logs = models / "logs"
+    recipe_baselines = models / "baselines" / recipe
+    if (kind == "logs" and common_logs in (path, path.parent)) or (
+        path.is_relative_to(recipe_baselines) and path != recipe_baselines
+    ):
+        return
+    reserved = ("recipes", "projectors", "baselines", "logs", "comfyui-backups", ".cache")
+    if any(_overlaps(path, models / name) for name in reserved):
+        raise ValueError(f"Output overlaps managed data: {path}")
+
+
+def _records(prefix: Path) -> Path:
+    return prefix / "ownership/outputs"
+
+
+def _record_path(prefix: Path, path: Path) -> Path:
+    return _records(prefix) / (hashlib.sha256(os.fsencode(path)).hexdigest() + ".json")
+
+
+def _children(directory: Path) -> list[Path]:
+    try:
+        _identity(directory)
+        return sorted(directory.iterdir())
+    except FileNotFoundError:
+        return []
+
+
+def _read_owners(prefix: Path) -> list[tuple[Path, OutputOwner]]:
+    result: list[tuple[Path, OutputOwner]] = []
+    for record in _children(_records(prefix)):
+        descriptor = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            status = os.fstat(stream.fileno())
+            if not stat.S_ISREG(status.st_mode) or status.st_size > 65536:
+                raise ValueError(f"Invalid output ownership record: {record}")
+            try:
+                owner = OutputOwner(**json.loads(stream.read(65537)))
+                _recipe_name(owner.recipe)
+                root, path = Path(owner.models), Path(owner.path)
+                if (
+                    owner.kind not in {"logs", "baselines"}
+                    or not root.is_absolute()
+                    or not path.is_absolute()
+                    or ".." in (*root.parts, *path.parts)
+                    or _record_path(prefix, path) != record
+                    or type(owner.device) is not int
+                    or type(owner.inode) is not int
+                    or type(owner.verified) is not bool
+                ):
+                    raise ValueError("Invalid owner fields")
+                _validate_output_scope(prefix, root, owner.recipe, path, owner.kind)
+                if path == root / "logs" and owner.verified:
+                    raise ValueError("Shared logs directory is not exclusive")
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"Invalid output ownership record: {record}") from error
+        result.append((record, owner))
+    return result
+
+
+def _sync_path(path: Path) -> None:
+    for directory in (path, *path.parents):
+        descriptor = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def _publish_owner(record: Path, owner: OutputOwner) -> None:
+    record.parent.mkdir(parents=True, exist_ok=True)
+    _identity(record.parent)
+    with tempfile.NamedTemporaryFile(dir=record.parent.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(json.dumps(asdict(owner), ensure_ascii=True).encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, record)
+            _sync_path(record.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def reserve_output(
+    prefix: Path,
+    models: Path,
+    recipe: str,
+    path: Path,
+    kind: OutputKind,
+    *,
+    allow_legacy: bool = False,
+    new: bool = False,
+) -> None:
+    """Record exclusive ownership before a launcher writes logs or baseline output."""
+    _recipe_name(recipe)
+    prefix, models, path = prefix.resolve(), models.resolve(), path.absolute()
+    if path != path.resolve():
+        raise ValueError(f"Redirected output ownership path: {path}")
+    _validate_output_scope(prefix, models, recipe, path, kind)
+    with file_guard(prefix / "locks/output-ownership.lock", exclusive=True):
+        shared_logs = models / "logs"
+        ambiguous = path == shared_logs
+        for _, owner in _read_owners(prefix):
+            existing = Path(owner.path)
+            if not _overlaps(path, existing):
+                continue
+            if existing == shared_logs and path.parent == existing and kind == "logs":
+                ambiguous = True
+                continue
+            if owner.models == str(models) and owner.recipe == recipe:
+                exact = path == existing and kind == owner.kind and not new
+                try:
+                    identity = _identity(existing)
+                except FileNotFoundError:
+                    if exact:
+                        ambiguous |= not owner.verified
+                        continue
+                    raise
+                if identity != (owner.device, owner.inode):
+                    raise ValueError(f"Output directory identity changed: {existing}")
+                if exact:
+                    if not owner.verified and not allow_legacy:
+                        raise ValueError(f"Unresolved legacy output ownership: {path}")
+                    _sync_path(existing)
+                    _sync_path(_records(prefix))
+                    return
+                if (
+                    kind == "logs"
+                    and owner.kind == "baselines"
+                    and path == existing / "server-logs"
+                ):
+                    path.mkdir(exist_ok=True)
+                    _identity(path)
+                    return
+            raise ValueError(f"Conflicting output ownership: {path} overlaps {existing}")
+        verified = not ambiguous and not _children(path)
+        if not verified and not allow_legacy:
+            raise ValueError(f"Cannot establish ownership of nonempty output directory: {path}")
+        path.mkdir(parents=True, exist_ok=not new)
+        device, inode = _identity(path)
+        _sync_path(path)
+        _publish_owner(
+            _record_path(prefix, path),
+            OutputOwner(str(models), recipe, str(path), kind, device, inode, verified),
+        )
+
+
+def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInventory:
+    """Read managed locations and register ambiguity as a blocker, without mutating them."""
+    from preparation_recovery import UNRESOLVED, iter_jobs
+
+    _recipe_name(recipe)
+    prefix, models = prefix.resolve(), models.resolve()
+    blockers: list[str] = []
+    artifacts: list[LocalArtifact] = []
+    registered: set[Path] = set()
+
+    def add(
+        path: Path, kind: str, owner_file: Path | None = None, owner: OutputOwner | None = None
+    ) -> None:
+        try:
+            device, inode = _identity(path)
+            if owner is not None and (device, inode) != (owner.device, owner.inode):
+                raise ValueError(f"Output directory identity changed: {path}")
+        except FileNotFoundError:
+            if owner_file is not None:
+                blockers.append(f"Registered output directory is missing: {path}")
+        except (OSError, ValueError, RuntimeError) as error:
+            blockers.append(str(error))
+        else:
+            artifacts.append(LocalArtifact(path, kind, device, inode, owner_file))
+
+    add(models / "recipes" / recipe, "models")
+    add(models / "baselines" / recipe, "baselines")
+    try:
+        owners = _read_owners(prefix)
+        for record_path, owner in owners:
+            path = Path(owner.path)
+            if owner.verified:
+                registered.add(path)
+            if owner.models == str(models) and owner.recipe == recipe:
+                if not owner.verified:
+                    blockers.append(f"Unresolved legacy output ownership: {path}")
+                    continue
+                add(path, owner.kind, record_path, owner)
+        for directory in _children(models / "logs"):
+            if directory not in registered:
+                blockers.append(f"Unresolved log ownership: {directory}")
+        for directory in _children(models / "comfyui-backups"):
+            add(directory / recipe, "backups")
+        for directory, job in iter_jobs(prefix):
+            if job.selection.models == str(models) and job.selection.recipe == recipe:
+                if job.state in UNRESOLVED:
+                    blockers.append(f"Preparation job {job.identifier} requires reconciliation")
+                else:
+                    add(directory, "jobs")
+        for _, owner in owners:
+            path = Path(owner.path)
+            if (owner.models != str(models) or owner.recipe != recipe) and any(
+                _overlaps(path, item.path) for item in artifacts
+            ):
+                blockers.append(f"Output retained by another recipe or root: {path}")
+        adopted = prefix / "selections" / f"{recipe}.json"
+        if adopted.is_symlink() or adopted.exists():
+            blockers.append(f"Resolve the adopted local selection before removal: {adopted}")
+    except (OSError, ValueError, RuntimeError) as error:
+        blockers.append(str(error))
+    shared = tuple(
+        path
+        for path in (models / "projectors", models / ".cache", prefix / "app", prefix / "builds")
+        if path.exists()
+    )
+    recipe_data = models / "recipes" / recipe
+    user_data = (
+        tuple(
+            path
+            for name in ("input", "output", "user")
+            if (path := recipe_data / name).exists() or path.is_symlink()
+        )
+        if any(item.path == recipe_data for item in artifacts)
+        else ()
+    )
+    return RemovalInventory(
+        prefix, models, recipe, tuple(artifacts), shared, tuple(blockers), user_data
+    )

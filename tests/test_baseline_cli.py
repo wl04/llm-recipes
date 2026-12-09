@@ -317,6 +317,10 @@ def test_desktop_recipe_runs_against_a_running_app_without_sudo(
     assert meta["server"]["kind"] == "lmstudio"
     assert meta["workload"]["image"].endswith("amdgpu-top.png")
     assert [p["id"] for p in document["phases"]] == ["settle", "loaded_idle"]
+    from local_artifacts import inventory_removal
+
+    inventory = inventory_removal(paths.runtime_prefix(), paths.data_home(), "desktop-recipe")
+    assert any(item.path == tmp_path / "run" for item in inventory.artifacts)
 
 
 @pytest.mark.parametrize(

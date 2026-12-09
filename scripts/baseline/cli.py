@@ -31,6 +31,7 @@ from launcher import (
     resolve_launch_options,
     select_image,
 )
+from local_artifacts import reserve_output
 from recipe_ids import canonical_recipe_id
 
 from baseline import (
@@ -643,8 +644,10 @@ def _run_command(args: argparse.Namespace, suite: SuiteConfig, root: Path, recip
             recipe = select_image(recipe, args.runtime_image)
         except ValueError as error:
             return _usage(str(error))
-    models = models_dir(args.models)
-    output = args.output or default_output(models, args.recipe)
+    models = models_dir(args.models).expanduser().resolve()
+    output = (
+        args.output.expanduser() if args.output is not None else default_output(models, args.recipe)
+    )
     if output.resolve().is_relative_to(root.resolve()):
         return _usage("--output must be outside the repository")
     extra = _request_extra(args)
@@ -657,7 +660,12 @@ def _run_command(args: argparse.Namespace, suite: SuiteConfig, root: Path, recip
     try:
         expectations = vision.load_expectations(root / "assets/checks/amdgpu-top.expected.json")
         corpus = workloads.load_corpus(workloads.default_corpus_directory())
-        writer = RunWriter(output)
+        writer = RunWriter(
+            output,
+            reserve=lambda path: reserve_output(
+                paths.runtime_prefix(), models, args.recipe, path, "baselines", new=True
+            ),
+        )
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return ExitCode.USAGE
