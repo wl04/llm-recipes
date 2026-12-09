@@ -1,0 +1,296 @@
+"""Durable, ordered deletion progress for an already approved and preserved scope."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import cast
+from uuid import uuid4
+
+from atomic_rename import rename_without_replacement
+from lifecycle_locks import file_guard
+from private_records import read_private_record, replace_private_record
+from removal_entries import EntryIdentity, RemovalEntry, RemovalState, remove_entry
+
+_RECORD = "deletion.json"
+_MAX_BYTES = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class DeletionProgress:
+    operation: str
+    models: Path
+    entries: tuple[RemovalEntry, ...]
+
+    def __post_init__(self) -> None:
+        _operation_id(self.operation)
+        if not self.models.is_absolute() or ".." in self.models.parts or not self.entries:
+            raise ValueError("Invalid deletion scope")
+        paths = {entry.path for entry in self.entries}
+        if len(paths) != len(self.entries) or any(
+            paths.intersection(path.parents) or self.models.is_relative_to(path) for path in paths
+        ):
+            raise ValueError("Overlapping deletion entries")
+        previous = 0
+        detached = False
+        for index, entry in enumerate(self.entries):
+            if entry.quarantine.name != f".lifecycle-remove-{self.operation}-{index}":
+                raise ValueError(f"Unexpected removal quarantine: {entry.quarantine}")
+            order = {"completed": 0, "detached": 1, "pending": 2}[entry.state]
+            if order < previous or (entry.state == "detached" and detached):
+                raise ValueError("Invalid deletion progress")
+            previous = order
+            detached |= entry.state == "detached"
+
+
+class DeletionJournal:
+    """A writer borrowed from a journal context, not deletion authorization."""
+
+    def __init__(self, directory: Path, descriptor: int, progress: DeletionProgress) -> None:
+        self._directory = directory
+        self._fd = descriptor
+        self._progress: DeletionProgress | None = progress
+
+    def remove_entries(self) -> None:
+        """Apply or resume recorded entries after the caller rechecks scope under guards."""
+        progress = self._progress
+        if progress is None:
+            raise ValueError("Reopen the deletion journal before retrying")
+        self._progress = None
+        for index in range(len(progress.entries)):
+            progress = self._remove_one(progress, index)
+        self._progress = progress
+
+    def _remove_one(self, progress: DeletionProgress, index: int) -> DeletionProgress:
+        self._check_progress(progress)
+
+        def record(updated: RemovalEntry) -> None:
+            nonlocal progress
+            entries = (*progress.entries[:index], updated, *progress.entries[index + 1 :])
+            next_progress = replace(progress, entries=entries)
+            self._check_progress(progress)
+            _write_progress(self._fd, next_progress)
+            self._check_progress(next_progress)
+            progress = next_progress
+
+        remove_entry(progress.entries[index], record=record)
+        return progress
+
+    def _check_progress(self, progress: DeletionProgress) -> None:
+        _check_named_directory(self._directory, self._fd)
+        if _read_progress(self._fd, progress.operation) != progress:
+            raise ValueError("Deletion journal changed on disk")
+
+    def close(self) -> None:
+        self._progress = None
+
+
+def read_deletions(prefix: Path, operation: str) -> DeletionProgress:
+    """Read a consistent journal snapshot without locking or mutating state."""
+    directory = _journal_directory(prefix, operation)
+    with _pinned_directory(directory) as descriptor:
+        progress = _read_progress(descriptor, operation)
+        _check_progress_scope(prefix, progress)
+        _check_named_directory(directory, descriptor)
+        return progress
+
+
+@contextmanager
+def create_deletion_journal(
+    prefix: Path, operation: str, models: Path, entries: tuple[RemovalEntry, ...]
+) -> Iterator[DeletionJournal]:
+    """Publish durable deletion intent before any of its entries can be detached."""
+    directory = _journal_directory(prefix, operation)
+    progress = DeletionProgress(operation, models, entries)
+    if any(entry.state != "pending" for entry in entries):
+        raise ValueError("New deletion entries must be pending")
+    _check_progress_scope(prefix, progress)
+    if models != models.resolve(strict=True):
+        raise ValueError(f"Redirected deletion data root: {models}")
+    with file_guard(_lease(prefix, operation), exclusive=True):
+        _ensure_directory(directory.parent)
+        with _publish_intent(directory, progress) as descriptor:
+            yield from _borrow_writer(directory, descriptor, progress)
+
+
+@contextmanager
+def _publish_intent(directory: Path, progress: DeletionProgress) -> Iterator[int]:
+    completed = replace(
+        progress, entries=tuple(replace(entry, state="completed") for entry in progress.entries)
+    )
+    _encode_bounded(completed)
+    staging = directory.with_name(f".new-{uuid4().hex}")
+    with _pinned_directory(directory.parent) as parent:
+        try:
+            os.mkdir(staging.name, mode=0o700, dir_fd=parent)
+        except OSError as error:
+            raise OSError(error.errno, "Cannot stage deletion journal", str(staging)) from error
+        with _pinned_directory(staging) as descriptor:
+            _write_progress(descriptor, progress)
+            _check_named_directory(staging, descriptor)
+            _check_named_directory(directory.parent, parent)
+            try:
+                rename_without_replacement(parent, staging.name, directory.name)
+            except FileExistsError as error:
+                raise ValueError(
+                    f"Deletion journal already exists: {progress.operation}"
+                ) from error
+            os.fsync(parent)
+            _check_named_directory(directory, descriptor)
+            yield descriptor
+
+
+@contextmanager
+def open_deletion_journal(prefix: Path, operation: str) -> Iterator[DeletionJournal]:
+    """Reopen the exact saved entries under the journal's exclusive lease."""
+    directory = _journal_directory(prefix, operation)
+    with (
+        file_guard(_lease(prefix, operation), exclusive=True),
+        _pinned_directory(directory) as descriptor,
+    ):
+        progress = _read_progress(descriptor, operation)
+        with _pinned_directory(directory.parent) as parent:
+            os.fsync(descriptor)
+            os.fsync(parent)
+            _check_named_directory(directory.parent, parent)
+            _check_named_directory(directory, descriptor)
+            if _read_progress(descriptor, operation) != progress:
+                raise ValueError("Deletion journal changed during recovery")
+        _check_progress_scope(prefix, progress)
+        yield from _borrow_writer(directory, descriptor, progress)
+
+
+def _borrow_writer(
+    directory: Path, descriptor: int, progress: DeletionProgress
+) -> Iterator[DeletionJournal]:
+    journal = DeletionJournal(directory, descriptor, progress)
+    try:
+        yield journal
+    finally:
+        journal.close()
+
+
+def _operation_id(value: str) -> None:
+    if re.fullmatch(r"[0-9a-f]{32}", value) is None:
+        raise ValueError("Invalid removal operation ID")
+
+
+def _journal_directory(prefix: Path, operation: str) -> Path:
+    _operation_id(operation)
+    if not prefix.is_absolute() or prefix != prefix.resolve():
+        raise ValueError(f"Redirected deletion journal prefix: {prefix}")
+    return prefix / "operations" / "removal" / operation
+
+
+def _lease(prefix: Path, operation: str) -> Path:
+    return prefix / "locks" / "removal" / f"{operation}.lock"
+
+
+def _check_progress_scope(prefix: Path, progress: DeletionProgress) -> None:
+    models = progress.models
+    if models.is_relative_to(prefix) or prefix.is_relative_to(models):
+        raise ValueError("Deletion requires separate runtime and model roots")
+    protected = (prefix / "operations" / "removal", prefix / "locks")
+    for entry in progress.entries:
+        if prefix.is_relative_to(entry.path) or any(
+            path.is_relative_to(entry.path) or entry.path.is_relative_to(path) for path in protected
+        ):
+            raise ValueError(f"Deletion entry overlaps journal or locks: {entry.path}")
+
+
+@contextmanager
+def _pinned_directory(path: Path) -> Iterator[int]:
+    if path != path.resolve(strict=True):
+        raise ValueError(f"Redirected deletion journal directory: {path}")
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _check_named_directory(path, descriptor)
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _check_named_directory(path: Path, descriptor: int) -> None:
+    actual = EntryIdentity.observe(os.fstat(descriptor))
+    if path != path.resolve(strict=True) or EntryIdentity.observe(path.lstat()) != actual:
+        raise ValueError(f"Deletion journal directory changed: {path}")
+
+
+def _ensure_directory(path: Path) -> None:
+    if path == path.parent:
+        return
+    if path != path.resolve():
+        raise ValueError(f"Redirected deletion journal directory: {path}")
+    _ensure_directory(path.parent)
+    with _pinned_directory(path.parent) as parent:
+        try:
+            os.mkdir(path.name, mode=0o700, dir_fd=parent)
+        except FileExistsError:
+            if not stat.S_ISDIR(os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode):
+                raise
+        os.fsync(parent)
+
+
+def _encode(progress: DeletionProgress) -> bytes:
+    document = {"schema": 1, **asdict(progress)}
+    return json.dumps(document, sort_keys=True, default=str).encode() + b"\n"
+
+
+def _encode_bounded(progress: DeletionProgress) -> bytes:
+    content = _encode(progress)
+    if len(content) > _MAX_BYTES:
+        raise ValueError("Deletion journal is too large")
+    return content
+
+
+def _write_progress(descriptor: int, progress: DeletionProgress) -> None:
+    replace_private_record(descriptor, _RECORD, _encode_bounded(progress))
+
+
+def _read_progress(descriptor: int, operation: str) -> DeletionProgress:
+    content = read_private_record(descriptor, _RECORD, max_bytes=_MAX_BYTES)
+    try:
+        raw = json.loads(content)
+        if raw["schema"] != 1 or raw["operation"] != operation:
+            raise ValueError("Invalid deletion journal identity")
+        progress = DeletionProgress(
+            operation, Path(raw["models"]), tuple(_entry(item) for item in raw["entries"])
+        )
+        if _encode(progress) != content:
+            raise ValueError("Noncanonical deletion journal")
+    except (ValueError, LookupError, TypeError) as error:
+        raise ValueError(f"Invalid deletion journal {operation}: {error}") from error
+    else:
+        return progress
+
+
+def _entry(raw: dict[str, object]) -> RemovalEntry:
+    path, quarantine, state = raw["path"], raw["quarantine"], raw["state"]
+    if not isinstance(path, str) or not isinstance(quarantine, str):
+        raise ValueError("Invalid deletion entry paths")
+    if not isinstance(state, str) or state not in {"pending", "detached", "completed"}:
+        raise ValueError("Invalid deletion entry state")
+    return RemovalEntry(
+        Path(path),
+        Path(quarantine),
+        _identity(raw["parent"]),
+        _identity(raw["target"]),
+        cast(RemovalState, state),
+    )
+
+
+def _identity(value: object) -> EntryIdentity:
+    if not isinstance(value, dict):
+        raise ValueError("Invalid deletion entry identity")
+    device, inode, kind = (value.get(key) for key in ("device", "inode", "kind"))
+    if type(device) is not int or type(inode) is not int or type(kind) is not int:
+        raise ValueError("Invalid deletion entry identity")
+    if device < 0 or inode <= 0:
+        raise ValueError("Invalid deletion entry identity")
+    return EntryIdentity(device, inode, kind)

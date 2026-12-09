@@ -7,7 +7,7 @@ import re
 import stat
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from launcher import LaunchOptions, Recipe, image_reference, instance_name, validate_options
 from lifecycle_locks import file_guard
+from private_records import replace_private_record
 
 JOB_STATES = {"pending", "running", "completed", "failed", "cancelled", "needs-recovery"}
 STAGE_STATES = JOB_STATES | {"awaiting-verification"}
@@ -338,23 +339,7 @@ def _write_record(directory: Path, record: JobRecord) -> None:
 
 def _write_private(directory: Path, name: str, content: bytes) -> None:
     with _directory_fd(directory) as parent:
-        temporary = f".record-{uuid4().hex}"
-        descriptor = os.open(
-            temporary,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-            0o600,
-            dir_fd=parent,
-        )
-        try:
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
-            os.fsync(parent)
-        finally:
-            with suppress(FileNotFoundError):
-                os.unlink(temporary, dir_fd=parent)
+        replace_private_record(parent, name, content)
 
 
 def record_worker_result(directory: Path, name: str, result: str) -> None:
