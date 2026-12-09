@@ -196,6 +196,11 @@ def _document(
             }
             for item in plan.transfers
         ],
+        "space": {
+            "logical_bytes": plan.space.logical_bytes,
+            "reclaimable_bytes": plan.space.reclaimable_bytes,
+            "staging_bytes": plan.space.staging_bytes,
+        },
         "error": error,
     }
     if plan.categories is not None:
@@ -247,6 +252,12 @@ def _preview(plan: RemovalPlan, registries: tuple[Path, ...]) -> None:
         print(
             f"  preserve: {transfer.link} from {transfer.source} ({transfer.logical_bytes:,} bytes)"
         )
+    space = plan.space
+    print(
+        f"  space: {space.logical_bytes:,} bytes in scope; estimated reclaimable "
+        f"{space.reclaimable_bytes:,} bytes; extra space for independent copies up to "
+        f"{space.staging_bytes:,} bytes"
+    )
     for blocker in plan.blockers:
         print(status_line("blocked", _title(plan), blocker))
 

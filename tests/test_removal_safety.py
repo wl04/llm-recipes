@@ -333,3 +333,27 @@ def test_guard_removal_scope_rejects_replaced_lock_after_docker_inspection(
         guard_removal_scope(plan, engine=engine),
     ):
         pytest.fail("The live runtime prefix is no longer guarded")
+
+
+def test_plan_space_separates_logical_from_reclaimable_and_staging_bytes(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    owned = models / "recipes/alpha/models/model.safetensors"
+    owned.parent.mkdir(parents=True)
+    owned.write_bytes(b"0123456789")
+    shared = models / "recipes/alpha/models/draft.safetensors"
+    shared.write_bytes(b"01234")
+    consumer_folder = models / "recipes/beta/models"
+    consumer_folder.mkdir(parents=True)
+    consumer_folder.joinpath("draft.safetensors").hardlink_to(shared)
+    payload = models / "recipes/alpha/input/frame.png"
+    payload.parent.mkdir(parents=True)
+    payload.write_bytes(b"ab")
+    consumer = models / "recipes/beta/input/frame.png"
+    consumer.parent.mkdir(parents=True)
+    consumer.symlink_to(payload)
+
+    plan = plan_removal(prefix, models, "alpha")
+
+    assert plan.space.logical_bytes == 17
+    assert plan.space.reclaimable_bytes == 12
+    assert plan.space.staging_bytes == 2

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,12 +24,22 @@ REMOVAL_CATEGORIES = ("models", "logs", "baselines", "backups", "jobs")
 
 
 @dataclass(frozen=True)
+class RemovalSpace:
+    """Bytes a scope holds, bytes its deletion frees, and extra bytes staging may need."""
+
+    logical_bytes: int
+    reclaimable_bytes: int
+    staging_bytes: int
+
+
+@dataclass(frozen=True)
 class RemovalPlan:
     inventory: RemovalInventory
     transfers: tuple[Transfer, ...]
     blockers: tuple[str, ...]
     categories: tuple[str, ...] | None = None
     excluded: tuple[LocalArtifact, ...] = ()
+    space: RemovalSpace = RemovalSpace(0, 0, 0)
 
 
 def plan_removal(
@@ -52,7 +63,14 @@ def plan_removal(
         key=lambda transfer: -transfer.hops,
     )
     blockers = (*inventory.blockers, *(reason for plan in preservation for reason in plan.blockers))
-    return RemovalPlan(inventory, tuple(transfers), blockers, categories, excluded)
+    return RemovalPlan(
+        inventory,
+        tuple(transfers),
+        blockers,
+        categories,
+        excluded,
+        _scope_space(departing, tuple(transfers)),
+    )
 
 
 def _select_categories(
@@ -85,6 +103,47 @@ def _select_categories(
         excluded,
         tuple(departing),
     )
+
+
+Measured = dict[tuple[int, int], tuple[int, int]]
+
+
+def _scope_space(paths: tuple[Path, ...], transfers: tuple[Transfer, ...]) -> RemovalSpace:
+    """Estimate a scope read-only; only bytes no other link or transfer keeps can be reclaimed."""
+    measured: Measured = {}
+    for path in paths:
+        try:
+            _measure(path, measured)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise ValueError(f"Cannot measure the size of {path}: {error}") from error
+    shared = {
+        (identity.device, identity.inode)
+        for transfer in transfers
+        if transfer.share_payloads
+        for _, identity in transfer.entries
+        if stat.S_ISREG(identity.mode)
+    }
+    return RemovalSpace(
+        sum(size for size, _ in measured.values()),
+        sum(size for key, (size, links) in measured.items() if links == 1 and key not in shared),
+        sum(transfer.logical_bytes for transfer in transfers if not transfer.share_payloads),
+    )
+
+
+def _measure(root: Path, measured: Measured) -> None:
+    """Record every regular-file byte under one path, counting each inode once and no symlink."""
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        observed = current.lstat()
+        if stat.S_ISLNK(observed.st_mode):
+            continue
+        if stat.S_ISDIR(observed.st_mode):
+            pending.extend(Path(entry.path) for entry in os.scandir(current))
+            continue
+        measured[(observed.st_dev, observed.st_ino)] = (observed.st_size, observed.st_nlink)
 
 
 def tolerate_in_flight(plan: RemovalPlan, recovery: RemovalRecovery) -> RemovalPlan:
