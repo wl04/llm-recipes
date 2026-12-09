@@ -293,10 +293,11 @@ Run `bash scripts/check.sh` for implementation changes and regenerate the tracke
 | Retained consumers | Recovered a removal that needed an approved local copy. A tokenizer symlink was materialized and a separate hard-linked file survived donor removal. Both hashes matched their receipts, and the surviving TabbyAPI recipe generated successfully. |
 | Existing runtime images | The three local images passed offline GPU smoke checks on the AMD Radeon AI PRO R9700 (`gfx1201`). ComfyUI and TabbyAPI used the checkout's architecture-based checkers against the existing images. |
 | Cleanup | The isolated validation root was removed. The shared projector survived recipe removal, the original model directories remained in place, and no test containers or unresolved creation records remained. |
+| Fresh launcher install | The installer created a fresh prefix at `f5d364d`; the command shim listed the recipe catalog and the installed snapshot resolved the source trial registry. A weights-only data root retained the verified IQ4_XS and EXL3 bundles. |
 
 Outstanding workstation checks:
 
-- Verify a fresh installed copy of the current launcher. The managed-directory permissions, preflight failure reporting, and retained-copy space fixes have CPU regression coverage but have not been retested live. In particular, check preparation and removal under umask `0002` without changing directory permissions by hand.
+- Retest the managed-directory permissions, preflight failure reporting, and retained-copy space fixes through the fresh installed launcher. These fixes have CPU regression coverage. In particular, check preparation and removal under umask `0002` without changing directory permissions by hand.
 - Verify fresh locked image builds and download-based preparation from an empty root for Strata and TabbyAPI. The local reuse and conversion checks do not establish build provenance or cold download behavior; fresh builds and large downloads are outside the no-download validation scope.
 
 ## References
