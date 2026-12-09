@@ -10,6 +10,8 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
+from paths import create_managed_directory
+
 
 class OperationBusy(ValueError):
     """Another process holds the requested lifecycle guard."""
@@ -20,7 +22,7 @@ def file_guard(path: Path, *, exclusive: bool) -> Iterator[int]:
     """Hold a nonblocking lock outside artifact trees; yield its inheritable descriptor."""
     if path.parent.absolute() != path.parent.resolve():
         raise ValueError(f"Redirected lock directory: {path.parent}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    create_managed_directory(path.parent)
     if path.parent.absolute() != path.parent.resolve():
         raise ValueError(f"Redirected lock directory: {path.parent}")
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)

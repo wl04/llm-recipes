@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from local_artifacts import inventory_removal, reserve_output
 
+pytestmark = pytest.mark.usefixtures("owner_only_umask")
+
 
 def test_inventory_removal_distinguishes_owned_paths_and_retained_resources(tmp_path: Path) -> None:
     root = tmp_path / "data"

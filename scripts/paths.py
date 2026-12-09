@@ -83,6 +83,17 @@ def baselines_dir(models_root: Path) -> Path:
     return models_root / BASELINES_DIRNAME
 
 
+def create_managed_directory(path: Path, *, exist_ok: bool = True) -> None:
+    """Create missing directories without granting group or other write access."""
+    try:
+        path.mkdir(mode=0o755, exist_ok=exist_ok)
+    except FileNotFoundError:
+        if path.parent == path:
+            raise
+        create_managed_directory(path.parent)
+        path.mkdir(mode=0o755, exist_ok=exist_ok)
+
+
 if __name__ == "__main__":
     # Shell entry points ask this module for the data root so they cannot drift from data_home().
     print(data_home())

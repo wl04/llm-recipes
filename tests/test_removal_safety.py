@@ -11,6 +11,8 @@ from removal_entries import pin_removal_entry
 from removal_journal import RemovalRecovery, create_deletion_journal
 from removal_safety import guard_removal_scope, plan_removal, tolerate_in_flight
 
+pytestmark = pytest.mark.usefixtures("owner_only_umask")
+
 
 def test_guard_removal_scope_refuses_new_recipe_artifacts_after_preview(tmp_path: Path) -> None:
     prefix, models = tmp_path / "prefix", tmp_path / "models"
@@ -335,6 +337,26 @@ def test_guard_removal_scope_rejects_replaced_lock_after_docker_inspection(
         pytest.fail("The live runtime prefix is no longer guarded")
 
 
+def test_plan_removal_reports_untrusted_directories_without_changing_permissions(
+    tmp_path: Path,
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    logs = models / "logs/alpha"
+    reserve_output(prefix, models, "alpha", logs, "logs")
+    nested = logs / "subfolder"
+    nested.mkdir()
+    unsafe = (logs.parent, nested, prefix / "ownership/outputs")
+    for directory in unsafe:
+        directory.chmod(0o775)
+
+    plan = plan_removal(prefix, models, "alpha")
+
+    assert set(plan.blockers) == {
+        f"Removal directory permits uncoordinated writes: {directory}" for directory in unsafe
+    }
+    assert all(directory.stat().st_mode & 0o777 == 0o775 for directory in unsafe)
+
+
 def test_plan_space_separates_logical_from_reclaimable_and_staging_bytes(tmp_path: Path) -> None:
     prefix, models = tmp_path / "prefix", tmp_path / "models"
     owned = models / "recipes/alpha/models/model.safetensors"
@@ -351,9 +373,11 @@ def test_plan_space_separates_logical_from_reclaimable_and_staging_bytes(tmp_pat
     consumer = models / "recipes/beta/input/frame.png"
     consumer.parent.mkdir(parents=True)
     consumer.symlink_to(payload)
+    consumer_folder.joinpath("model.safetensors").symlink_to(owned)
+    owned.with_name("unused.safetensors").write_bytes(b"abc")
 
     plan = plan_removal(prefix, models, "alpha")
 
-    assert plan.space.logical_bytes == 17
-    assert plan.space.reclaimable_bytes == 12
-    assert plan.space.staging_bytes == 2
+    assert plan.space.logical_bytes == 20
+    assert plan.space.reclaimable_bytes == 3
+    assert plan.space.staging_bytes == 12

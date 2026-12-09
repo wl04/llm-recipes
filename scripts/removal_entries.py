@@ -163,11 +163,20 @@ def _check_target_directory(descriptor: int, path: Path, identity: EntryIdentity
     _check_named_directory(descriptor, path)
 
 
+def has_safe_directory_permissions(info: os.stat_result) -> bool:
+    """Whether an owned directory excludes group and other writers."""
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    )
+
+
 def _check_named_directory(descriptor: int, path: Path) -> None:
     info = os.fstat(descriptor)
     if path != path.resolve(strict=True) or not os.path.samestat(info, path.lstat()):
         raise ValueError(f"Removal directory changed: {path}")
-    if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+    if not has_safe_directory_permissions(info):
         raise ValueError(f"Removal directory permits uncoordinated writes: {path}")
 
 

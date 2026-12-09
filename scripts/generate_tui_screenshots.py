@@ -66,7 +66,12 @@ def _removal_plan(recipe: str) -> RemovalPlan:
         ),
     )
     return RemovalPlan(
-        inventory, transfers, (), None, (), RemovalSpace(32_212_254_720, 28_991_029_248, 0)
+        inventory,
+        transfers,
+        (),
+        None,
+        (),
+        RemovalSpace(32_212_254_720, 28_991_029_248, 2_684_354_560),
     )
 
 

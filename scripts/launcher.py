@@ -435,7 +435,7 @@ def prepare_start(recipe: Recipe, options: LaunchOptions) -> None:
             *comfyui_storage(recipe, options.models).values(),
             options.models / recipe.data_subpath / "models",
         ):
-            source.mkdir(parents=True, exist_ok=True)
+            paths.create_managed_directory(source)
     if not options.models.is_dir():
         raise ValueError(f"Model directory does not exist: {options.models}")
     if not (recipe.runtime_source / "scripts/serve.py").is_file():

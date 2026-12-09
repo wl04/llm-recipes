@@ -16,6 +16,7 @@ from launcher import comfyui_data_guard
 from lifecycle_locks import baseline_guard, data_guard, file_guard, trial_guard
 from local_artifacts import LocalArtifact, RemovalInventory, inventory_removal
 from preparation_recovery import require_no_interrupted_jobs
+from removal_entries import has_safe_directory_permissions
 from removal_journal import RemovalRecovery
 from removal_mounts import require_safe_removal_mounts
 from retained_artifacts import Transfer, plan_preservation
@@ -58,19 +59,20 @@ def plan_removal(
         plan_preservation(inventory.models / folder, departing)
         for folder in ("recipes", "projectors", "comfyui-backups", "comfyui-trials")
     ]
-    transfers = sorted(
-        (transfer for plan in preservation for transfer in plan.transfers),
-        key=lambda transfer: -transfer.hops,
+    transfers = tuple(
+        sorted(
+            (transfer for plan in preservation for transfer in plan.transfers),
+            key=lambda transfer: -transfer.hops,
+        )
     )
-    blockers = (*inventory.blockers, *(reason for plan in preservation for reason in plan.blockers))
-    return RemovalPlan(
-        inventory,
-        tuple(transfers),
-        blockers,
-        categories,
-        excluded,
-        _scope_space(departing, tuple(transfers)),
+    records = tuple(item.ownership for item in inventory.artifacts if item.ownership is not None)
+    space, permission_blockers = _measure_scope(departing, records, transfers)
+    blockers = (
+        *inventory.blockers,
+        *(reason for plan in preservation for reason in plan.blockers),
+        *permission_blockers,
     )
+    return RemovalPlan(inventory, transfers, blockers, categories, excluded, space)
 
 
 def _select_categories(
@@ -108,42 +110,52 @@ def _select_categories(
 Measured = dict[tuple[int, int], tuple[int, int]]
 
 
-def _scope_space(paths: tuple[Path, ...], transfers: tuple[Transfer, ...]) -> RemovalSpace:
-    """Estimate a scope read-only; only bytes no other link or transfer keeps can be reclaimed."""
+def _measure_scope(
+    paths: tuple[Path, ...], records: tuple[Path, ...], transfers: tuple[Transfer, ...]
+) -> tuple[RemovalSpace, tuple[str, ...]]:
     measured: Measured = {}
+    unsafe: set[Path] = set()
+    for parent in {path.parent for path in (*paths, *records)}:
+        if not has_safe_directory_permissions(parent.lstat()):
+            unsafe.add(parent)
     for path in paths:
         try:
-            _measure(path, measured)
+            _measure(path, measured, unsafe)
         except FileNotFoundError:
             continue
         except OSError as error:
             raise ValueError(f"Cannot measure the size of {path}: {error}") from error
-    shared = {
+    retained = {
         (identity.device, identity.inode)
         for transfer in transfers
-        if transfer.share_payloads
         for _, identity in transfer.entries
         if stat.S_ISREG(identity.mode)
     }
-    return RemovalSpace(
+    space = RemovalSpace(
         sum(size for size, _ in measured.values()),
-        sum(size for key, (size, links) in measured.items() if links == 1 and key not in shared),
-        sum(transfer.logical_bytes for transfer in transfers if not transfer.share_payloads),
+        sum(size for key, (size, links) in measured.items() if links == 1 and key not in retained),
+        sum(transfer.logical_bytes for transfer in transfers),
     )
+    blockers = tuple(
+        f"Removal directory permits uncoordinated writes: {path}" for path in sorted(unsafe)
+    )
+    return space, blockers
 
 
-def _measure(root: Path, measured: Measured) -> None:
-    """Record every regular-file byte under one path, counting each inode once and no symlink."""
+def _measure(root: Path, measured: Measured, unsafe: set[Path]) -> None:
+    """Count unique regular-file inodes and inspect directories without following links."""
     pending = [root]
     while pending:
         current = pending.pop()
         observed = current.lstat()
-        if stat.S_ISLNK(observed.st_mode):
+        if stat.S_ISREG(observed.st_mode):
+            measured[(observed.st_dev, observed.st_ino)] = (observed.st_size, observed.st_nlink)
             continue
         if stat.S_ISDIR(observed.st_mode):
-            pending.extend(Path(entry.path) for entry in os.scandir(current))
-            continue
-        measured[(observed.st_dev, observed.st_ino)] = (observed.st_size, observed.st_nlink)
+            if not has_safe_directory_permissions(observed):
+                unsafe.add(current)
+            with os.scandir(current) as entries:
+                pending.extend(Path(entry.path) for entry in entries)
 
 
 def tolerate_in_flight(plan: RemovalPlan, recovery: RemovalRecovery) -> RemovalPlan:

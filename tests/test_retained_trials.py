@@ -9,6 +9,8 @@ from retained_artifacts import materialize
 from retained_selections import capture_retained_trials
 from retained_verification import bind_retained_transfers
 
+pytestmark = pytest.mark.usefixtures("owner_only_umask")
+
 _RUNTIME = "exllamav3-tabbyapi"
 _PAYLOAD_SHA256 = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"
 

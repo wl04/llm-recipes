@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import runpy
 import struct
 import subprocess
@@ -172,6 +173,36 @@ def test_start_uses_loopback_and_persistent_mounts_without_checkpoint(tmp_path: 
 
     assert list((root / "models").iterdir()) == []
     assert all((root / name).is_dir() for name in ("input", "output", "user"))
+
+
+def test_prepare_start_creates_removable_comfyui_directories_under_shared_umask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = discover_recipes(ROOT / "recipes")["comfyui"]
+    data, prefix = tmp_path / "data", tmp_path / "runtime"
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(prefix))
+    options = resolve_launch_options(
+        recipe, name="comfyui", models=data, logs=data / "logs/comfyui"
+    )
+    previous = os.umask(0o002)
+    try:
+        prepare_start(recipe, options)
+    finally:
+        os.umask(previous)
+
+    storage = data / "recipes/comfyui"
+    directories = (
+        storage.parent,
+        storage,
+        storage / "input",
+        storage / "output",
+        storage / "user",
+        storage / "models",
+        options.logs.parent,
+        options.logs,
+        prefix / "ownership/outputs",
+    )
+    assert all(directory.stat().st_mode & 0o022 == 0 for directory in directories)
 
 
 @pytest.mark.parametrize(

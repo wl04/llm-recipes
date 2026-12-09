@@ -102,7 +102,7 @@ def download_remaining(checkpoint: Checkpoint, stage: Path, offset: int) -> None
 
 def prepare_checkpoint(checkpoint: Checkpoint, path: Path, data_root: Path | None = None) -> None:
     """Resume a partial file and publish verified bytes without replacing existing models."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    paths.create_managed_directory(path.parent)
     directory = os.open(path.parent, os.O_DIRECTORY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)

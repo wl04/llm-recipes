@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
+from paths import create_managed_directory
+
 FICLONE = 0x40049409
 UNSUPPORTED_LINK = {errno.EXDEV, errno.EPERM, errno.EACCES, errno.EMLINK, errno.EOPNOTSUPP}
 UNSUPPORTED_CLONE = UNSUPPORTED_LINK | {errno.ENOTTY, errno.EINVAL, errno.ENOSYS}
@@ -80,7 +82,7 @@ def reuse_download(data_root: Path, target: Path, size: int, digest: str) -> boo
                     info = source.lstat()
                     if not stat.S_ISREG(info.st_mode) or info.st_size != size:
                         continue
-                    target.parent.mkdir(parents=True, exist_ok=True)
+                    create_managed_directory(target.parent)
                     print(f"Checking local file {source} for {target.name}…", flush=True)
                     if info.st_dev != target.parent.stat().st_dev and sha256(source) != digest:
                         continue
@@ -217,7 +219,7 @@ def stage_files(
     for name, record in records.items():
         source = artifact_path(donor, name)
         dest = artifact_path(candidate, name)
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        create_managed_directory(dest.parent)
         if source.suffix in PAYLOAD_SUFFIXES:
             stage_payload(source, dest, record["size"], allow_copy=allow_copy)
         else:
@@ -283,7 +285,7 @@ def staged_preparation(final: Path, owner: Mapping[str, object]) -> Iterator[Pat
             shutil.rmtree(stage)
         except OSError as error:
             raise ValueError(f"Cannot clear partial preparation at {stage}: {error}") from error
-    stage.mkdir(parents=True)
+    create_managed_directory(stage, exist_ok=False)
     marker.write_text(json.dumps(dict(owner)) + "\n")
     yield stage
     stage.rename(final)

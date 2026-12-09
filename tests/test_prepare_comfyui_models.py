@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from io import BytesIO
 from pathlib import Path
 from urllib.request import Request
@@ -63,6 +64,32 @@ def test_prepare_resumes_an_interrupted_workflow_and_reuses_browser_files(
     assert second.read_bytes() == payload
     assert prepare.main(["trial"]) == 0
     assert requests == [None, "bytes=5-"]
+
+
+def test_prepare_checkpoint_creates_safe_parents_under_shared_umask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = b"checkpoint"
+    root = tmp_path / "data"
+    recipe = root / "recipes/comfyui"
+    pin = prepare.Checkpoint(
+        "test/repo",
+        "a" * 40,
+        "checkpoints/model.safetensors",
+        len(payload),
+        hashlib.sha256(payload).hexdigest(),
+    )
+    target = pin.path(recipe)
+    monkeypatch.setattr(prepare, "urlopen", lambda *_args, **_kwargs: Response(payload, 200))
+    previous = os.umask(0o002)
+    try:
+        prepare.prepare_checkpoint(pin, target, root)
+    finally:
+        os.umask(previous)
+
+    assert target.read_bytes() == payload
+    directories = (recipe.parent, recipe, recipe / "models", target.parent)
+    assert all(directory.stat().st_mode & 0o022 == 0 for directory in directories)
 
 
 @pytest.mark.parametrize(("workflow", "count"), [("hunyuan3d-2.1", 1), ("trellis2", 7)])

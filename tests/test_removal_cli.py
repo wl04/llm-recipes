@@ -308,6 +308,35 @@ def test_remove_refuses_user_data_without_its_own_confirmation(
     assert removal_operations(prefix) == ()
 
 
+@pytest.mark.parametrize("machine_readable", [False, True])
+def test_remove_reports_failure_without_recovery_when_entry_pinning_fails(
+    scope: tuple[Path, Path, Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    machine_readable: bool,
+) -> None:
+    prefix, _checkout, models, _registry, _tmp = scope
+    detail = "Removal entry changed before journaling"
+    pin_failed = Mock(side_effect=ValueError(detail))
+    monkeypatch.setattr(removal_execution, "pin_removal_entry", pin_failed)
+    options = ["--json"] if machine_readable else []
+
+    status = main(["remove", "alpha", "--models", str(models), "--yes", *options])
+
+    assert status == 1
+    assert removal_operations(prefix) == ()
+    captured = capsys.readouterr()
+    if machine_readable:
+        result = json.loads(captured.out)
+        assert result["state"] == "failed"
+        assert "operation" not in result
+        assert result["error"] == detail
+    else:
+        assert detail in captured.err
+        assert "recovery" not in captured.err
+        assert "reconcile" not in captured.err
+
+
 def test_remove_yes_reports_recovery_with_the_operation_id(
     scope: tuple[Path, Path, Path, Path, Path],
     monkeypatch: pytest.MonkeyPatch,

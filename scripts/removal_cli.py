@@ -276,7 +276,11 @@ def _failed(
         print(
             json.dumps(
                 _document(
-                    plan, registries, state="needs-recovery", operation=operation, error=detail
+                    plan,
+                    registries,
+                    state="needs-recovery" if operation is not None else "failed",
+                    operation=operation,
+                    error=detail,
                 ),
                 default=str,
             )

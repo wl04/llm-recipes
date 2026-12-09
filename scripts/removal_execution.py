@@ -85,20 +85,23 @@ def execute_removal(
     targets = _targets(plan)
     if not targets:
         raise ValueError(f"Nothing to remove for {plan.inventory.recipe}")
-    with _recoverable(operation), guard_removal_scope(plan, engine=engine):
+    with guard_removal_scope(plan, engine=engine):
         proofs = _authority(plan, checkout, trial_registries)
         entries = tuple(
             pin_removal_entry(path, identity, operation=operation, index=index)
             for index, (path, identity) in enumerate(targets)
         )
-        with create_deletion_journal(
-            prefix,
-            operation,
-            models,
-            plan.inventory.recipe,
-            entries,
-            categories=plan.categories,
-        ) as journal:
+        with (
+            create_deletion_journal(
+                prefix,
+                operation,
+                models,
+                plan.inventory.recipe,
+                entries,
+                categories=plan.categories,
+            ) as journal,
+            _recoverable(operation),
+        ):
             if started is not None:
                 started(operation)
             _publish(plan, proofs, journal, operation, allow_copy=allow_copy, immutable=immutable)

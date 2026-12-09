@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from lifecycle_locks import file_guard
+from paths import create_managed_directory
 
 OutputKind = Literal["logs", "baselines"]
 
@@ -166,7 +167,7 @@ def _sync_path(path: Path) -> None:
 
 
 def _publish_owner(record: Path, owner: OutputOwner) -> None:
-    record.parent.mkdir(parents=True, exist_ok=True)
+    create_managed_directory(record.parent)
     _identity(record.parent)
     with tempfile.NamedTemporaryFile(dir=record.parent.parent, delete=False) as stream:
         temporary = Path(stream.name)
@@ -228,14 +229,14 @@ def reserve_output(
                     and owner.kind == "baselines"
                     and path == existing / "server-logs"
                 ):
-                    path.mkdir(exist_ok=True)
+                    create_managed_directory(path)
                     _identity(path)
                     return
             raise ValueError(f"Conflicting output ownership: {path} overlaps {existing}")
         verified = not ambiguous and not _children(path)
         if not verified and not allow_legacy:
             raise ValueError(f"Cannot establish ownership of nonempty output directory: {path}")
-        path.mkdir(parents=True, exist_ok=not new)
+        create_managed_directory(path, exist_ok=not new)
         device, inode = _identity(path)
         _sync_path(path)
         _publish_owner(
