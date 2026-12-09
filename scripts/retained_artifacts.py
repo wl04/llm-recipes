@@ -14,7 +14,14 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from model_artifacts import PAYLOAD_SUFFIXES, FileClaim, sha256, stage_payload, verify_file_record
+from model_artifacts import (
+    PAYLOAD_SUFFIXES,
+    FileClaim,
+    FileRecord,
+    sha256,
+    stage_payload,
+    verify_file_record,
+)
 
 
 @dataclass(frozen=True)
@@ -273,7 +280,7 @@ def verify_transfer_inventory(
     transfer: Transfer,
     payload: Path,
     consumer_root: Path,
-    records: Mapping[str, FileClaim],
+    records: Mapping[str, FileClaim | FileRecord],
 ) -> None:
     """Check a descriptor-backed payload against pinned claims at its consumer paths."""
     if (

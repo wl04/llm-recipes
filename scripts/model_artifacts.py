@@ -12,7 +12,7 @@ import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 FICLONE = 0x40049409
 UNSUPPORTED_LINK = {errno.EXDEV, errno.EPERM, errno.EACCES, errno.EMLINK, errno.EOPNOTSUPP}
@@ -21,11 +21,13 @@ PAYLOAD_SUFFIXES = {".bin", ".gguf", ".safetensors"}
 
 
 class FileClaim(TypedDict):
-    size: int
+    size: NotRequired[int]
     sha256: str
 
 
-class FileRecord(FileClaim):
+class FileRecord(TypedDict):
+    sha256: str
+    size: int
     mtime_ns: int
 
 
@@ -145,11 +147,11 @@ def verify_inventory(
 
 
 def verify_file_record(
-    path: Path, record: FileClaim, *, verify: bool = False, sizes_only: bool = False
+    path: Path, record: FileClaim | FileRecord, *, verify: bool = False, sizes_only: bool = False
 ) -> None:
     """Check size and checksum; a preparation record may supply a fast-path mtime."""
     info = file_info(path)
-    if info.st_size != record["size"]:
+    if "size" in record and info.st_size != record["size"]:
         raise ValueError(f"Preparation size mismatch: {path}")
     if (
         not sizes_only
