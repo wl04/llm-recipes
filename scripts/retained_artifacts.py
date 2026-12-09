@@ -10,7 +10,7 @@ import stat
 import tempfile
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -288,7 +288,7 @@ def materialize(
     _validate_transfer(transfer)
     parent = transfer.link.parent
     with _directory(parent) as parent_fd:
-        if not _same_directory(parent_fd, parent) or parent != parent.resolve():
+        if not _same_canonical_directory(parent_fd, parent):
             raise ValueError(f"Retention destination changed: {parent}")
         pinned_parent = Path(f"/proc/self/fd/{parent_fd}")
         if staging is None:
@@ -362,6 +362,167 @@ def _checked_exchange(
             ) from error
 
 
+def resume_materialization(
+    transfer: Transfer,
+    evidence: TransferPublication,
+    *,
+    verify: Callable[[Path], None],
+    record_publication: Callable[[TransferPublication], None],
+) -> None:
+    """Finish a recorded exchange under writer guards without staging new bytes."""
+    parent = transfer.link.parent
+    staging = evidence.staging
+    if (
+        evidence.link != transfer.link
+        or evidence.previous_link != transfer.link_identity
+        or staging.parent != parent
+        or not staging.name.startswith(".lifecycle-transfer-")
+        or not transfer.link.is_absolute()
+        or parent.resolve(strict=True) != parent
+        or not evidence.entries
+    ):
+        raise ValueError(f"Invalid retention recovery evidence: {transfer.link}")
+
+    with _directory(parent) as parent_fd, ExitStack() as stack:
+        entry = Path(f"/proc/self/fd/{parent_fd}") / transfer.link.name
+        if not _same_canonical_directory(parent_fd, parent):
+            raise ValueError(f"Retention destination changed: {parent}")
+        try:
+            stage_fd = stack.enter_context(_directory(staging.name, parent=parent_fd))
+        except FileNotFoundError:
+            stage_fd = None
+        if stage_fd is None:
+            _verify_retired_exchange(entry, evidence, parent_fd, verify)
+            return
+
+        stage_info = os.fstat(stage_fd)
+        if (stage_info.st_dev, stage_info.st_ino) != evidence.staging_identity:
+            raise ValueError(f"Retention staging changed: {staging}")
+        names = _stage_contents(stage_fd, staging)
+        if names != ["payload"] and (names or not evidence.published):
+            raise ValueError(f"Unrecognized retention staging: {staging}")
+        displaced = Path(f"/proc/self/fd/{stage_fd}") / "payload"
+        if not evidence.published and _retains_original_link(entry, transfer):
+            _verify_recovered_payload(displaced, evidence.entries, verify)
+            _validate_transfer(transfer)
+            _check_exchange_directories(parent_fd, stage_fd, staging)
+            if _stage_contents(stage_fd, staging) != names:
+                raise ValueError(f"Unrecognized retention staging: {staging}")
+            _checked_exchange(transfer, parent_fd, stage_fd, evidence.entries)
+        else:
+            _verify_recovered_payload(entry, evidence.entries, verify)
+        os.fsync(stage_fd)
+        os.fsync(parent_fd)
+        _check_published_exchange(transfer, evidence, parent_fd, stage_fd, names)
+        if not evidence.published:
+            record_publication(replace(evidence, published=True))
+            _check_published_exchange(transfer, evidence, parent_fd, stage_fd, names)
+        _retire_published_exchange(transfer, evidence, parent_fd, stage_fd, names)
+
+
+def _check_published_exchange(
+    transfer: Transfer,
+    evidence: TransferPublication,
+    parent_fd: int,
+    stage_fd: int,
+    names: list[str],
+) -> None:
+    _check_exchange_directories(parent_fd, stage_fd, evidence.staging)
+    entry = Path(f"/proc/self/fd/{parent_fd}") / transfer.link.name
+    displaced = Path(f"/proc/self/fd/{stage_fd}") / "payload"
+    if (
+        _entries(entry) != evidence.entries
+        or _stage_contents(stage_fd, evidence.staging) != names
+        or (names and not _retains_original_link(displaced, transfer))
+    ):
+        raise ValueError(f"Published retention entries changed: {transfer.link}")
+
+
+def _retire_published_exchange(
+    transfer: Transfer,
+    evidence: TransferPublication,
+    parent_fd: int,
+    stage_fd: int,
+    names: list[str],
+) -> None:
+    if names:
+        displaced = Path(f"/proc/self/fd/{stage_fd}") / "payload"
+        displaced.unlink()
+        os.fsync(stage_fd)
+        _check_published_exchange(transfer, evidence, parent_fd, stage_fd, [])
+    _remove_empty_stage(parent_fd, stage_fd, evidence.staging)
+    _check_retired_exchange(evidence, parent_fd)
+
+
+def _verify_retired_exchange(
+    entry: Path,
+    evidence: TransferPublication,
+    parent_fd: int,
+    verify: Callable[[Path], None],
+) -> None:
+    if not evidence.published:
+        raise ValueError(f"Retention staging is missing: {evidence.staging}")
+    _verify_recovered_payload(entry, evidence.entries, verify)
+    os.fsync(parent_fd)
+    _check_retired_exchange(evidence, parent_fd)
+
+
+def _check_retired_exchange(evidence: TransferPublication, parent_fd: int) -> None:
+    if not _same_canonical_directory(parent_fd, evidence.staging.parent):
+        raise ValueError(f"Retention destination changed: {evidence.link.parent}")
+    entry = Path(f"/proc/self/fd/{parent_fd}") / evidence.link.name
+    if _entries(entry) != evidence.entries:
+        raise ValueError(f"Published retention entries changed: {evidence.link}")
+    try:
+        os.stat(evidence.staging.name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise ValueError(f"Retention staging reappeared: {evidence.staging}")
+
+
+def _retains_original_link(path: Path, transfer: Transfer) -> bool:
+    if Identity.observe(path) != transfer.link_identity:
+        return False
+    return path.readlink() == transfer.original_target
+
+
+def _same_canonical_directory(descriptor: int, path: Path) -> bool:
+    return _same_directory(descriptor, path) and path.resolve(strict=True) == path
+
+
+def _check_exchange_directories(parent_fd: int, stage_fd: int, staging: Path) -> None:
+    if not (
+        _same_canonical_directory(parent_fd, staging.parent) and _same_directory(stage_fd, staging)
+    ):
+        raise ValueError(f"Retention staging or destination changed: {staging}")
+
+
+def _verify_recovered_payload(
+    path: Path, entries: tuple[tuple[Path, Identity], ...], verify: Callable[[Path], None]
+) -> None:
+    if _entries(path) != entries:
+        raise ValueError(f"Recorded retention payload does not match: {path}")
+    verify(path)
+    if _entries(path) != entries:
+        raise ValueError(f"Retention payload changed during verification: {path}")
+
+
+def _stage_contents(descriptor: int, staging: Path) -> list[str]:
+    try:
+        return os.listdir(descriptor)
+    except OSError as error:
+        raise OSError(error.errno, "Cannot inspect retention staging", str(staging)) from error
+
+
+def _remove_empty_stage(parent_fd: int, stage_fd: int, staging: Path) -> None:
+    _check_exchange_directories(parent_fd, stage_fd, staging)
+    try:
+        os.rmdir(staging.name, dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    except OSError as error:
+        raise OSError(error.errno, "Cannot retire retention staging", str(staging)) from error
+
+
 def _publish(
     transfer: Transfer,
     staging: Path,
@@ -372,15 +533,11 @@ def _publish(
     allow_copy: bool,
     record_publication: Callable[[TransferPublication], None] | None,
 ) -> None:
-    parent = transfer.link.parent
     pinned_stage = Path(f"/proc/self/fd/{stage_fd}")
     staged = pinned_stage / "payload"
-    try:
-        contents = os.listdir(stage_fd)
-    except OSError as error:
-        raise OSError(error.errno, "Cannot inspect retention staging", str(staging)) from error
-    if contents:
+    if _stage_contents(stage_fd, staging):
         raise ValueError(f"Retention staging contains unowned entries: {staging}")
+    expected: tuple[tuple[Path, Identity], ...] = ()
     trusted = False
     try:
         _stage(transfer, staged, allow_copy=allow_copy, immutable=immutable)
@@ -388,56 +545,43 @@ def _publish(
         try:
             verify(staged)
         finally:
-            if not _same_directory(stage_fd, staging) or _entries(staged) != expected:
+            _check_exchange_directories(parent_fd, stage_fd, staging)
+            if _stage_contents(stage_fd, staging) != ["payload"] or _entries(staged) != expected:
                 raise ValueError(f"Retention staging changed: {staging}")
             trusted = True
-        if not _same_directory(parent_fd, parent):
-            raise ValueError(f"Retention destination changed: {parent}")
         os.fsync(stage_fd)
         os.fsync(parent_fd)
-        evidence = None
+        identity = os.fstat(stage_fd)
+        evidence = TransferPublication(
+            transfer.link,
+            transfer.link_identity,
+            staging,
+            (identity.st_dev, identity.st_ino),
+            expected,
+            published=False,
+        )
         if record_publication is not None:
-            identity = os.fstat(stage_fd)
-            evidence = TransferPublication(
-                transfer.link,
-                transfer.link_identity,
-                staging,
-                (identity.st_dev, identity.st_ino),
-                expected,
-                published=False,
-            )
             trusted = False
             record_publication(evidence)
-        if (
-            not _same_directory(parent_fd, parent)
-            or not _same_directory(stage_fd, staging)
-            or _entries(staged) != expected
-        ):
-            raise ValueError(f"Retention staging or destination changed: {staging}")
+        _check_exchange_directories(parent_fd, stage_fd, staging)
+        if _stage_contents(stage_fd, staging) != ["payload"] or _entries(staged) != expected:
+            raise ValueError(f"Retention staging changed: {staging}")
         _validate_transfer(transfer)
         trusted = False
         _checked_exchange(transfer, parent_fd, stage_fd, expected)
         os.fsync(stage_fd)
         os.fsync(parent_fd)
-        if evidence is not None and record_publication is not None:
+        _check_published_exchange(transfer, evidence, parent_fd, stage_fd, ["payload"])
+        if record_publication is not None:
             record_publication(replace(evidence, published=True))
-            published = Path(f"/proc/self/fd/{parent_fd}") / transfer.link.name
-            if _entries(published) != expected:
-                raise ValueError(f"Published retention payload changed: {transfer.link}")
-        if (
-            not _same_directory(parent_fd, parent)
-            or not _same_directory(stage_fd, staging)
-            or Identity.observe(staged) != transfer.link_identity
-        ):
-            raise ValueError(f"Cannot retire displaced retention link: {staging}")
-        staged.unlink()
-        trusted = True
-        os.fsync(parent_fd)
+            _check_published_exchange(transfer, evidence, parent_fd, stage_fd, ["payload"])
+        _retire_published_exchange(transfer, evidence, parent_fd, stage_fd, ["payload"])
     finally:
-        if trusted and _same_directory(stage_fd, staging):
-            if not staged.is_symlink() and staged.is_dir():
-                shutil.rmtree("payload", dir_fd=stage_fd)
-            else:
-                staged.unlink(missing_ok=True)
-            os.rmdir(staging.name, dir_fd=parent_fd)
-            os.fsync(parent_fd)
+        if trusted:
+            _check_exchange_directories(parent_fd, stage_fd, staging)
+            if _stage_contents(stage_fd, staging) == ["payload"] and _entries(staged) == expected:
+                if staged.is_dir():
+                    shutil.rmtree("payload", dir_fd=stage_fd)
+                else:
+                    staged.unlink()
+                _remove_empty_stage(parent_fd, stage_fd, staging)

@@ -1,7 +1,13 @@
+import os
 from pathlib import Path
 
 import pytest
-from retained_artifacts import TransferPublication, materialize, plan_preservation
+from retained_artifacts import (
+    TransferPublication,
+    materialize,
+    plan_preservation,
+    resume_materialization,
+)
 
 
 def test_materialize_keeps_hardlinks_and_replaces_dependent_file_link(tmp_path: Path) -> None:
@@ -110,6 +116,144 @@ def test_materialize_retains_evidence_when_recording_publication_fails(
     assert displaced.read_bytes() == link.read_bytes() == source.read_bytes() == b"payload"
 
 
+@pytest.mark.parametrize("interruption", ["prepared", "exchanged", "retired"])
+def test_resume_materialization_finishes_only_the_recorded_exchange(
+    tmp_path: Path, interruption: str
+) -> None:
+    donor = tmp_path / "donor"
+    donor.mkdir()
+    original = donor / "model.gguf"
+    original.write_bytes(b"payload")
+    link = tmp_path / "kept.gguf"
+    link.symlink_to(original)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    records: list[TransferPublication] = []
+
+    def interrupt(record: TransferPublication) -> None:
+        if record.published and interruption == "exchanged":
+            raise OSError("interrupted")
+        records.append(record)
+        if not record.published and interruption == "prepared":
+            raise OSError("interrupted")
+
+    def verify(payload: Path) -> None:
+        assert payload.read_bytes() == b"payload"
+
+    if interruption == "retired":
+        materialize(transfer, verify=verify, allow_copy=True, record_publication=interrupt)
+    else:
+        with pytest.raises(OSError, match="interrupted"):
+            materialize(transfer, verify=verify, allow_copy=True, record_publication=interrupt)
+    evidence = records[-1]
+
+    resume_materialization(transfer, evidence, verify=verify, record_publication=records.append)
+
+    assert records[-1].published
+    assert not evidence.staging.exists()
+    assert original.read_bytes() == link.read_bytes() == b"payload"
+    assert not link.is_symlink()
+
+
+@pytest.mark.parametrize("during_verification", [False, True])
+def test_resume_materialization_preserves_unowned_staging_entries(
+    tmp_path: Path, during_verification: bool
+) -> None:
+    donor = tmp_path / "donor"
+    donor.mkdir()
+    original = donor / "model.gguf"
+    original.write_bytes(b"payload")
+    link = tmp_path / "kept.gguf"
+    link.symlink_to(original)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    records: list[TransferPublication] = []
+
+    def interrupt(evidence: TransferPublication) -> None:
+        records.append(evidence)
+        raise OSError("interrupted")
+
+    with pytest.raises(OSError, match="interrupted"):
+        materialize(transfer, verify=lambda _: None, allow_copy=True, record_publication=interrupt)
+    (evidence,) = records
+    other = evidence.staging / "unowned"
+    if not during_verification:
+        other.write_bytes(b"unowned")
+
+    def verify(payload: Path) -> None:
+        assert payload.read_bytes() == b"payload"
+        other.write_bytes(b"unowned")
+
+    with pytest.raises(ValueError, match="Unrecognized retention staging"):
+        resume_materialization(transfer, evidence, verify=verify, record_publication=records.append)
+
+    assert link.readlink() == original
+    assert original.read_bytes() == b"payload"
+    assert other.read_bytes() == b"unowned"
+    assert records == [evidence]
+
+
+@pytest.mark.parametrize("change", ["ancestor", "stage", "sync", "payload"])
+def test_resume_materialization_preserves_staging_when_an_entry_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    donor = tmp_path / "donor"
+    donor.mkdir()
+    original = donor / "model.gguf"
+    original.write_bytes(b"payload")
+    parent = tmp_path / "survivor" / "models"
+    parent.mkdir(parents=True)
+    link = parent / "kept.gguf"
+    link.symlink_to(original)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    records: list[TransferPublication] = []
+
+    def interrupt(evidence: TransferPublication) -> None:
+        if evidence.published:
+            raise OSError("interrupted")
+        records.append(evidence)
+
+    with pytest.raises(OSError, match="interrupted"):
+        materialize(transfer, verify=lambda _: None, allow_copy=True, record_publication=interrupt)
+    (evidence,) = records
+    moved = tmp_path / "moved"
+    fsync = os.fsync
+
+    def verify(payload: Path) -> None:
+        assert payload.read_bytes() == b"payload"
+        if change == "ancestor":
+            parent.parent.rename(moved)
+            parent.parent.symlink_to(moved, target_is_directory=True)
+        elif change == "stage":
+            evidence.staging.rename(moved)
+            evidence.staging.mkdir()
+
+    def sync_and_swap(descriptor: int) -> None:
+        fsync(descriptor)
+        if moved.exists() or (evidence.staging / "payload").is_symlink():
+            return
+        if change == "payload":
+            link.rename(moved)
+            link.symlink_to(original)
+        else:
+            evidence.staging.rename(moved)
+            evidence.staging.mkdir()
+
+    if change in {"sync", "payload"}:
+        monkeypatch.setattr(os, "fsync", sync_and_swap)
+
+    detail = (
+        "Unsupported artifact reference"
+        if change == "payload"
+        else "Retention staging or destination changed"
+    )
+    with pytest.raises(ValueError, match=detail):
+        resume_materialization(transfer, evidence, verify=verify, record_publication=records.append)
+
+    assert evidence.staging.is_dir()
+    assert moved.exists()
+    assert original.read_bytes() == link.read_bytes() == b"payload"
+    assert len(records) == (2 if change in {"sync", "payload"} else 1)
+
+
 def test_plan_preservation_orders_chains_outside_in(tmp_path: Path) -> None:
     root = tmp_path / "recipes"
     source, inner, outer = (root / name / "model.gguf" for name in ("a", "b", "c"))
@@ -208,7 +352,6 @@ def test_materialize_restores_consumer_when_payload_changes_at_exchange(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import os
 
     import retained_artifacts
 
