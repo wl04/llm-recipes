@@ -55,3 +55,12 @@ def build_guard(prefix: Path, image: str) -> Iterator[tuple[int, ...]]:
         file_guard(prefix / "locks/images" / f"{key}.lock", exclusive=True) as image_lock,
     ):
         yield installation, image_lock
+
+
+@contextmanager
+def data_guard(models: Path, *, exclusive: bool) -> Iterator[int]:
+    """Serialize managed changes to a data root, including reuse across its recipes."""
+    if not models.is_absolute() or models != models.resolve():
+        raise ValueError(f"Data root must be canonical: {models}")
+    with file_guard(models / ".lifecycle.lock", exclusive=exclusive) as descriptor:
+        yield descriptor

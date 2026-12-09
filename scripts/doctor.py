@@ -175,10 +175,15 @@ def _check_strata_preparation(
 
 
 def _check_exl3_preparation(
-    lock: dict[str, Any], versions: dict[str, Any], root: Path, recipe: Recipe
+    lock: dict[str, Any],
+    versions: dict[str, Any],
+    root: Path,
+    recipe: Recipe,
+    *,
+    include_target: bool = True,
 ) -> None:
     """Verify the preparation receipt and the artifacts of the target and converted draft."""
-    entries = [(lock["target"]["directory"], lock["target"], False)]
+    entries = [(lock["target"]["directory"], lock["target"], False)] if include_target else []
     if recipe.draft == "on":
         entries.append((lock["conversion"]["directory"], lock["draft"], True))
     for directory, spec, converted in entries:
@@ -198,7 +203,7 @@ def _check_exl3_preparation(
             _check_conversion_receipt(receipt, lock, versions, checksums, folder)
             if receipt.get("target", lock["target"]) != lock["target"]:
                 raise ValueError(f"Draft was prepared for a different target: {folder}")
-            if "target_inventory" in receipt:
+            if include_target and "target_inventory" in receipt:
                 verify_inventory(
                     root / lock["target"]["directory"], receipt["target_inventory"], sizes_only=True
                 )
@@ -211,6 +216,19 @@ def _check_exl3_preparation(
         require_file(folder / "config.json")
         for filename in checksums:
             require_file(folder / filename)
+
+
+def check_exl3_draft(recipe: Recipe, models: Path) -> Finding:
+    """Check reusable conversion metadata independently of target downloads."""
+    try:
+        lock = read_json(recipe.directory / "config/models.lock.json")
+        versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
+        _check_exl3_preparation(
+            lock, versions, models / recipe.data_subpath, recipe, include_target=False
+        )
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return Finding("Converted draft", "FAIL", str(error), code=failure_code(error))
+    return Finding("Converted draft", "PASS", "Conversion metadata and files are present")
 
 
 def _check_conversion_receipt(

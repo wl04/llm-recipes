@@ -7,10 +7,12 @@ import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from lifecycle_locks import data_guard
 from preparation_jobs import (
     JobRecord,
     ProcessIdentity,
     cancellation_requested,
+    job_directory,
     open_job,
     read_job,
     read_worker_result,
@@ -127,7 +129,11 @@ def reconcile_job(
     confirm_container: Callable[[str, str], None] | None = None,
 ) -> JobRecord:
     """Resolve interrupted execution; later preparation must plan and verify artifacts afresh."""
-    with open_job(prefix, identifier) as job:
+    directory = job_directory(prefix, identifier)
+    models = Path(read_job(directory).selection.models)
+    with data_guard(models, exclusive=True), open_job(prefix, identifier) as job:
+        if Path(job.record.selection.models) != models:
+            raise ValueError("Preparation data root changed during reconciliation")
         if job.record.state not in UNRESOLVED:
             return job.record
         stage = next(stage for stage in job.record.stages if not stage.verified)

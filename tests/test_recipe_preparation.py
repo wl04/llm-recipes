@@ -1,0 +1,381 @@
+from pathlib import Path
+
+import pytest
+from launcher import Recipe
+from readiness import ReadinessFinding, ReadinessReport
+from recipe_preparation import plan_recipe_preparation
+
+
+@pytest.fixture(autouse=True)
+def fake_build_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    import recipe_preparation
+
+    monkeypatch.setattr(recipe_preparation, "_build_label", lambda _: None)
+
+
+@pytest.fixture
+def recipe(tmp_path: Path) -> Recipe:
+    recipe = Recipe(
+        "example",
+        tmp_path / "recipes/example",
+        "exllamav3-tabbyapi",
+        tmp_path / "runtimes/exllamav3-tabbyapi",
+        "tabbyapi",
+        "exllamav3",
+        "test/exl3:v1",
+        8000,
+        8192,
+        "off",
+        "off",
+    )
+    for path, content in (
+        (
+            recipe.directory / "config/models.lock.json",
+            '{"target": {"directory": "target", "files": ["config.json"]}, "draft": {}}',
+        ),
+        (recipe.runtime_directory / "runtime.json", '{"image": "test/exl3:v1"}'),
+        (recipe.runtime_directory / "container/versions.lock.json", "{}"),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    return recipe
+
+
+def test_plan_recipe_preparation_uses_effective_options_without_writing_models(
+    tmp_path: Path,
+    recipe: Recipe,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import recipe_preparation
+
+    models = tmp_path / "model data"
+
+    def inspect(selected: Recipe, root: Path) -> ReadinessReport:
+        return ReadinessReport(
+            selected.name,
+            str(root),
+            selected.runtime,
+            selected.image,
+            selected.context,
+            selected.draft,
+            selected.vision,
+            "now",
+            "now",
+            (
+                ReadinessFinding("image", "ready", "sha256:" + "a" * 64),
+                ReadinessFinding("models", "needs-preparation", "Missing target"),
+            ),
+        )
+
+    monkeypatch.setattr(recipe_preparation, "inspect_recipe", inspect)
+
+    plan = plan_recipe_preparation(recipe, models, context=6144, draft="off")
+
+    assert plan.selection.models == str(models)
+    assert plan.selection.context == 6144
+    assert plan.image_id == "sha256:" + "a" * 64
+    assert [stage.name for stage in plan.stages] == ["download"]
+    assert not plan.stages[0].gpu
+    assert not models.exists()
+
+
+def test_plan_recipe_preparation_blocks_build_for_unknown_image_override(
+    tmp_path: Path,
+    recipe: Recipe,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    import recipe_preparation
+
+    selected = replace(recipe, image="other/image:v1")
+    monkeypatch.setattr(
+        recipe_preparation,
+        "inspect_recipe",
+        lambda recipe, root: ReadinessReport(
+            recipe.name,
+            str(root),
+            recipe.runtime,
+            recipe.image,
+            recipe.context,
+            recipe.draft,
+            recipe.vision,
+            "now",
+            "now",
+            (ReadinessFinding("image", "needs-preparation", "Missing"),),
+        ),
+    )
+
+    plan = plan_recipe_preparation(selected, tmp_path / "models")
+
+    assert plan.build is None
+    assert any("override" in message for message in plan.blockers)
+
+
+@pytest.mark.parametrize("adapter", ["tabbyapi", "strata"])
+def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
+    tmp_path: Path,
+    recipe: Recipe,
+    adapter: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import json
+    import sys
+    from dataclasses import replace
+
+    import doctor
+    import recipe_preparation
+    from preparation_commands import PreparationTarget
+    from recipe_preparation import prepare_recipe
+
+    recipe = replace(recipe, adapter=adapter)
+
+    models = tmp_path / "models"
+    output = models / recipe.data_subpath / "target/config.json"
+    target_spec = {"directory": "target", "files": ["config.json"]}
+    digest = hashlib.sha256(b"fixture").hexdigest()
+    receipt = json.dumps({"source": target_spec, "sha256": {"config.json": digest}})
+    image = "sha256:" + "a" * 64
+    calls: list[str] = []
+
+    def inspect(selected: Recipe, root: Path) -> ReadinessReport:
+        return ReadinessReport(
+            selected.name,
+            str(root),
+            selected.runtime,
+            selected.image,
+            selected.context,
+            selected.draft,
+            selected.vision,
+            "now",
+            "now",
+            (
+                ReadinessFinding("image", "ready", image),
+                ReadinessFinding(
+                    "models", "ready" if output.is_file() else "needs-preparation", "target"
+                ),
+            ),
+        )
+
+    def fake_download(
+        target: PreparationTarget, action: str = "models", **kwargs: object
+    ) -> list[str]:
+        assert target.image == image
+        assert target.models == models
+        assert kwargs["use_draft"] is False
+        if adapter == "strata":
+            assert kwargs["use_vision"] is False
+            assert (target.models / ".cache").is_dir()
+        calls.append(action)
+        return [
+            sys.executable,
+            "-c",
+            "from pathlib import Path; import sys; path = Path(sys.argv[1]); "
+            "path.parent.mkdir(parents=True); path.write_bytes(b'fixture'); "
+            "path.with_name('prepared.json').write_text(sys.argv[2])",
+            str(output),
+            receipt,
+        ]
+
+    monkeypatch.setattr(recipe_preparation, "inspect_recipe", inspect)
+    monkeypatch.setattr(recipe_preparation, "_docker_image_id", lambda _: image)
+    monkeypatch.setattr(recipe_preparation, "confirm_container_stopped", lambda recipe, name: None)
+    monkeypatch.setattr(recipe_preparation, "exl3_command", fake_download)
+    monkeypatch.setattr(recipe_preparation, "strata_command", fake_download)
+    monkeypatch.setattr(
+        doctor,
+        "check_prepared",
+        lambda recipe, models: doctor.Finding(
+            "Prepared models",
+            "PASS" if output.is_file() else "FAIL",
+            "target",
+        ),
+    )
+    plan = plan_recipe_preparation(recipe, models)
+
+    job, state = prepare_recipe(plan, prefix=tmp_path / "prefix")
+
+    assert calls == ["download" if adapter == "tabbyapi" else "models"]
+    assert output.is_file()
+    assert job is not None
+    assert job.state == "completed"
+    assert state == "ready"
+
+
+def test_prepare_cli_dry_run_renders_plan_without_executing(
+    tmp_path: Path,
+    recipe: Recipe,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    import launch
+    import preparation_cli
+    import recipe_preparation
+
+    monkeypatch.setattr(launch, "discover_recipes", lambda _: {recipe.name: recipe})
+    monkeypatch.setattr(
+        recipe_preparation,
+        "inspect_recipe",
+        lambda recipe, root: ReadinessReport(
+            recipe.name,
+            str(root),
+            recipe.runtime,
+            recipe.image,
+            recipe.context,
+            recipe.draft,
+            recipe.vision,
+            "now",
+            "now",
+            (
+                ReadinessFinding("image", "ready", "sha256:" + "a" * 64),
+                ReadinessFinding("models", "needs-preparation", "missing"),
+            ),
+        ),
+    )
+    monkeypatch.setattr(preparation_cli, "prepare_recipe", lambda *a, **kw: pytest.fail("Executed"))
+    models = tmp_path / "models"
+
+    result = launch.main(["prepare", "example", "--models", str(models), "--dry-run", "--json"])
+
+    assert result == 0
+    assert json.loads(capsys.readouterr().out)["stages"][0]["name"] == "download"
+    assert not models.exists()
+
+
+def test_prepare_cli_accepts_tracked_comfyui_workflow_without_docker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    import launch
+    import recipe_preparation
+
+    monkeypatch.setattr(
+        recipe_preparation, "inspect_recipe", lambda *_: pytest.fail("Docker probed")
+    )
+    models = tmp_path / "models"
+
+    result = launch.main(
+        [
+            "prepare",
+            "comfyui",
+            "--workflow",
+            "trellis2",
+            "--dry-run",
+            "--json",
+            "--models",
+            str(models),
+        ]
+    )
+
+    assert result == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["selection"]["assets"] == ["workflow:trellis2"]
+    assert plan["stages"][0]["name"] == "assets"
+    assert not models.exists()
+
+
+def test_verify_downloads_rejects_nonempty_file_with_wrong_checksum(
+    tmp_path: Path,
+    recipe: Recipe,
+) -> None:
+    import json
+
+    from recipe_preparation import _verify_downloads
+
+    output = tmp_path / recipe.data_subpath / "target"
+    output.mkdir(parents=True)
+    (output / "config.json").write_text("truncated")
+    spec = {"directory": "target", "files": ["config.json"]}
+    (output / "prepared.json").write_text(
+        json.dumps({"source": spec, "sha256": {"config.json": "0" * 64}})
+    )
+
+    with pytest.raises(ValueError, match="checksum differs"):
+        _verify_downloads(recipe, tmp_path, source=False)
+
+
+def test_recover_cli_reports_timeout_as_json(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    import json
+    import subprocess
+
+    import launch
+    import preparation_cli
+
+    def timeout(*_: object) -> None:
+        raise subprocess.TimeoutExpired("docker", 15)
+
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path))
+    monkeypatch.setattr(preparation_cli, "reconcile_job", timeout)
+
+    assert launch.main(["recover", "1" * 32, "--json"]) == 1
+    assert "timed out" in json.loads(capsys.readouterr().out)["error"]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_prepare_records_interrupted_publication_after_successful_build(
+    tmp_path: Path,
+    recipe: Recipe,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel: bool,
+) -> None:
+    import os
+
+    import recipe_preparation
+    from build_runtime import BuildPlan, BuildRunner, plan_build
+    from preparation_jobs import PreparationJournal, capture_selection, create_job, identify_process
+    from preparation_recovery import request_cancel
+    from preparation_runner import StageCancelled
+
+    runtime = recipe.runtime_directory
+    (runtime / "runtime.json").write_text('{"image":"test/exl3:v1","engine":"exllamav3"}')
+    (runtime / "container/versions.lock.json").write_text(
+        '{"base_image":"ubuntu:24.04@sha256:' + "a" * 64 + '"}'
+    )
+    (runtime / "container/Dockerfile").write_text("FROM ubuntu:24.04\n")
+    plan = plan_build(runtime, runtime)
+    prefix = tmp_path / "prefix"
+    selection = capture_selection(
+        recipe,
+        tmp_path / "models",
+        scripts=tmp_path / "scripts",
+        inputs=(runtime / "runtime.json",),
+    )
+
+    def fake_stage(journal: PreparationJournal, name: str, *args: object, **kwargs: object) -> None:
+        journal.begin_stage(name)
+        identity = identify_process(os.getpid())
+        assert identity is not None
+        journal.record_process(name, identity)
+        journal.record_exit(name, 0)
+        if cancel:
+            request_cancel(journal.directory)
+
+    def fake_build(plan: BuildPlan, *, run: BuildRunner, **kwargs: object) -> dict[str, object]:
+        run(["sudo", "docker", "build"], pass_fds=())
+        run(["sudo", "docker", "image", "tag"], pass_fds=())
+        pytest.fail("Publication unexpectedly succeeded")
+
+    def fail_promotion(command: list[str], **kwargs: object) -> int:
+        assert not cancel, "Cancelled build attempted promotion"
+        raise ValueError("Failed promotion")
+
+    monkeypatch.setattr(recipe_preparation, "run_stage", fake_stage)
+    monkeypatch.setattr(recipe_preparation, "execute_build", fake_build)
+    monkeypatch.setattr(recipe_preparation, "run_guarded_build", fail_promotion)
+
+    with create_job(prefix, selection, ("build",)) as job:
+        with pytest.raises(StageCancelled if cancel else ValueError):
+            recipe_preparation._build_image(plan, job, prefix, (), None)
+
+        assert job.record.state == ("cancelled" if cancel else "needs-recovery")
+        assert not job.record.stages[0].verified

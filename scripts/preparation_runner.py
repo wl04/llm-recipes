@@ -273,7 +273,7 @@ def run_stage(
     name: str,
     command: tuple[str, ...],
     *,
-    verify: Callable[[], None],
+    verify: Callable[[], None] | None,
     confirm_stopped: Callable[[], None],
     guards: tuple[int, ...] = (),
     progress: Callable[[str], None] | None = None,
@@ -315,7 +315,8 @@ def run_stage(
         failure = StageFailed(name, returncode)
         job.fail_stage(name, str(failure), execution_stopped=True)
         raise failure
-    job.verify_stage(name, verify)
+    if verify is not None:
+        job.verify_stage(name, verify)
 
 
 if __name__ == "__main__":

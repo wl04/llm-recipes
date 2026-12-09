@@ -137,6 +137,8 @@ def strata_command(
     uid: int,
     gid: int,
     local_only: bool = False,
+    use_draft: bool = True,
+    use_vision: bool = True,
     donor: str = "base",
     allow_copy: bool = False,
     verify: bool = False,
@@ -144,6 +146,8 @@ def strata_command(
     noninteractive: bool = False,
 ) -> list[str]:
     """Plan Strata's CPU-side artifact preparation without probing Docker or devices."""
+    if local_only and not (use_draft and use_vision):
+        raise ValueError("Local upgrade preparation requires the full artifact set")
     mounts = _mounts(target)
     command = _container(
         target,
@@ -163,6 +167,10 @@ def strata_command(
         f"/recipes/{target.recipe.name}",
         "--inside-container",
     ]
+    if not use_draft:
+        command.append("--no-draft")
+    if not use_vision:
+        command.append("--no-vision")
     if local_only:
         command += ["--local-only", "--donor", _donor(donor)]
     if allow_copy:

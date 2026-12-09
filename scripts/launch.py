@@ -34,6 +34,9 @@ from launcher import (
     start_with_facts,
     status_query_command,
 )
+from lifecycle_locks import data_guard
+from preparation_cli import operation_command, prepare_command
+from preparation_recovery import require_no_interrupted_jobs
 from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
 from terminal_output import status_line
@@ -74,6 +77,28 @@ def parser() -> argparse.ArgumentParser:
     readiness.add_argument("--draft", choices=("on", "off"))
     readiness.add_argument("--vision", choices=("on", "off", "cpu"))
     readiness.add_argument("--json", action="store_true", help="machine-readable output")
+    prepare = commands.add_parser("prepare", help="preview or execute pinned preparation")
+    prepare.add_argument("recipe")
+    prepare.add_argument("--models", type=Path, default=paths.data_home())
+    prepare.add_argument("--runtime-image")
+    prepare.add_argument("--context", type=int)
+    prepare.add_argument("--draft", choices=("on", "off"))
+    prepare.add_argument("--vision", choices=("on", "off", "cpu"))
+    assets = prepare.add_mutually_exclusive_group()
+    assets.add_argument("--workflow", help="explicit ComfyUI workflow lock name")
+    assets.add_argument("--smoke", action="store_true", help="explicit ComfyUI smoke assets")
+    prepare.add_argument("--dry-run", action="store_true")
+    prepare.add_argument("--yes", action="store_true", help="approve the preparation plan")
+    prepare.add_argument("--json", action="store_true")
+    jobs = commands.add_parser("jobs", help="inspect retained preparation jobs")
+    jobs.add_argument("identifier", nargs="?")
+    jobs.add_argument("--json", action="store_true")
+    recover = commands.add_parser("recover", help="reconcile abandoned preparation execution")
+    recover.add_argument("identifier")
+    recover.add_argument("--json", action="store_true")
+    cancel = commands.add_parser("cancel", help="request cancellation of a preparation job")
+    cancel.add_argument("identifier")
+    commands.add_parser("authenticate", help="reauthenticate for noninteractive Docker commands")
     start = commands.add_parser("start")
     start.add_argument("recipe", help="recipe directory name; see list")
     start.add_argument("--name", help="instance name (default: recipe directory name)")
@@ -280,7 +305,6 @@ def _start_options(recipe: Recipe, args: argparse.Namespace) -> LaunchOptions:
 def _start(recipe: Recipe, args: argparse.Namespace) -> int:
     """Validate prerequisites before creating runtime directories or a container."""
     options = _start_options(recipe, args)
-    name = options.name
     uid, gid = os.getuid(), os.getgid()
     # Validate the plan before host-device access or directory creation.
     command = start_command(recipe, options, groups=[], uid=uid, gid=gid)
@@ -290,6 +314,15 @@ def _start(recipe: Recipe, args: argparse.Namespace) -> int:
         return 0
     refresh_sudo_ticket()
     require_ready(recipe, options)
+    with data_guard(options.models, exclusive=False):
+        require_no_interrupted_jobs(paths.runtime_prefix().expanduser().resolve(), options.models)
+        require_ready(recipe, options)
+        return _launch_ready(recipe, options)
+
+
+def _launch_ready(recipe: Recipe, options: LaunchOptions) -> int:
+    name = options.name
+    uid, gid = os.getuid(), os.getgid()
     command = start_command(recipe, options, groups=gpu_groups(), uid=uid, gid=gid)
     prepare_start(recipe, options)
     print(f"Instance: {name}\nPersistent logs: {options.logs}", flush=True)
@@ -319,7 +352,9 @@ def main(argv: list[str] | None = None) -> int:
             return _ps(args)
         if args.action == "status" and args.json:
             return _status(args)
-        if args.action not in ("start", "list", "doctor", "readiness"):
+        if args.action in ("jobs", "recover", "cancel", "authenticate"):
+            return operation_command(args)
+        if args.action not in ("start", "list", "doctor", "readiness", "prepare"):
             return _lifecycle(args)
         recipes = discover_recipes(ROOT / "recipes")
         if args.action == "list":
@@ -328,6 +363,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.recipe not in recipes:
             raise ValueError(f"Unknown recipe: {args.recipe}. Use 'list' to see available recipes.")
         recipe = select_image(recipes[args.recipe], args.runtime_image)
+        if args.action == "prepare":
+            return prepare_command(recipe, args)
         if args.action == "readiness":
             return _readiness(recipe, args)
         if args.action == "doctor":

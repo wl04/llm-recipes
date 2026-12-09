@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,23 @@ from mtp_source import shared_source, tensor_hashes
 from recipe_config import recipe_paths, release_key
 
 RUNTIME = Path(__file__).resolve().parents[1]
+
+
+def read_metadata(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot read Strata metadata: {path}") from error
+    if not isinstance(payload, dict):
+        raise ValueError(f"Strata metadata is not an object: {path}")
+    return payload
+
+
+def clear_staging(path: Path) -> None:
+    try:
+        shutil.rmtree(path)
+    except OSError as error:
+        raise ValueError(f"Cannot clear Strata output directory: {path}") from error
 
 
 def verify(path: Path, size: int, digest: str) -> None:
@@ -147,7 +165,9 @@ def prepare_projector(projector: dict[str, Any], data_root: Path) -> None:
             partial.replace(target)
 
 
-def prepare_weights(root: Path, lock: dict[str, Any], projector: dict[str, Any] | None) -> None:
+def prepare_weights(
+    root: Path, lock: dict[str, Any], projector: dict[str, Any] | None, *, use_vision: bool = True
+) -> None:
     """Prepare published GGUF files, verifying any existing files before reuse."""
     for item in lock["files"]:
         path = root / "models" / item["path"]
@@ -156,6 +176,8 @@ def prepare_weights(root: Path, lock: dict[str, Any], projector: dict[str, Any] 
             f"{item.get('revision', lock['revision'])}/{item['path']}"
         )
         if projector and item["path"] == projector["source"]:
+            if not use_vision:
+                continue
             if (root.parents[1] / projector["path"]).is_file():
                 continue
             path = (root.parents[1] / projector["path"]).with_name(path.name)
@@ -167,6 +189,31 @@ def prepare_weights(root: Path, lock: dict[str, Any], projector: dict[str, Any] 
             download(url, path, item["size_bytes"], item["sha256"], root.parents[1])
 
 
+def _prepare_mtp(
+    mtp: Path, root: Path, lock: dict[str, Any], tools: Path, run: Callable[..., None]
+) -> None:
+    source = shared_source(
+        root.parents[1],
+        lock["repository"],
+        lock["revision"],
+        tensor_hashes(tools / "mtp_fetch.py"),
+        lambda partial: run("mtp_fetch.py", "fetch", "--out", str(partial)),
+    )
+    mtp.mkdir(exist_ok=True)
+    intermediate = mtp / "mtp-q2_0.gguf"
+    run(
+        "mtp_pack.py",
+        "--src",
+        str(source),
+        "--experts",
+        lock["expert_quantization"],
+        "--out",
+        str(intermediate),
+    )
+    run("mtp_rt.py", "--gguf", str(intermediate), "--out", str(mtp / "rt"))
+    shutil.copyfile(tools.parent / "data" / lock["draft_vocabulary"], mtp / "rt/draft_vocab.bin")
+
+
 def prepare(
     recipe: Path,
     root: Path,
@@ -174,23 +221,27 @@ def prepare(
     donor: str | None = None,
     allow_copy: bool = False,
     verify_local: bool = False,
+    use_draft: bool = True,
+    use_vision: bool = True,
 ) -> None:
     """Prepare the locked target, CPU projector, tokenizer, and Q2_0 MTP runtime."""
-    from model_artifacts import strata_pack_path
+    if donor is not None and not (use_draft and use_vision):
+        raise ValueError("Local upgrade preparation requires the full artifact set")
+    from model_artifacts import artifact_path, staged_preparation, strata_pack_path
 
     config, _ = recipe_paths(recipe)
-    lock = json.loads((config / "models.lock.json").read_text())
+    lock = read_metadata(config / "models.lock.json")
     # The projector has its own checksum and is independent of the pack and MTP receipt.
     projector = lock.pop("projector", None)
     key = release_key(config)
     pins = RUNTIME / "releases" / key if key else RUNTIME
-    versions = json.loads((pins / "container/versions.lock.json").read_text())
-    if json.loads(Path("/opt/build/versions.lock.json").read_text()) != versions:
+    versions = read_metadata(pins / "container/versions.lock.json")
+    if read_metadata(Path("/opt/build/versions.lock.json")) != versions:
         raise ValueError("Image lock differs from the runtime; rebuild the image")
     tools = Path("/opt/src/strata/tools")
-    if pinned_mtp_revision(tools / "mtp_fetch.py") != lock["mtp"]["revision"]:
+    if use_draft and pinned_mtp_revision(tools / "mtp_fetch.py") != lock["mtp"]["revision"]:
         raise ValueError("MTP revision differs from the pinned upstream downloader")
-    if donor is not None and root.resolve() != root:
+    if root.resolve() != root:
         raise ValueError(f"Redirected recipe model directory: {root}")
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".prepare.lock").open("w") as guard:
@@ -228,14 +279,23 @@ def prepare(
             )
             local.prepare(run, lambda output: pack_arguments(lock, root, output), prepare_projector)
             return
-        final = root / "prepared" / key if key else root
-        if key and final.exists():
-            validate_outputs(final, strata_pack_path(lock))
-            saved = json.loads((final / "prepared.json").read_text())
+        final = artifact_path(root, f"prepared/{key}") if key else root
+        pack = strata_pack_path(lock)
+        saved_path = artifact_path(final, "prepared.json")
+        if (key and final.exists()) or saved_path.exists():
+            saved = read_metadata(saved_path)
             if saved.get("models") != lock or saved.get("image") != versions:
                 raise ValueError(f"Conflicting preparation at {final}")
-            prepare_weights(root, lock, projector)
-            if projector:
+            validate_outputs(final, pack, use_draft=False)
+            prepare_weights(root, lock, projector, use_vision=use_vision)
+            mtp = artifact_path(final, "mtp")
+            if use_draft and not mtp.exists():
+                owner = {"models": lock, "image": versions, "stage": "mtp"}
+                with staged_preparation(mtp, owner) as partial:
+                    _prepare_mtp(partial, root, lock["mtp"], tools, run)
+                    _validate_files(_mtp_outputs(partial))
+            validate_outputs(final, pack, use_draft=use_draft)
+            if projector and use_vision:
                 prepare_projector(projector, root.parents[1])
             print(f"Reusing {final}", flush=True)
             return
@@ -248,51 +308,34 @@ def prepare(
             marker = output / "preparing.json"
             inputs = {"models": lock, "image": versions}
             if output.exists():
-                previous = json.loads(marker.read_text()) if marker.exists() else {}
+                previous = read_metadata(marker) if marker.exists() else {}
                 if previous == {**inputs, "mode": "local"}:
-                    shutil.rmtree(output)
+                    clear_staging(output)
                 elif previous != inputs and any(output.iterdir()):
                     raise ValueError(f"Different preparation already in progress at {output}")
             output.mkdir(parents=True, exist_ok=True)
             marker.write_text(json.dumps(inputs) + "\n")
         receipt = output / "prepared.json"
-        prepare_weights(root, lock, projector)
+        prepare_weights(root, lock, projector, use_vision=use_vision)
         receipt.unlink(missing_ok=True)
         if not key:
             # Converters must never open a hard-linked donor payload for writing.
-            outputs = [output / strata_pack_path(lock), output / "mtp/rt"]
+            outputs = [output / strata_pack_path(lock)]
             if any(path.resolve() != path for path in outputs):
                 raise ValueError(f"Redirected preparation output under {output}")
             for path in outputs:
                 if path.exists():
-                    shutil.rmtree(path)
-            (output / "mtp/mtp-q2_0.gguf").unlink(missing_ok=True)
+                    clear_staging(path)
         run("iq_pack.py", *pack_arguments(lock, root, output))
-        mtp = output / "mtp"
-        source = shared_source(
-            root.parents[1],
-            lock["mtp"]["repository"],
-            lock["mtp"]["revision"],
-            tensor_hashes(tools / "mtp_fetch.py"),
-            lambda partial: run("mtp_fetch.py", "fetch", "--out", str(partial)),
-        )
-        mtp.mkdir(exist_ok=True)
-        intermediate = mtp / "mtp-q2_0.gguf"
-        run(
-            "mtp_pack.py",
-            "--src",
-            str(source),
-            "--experts",
-            lock["mtp"]["expert_quantization"],
-            "--out",
-            str(intermediate),
-        )
-        run("mtp_rt.py", "--gguf", str(intermediate), "--out", str(mtp / "rt"))
-        shutil.copyfile(
-            tools.parent / "data" / lock["mtp"]["draft_vocabulary"], mtp / "rt/draft_vocab.bin"
-        )
-        validate_outputs(output, strata_pack_path(lock))
-        if projector:
+        if use_draft:
+            mtp = artifact_path(output, "mtp")
+            if not mtp.exists():
+                owner = {"models": lock, "image": versions, "stage": "mtp"}
+                with staged_preparation(mtp, owner) as partial:
+                    _prepare_mtp(partial, root, lock["mtp"], tools, run)
+                    _validate_files(_mtp_outputs(partial))
+        validate_outputs(output, pack, use_draft=use_draft)
+        if projector and use_vision:
             prepare_projector(projector, root.parents[1])
         temporary = receipt.with_suffix(".tmp")
         temporary.write_text(json.dumps({"models": lock, "image": versions}, indent=2) + "\n")
@@ -305,9 +348,8 @@ def prepare(
         )
 
 
-def validate_outputs(root: Path, pack_path: Path) -> None:
+def validate_outputs(root: Path, pack_path: Path, *, use_draft: bool = True) -> None:
     pack = root / pack_path
-    mtp = root / "mtp"
     required = [
         pack / "native_experts.txt",
         pack / "index.txt",
@@ -315,11 +357,20 @@ def validate_outputs(root: Path, pack_path: Path) -> None:
         pack / "tokenizer/chat_template.jinja",
         pack / "tokenizer/vocab.json",
         pack / "tokenizer/tokenizer.json",
-        mtp / "rt/experts.bin",
-        mtp / "rt/dense.bin",
-        mtp / "rt/dense.txt",
-        mtp / "rt/draft_vocab.bin",
     ]
+    if use_draft:
+        required.extend(_mtp_outputs(root / "mtp"))
+    _validate_files(required)
+
+
+def _mtp_outputs(directory: Path) -> list[Path]:
+    return [
+        directory / "rt" / file
+        for file in ("experts.bin", "dense.bin", "dense.txt", "draft_vocab.bin")
+    ]
+
+
+def _validate_files(required: list[Path]) -> None:
     for path in required:
         if not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f"Missing preparation output: {path}")
@@ -339,6 +390,8 @@ def main() -> int:
     parser.add_argument("--donor", default="base", help=argparse.SUPPRESS)
     parser.add_argument("--allow-copy", action="store_true")
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--no-draft", action="store_true", help="Skip MTP preparation")
+    parser.add_argument("--no-vision", action="store_true", help="Skip projector preparation")
     args = parser.parse_args()
     recipe = args.recipe.expanduser().resolve()
     try:
@@ -351,6 +404,8 @@ def main() -> int:
                 donor=args.donor if args.local_only else None,
                 allow_copy=args.allow_copy,
                 verify_local=args.verify,
+                use_draft=not args.no_draft,
+                use_vision=not args.no_vision,
             )
             return 0
         sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
@@ -370,6 +425,8 @@ def main() -> int:
             donor=args.donor,
             allow_copy=args.allow_copy,
             verify=args.verify,
+            use_draft=not args.no_draft,
+            use_vision=not args.no_vision,
         )
         models.mkdir(parents=True, exist_ok=True)
         (models / ".cache").mkdir(exist_ok=True)

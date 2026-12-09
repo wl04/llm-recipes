@@ -152,7 +152,7 @@ class PreparationSelection:
         if not isinstance(self.assets, tuple) or any(not isinstance(a, str) for a in self.assets):
             raise ValueError("Invalid asset selection")
         for asset in self.assets:
-            instance_name(asset)
+            instance_name(asset.removeprefix("workflow:"))
         if not isinstance(self.inputs, tuple) or not self.inputs:
             raise ValueError("Preparation requires pinned source inputs")
         if any(not isinstance(item, SourceInput) for item in self.inputs):

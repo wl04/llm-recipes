@@ -133,6 +133,22 @@ CLI and TUI starts perform fresh readiness checks before creating runtime direct
 
 Readiness is not a guarantee that the model fits memory or serves requests. Checks do not execute GPU kernels, verify embedded image build locks, or rehash weights. Use the instance's readiness endpoint to distinguish model loading from a usable service. Coloured status labels remain readable without colour; redirected output and JSON contain no added ANSI formatting.
 
+## Prepare without starting
+
+```bash
+llm-recipes prepare qwen3.8-27b-exl3 --dry-run
+llm-recipes prepare qwen3.8-27b-exl3 --yes
+llm-recipes prepare comfyui --workflow trellis2 --dry-run
+llm-recipes prepare comfyui --smoke --yes
+llm-recipes jobs
+llm-recipes cancel <job-id>
+llm-recipes recover <job-id>
+```
+
+`prepare` previews the exact selection and stages, including network and GPU use and available disk estimates. A noninteractive run requires `--yes`; a dry run never executes the plan. Use the same root and effective options as for `readiness`. A missing buildable image is built from the selected lock; an unknown image override is not substituted. Workflow and smoke assets are separate from preparing the ComfyUI service image. Use `authenticate` from an interactive terminal if Docker access has expired.
+
+Each job retains per-stage plain logs at the directory shown by `jobs`. `cancel` requests cancellation; `jobs <job-id>` distinguishes a confirmed stop from an unresolved operation. `recover` checks interrupted execution and leaves partial artifacts available for safe reuse; preview `prepare` again to retry. Recovery never starts a service or certifies an interrupted stage's artifacts. `prepare --json`, `jobs --json`, and `recover --json` emit structured output without progress escape codes. Preparation returns 0 on success or no missing artifacts, 1 when blocked or execution fails, and 130 on cancellation or interruption.
+
 ## Foreground and background execution
 
 | Command | Behavior | Ctrl+C |

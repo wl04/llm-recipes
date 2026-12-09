@@ -98,9 +98,10 @@ def test_pack_command_preserves_two_shard_ista_defaults() -> None:
     assert "--compat-bf16" not in args
 
 
+@pytest.mark.parametrize("optional", [False, True])
 @pytest.mark.parametrize("versioned", [False, True])
 def test_prepare_records_selected_lock_without_touching_baseline(
-    tmp_path: Path, versioned: bool
+    tmp_path: Path, versioned: bool, optional: bool
 ) -> None:
     import json
     import subprocess
@@ -176,24 +177,32 @@ def test_prepare_records_selected_lock_without_touching_baseline(
         patch.object(prepare.subprocess, "run", run),
         patch.object(prepare.shutil, "copyfile", copy),
     ):
-        prepare.prepare(recipe, root)
+        prepare.prepare(recipe, root, use_draft=optional, use_vision=optional)
         if versioned:
             with patch.object(prepare.subprocess, "run") as rerun:
-                prepare.prepare(recipe, root)
+                prepare.prepare(recipe, root, use_draft=optional, use_vision=optional)
             rerun.assert_not_called()
 
-    projector.assert_called_with(lock.pop("projector"), root.parents[1])
+    projector_lock = lock.pop("projector")
     output = root / "prepared/v0.2.18" if versioned else root
     assert json.loads((output / "prepared.json").read_text()) == {"models": lock, "image": versions}
     assert baseline.read_text() == "baseline receipt"
-    pack_mtp = next(command for command in calls if Path(command[1]).name == "mtp_pack.py")
-    assert pack_mtp[pack_mtp.index("--src") + 1] == str(tmp_path / "shared-source")
     source = lock["files"][-1]["path"]
     assert not (root / "models" / source).exists()
-    assert (tmp_path / "projectors" / source).is_file()
-    assert len(urls) == 5
+    if optional:
+        projector.assert_called_with(projector_lock, root.parents[1])
+        pack_mtp = next(command for command in calls if Path(command[1]).name == "mtp_pack.py")
+        assert pack_mtp[pack_mtp.index("--src") + 1] == str(tmp_path / "shared-source")
+        assert (tmp_path / "projectors" / source).is_file()
+        assert len(urls) == 5
+        assert "ISTA-DASLab/" in urls[-1]
+    else:
+        projector.assert_not_called()
+        assert not (output / "mtp").exists()
+        assert not (tmp_path / "projectors" / source).exists()
+        assert len(calls) == 1
+        assert len(urls) == 4
     assert all("unsloth/Qwen3.8-Flash-Next-GGUF/resolve/084c631" in url for url in urls[:4])
-    assert "ISTA-DASLab/" in urls[-1]
     assert "--compat-bf16" in calls[0]
     assert "00001-of-00004.gguf" in calls[0][3]
 
