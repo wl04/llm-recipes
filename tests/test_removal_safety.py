@@ -175,7 +175,7 @@ def _published_journal(prefix: Path, models: Path, operation: str, target: Path)
     info = target.lstat()
     target.parent.chmod(0o700)
     entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=operation, index=0)
-    with create_deletion_journal(prefix, operation, models, (entry,)):
+    with create_deletion_journal(prefix, operation, models, "alpha", (entry,)):
         pass
 
 
@@ -201,7 +201,7 @@ def test_guard_removal_scope_allows_only_the_journal_under_recovery(
         guard_removal_scope(
             plan,
             engine=engine,
-            recovery=RemovalRecovery("b" * 32, frozenset({recipe}), models),
+            recovery=RemovalRecovery("b" * 32, frozenset({recipe}), models, "alpha"),
         ),
     ):
         pytest.fail("Recovery hid an unrelated removal journal")
@@ -230,7 +230,7 @@ def test_tolerate_in_flight_keeps_blockers_the_journal_does_not_cover(tmp_path: 
             f"Output retained by another recipe: {unrelated}",
         ),
     )
-    recovery = RemovalRecovery(operation, frozenset({covered}), models)
+    recovery = RemovalRecovery(operation, frozenset({covered}), models, "alpha")
 
     assert tolerate_in_flight(blocking, recovery).blockers == (
         f"Unresolved log ownership: {foreign}",

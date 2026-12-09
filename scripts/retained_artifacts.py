@@ -552,7 +552,6 @@ def _retire_published_exchange(
 
 
 def retire_recorded_exchange(evidence: TransferPublication) -> None:
-    """Retire staging left by a published transfer the current plan no longer includes."""
     """Finish retiring staging whose recorded payload is already published at the consumer."""
     staging = evidence.staging
     if not evidence.entries:
@@ -606,6 +605,8 @@ def _verify_retired_exchange(
     parent_fd: int,
     verify: Callable[[Path], None],
 ) -> None:
+    # An unrecorded exchange plus a vanished stage proves nothing about which bytes
+    # reached the consumer, so this state stays for operator inspection.
     if not evidence.published:
         raise ValueError(f"Retention staging is missing: {evidence.staging}")
     _verify_recovered_payload(entry, evidence.entries, verify)
@@ -618,7 +619,7 @@ def _check_retired_exchange(evidence: TransferPublication, parent_fd: int) -> No
         raise ValueError(f"Retention destination changed: {evidence.link.parent}")
     entry = Path(f"/proc/self/fd/{parent_fd}") / evidence.link.name
     if _entries(entry) != evidence.entries:
-        raise ValueError(f"Published retention entries changed: {evidence.link}")
+        raise ValueError(f"Recorded retention entries changed: {evidence.link}")
     try:
         os.stat(evidence.staging.name, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:

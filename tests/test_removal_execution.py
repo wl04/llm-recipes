@@ -157,7 +157,6 @@ def test_recover_removal_discards_evidence_whose_consumer_scope_no_longer_exists
     recovered = recover_removal(
         prefix,
         models,
-        "alpha",
         operation,
         checkout=checkout,
         trial_registries=(),
@@ -167,6 +166,56 @@ def test_recover_removal_discards_evidence_whose_consumer_scope_no_longer_exists
     assert recovered.preserved == ()
     assert not evidence.exists()
     assert not list((prefix / "operations/removal").iterdir())
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_refuses_evidence_bound_to_another_consumer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    donor = _donor(models)
+    link = _consumer_link(models, donor)
+    plan = plan_removal(prefix, models, "alpha")
+    retire = removal_journal.DeletionJournal.retire
+    attempts = 0
+
+    def flaky(self: removal_journal.DeletionJournal, *, verify: Callable[[], None]) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("retirement stopped")
+        retire(self, verify=verify)
+
+    monkeypatch.setattr(removal_journal.DeletionJournal, "retire", flaky)
+    with pytest.raises(ValueError, match="requires recovery"):
+        execute_removal(
+            plan,
+            checkout=checkout,
+            trial_registries=(),
+            confirm=True,
+            allow_copy=True,
+            engine=Mock(spec=DockerEngine),
+        )
+
+    (operation,) = removal_operations(prefix)
+    token = hashlib.sha256(os.fsencode(link)).hexdigest()
+    evidence = prefix / "operations/removal" / operation / f"transfer-{token}.json"
+    document = json.loads(evidence.read_bytes())
+    document["link"] = str(models / "recipes/gamma/models/other.gguf")
+    evidence.write_text(json.dumps(document, sort_keys=True))
+
+    with pytest.raises(ValueError, match="does not match its identity"):
+        recover_removal(
+            prefix,
+            models,
+            operation,
+            checkout=checkout,
+            trial_registries=(),
+            engine=Mock(spec=DockerEngine),
+        )
+
+    assert evidence.is_file()
+    assert removal_journal_state(prefix, operation) == "active"
 
 
 @pytest.mark.usefixtures("no_containers")
@@ -196,7 +245,6 @@ def test_recover_removal_refuses_a_journal_from_another_models_root(
         recover_removal(
             prefix,
             other,
-            "alpha",
             operation,
             checkout=checkout,
             trial_registries=(),
@@ -327,7 +375,6 @@ def test_recover_removal_finishes_a_partially_applied_journal(
     recovered = recover_removal(
         prefix,
         models,
-        "alpha",
         operation,
         checkout=checkout,
         trial_registries=(),
@@ -367,7 +414,6 @@ def test_recover_removal_finishes_interrupted_journal_retirement(
     recover_removal(
         prefix,
         models,
-        "alpha",
         operation,
         checkout=checkout,
         trial_registries=(),
@@ -396,7 +442,6 @@ def test_recover_removal_converges_when_the_operation_already_finished(
     again = recover_removal(
         prefix,
         models,
-        "alpha",
         result.operation,
         checkout=checkout,
         trial_registries=(),
@@ -495,7 +540,6 @@ def test_recover_removal_keeps_evidence_bound_to_its_consumer_after_the_plan_reo
     recovered = recover_removal(
         prefix,
         models,
-        "alpha",
         operation,
         checkout=checkout,
         trial_registries=(),
@@ -550,7 +594,6 @@ def test_recover_removal_clears_its_own_unrecorded_staging(
     recover_removal(
         prefix,
         models,
-        "alpha",
         operation,
         checkout=checkout,
         trial_registries=(),
@@ -587,14 +630,13 @@ def test_recover_removal_refuses_a_journal_covering_another_recipes_record(
         pin_removal_entry(path, pinned, operation=operation, index=index)
         for index, (path, pinned) in enumerate(targets)
     )
-    with create_deletion_journal(prefix, operation, models, entries):
+    with create_deletion_journal(prefix, operation, models, "alpha", entries):
         pass
 
     with pytest.raises(ValueError, match="covers an unplanned path"):
         recover_removal(
             prefix,
             models,
-            "alpha",
             operation,
             checkout=checkout,
             trial_registries=(),
@@ -645,7 +687,6 @@ def test_recover_removal_tolerates_its_own_quarantined_payload(
     recover_removal(
         prefix,
         models,
-        "alpha",
         operation,
         checkout=checkout,
         trial_registries=(),
@@ -695,7 +736,6 @@ def test_recover_removal_converges_on_a_nested_outputs_record(
     recover_removal(
         prefix,
         models,
-        "alpha",
         operation,
         checkout=checkout,
         trial_registries=(),
@@ -746,7 +786,6 @@ def test_recover_removal_resumes_a_category_scoped_journal(
     recover_removal(
         prefix,
         models,
-        "alpha",
         operation,
         checkout=checkout,
         trial_registries=(),

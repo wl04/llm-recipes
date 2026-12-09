@@ -35,7 +35,7 @@ def test_deletion_journal_retires_only_after_successful_final_verification(
         if not final_verified:
             raise ValueError("retained payload changed")
 
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)) as journal:
         with pytest.raises(ValueError, match="Deletion entries are incomplete"):
             journal.retire(verify=verify)
         journal.remove_entries()
@@ -64,7 +64,7 @@ def test_deletion_journal_recovers_interrupted_retirement_cleanup(
     registry = prefix / "operations/removal"
     marker = registry / f".retired-{OPERATION}"
 
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)) as journal:
         journal.remove_entries()
         with (
             patch(
@@ -87,7 +87,7 @@ def test_deletion_journal_recovers_interrupted_retirement_cleanup(
     )
     with (
         pytest.raises(ValueError, match="retirement requires reconciliation"),
-        create_deletion_journal(prefix, OPERATION, models, (another,)),
+        create_deletion_journal(prefix, OPERATION, models, "alpha", (another,)),
     ):
         pytest.fail("Reused an operation ID with incomplete retirement")
     finish_deletion_retirement(prefix, OPERATION)
@@ -113,7 +113,7 @@ def test_finish_deletion_retirement_syncs_registry_after_interrupted_final_sync(
             raise OSError("retirement registry sync interrupted")
         sync(descriptor)
 
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)) as journal:
         journal.remove_entries()
         with monkeypatch.context() as changed:
             changed.setattr(os, "fsync", sync_until_marker_is_removed)
@@ -141,7 +141,7 @@ def test_deletion_journal_resumes_approved_entries_after_write_failure(tmp_path:
     info = target.lstat()
     entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
 
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)) as journal:
         with (
             patch(
                 "removal_journal.replace_private_record", side_effect=OSError("journal disk error")
@@ -180,7 +180,7 @@ def test_deletion_journal_syncs_visible_progress_before_replay(
             raise OSError("cannot sync deletion record")
         sync(descriptor)
 
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)) as journal:
         monkeypatch.setattr(os, "fsync", fail_journal_sync)
         with pytest.raises(OSError, match="cannot sync deletion record"):
             journal.remove_entries()
@@ -209,13 +209,13 @@ def test_deletion_journal_does_not_publish_an_uninitialized_record(tmp_path: Pat
     with (
         patch("removal_journal.replace_private_record", side_effect=OSError("record interrupted")),
         pytest.raises(OSError, match="record interrupted"),
-        create_deletion_journal(prefix, OPERATION, models, (entry,)),
+        create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)),
     ):
         pytest.fail("The writer was exposed before intent was durable")
 
     assert not (prefix / "operations" / "removal" / OPERATION).exists()
     assert target.is_dir()
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)):
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)):
         assert read_deletions(prefix, OPERATION).entries == (entry,)
 
 
@@ -227,14 +227,14 @@ def test_deletion_journal_reserves_room_for_longer_final_progress(
     target.mkdir(parents=True)
     info = target.lstat()
     entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)):
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)):
         pass
     initial = prefix / "operations" / "removal" / OPERATION / "deletion.json"
     monkeypatch.setattr("removal_journal._MAX_BYTES", initial.stat().st_size)
 
     with (
         pytest.raises(ValueError, match="Deletion journal is too large"),
-        create_deletion_journal(retry_prefix, OPERATION, models, (entry,)),
+        create_deletion_journal(retry_prefix, OPERATION, models, "alpha", (entry,)),
     ):
         pytest.fail("The journal cannot store every transition")
 
@@ -248,7 +248,7 @@ def test_deletion_journal_refuses_to_open_a_redirected_record(tmp_path: Path) ->
     target.mkdir(parents=True)
     info = target.lstat()
     entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)):
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)):
         pass
     record = prefix / "operations" / "removal" / OPERATION / "deletion.json"
     external = tmp_path / "external"
@@ -271,7 +271,7 @@ def test_require_no_interrupted_jobs_blocks_writers_until_removal_is_retired(
     target.mkdir(parents=True)
     info = target.lstat()
     entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
-    with create_deletion_journal(prefix, OPERATION, models, (entry,)) as journal:
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)) as journal:
         if entries_removed:
             journal.remove_entries()
 
@@ -320,6 +320,46 @@ def test_require_no_interrupted_jobs_rejects_redirected_removal_registry(tmp_pat
         require_no_interrupted_jobs(prefix, models)
 
 
+def test_deletion_journal_record_pins_schema_and_scope(tmp_path: Path) -> None:
+    import json
+
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / "artifact"
+    target.mkdir(parents=True)
+    info = target.lstat()
+    entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
+
+    with create_deletion_journal(prefix, OPERATION, models, "beta", (entry,), categories=("logs",)):
+        pass
+
+    restored = read_deletions(prefix, OPERATION)
+    assert (restored.models, restored.recipe, restored.categories) == (models, "beta", ("logs",))
+    record = prefix / "operations/removal" / OPERATION / "deletion.json"
+    document = json.loads(record.read_bytes())
+    assert document["schema"] == 3
+    record.write_text(json.dumps({**document, "schema": 1}, sort_keys=True))
+
+    with pytest.raises(ValueError, match="Unsupported deletion journal schema"):
+        read_deletions(prefix, OPERATION)
+
+
+def test_deletion_journal_refuses_a_recipe_that_cannot_name_a_scope(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / "artifact"
+    target.mkdir(parents=True)
+    info = target.lstat()
+    entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
+
+    for recipe in ("../alpha", "", "nested/alpha"):
+        with (
+            pytest.raises(ValueError, match="Invalid removal recipe ID"),
+            create_deletion_journal(prefix, OPERATION, models, recipe, (entry,)),
+        ):
+            pass
+
+    assert not (prefix / "operations/removal" / OPERATION).exists()
+
+
 def test_deletion_journal_rejects_out_of_order_durable_progress(tmp_path: Path) -> None:
     import json
 
@@ -332,7 +372,7 @@ def test_deletion_journal_rejects_out_of_order_durable_progress(tmp_path: Path) 
         approved.append(
             pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=index)
         )
-    with create_deletion_journal(prefix, OPERATION, models, tuple(approved)):
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", tuple(approved)):
         pass
     record = prefix / "operations" / "removal" / OPERATION / "deletion.json"
     content = json.loads(record.read_bytes())

@@ -69,6 +69,7 @@ def execute_removal(
     allow_copy: bool = False,
     immutable: Callable[[Path, Path], bool] | None = None,
     engine: DockerEngine | None = None,
+    started: Callable[[str], None] | None = None,
 ) -> RemovalResult:
     """Preserve retained consumers, then delete exactly the previewed recipe scope.
 
@@ -91,8 +92,15 @@ def execute_removal(
             for index, (path, identity) in enumerate(targets)
         )
         with create_deletion_journal(
-            prefix, operation, models, entries, categories=plan.categories
+            prefix,
+            operation,
+            models,
+            plan.inventory.recipe,
+            entries,
+            categories=plan.categories,
         ) as journal:
+            if started is not None:
+                started(operation)
             _publish(plan, proofs, journal, operation, allow_copy=allow_copy, immutable=immutable)
             journal.remove_entries(check=_mount_checker(prefix, models))
             journal.retire(verify=_final_check(plan, proofs))
@@ -104,7 +112,6 @@ def execute_removal(
 def recover_removal(
     prefix: Path,
     models: Path,
-    recipe: str,
     operation: str,
     *,
     checkout: Path,
@@ -122,7 +129,8 @@ def recover_removal(
         return RemovalResult(operation, (), ())
     recovery = RemovalRecovery.read(prefix, operation)
     plan = tolerate_in_flight(
-        plan_removal(prefix, models, recipe, categories=recovery.categories), recovery
+        plan_removal(prefix, models, recovery.recipe, categories=recovery.categories),
+        recovery,
     )
     if plan.inventory.models != recovery.models:
         raise ValueError(
@@ -239,6 +247,8 @@ def _publish(
         if retired in planned:
             continue
         evidence = _decode_evidence(content)
+        if _token(evidence.link) != retired or evidence.staging.parent != evidence.link.parent:
+            raise ValueError(f"Retention recovery evidence does not match its identity: {retired}")
         if _scope_remains(evidence.staging.parent):
             retire_recorded_exchange(evidence)
         journal.remove_evidence(retired)

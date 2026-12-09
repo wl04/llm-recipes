@@ -20,6 +20,7 @@ from removal_entries import EntryIdentity, RemovalEntry, RemovalState, remove_en
 
 _RECORD = "deletion.json"
 _MAX_BYTES = 4 * 1024 * 1024
+_RECIPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _EVIDENCE = re.compile(r"transfer-([0-9a-f]{64})\.json")
 JournalState = Literal["active", "retiring", "complete"]
 
@@ -28,11 +29,13 @@ JournalState = Literal["active", "retiring", "complete"]
 class DeletionProgress:
     operation: str
     models: Path
+    recipe: str
     entries: tuple[RemovalEntry, ...]
     categories: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         _operation_id(self.operation)
+        _recipe_id(self.recipe)
         if self.categories is not None and (
             not self.categories
             or len(set(self.categories)) != len(self.categories)
@@ -91,7 +94,7 @@ class DeletionJournal:
         return content
 
     def remove_evidence(self, token: str) -> None:
-        """Drop evidence whose staging this operation has fully reconciled."""
+        """Drop recovery evidence this operation has settled or cannot recover."""
         try:
             os.unlink(_evidence_name(token), dir_fd=self._fd)
         except FileNotFoundError:
@@ -234,6 +237,7 @@ class RemovalRecovery:
     operation: str
     covered: frozenset[Path]
     models: Path
+    recipe: str
     categories: tuple[str, ...] | None = None
 
     def explains(self, blocker: str) -> bool:
@@ -255,7 +259,9 @@ class RemovalRecovery:
         with _pinned_directory(directory) as descriptor:
             progress = _read_progress(descriptor, operation)
         covered = {path for entry in progress.entries for path in (entry.path, entry.quarantine)}
-        return cls(operation, frozenset(covered), progress.models, progress.categories)
+        return cls(
+            operation, frozenset(covered), progress.models, progress.recipe, progress.categories
+        )
 
 
 def _unpublished_directory(descriptor: int, name: str) -> bool:
@@ -389,13 +395,14 @@ def create_deletion_journal(
     prefix: Path,
     operation: str,
     models: Path,
+    recipe: str,
     entries: tuple[RemovalEntry, ...],
     *,
     categories: tuple[str, ...] | None = None,
 ) -> Iterator[DeletionJournal]:
     """Publish durable deletion intent before any of its entries can be detached."""
     directory = _journal_directory(prefix, operation)
-    progress = DeletionProgress(operation, models, entries, categories)
+    progress = DeletionProgress(operation, models, recipe, entries, categories)
     if any(entry.state != "pending" for entry in entries):
         raise ValueError("New deletion entries must be pending")
     _check_progress_scope(prefix, progress)
@@ -472,6 +479,11 @@ def _operation_id(value: str) -> None:
         raise ValueError("Invalid removal operation ID")
 
 
+def _recipe_id(value: str) -> None:
+    if not isinstance(value, str) or _RECIPE.fullmatch(value) is None:
+        raise ValueError("Invalid removal recipe ID")
+
+
 def _journal_directory(prefix: Path, operation: str) -> Path:
     _operation_id(operation)
     return _journal_root(prefix) / operation
@@ -533,7 +545,7 @@ def _ensure_directory(path: Path) -> None:
 
 
 def _encode(progress: DeletionProgress) -> bytes:
-    document = {"schema": 2, **asdict(progress)}
+    document = {"schema": 3, **asdict(progress)}
     return json.dumps(document, sort_keys=True, default=str).encode() + b"\n"
 
 
@@ -552,13 +564,16 @@ def _read_progress(descriptor: int, operation: str) -> DeletionProgress:
     content = read_private_record(descriptor, _RECORD, max_bytes=_MAX_BYTES)
     try:
         raw = json.loads(content)
-        if raw["schema"] != 2 or raw["operation"] != operation:
+        if raw["schema"] != 3:
+            raise ValueError("Unsupported deletion journal schema")
+        if raw["operation"] != operation:
             raise ValueError("Invalid deletion journal identity")
         saved = raw.get("categories")
         categories = None if saved is None else tuple(cast("list[str]", saved))
         progress = DeletionProgress(
             operation,
             Path(raw["models"]),
+            str(raw["recipe"]),
             tuple(_entry(item) for item in raw["entries"]),
             categories,
         )

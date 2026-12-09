@@ -1,4 +1,5 @@
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -563,7 +564,8 @@ def test_retire_recorded_exchange_finishes_staging_for_a_vanished_transfer(
 
 def _interrupted_retirement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Path, TransferPublication]:
+) -> tuple[Path, TransferPublication, TransferPublication]:
+    """Return the consumer plus the prepared and published records of an interrupted exchange."""
     donor = tmp_path / "donor"
     donor.mkdir()
     original = donor / "model.gguf"
@@ -581,19 +583,35 @@ def _interrupted_retirement(
         materialize(
             transfer, verify=lambda _: None, allow_copy=True, record_publication=records.append
         )
-    return link, records[-1]
+    return link, records[0], records[-1]
 
 
 def test_retire_recorded_exchange_finishes_a_stage_emptied_by_a_crash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    link, evidence = _interrupted_retirement(tmp_path, monkeypatch)
+    link, prepared, published = _interrupted_retirement(tmp_path, monkeypatch)
+    assert not prepared.published
+    assert published.published
     monkeypatch.undo()
-    (evidence.staging / "payload").unlink()
+    (prepared.staging / "payload").unlink()
 
-    retire_recorded_exchange(evidence)
+    retire_recorded_exchange(prepared)
 
-    assert not evidence.staging.exists()
+    assert not prepared.staging.exists()
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"payload"
+
+
+def test_retire_recorded_exchange_refuses_an_unrecorded_exchange_without_its_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link, prepared, _published = _interrupted_retirement(tmp_path, monkeypatch)
+    monkeypatch.undo()
+    shutil.rmtree(prepared.staging)
+
+    with pytest.raises(ValueError, match="Retention staging is missing"):
+        retire_recorded_exchange(prepared)
+
     assert not link.is_symlink()
     assert link.read_bytes() == b"payload"
 
@@ -601,12 +619,13 @@ def test_retire_recorded_exchange_finishes_a_stage_emptied_by_a_crash(
 def test_retire_recorded_exchange_accepts_an_already_retired_stage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    link, evidence = _interrupted_retirement(tmp_path, monkeypatch)
-    retire_recorded_exchange(evidence)
+    link, _prepared, published = _interrupted_retirement(tmp_path, monkeypatch)
+    monkeypatch.undo()
+    retire_recorded_exchange(published)
 
-    retire_recorded_exchange(evidence)
+    retire_recorded_exchange(published)
 
-    assert not evidence.staging.exists()
+    assert not published.staging.exists()
     assert not link.is_symlink()
     assert link.read_bytes() == b"payload"
 
