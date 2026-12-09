@@ -20,10 +20,13 @@ UNSUPPORTED_CLONE = UNSUPPORTED_LINK | {errno.ENOTTY, errno.EINVAL, errno.ENOSYS
 PAYLOAD_SUFFIXES = {".bin", ".gguf", ".safetensors"}
 
 
-class FileRecord(TypedDict):
+class FileClaim(TypedDict):
     size: int
-    mtime_ns: int
     sha256: str
+
+
+class FileRecord(FileClaim):
+    mtime_ns: int
 
 
 def sha256(path: Path) -> str:
@@ -142,15 +145,15 @@ def verify_inventory(
 
 
 def verify_file_record(
-    path: Path, record: FileRecord, *, verify: bool = False, sizes_only: bool = False
+    path: Path, record: FileClaim, *, verify: bool = False, sizes_only: bool = False
 ) -> None:
-    """Validate a file at an already checked path against its preparation record."""
+    """Check size and checksum; a preparation record may supply a fast-path mtime."""
     info = file_info(path)
     if info.st_size != record["size"]:
         raise ValueError(f"Preparation size mismatch: {path}")
     if (
         not sizes_only
-        and (verify or info.st_mtime_ns != record["mtime_ns"])
+        and (verify or info.st_mtime_ns != record.get("mtime_ns"))
         and sha256(path) != record["sha256"]
     ):
         raise ValueError(f"Preparation checksum mismatch: {path}")

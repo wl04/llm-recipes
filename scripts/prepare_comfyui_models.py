@@ -34,9 +34,14 @@ class Checkpoint:
     def url(self) -> str:
         return f"https://huggingface.co/{self.repository}/resolve/{self.revision}/{self.filename}"
 
-    def path(self, recipe_root: Path) -> Path:
+    @property
+    def relative_path(self) -> str:
+        """Location beneath the recipe data root, independent of the filesystem."""
         relative = self.filename if "/" in self.filename else f"checkpoints/{self.filename}"
-        return artifact_path(recipe_root, f"models/{relative}")
+        return f"models/{relative}"
+
+    def path(self, recipe_root: Path) -> Path:
+        return artifact_path(recipe_root, self.relative_path)
 
 
 def parse_checkpoint(lock: object, path: Path, *, workflow: bool = False) -> Checkpoint:
