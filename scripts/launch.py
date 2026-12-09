@@ -37,7 +37,8 @@ from launcher import (
 from preparation_cli import operation_command, prepare_command
 from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
-from removal_safety import REMOVAL_CATEGORIES, plan_removal
+from removal_cli import recover_command, removal_command
+from removal_safety import REMOVAL_CATEGORIES
 from terminal_output import status_line
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,16 +101,55 @@ def parser() -> argparse.ArgumentParser:
     sources = recover.add_mutually_exclusive_group()
     sources.add_argument("--direct", action="store_true", help="reconcile a direct Docker writer")
     sources.add_argument("--serving", action="store_true", help="reconcile container creation")
-    recover.add_argument("--models", type=Path, help="data root for direct writer recovery")
+    sources.add_argument("--removal", action="store_true", help="converge a journaled removal")
+    recover.add_argument(
+        "--models", type=Path, help="data root for direct writer or removal recovery"
+    )
+    recover.add_argument(
+        "--trial-registry",
+        type=Path,
+        action="append",
+        default=[],
+        help="Git common directory holding retained trials (repeatable)",
+    )
+    recover.add_argument(
+        "--allow-copy", action="store_true", help="permit a retained payload copy when needed"
+    )
     recover.add_argument("--json", action="store_true")
     cancel = commands.add_parser("cancel", help="request cancellation of a preparation job")
     cancel.add_argument("identifier")
     commands.add_parser("authenticate", help="reauthenticate for noninteractive Docker commands")
     for action in ("remove", "clean"):
-        removal = commands.add_parser(action, help=f"inspect local recipe {action} scope")
+        removal = commands.add_parser(
+            action,
+            help=f"{action} recipe-owned local artifacts; preview with --dry-run",
+        )
         removal.add_argument("recipe")
         removal.add_argument("--models", type=Path, default=paths.data_home())
-        removal.add_argument("--dry-run", action="store_true", required=True)
+        scope = removal.add_mutually_exclusive_group(required=True)
+        scope.add_argument(
+            "--dry-run", action="store_true", help="report the scope without changing artifacts"
+        )
+        scope.add_argument(
+            "--yes", action="store_true", help="delete exactly the scope reported by --dry-run"
+        )
+        removal.add_argument(
+            "--yes-user-data",
+            action="store_true",
+            help="additionally authorize deleting recipe-owned user data",
+        )
+        removal.add_argument(
+            "--allow-copy",
+            action="store_true",
+            help="copy a retained payload when neither a hard link nor a reflink is available",
+        )
+        removal.add_argument(
+            "--trial-registry",
+            type=Path,
+            action="append",
+            default=[],
+            help="Git common directory holding retained trials (repeatable)",
+        )
         removal.add_argument("--json", action="store_true")
         if action == "clean":
             removal.add_argument(
@@ -359,74 +399,6 @@ def _launch_ready(recipe: Recipe, options: LaunchOptions) -> int:
     return status
 
 
-def _remove_preview(args: argparse.Namespace) -> int:
-    plan = plan_removal(
-        paths.runtime_prefix().expanduser(),
-        args.models.expanduser(),
-        canonical_recipe_id(args.recipe),
-        categories=tuple(args.artifacts) if args.action == "clean" else None,
-    )
-    inventory, transfers, blockers = plan.inventory, plan.transfers, plan.blockers
-    excluded = tuple(item.path for item in plan.excluded)
-    category_details = (
-        {"categories": plan.categories, "excluded": excluded} if plan.categories is not None else {}
-    )
-    action = "Clean" if plan.categories is not None else "Removal"
-    if args.json:
-        print(
-            json.dumps(
-                {
-                    "prefix": inventory.prefix,
-                    "models": inventory.models,
-                    "recipe": inventory.recipe,
-                    "artifacts": [
-                        {
-                            "path": item.path,
-                            "kind": item.kind,
-                            "device": item.device,
-                            "inode": item.inode,
-                            "ownership": item.ownership,
-                        }
-                        for item in inventory.artifacts
-                    ],
-                    "shared": inventory.shared,
-                    "user_data": inventory.user_data,
-                    **category_details,
-                    "state": "preview",
-                    "blockers": blockers,
-                    "transfers": [
-                        {
-                            "source": item.source,
-                            "destination": item.link,
-                            "logical_bytes": item.logical_bytes,
-                        }
-                        for item in transfers
-                    ],
-                },
-                default=str,
-            )
-        )
-    else:
-        print(f"{action} inventory for {inventory.recipe} in {inventory.models}")
-        for item in inventory.artifacts:
-            print(f"  {item.kind}: {item.path}")
-        for path in excluded:
-            print(f"  outside selected categories: {path}")
-        for path in inventory.shared:
-            print(f"  retained: {path}")
-        for path in inventory.user_data:
-            print(f"  user data (destructive): {path}")
-        for transfer in transfers:
-            print(
-                f"  preserve: {transfer.link} from {transfer.source} "
-                f"({transfer.logical_bytes:,} bytes)"
-            )
-        for blocker in blockers:
-            print(status_line("blocked", action, blocker))
-        print("Inventory only; no artifacts changed.")
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     """Resolve CLI inputs and invoke reusable launch operations."""
     cli = parser()
@@ -437,12 +409,14 @@ def main(argv: list[str] | None = None) -> int:
 
             return run_tui()
         if args.action in {"remove", "clean"}:
-            return _remove_preview(args)
+            return removal_command(args, checkout=ROOT)
         if args.action == "ps":
             return _ps(args)
         if args.action == "status" and args.json:
             return _status(args)
         if args.action in ("jobs", "recover", "cancel", "authenticate"):
+            if args.action == "recover" and args.removal:
+                return recover_command(args, checkout=ROOT)
             return operation_command(args)
         if args.action not in ("start", "list", "doctor", "readiness", "prepare"):
             return _lifecycle(args)
