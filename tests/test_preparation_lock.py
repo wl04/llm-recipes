@@ -2,7 +2,6 @@
 
 import fcntl
 import os
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -69,26 +68,33 @@ def test_prepare_wrapper_targets_serving_model_root_for_shipped_recipe(
         '  "docker --host unix:///tmp/engine.sock container "*) exit 0;;\n'
         "  *) exit 99;;\nesac\n"
     )
-    python = tmp_path / "python3"
-    python.write_text(
-        '#!/bin/sh\ncase "$1" in\n'
-        '  */gpu_access.py) printf "%s\\n" --device=/dev/kfd ;;\n'
-        f'  *) exec {shlex.quote(sys.executable)} "$@" ;;\nesac\n'
+    sudo.chmod(0o755)
+    gpu_group = "42424"
+    (tmp_path / "sitecustomize.py").write_text(
+        f"import launcher\nlauncher.gpu_groups = lambda: [{gpu_group}]\n"
     )
-    for executable in (sudo, python):
-        executable.chmod(0o755)
-    environment = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    environment = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "PYTHONPATH": os.pathsep.join((str(tmp_path), str(root / "scripts"))),
+        "LLM_RECIPES_PYTHON": sys.executable,
+    }
 
     result = subprocess.run(
         ["bash", RECIPE_SCRIPTS / "prepare-models.sh", recipe, action, tmp_path / "models"],
-        check=True,
+        check=False,
         text=True,
         capture_output=True,
         env=environment,
         timeout=10,
     )
 
+    assert result.returncode == 0, result.stderr
     arguments = result.stderr.splitlines()
+    if action == "quantize-draft":
+        assert arguments[arguments.index("--group-add") + 1] == gpu_group
+    else:
+        assert "--group-add" not in arguments
     container_recipe = Path(arguments[arguments.index("--recipe") + 1])
     assert arguments[-1] == action
     assert f"type=bind,src={recipe},dst={container_recipe},readonly" in arguments
