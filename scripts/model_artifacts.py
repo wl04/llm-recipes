@@ -199,16 +199,12 @@ def staged_preparation(final: Path, owner: Mapping[str, object]) -> Iterator[Pat
     artifact_path(final.parent, stage.name)
     marker = stage / "preparing.json"
     if stage.exists():
-        has_payload = any(path != marker for path in stage.iterdir())
-        if has_payload:
-            try:
-                previous = json.loads(artifact_path(stage, marker.name).read_text())
-            except (OSError, ValueError) as error:
-                raise ValueError(
-                    f"Cannot verify partial preparation at {stage}: {error}"
-                ) from error
-            if previous != owner:
-                raise ValueError(f"Conflicting partial preparation at {stage}")
+        try:
+            previous = json.loads(artifact_path(stage, marker.name).read_text())
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Cannot verify partial preparation at {stage}: {error}") from error
+        if previous != owner:
+            raise ValueError(f"Conflicting partial preparation at {stage}")
         try:
             shutil.rmtree(stage)
         except OSError as error:

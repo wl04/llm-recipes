@@ -107,15 +107,82 @@ def download(root: Path, spec: dict[str, Any], data_root: Path | None = None) ->
     print(f"Prepared: {destination}", flush=True)
 
 
+def prepare_downloads(
+    root: Path,
+    prepared: Path,
+    lock: dict[str, Any],
+    build: dict[str, Any],
+    *,
+    use_draft: bool = True,
+) -> None:
+    """Prepare target weights and only the original draft needed for a missing conversion."""
+    need_source = use_draft and not conversion_is_prepared(prepared, lock, build)
+    download(root, lock["target"], root.parents[1])
+    if need_source:
+        download(root, lock["draft"], root.parents[1])
+
+
+def conversion_is_prepared(prepared: Path, lock: dict[str, Any], build: dict[str, Any]) -> bool:
+    """Rehash a compatible converted draft; missing output is false, invalid output raises."""
+    from model_artifacts import artifact_path
+
+    output = artifact_path(prepared, lock["conversion"]["directory"])
+    try:
+        output.stat()
+    except FileNotFoundError:
+        return False
+    receipt = exl3_layout.read_object(artifact_path(output, "prepared.json"))
+    if receipt.get("build") != build or not conversion_matches(receipt, lock):
+        raise ValueError(f"Conflicting EXL3 draft preparation: {output}")
+    checked_records(output, receipt, verify=True)
+    return True
+
+
 def quantize(root: Path, prepared: Path, lock: dict[str, Any], build: dict[str, Any]) -> None:
+    """Reuse a verified draft or publish a conversion from owned, restartable staging."""
+    from model_artifacts import artifact_path, staged_preparation
+
+    if conversion_is_prepared(prepared, lock, build):
+        print(f"Verified existing converted draft: {prepared}", flush=True)
+        return
+    output = artifact_path(prepared, lock["conversion"]["directory"])
+    legacy_work = artifact_path(prepared, lock["conversion"]["work_directory"])
+    try:
+        legacy_work.stat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError(f"Unowned conversion workspace requires recovery: {legacy_work}")
+    owner = {"models": lock, "image": build, "operation": "exl3-draft"}
+    with staged_preparation(output, owner) as stage:
+        workspace = stage / "conversion"
+        _convert(root, workspace, lock, build)
+        draft = artifact_path(workspace, lock["conversion"]["directory"])
+        receipt = exl3_layout.read_object(artifact_path(draft, "prepared.json"))
+        records = checked_records(draft, receipt, verify=True)
+        if {"preparing.json", "conversion"} & set(records):
+            raise ValueError("Converter produced a reserved staging filename")
+        write_json(
+            draft / "prepared.json", {**receipt, "target": lock["target"], "inventory": records}
+        )
+        for path in draft.iterdir():
+            path.rename(stage / path.name)
+        try:
+            shutil.rmtree(workspace)
+        except OSError as error:
+            raise ValueError(
+                f"Cannot clear conversion workspace at {workspace}: {error}"
+            ) from error
+    print(f"Published converted draft: {output}", flush=True)
+
+
+def _convert(root: Path, prepared: Path, lock: dict[str, Any], build: dict[str, Any]) -> None:
     source = root / lock["draft"]["directory"]
     output = prepared / lock["conversion"]["directory"]
     work = prepared / lock["conversion"]["work_directory"]
     for path in (output, work):
         if path.exists():
-            raise RuntimeError(
-                f"Refusing to overwrite {path}; move it aside before a fresh conversion"
-            )
+            raise RuntimeError(f"Refusing to overwrite {path}")
     verify(source, lock["draft"])
     prepared.mkdir(parents=True, exist_ok=True)
 
@@ -305,32 +372,34 @@ def cli() -> None:
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--no-draft", action="store_true")
     args = parser.parse_args()
+    if args.no_draft and args.action == "quantize-draft":
+        parser.error("--no-draft cannot be used with quantize-draft")
     recipe = args.recipe.resolve()
     try:
         pins = exl3_layout.selection(recipe)
         args.models = model_root(recipe, args.models)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    image_lock = exl3_layout.read_object(Path("/opt/build/versions.lock.json"))
-    recipe_lock = exl3_layout.read_object(RUNTIME / pins / "container/versions.lock.json")
-    if image_lock != recipe_lock:
-        raise RuntimeError("Image build pins differ from the checkout; rebuild the recipe image")
-    lock = exl3_layout.read_object(recipe / "config/models.lock.json")
-    args.models.mkdir(parents=True, exist_ok=True)
-    # One preparation process per mounted model directory, including downloads.
-    with preparation_lock(args.models):
-        if args.action == "download":
-            sys.path.append("/repo-scripts")
-            for name in ("target", "draft"):
-                download(args.models, lock[name], args.models.parents[1])
-        elif args.action == "quantize-draft":
-            quantize(args.models, exl3_layout.prepared_root(args.models, pins), lock, image_lock)
-        else:
-            sys.path.append("/repo-scripts")
-            try:
+    sys.path.append("/repo-scripts")
+    try:
+        image_lock = exl3_layout.read_object(Path("/opt/build/versions.lock.json"))
+        recipe_lock = exl3_layout.read_object(RUNTIME / pins / "container/versions.lock.json")
+        if image_lock != recipe_lock:
+            raise ValueError("Image build pins differ from the selected runtime")
+        lock = exl3_layout.read_object(recipe / "config/models.lock.json")
+        prepared = exl3_layout.prepared_root(args.models, pins)
+        args.models.mkdir(parents=True, exist_ok=True)
+        with preparation_lock(args.models):
+            if args.action == "download":
+                prepare_downloads(
+                    args.models, prepared, lock, image_lock, use_draft=not args.no_draft
+                )
+            elif args.action == "quantize-draft":
+                quantize(args.models, prepared, lock, image_lock)
+            else:
                 prepare_local(
                     args.models,
-                    exl3_layout.prepared_root(args.models, pins),
+                    prepared,
                     args.donor,
                     lock,
                     image_lock,
@@ -338,8 +407,8 @@ def cli() -> None:
                     allow_copy=args.allow_copy,
                     verify_local=args.verify,
                 )
-            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
-                parser.exit(1, f"{recipe.name}: {error}\n")
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        parser.exit(1, f"{recipe.name}: {error}\n")
 
 
 if __name__ == "__main__":

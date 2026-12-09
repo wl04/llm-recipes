@@ -2,7 +2,7 @@ import errno
 from pathlib import Path
 
 import pytest
-from model_artifacts import inventory, stage_files, verify_inventory
+from model_artifacts import inventory, stage_files, staged_preparation, verify_inventory
 
 
 def test_stage_files_keeps_payload_after_removing_donor(tmp_path: Path) -> None:
@@ -49,3 +49,44 @@ def test_stage_files_requires_consent_when_neither_link_nor_clone_works(
     stage_files(donor, tmp_path / "allowed", records, allow_copy=True)
 
     assert (tmp_path / "allowed/weights.bin").read_bytes() == b"weights"
+
+
+@pytest.mark.parametrize("marker", [None, "{", '{"operation":"foreign"}'])
+def test_staged_preparation_preserves_empty_partial_when_ownership_is_unproven(
+    tmp_path: Path,
+    marker: str | None,
+) -> None:
+    final = tmp_path / "prepared"
+    partial = tmp_path / ".prepared.partial"
+    partial.mkdir()
+    if marker is not None:
+        (partial / "preparing.json").write_text(marker)
+
+    with (
+        pytest.raises(ValueError, match="partial preparation"),
+        staged_preparation(final, {"operation": "expected"}),
+    ):
+        pytest.fail("Unowned staging accepted")
+
+    assert partial.is_dir()
+    assert not final.exists()
+    if marker is None:
+        assert list(partial.iterdir()) == []
+    else:
+        assert (partial / "preparing.json").read_text() == marker
+
+
+def test_staged_preparation_restarts_marker_only_partial_when_ownership_matches(
+    tmp_path: Path,
+) -> None:
+    final = tmp_path / "prepared"
+    partial = tmp_path / ".prepared.partial"
+    partial.mkdir()
+    (partial / "preparing.json").write_text('{"operation":"expected"}')
+
+    with staged_preparation(final, {"operation": "expected"}) as stage:
+        (stage / "weights.bin").write_bytes(b"weights")
+
+    assert (final / "weights.bin").read_bytes() == b"weights"
+    assert not partial.exists()
+    assert not (final / "preparing.json").exists()

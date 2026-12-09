@@ -274,3 +274,326 @@ def test_download_reuses_lfs_weights_from_another_recipe(
     preparation.download(root, model_spec, tmp_path)
 
     assert (root / "model" / ARTIFACT).samefile(old)
+
+
+@pytest.fixture
+def conversion_lock() -> dict[str, object]:
+    return {
+        "target": {"directory": "target", "files": ["config.json", ARTIFACT]},
+        "draft": {"directory": "original", "files": ["config.json", ARTIFACT]},
+        "conversion": {
+            "directory": "converted",
+            "work_directory": "work",
+            "arguments": ["-b", "3.0"],
+        },
+    }
+
+
+@pytest.fixture
+def converter(
+    tmp_path: Path,
+    preparation: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    conversion_lock: dict[str, object],
+) -> ModuleType:
+    import argparse
+
+    source = tmp_path / "original"
+    source.mkdir()
+    (source / "config.json").write_text("{}")
+    (source / ARTIFACT).write_bytes(PAYLOAD)
+    (source / "prepared.json").write_text(
+        json.dumps(
+            {
+                "source": conversion_lock["draft"],
+                "sha256": {"config.json": hashlib.sha256(b"{}").hexdigest(), ARTIFACT: CHECKSUM},
+            }
+        )
+    )
+    parser = argparse.ArgumentParser()
+    for flag in ("-i", "-o", "-w", "-d", "-b"):
+        parser.add_argument(flag)
+    module = ModuleType("exllamav3.conversion.convert_model")
+
+    def convert(args: argparse.Namespace, state: object) -> None:
+        output, work = Path(args.o), Path(args.w)
+        output.mkdir(parents=True)
+        work.mkdir(parents=True)
+        (work / "checkpoint").write_text("working state")
+        (output / "config.json").write_text("{}")
+        (output / ARTIFACT).write_bytes(PAYLOAD)
+
+    module.__dict__.update(
+        parser=parser, prepare=lambda args: (args, None, True, None), main=convert
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(preparation.gpu, "selected_device", lambda: (0, None))
+    return module
+
+
+def test_quantize_reuses_verified_output_without_source_or_gpu(
+    tmp_path: Path,
+    preparation: ModuleType,
+    converter: ModuleType,
+    conversion_lock: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    build = {"engine": "locked"}
+    preparation.quantize(tmp_path, tmp_path, conversion_lock, build)
+    receipt = tmp_path / "converted/prepared.json"
+    before = receipt.read_bytes(), receipt.stat().st_mtime_ns
+    shutil.rmtree(tmp_path / "original")
+    monkeypatch.setattr(preparation.gpu, "selected_device", lambda: pytest.fail("GPU accessed"))
+    monkeypatch.setattr(converter, "main", lambda *args: pytest.fail("Conversion rerun"))
+
+    preparation.quantize(tmp_path, tmp_path, conversion_lock, build)
+
+    assert (receipt.read_bytes(), receipt.stat().st_mtime_ns) == before
+    assert (tmp_path / "converted" / ARTIFACT).read_bytes() == PAYLOAD
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / ".converted.partial").exists()
+
+
+def test_quantize_retries_owned_staging_without_publishing_failed_output(
+    tmp_path: Path,
+    preparation: ModuleType,
+    converter: ModuleType,
+    conversion_lock: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    succeed = converter.main
+
+    def fail(args: object, state: object) -> None:
+        succeed(args, state)
+        raise RuntimeError("conversion interrupted")
+
+    monkeypatch.setattr(converter, "main", fail)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        preparation.quantize(tmp_path, tmp_path, conversion_lock, {"engine": "locked"})
+    assert not (tmp_path / "converted").exists()
+    assert (tmp_path / ".converted.partial/preparing.json").is_file()
+    monkeypatch.setattr(converter, "main", succeed)
+
+    preparation.quantize(tmp_path, tmp_path, conversion_lock, {"engine": "locked"})
+
+    assert (tmp_path / "converted" / ARTIFACT).read_bytes() == PAYLOAD
+    assert not (tmp_path / ".converted.partial").exists()
+    assert not (tmp_path / "work").exists()
+
+
+def test_prepare_downloads_skips_draft_when_disabled(
+    tmp_path: Path,
+    preparation: ModuleType,
+    conversion_lock: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested: list[object] = []
+    monkeypatch.setattr(preparation, "download", lambda root, spec, data: requested.append(spec))
+    monkeypatch.setattr(
+        preparation, "conversion_is_prepared", lambda *args: pytest.fail("Draft checked")
+    )
+
+    preparation.prepare_downloads(tmp_path, tmp_path, conversion_lock, {}, use_draft=False)
+
+    assert requested == [conversion_lock["target"]]
+
+
+def test_prepare_downloads_skips_source_when_converted_draft_is_valid(
+    tmp_path: Path,
+    preparation: ModuleType,
+    converter: ModuleType,
+    conversion_lock: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    build = {"engine": "locked"}
+    preparation.quantize(tmp_path, tmp_path, conversion_lock, build)
+    requested: list[object] = []
+    monkeypatch.setattr(preparation, "download", lambda root, spec, data: requested.append(spec))
+
+    preparation.prepare_downloads(tmp_path, tmp_path, conversion_lock, build)
+
+    assert requested == [conversion_lock["target"]]
+
+
+def test_prepare_downloads_requests_source_when_converted_draft_is_missing(
+    tmp_path: Path,
+    preparation: ModuleType,
+    conversion_lock: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested: list[object] = []
+    monkeypatch.setattr(preparation, "download", lambda root, spec, data: requested.append(spec))
+
+    preparation.prepare_downloads(tmp_path, tmp_path, conversion_lock, {})
+
+    assert requested == [conversion_lock["target"], conversion_lock["draft"]]
+
+
+def test_cli_downloads_only_target_when_drafting_is_disabled(
+    tmp_path: Path,
+    preparation: ModuleType,
+    conversion_lock: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recipe = tmp_path / "recipe"
+    (recipe / "config").mkdir(parents=True)
+    (recipe / "config/launch.json").write_text('{"runtime":"exllamav3-tabbyapi"}')
+    (recipe / "config/models.lock.json").write_text(json.dumps(conversion_lock))
+    read_object = preparation.exl3_layout.read_object
+
+    def read_lock(path: Path) -> object:
+        if path.name == "versions.lock.json":
+            return {"engine": "locked"}
+        return read_object(path)
+
+    monkeypatch.setattr(preparation.exl3_layout, "read_object", read_lock)
+    requested: list[object] = []
+    monkeypatch.setattr(preparation, "download", lambda root, spec, data: requested.append(spec))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prepare_models.py",
+            "--recipe",
+            str(recipe),
+            "--models",
+            str(tmp_path / "models"),
+            "download",
+            "--no-draft",
+        ],
+    )
+
+    preparation.cli()
+
+    assert requested == [conversion_lock["target"]]
+
+
+@pytest.mark.parametrize("explicit_root", [False, True])
+def test_prepare_wrapper_forwards_no_draft_without_probing_gpu(
+    tmp_path: Path,
+    explicit_root: bool,
+) -> None:
+    import os
+    import subprocess
+
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    python = binaries / "python3"
+    python.write_text(
+        '#!/bin/sh\nset -eu\ncase "$1" in\n'
+        '  */exl3_layout.py) printf "example:pinned\\n";;\n'
+        '  */paths.py) printf "%s\\n" "$LLM_RECIPES_HOME";;\n'
+        '  *) echo "unexpected GPU or Python call" >&2; exit 99;;\nesac\n'
+    )
+    sudo = binaries / "sudo"
+    sudo.write_text('#!/bin/sh\nset -eu\nprintf "%s\\n" "$@"\n')
+    python.chmod(0o755)
+    sudo.chmod(0o755)
+    recipe = tmp_path / "recipe"
+    recipe.mkdir()
+    models = tmp_path / "models"
+    environment = {
+        **os.environ,
+        "PATH": f"{binaries}:{os.defpath}",
+        "LLM_RECIPES_HOME": str(models),
+    }
+    command = ["bash", str(RECIPE_SCRIPTS / "prepare-models.sh"), str(recipe), "download"]
+    if explicit_root:
+        command.append(str(models))
+    command.append("--no-draft")
+
+    result = subprocess.run(
+        command,
+        check=False,
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-2:] == ["download", "--no-draft"]
+    assert models.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("location", "message"),
+    [("converted", "Cannot read"), ("work", "Unowned"), (".converted.partial", "Cannot verify")],
+)
+def test_quantize_preserves_unknown_artifacts_without_running_converter(
+    tmp_path: Path,
+    preparation: ModuleType,
+    converter: ModuleType,
+    conversion_lock: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    location: str,
+    message: str,
+) -> None:
+    unknown = tmp_path / location
+    unknown.mkdir()
+    (unknown / "keep").write_bytes(PAYLOAD)
+    monkeypatch.setattr(converter, "main", lambda *args: pytest.fail("Conversion started"))
+
+    with pytest.raises(ValueError, match=message):
+        preparation.quantize(tmp_path, tmp_path, conversion_lock, {"engine": "locked"})
+
+    assert (unknown / "keep").read_bytes() == PAYLOAD
+    assert sorted(path.name for path in unknown.iterdir()) == ["keep"]
+
+
+def test_quantize_preserves_shared_payload_when_verification_fails(
+    tmp_path: Path,
+    preparation: ModuleType,
+    converter: ModuleType,
+    conversion_lock: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    build = {"engine": "locked"}
+    preparation.quantize(tmp_path, tmp_path, conversion_lock, build)
+    weight = tmp_path / "converted" / ARTIFACT
+    donor = tmp_path / "donor.safetensors"
+    os.link(weight, donor)
+    modified = weight.stat()
+    weight.write_bytes(b"x" * len(PAYLOAD))
+    os.utime(weight, ns=(modified.st_atime_ns, modified.st_mtime_ns))
+    receipt = (tmp_path / "converted/prepared.json").read_bytes()
+    monkeypatch.setattr(converter, "main", lambda *args: pytest.fail("Conversion started"))
+
+    with pytest.raises(ValueError, match="checksum"):
+        preparation.quantize(tmp_path, tmp_path, conversion_lock, build)
+
+    assert weight.samefile(donor)
+    assert weight.read_bytes() == b"x" * len(PAYLOAD)
+    assert (tmp_path / "converted/prepared.json").read_bytes() == receipt
+
+
+def test_local_upgrade_publishes_staged_conversion_without_intermediate_directories(
+    tmp_path: Path,
+    preparation: ModuleType,
+    converter: ModuleType,
+    conversion_lock: dict[str, object],
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "config.json").write_text("{}")
+    (target / ARTIFACT).write_bytes(PAYLOAD)
+    (target / "prepared.json").write_text(
+        json.dumps(
+            {
+                "source": conversion_lock["target"],
+                "sha256": {"config.json": hashlib.sha256(b"{}").hexdigest(), ARTIFACT: CHECKSUM},
+            }
+        )
+    )
+    output = tmp_path / "prepared/v1.0.0"
+
+    preparation.prepare_local(tmp_path, output, "base", conversion_lock, {"engine": "locked"})
+
+    assert sorted(path.name for path in output.iterdir()) == ["converted"]
+    assert (output / "converted" / ARTIFACT).read_bytes() == PAYLOAD
+    assert not list((tmp_path / "prepared").glob(".*.partial"))
