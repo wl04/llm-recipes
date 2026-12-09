@@ -1,17 +1,28 @@
 import json
 import os
-from collections.abc import Iterator
+import shutil
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import cast
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 import removal_execution
 import removal_journal
+import retained_artifacts
 from docker_endpoint import DockerEngine
 from local_artifacts import reserve_output
+from removal_entries import pin_removal_entry
 from removal_execution import execute_removal, recover_removal
-from removal_journal import removal_journal_state, removal_operations, require_no_removal_operations
+from removal_journal import (
+    create_deletion_journal,
+    removal_journal_state,
+    removal_operations,
+    require_no_removal_operations,
+)
 from removal_safety import plan_removal
+from retained_artifacts import Transfer
 
 _PAYLOAD = b"payload"
 _DIGEST = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"
@@ -327,4 +338,334 @@ def test_execute_removal_blocks_while_retention_staging_is_unresolved(tmp_path: 
 
     assert staging.is_dir()
     assert (models / "recipes/alpha/donor.safetensors").is_file()
+    require_no_removal_operations(prefix)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_execute_removal_removes_ownership_records_of_nested_outputs(tmp_path: Path) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    _donor(models)
+    outer = models / "baselines/alpha"
+    stamp = outer / "20260212T090000Z"
+    stamp.mkdir(parents=True)
+    reserve_output(prefix, models, "alpha", stamp, "baselines")
+    (stamp / "server-logs").mkdir()
+    plan = plan_removal(prefix, models, "alpha")
+
+    execute_removal(
+        plan,
+        checkout=checkout,
+        trial_registries=(),
+        confirm=True,
+        engine=Mock(spec=DockerEngine),
+    )
+
+    assert not outer.exists()
+    assert not list((prefix / "ownership/outputs").glob("*.json"))
+    assert removal_operations(prefix) == ()
+    require_no_removal_operations(prefix)
+    assert plan_removal(prefix, models, "alpha").inventory.artifacts == ()
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_keeps_evidence_bound_to_its_consumer_after_the_plan_reorders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    donor = _donor(models)
+    beta = _consumer_link(models, donor)
+    shutil.copytree(checkout / "recipes/beta", checkout / "recipes/gamma")
+    gamma = models / "recipes/gamma/models/checkpoints/model.safetensors"
+    gamma.parent.mkdir(parents=True)
+    gamma.symlink_to(donor)
+    plan = plan_removal(prefix, models, "alpha")
+    assert {transfer.link for transfer in plan.transfers} == {beta, gamma}
+    publish = retained_artifacts.materialize
+
+    def interrupted(transfer: Transfer, **kwargs: object) -> None:
+        if transfer.link == gamma:
+            raise ValueError("injected staging interruption")
+        cast("Callable[..., None]", publish)(transfer, **kwargs)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(removal_execution, "materialize", interrupted)
+        with pytest.raises(ValueError, match="requires recovery"):
+            execute_removal(
+                plan,
+                checkout=checkout,
+                trial_registries=(),
+                confirm=True,
+                allow_copy=True,
+                engine=Mock(spec=DockerEngine),
+            )
+
+    (operation,) = removal_operations(prefix)
+    assert beta.is_file()
+    assert gamma.is_symlink()
+
+    recovered = recover_removal(
+        prefix,
+        models,
+        "alpha",
+        operation,
+        checkout=checkout,
+        trial_registries=(),
+        allow_copy=True,
+        engine=Mock(spec=DockerEngine),
+    )
+
+    assert recovered.preserved == (gamma,)
+    assert gamma.is_file()
+    assert gamma.read_bytes() == _PAYLOAD
+    assert beta.read_bytes() == _PAYLOAD
+    assert not donor.exists()
+    assert removal_operations(prefix) == ()
+    require_no_removal_operations(prefix)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_clears_its_own_unrecorded_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    donor = _donor(models)
+    link = _consumer_link(models, donor)
+    plan = plan_removal(prefix, models, "alpha")
+    left: list[Path] = []
+
+    def interrupted(_transfer: Transfer, **kwargs: object) -> None:
+        staging = kwargs["staging"]
+        assert isinstance(staging, Path)
+        (staging / "payload").mkdir(parents=True)
+        (staging / "payload" / "model.safetensors").write_bytes(_PAYLOAD)
+        left.append(staging)
+        raise OSError("interrupted while staging")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(removal_execution, "materialize", interrupted)
+        with pytest.raises(ValueError, match="requires recovery"):
+            execute_removal(
+                plan,
+                checkout=checkout,
+                trial_registries=(),
+                confirm=True,
+                allow_copy=True,
+                engine=Mock(spec=DockerEngine),
+            )
+
+    (operation,) = removal_operations(prefix)
+    (staging,) = left
+    assert staging.is_dir()
+    assert staging.name.startswith(f".lifecycle-transfer-{operation}-")
+
+    recover_removal(
+        prefix,
+        models,
+        "alpha",
+        operation,
+        checkout=checkout,
+        trial_registries=(),
+        allow_copy=True,
+        engine=Mock(spec=DockerEngine),
+    )
+
+    assert not staging.exists()
+    assert link.is_file()
+    assert link.read_bytes() == _PAYLOAD
+    assert not donor.exists()
+    assert removal_operations(prefix) == ()
+    require_no_removal_operations(prefix)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_refuses_a_journal_covering_another_recipes_record(
+    tmp_path: Path,
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    _donor(models)
+    foreign = models / "logs/gamma"
+    foreign.mkdir(parents=True)
+    reserve_output(prefix, models, "gamma", foreign, "logs")
+    plan = plan_removal(prefix, models, "alpha")
+    record = next((prefix / "ownership/outputs").glob("*.json"))
+    identity = record.stat()
+    targets = [
+        *removal_execution._targets(plan),
+        (record, (identity.st_dev, identity.st_ino)),
+    ]
+    operation = uuid4().hex
+    entries = tuple(
+        pin_removal_entry(path, pinned, operation=operation, index=index)
+        for index, (path, pinned) in enumerate(targets)
+    )
+    with create_deletion_journal(prefix, operation, models, entries):
+        pass
+
+    with pytest.raises(ValueError, match="covers an unplanned path"):
+        recover_removal(
+            prefix,
+            models,
+            "alpha",
+            operation,
+            checkout=checkout,
+            trial_registries=(),
+            engine=Mock(spec=DockerEngine),
+        )
+
+    assert foreign.is_dir()
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_tolerates_its_own_quarantined_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    _donor(models)
+    logs = models / "logs/alpha"
+    reserve_output(prefix, models, "alpha", logs, "logs")
+    plan = plan_removal(prefix, models, "alpha")
+    directory = prefix / "operations" / "removal"
+    sync = os.fsync
+
+    def interrupted(descriptor: int) -> None:
+        if Path(os.readlink(f"/proc/self/fd/{descriptor}")).parent == directory and list(
+            models.glob("**/.lifecycle-remove-*")
+        ):
+            raise OSError("interrupted after quarantine")
+        sync(descriptor)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr("removal_journal.os.fsync", interrupted)
+        with pytest.raises(ValueError, match="requires recovery"):
+            execute_removal(
+                plan,
+                checkout=checkout,
+                trial_registries=(),
+                confirm=True,
+                engine=Mock(spec=DockerEngine),
+            )
+
+    (operation,) = removal_operations(prefix)
+    quarantined = list(models.glob("**/.lifecycle-remove-*"))
+    assert quarantined
+    assert any(
+        blocker.startswith("Unresolved log ownership:")
+        for blocker in plan_removal(prefix, models, "alpha").inventory.blockers
+    )
+
+    recover_removal(
+        prefix,
+        models,
+        "alpha",
+        operation,
+        checkout=checkout,
+        trial_registries=(),
+        engine=Mock(spec=DockerEngine),
+    )
+
+    assert not quarantined[0].exists()
+    assert not logs.exists()
+    assert not (models / "recipes/alpha").exists()
+    assert removal_operations(prefix) == ()
+    require_no_removal_operations(prefix)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_converges_on_a_nested_outputs_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    _donor(models)
+    stamp = models / "baselines/alpha/20260212T090000Z"
+    stamp.mkdir(parents=True)
+    reserve_output(prefix, models, "alpha", stamp, "baselines")
+    plan = plan_removal(prefix, models, "alpha")
+    (record,) = list((prefix / "ownership/outputs").glob("*.json"))
+    checks = removal_execution._check_mounts
+
+    def interrupted(prefix: Path, models: Path, scopes: tuple[Path, ...]) -> None:
+        if record in scopes:
+            raise ValueError("injected mount alias at an ownership record")
+        checks(prefix, models, scopes)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(removal_execution, "_check_mounts", interrupted)
+        with pytest.raises(ValueError, match="requires recovery"):
+            execute_removal(
+                plan,
+                checkout=checkout,
+                trial_registries=(),
+                confirm=True,
+                engine=Mock(spec=DockerEngine),
+            )
+
+    (operation,) = removal_operations(prefix)
+    assert not stamp.exists()
+    assert record.is_file()
+
+    recover_removal(
+        prefix,
+        models,
+        "alpha",
+        operation,
+        checkout=checkout,
+        trial_registries=(),
+        engine=Mock(spec=DockerEngine),
+    )
+
+    assert not record.exists()
+    assert not (models / "baselines/alpha").exists()
+    assert not (models / "recipes/alpha").exists()
+    assert removal_operations(prefix) == ()
+    require_no_removal_operations(prefix)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_resumes_a_category_scoped_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    donor = _donor(models)
+    logs = models / "logs/alpha"
+    reserve_output(prefix, models, "alpha", logs, "logs")
+    plan = plan_removal(prefix, models, "alpha", categories=("logs",))
+    assert plan.categories == ("logs",)
+    checks = removal_execution._check_mounts
+    calls = 0
+
+    def interrupted(prefix: Path, models: Path, scopes: tuple[Path, ...]) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("injected mount alias at a selected log")
+        checks(prefix, models, scopes)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(removal_execution, "_check_mounts", interrupted)
+        with pytest.raises(ValueError, match="requires recovery"):
+            execute_removal(
+                plan,
+                checkout=checkout,
+                trial_registries=(),
+                confirm=True,
+                engine=Mock(spec=DockerEngine),
+            )
+
+    (operation,) = removal_operations(prefix)
+    assert logs.is_dir()
+
+    recover_removal(
+        prefix,
+        models,
+        "alpha",
+        operation,
+        checkout=checkout,
+        trial_registries=(),
+        engine=Mock(spec=DockerEngine),
+    )
+
+    assert not logs.exists()
+    assert donor.is_file()
+    assert not list((prefix / "ownership/outputs").glob("*.json"))
+    assert removal_operations(prefix) == ()
     require_no_removal_operations(prefix)

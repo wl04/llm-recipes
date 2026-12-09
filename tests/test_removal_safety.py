@@ -214,18 +214,37 @@ def test_tolerate_in_flight_keeps_blockers_the_journal_does_not_cover(tmp_path: 
     plan = plan_removal(prefix, models, "alpha")
     unrelated = Path("/elsewhere/logs")
     covered = models / "logs/alpha"
+    operation = "a" * 32
+    own_quarantine = models / f"logs/alpha/.lifecycle-remove-{operation}-1"
+    own_staging = models / f"recipes/beta/models/.lifecycle-transfer-{operation}-0a1b2c3d"
+    foreign = models / f"logs/gamma/.lifecycle-remove-{'f' * 32}-0"
     blocking = replace(
         plan,
         blockers=(
             f"Unresolved log ownership: {covered}",
+            f"Unresolved transfer staging: {own_staging}",
+            f"Unresolved log ownership: {own_quarantine}",
+            f"Unresolved log ownership: {foreign}",
             f"Output retained by another recipe: {unrelated}",
         ),
     )
-    recovery = RemovalRecovery("a" * 32, frozenset({covered}))
+    recovery = RemovalRecovery(operation, frozenset({covered}))
 
     assert tolerate_in_flight(blocking, recovery).blockers == (
+        f"Unresolved log ownership: {foreign}",
         f"Output retained by another recipe: {unrelated}",
     )
+
+
+def test_removal_recovery_covers_the_quarantine_name_of_its_entries(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    logs = models / "logs/alpha"
+    logs.mkdir(parents=True)
+    _published_journal(prefix, models, "a" * 32, logs)
+
+    recovery = RemovalRecovery.read(prefix, "a" * 32)
+
+    assert recovery.covered == {logs, logs.parent / f".lifecycle-remove-{'a' * 32}-0"}
 
 
 def test_guard_removal_scope_rejects_runtime_prefix_inside_model_tree(tmp_path: Path) -> None:

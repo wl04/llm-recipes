@@ -98,6 +98,16 @@ def ownership_records(prefix: Path) -> Path:
     return _records(prefix)
 
 
+def recipe_output_records(prefix: Path, models: Path, recipe: str) -> frozenset[Path]:
+    """Ownership records in this prefix that register outputs for one recipe and root."""
+    _recipe_name(recipe)
+    return frozenset(
+        record
+        for record, owner, _ in _read_owners(prefix)
+        if owner.models == str(models) and owner.recipe == recipe
+    )
+
+
 def _record_path(prefix: Path, path: Path) -> Path:
     return _records(prefix) / (hashlib.sha256(os.fsencode(path)).hexdigest() + ".json")
 

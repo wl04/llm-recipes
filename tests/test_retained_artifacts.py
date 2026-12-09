@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+import retained_artifacts
 from model_artifacts import FileClaim, FileRecord
 from retained_artifacts import (
     TransferPublication,
@@ -9,6 +10,7 @@ from retained_artifacts import (
     pin_transfer_inventory,
     plan_preservation,
     resume_materialization,
+    retire_recorded_exchange,
     verify_transfer_inventory,
 )
 
@@ -527,3 +529,68 @@ def test_materialize_does_not_clean_unowned_entries_present_before_staging_open(
 
     assert (staging / "payload").read_bytes() == b"do not delete"
     assert retained.readlink() == source
+
+
+def test_retire_recorded_exchange_finishes_staging_for_a_vanished_transfer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    donor = tmp_path / "donor"
+    donor.mkdir()
+    original = donor / "model.gguf"
+    original.write_bytes(b"payload")
+    link = tmp_path / "kept.gguf"
+    link.symlink_to(original)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    records: list[TransferPublication] = []
+
+    def fail_retirement(*_args: object) -> None:
+        raise OSError("interrupted before staging retirement")
+
+    monkeypatch.setattr(retained_artifacts, "_retire_published_exchange", fail_retirement)
+    with pytest.raises(OSError, match="before staging retirement"):
+        materialize(
+            transfer, verify=lambda _: None, allow_copy=True, record_publication=records.append
+        )
+    evidence = records[-1]
+    assert evidence.staging.is_dir()
+
+    retire_recorded_exchange(evidence)
+
+    assert not evidence.staging.exists()
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"payload"
+
+
+def test_retire_recorded_exchange_refuses_a_replaced_displaced_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    donor = tmp_path / "donor"
+    donor.mkdir()
+    original = donor / "model.gguf"
+    original.write_bytes(b"payload")
+    link = tmp_path / "kept.gguf"
+    link.symlink_to(original)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    records: list[TransferPublication] = []
+
+    def fail_retirement(*_args: object) -> None:
+        raise OSError("interrupted before staging retirement")
+
+    monkeypatch.setattr(retained_artifacts, "_retire_published_exchange", fail_retirement)
+    with pytest.raises(OSError, match="before staging retirement"):
+        materialize(
+            transfer, verify=lambda _: None, allow_copy=True, record_publication=records.append
+        )
+    evidence = records[-1]
+    monkeypatch.undo()
+    displaced = evidence.staging / "payload"
+    foreign = donor / "unrelated.gguf"
+    foreign.write_bytes(b"unrelated")
+    displaced.unlink()
+    displaced.symlink_to(foreign)
+
+    with pytest.raises(ValueError, match="not the displaced reference"):
+        retire_recorded_exchange(evidence)
+
+    assert evidence.staging.is_dir()
+    assert link.read_bytes() == b"payload"

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import stat
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -11,7 +14,7 @@ from pathlib import Path
 from typing import cast
 
 from docker_endpoint import DockerEngine
-from local_artifacts import ownership_records
+from local_artifacts import recipe_output_records
 from removal_entries import RemovalEntry, pin_removal_entry
 from removal_journal import (
     DeletionJournal,
@@ -29,6 +32,7 @@ from retained_artifacts import (
     TransferPublication,
     materialize,
     resume_materialization,
+    retire_recorded_exchange,
 )
 from retained_verification import RetainedTransferProof, bind_retained_transfers
 
@@ -86,7 +90,9 @@ def execute_removal(
             pin_removal_entry(path, identity, operation=operation, index=index)
             for index, (path, identity) in enumerate(targets)
         )
-        with create_deletion_journal(prefix, operation, models, entries) as journal:
+        with create_deletion_journal(
+            prefix, operation, models, entries, categories=plan.categories
+        ) as journal:
             _publish(plan, proofs, journal, operation, allow_copy=allow_copy, immutable=immutable)
             journal.remove_entries(check=_mount_checker(prefix, models))
             journal.retire(verify=_final_check(plan, proofs))
@@ -115,7 +121,9 @@ def recover_removal(
     if state == "complete":
         return RemovalResult(operation, (), ())
     recovery = RemovalRecovery.read(prefix, operation)
-    plan = tolerate_in_flight(plan_removal(prefix, models, recipe), recovery)
+    plan = tolerate_in_flight(
+        plan_removal(prefix, models, recipe, categories=recovery.categories), recovery
+    )
     with _recoverable(operation), guard_removal_scope(plan, engine=engine, recovery=recovery):
         proofs = _authority(plan, checkout, trial_registries)
         with open_deletion_journal(prefix, operation) as journal:
@@ -165,12 +173,12 @@ def _targets(plan: RemovalPlan) -> tuple[tuple[Path, tuple[int, int]], ...]:
     for artifact in sorted(
         plan.inventory.artifacts, key=lambda item: (len(item.path.parts), str(item.path))
     ):
-        if any(path == artifact.path or artifact.path.is_relative_to(path) for path, _ in selected):
-            continue
-        selected.append((artifact.path, (artifact.device, artifact.inode)))
         record, pinned = artifact.ownership, artifact.ownership_identity
         if record is not None and pinned is not None:
             records[record] = (pinned[0], pinned[1])
+        if any(path == artifact.path or artifact.path.is_relative_to(path) for path, _ in selected):
+            continue
+        selected.append((artifact.path, (artifact.device, artifact.inode)))
     return tuple(selected) + tuple(sorted(records.items()))
 
 
@@ -186,7 +194,12 @@ def _mount_checker(prefix: Path, models: Path) -> Callable[[RemovalEntry], None]
 
 
 def _require_coverage(plan: RemovalPlan, saved: tuple[RemovalEntry, ...], prefix: Path) -> None:
-    """Require the journal to cover today's plan, with only own ownership records extra."""
+    """Require the journal to cover today's plan, with only own records and committed work extra.
+
+    Pending entries must match the plan or one of this recipe's ownership records. Detached or
+    completed entries are this operation's own durable evidence, so their paths may no longer be
+    planned while the quarantined payload still awaits final verification.
+    """
     planned = {path for path, _ in _targets(plan)}
     recorded = {entry.path for entry in saved}
     missing = sorted(str(path) for path in planned - recorded)
@@ -194,13 +207,10 @@ def _require_coverage(plan: RemovalPlan, saved: tuple[RemovalEntry, ...], prefix
         raise ValueError(
             "Removal scope changed since the journal; review a new plan: " + ", ".join(missing)
         )
-    records = ownership_records(prefix)
+    models = plan.inventory.models
+    allowed = planned | recipe_output_records(prefix, models, plan.inventory.recipe)
     extra = sorted(
-        str(entry.path)
-        for entry in saved
-        if entry.state != "completed"
-        and entry.path not in planned
-        and not entry.path.is_relative_to(records)
+        str(entry.path) for entry in saved if entry.state == "pending" and entry.path not in allowed
     )
     if extra:
         raise ValueError("Deletion journal covers an unplanned path: " + ", ".join(extra))
@@ -216,32 +226,106 @@ def _publish(
     immutable: Callable[[Path, Path], bool] | None,
 ) -> None:
     share = immutable or (lambda _source, _consumer: False)
-    for index, transfer in enumerate(plan.transfers):
+    planned = {_token(transfer.link) for transfer in plan.transfers}
+    for retired in journal.evidence_tokens():
+        if retired in planned:
+            continue
+        content = journal.read_evidence(retired)
+        if content is not None:
+            retire_recorded_exchange(_decode_evidence(content))
+    for transfer in plan.transfers:
         proof = proofs.get(transfer.link)
         if proof is None:
             raise ValueError(f"Cannot establish retained transfer authority: {transfer.link}")
-        staging = transfer.link.parent / f".lifecycle-transfer-{operation}-{index}"
-        recorder = _recorder(journal, index)
-        saved = _read_evidence(journal, index, transfer)
-        if saved is None:
-            materialize(
-                transfer,
-                verify=proof.verify,
-                immutable=share,
-                allow_copy=allow_copy,
-                staging=staging,
-                record_publication=recorder,
-            )
-        else:
+        token = _token(transfer.link)
+        staging = transfer.link.parent / f".lifecycle-transfer-{operation}-{token[:16]}"
+        recorder = _recorder(journal, token)
+        saved = _read_evidence(journal, token, transfer)
+        if saved is not None:
             resume_materialization(
                 transfer, saved, verify=proof.verify, record_publication=recorder
             )
+            continue
+        _clear_staging(transfer, staging)
+        materialize(
+            transfer,
+            verify=proof.verify,
+            immutable=share,
+            allow_copy=allow_copy,
+            staging=staging,
+            record_publication=recorder,
+        )
+
+
+def _token(link: Path) -> str:
+    """Key recovery evidence and staging by the consumer path, never by plan position."""
+    return hashlib.sha256(os.fsencode(link)).hexdigest()
+
+
+def _clear_staging(transfer: Transfer, staging: Path) -> None:
+    """Discard this operation's unrecorded staging so a retry can stage again."""
+    try:
+        info = staging.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"Retention staging is not a directory: {staging}")
+    if Identity.observe(transfer.link) != transfer.link_identity:
+        raise ValueError(f"Retention staging requires reconciliation: {staging}")
+    with _directory(transfer.link.parent) as parent_fd:
+        stage_fd = os.open(
+            staging.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
+        )
+        try:
+            _clear_contents(stage_fd, staging)
+            os.rmdir(staging.name, dir_fd=parent_fd)
+            os.fsync(parent_fd)
+        finally:
+            os.close(stage_fd)
+
+
+def _clear_contents(descriptor: int, path: Path) -> None:
+    """Remove only the plain files and directories this operation could have staged."""
+    try:
+        for name in sorted(os.listdir(descriptor)):
+            mode = os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode):
+                stage = os.open(
+                    name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor
+                )
+                try:
+                    _clear_contents(stage, path / name)
+                finally:
+                    os.close(stage)
+                os.rmdir(name, dir_fd=descriptor)
+            elif stat.S_ISREG(mode):
+                os.unlink(name, dir_fd=descriptor)
+            else:
+                raise ValueError(f"Retention staging contains an unexpected entry: {path / name}")
+        os.fsync(descriptor)
+    except OSError as error:
+        raise OSError(error.errno, "Cannot discard retention staging", str(path)) from error
+
+
+@contextmanager
+def _directory(path: Path) -> Iterator[int]:
+    if path != path.resolve(strict=True):
+        raise ValueError(f"Redirected retention directory: {path}")
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not os.path.samestat(os.fstat(descriptor), path.lstat()):
+            raise ValueError(f"Retention directory changed: {path}")
+        yield descriptor
+        if not os.path.samestat(os.fstat(descriptor), path.lstat()):
+            raise ValueError(f"Retention directory changed: {path}")
+    finally:
+        os.close(descriptor)
 
 
 def _read_evidence(
-    journal: DeletionJournal, index: int, transfer: Transfer
+    journal: DeletionJournal, token: str, transfer: Transfer
 ) -> TransferPublication | None:
-    content = journal.read_evidence(index)
+    content = journal.read_evidence(token)
     if content is None:
         return None
     evidence = _decode_evidence(content)
@@ -250,9 +334,9 @@ def _read_evidence(
     return evidence
 
 
-def _recorder(journal: DeletionJournal, index: int) -> Callable[[TransferPublication], None]:
+def _recorder(journal: DeletionJournal, token: str) -> Callable[[TransferPublication], None]:
     def record(evidence: TransferPublication) -> None:
-        journal.record_evidence(index, _encode_evidence(evidence))
+        journal.record_evidence(token, _encode_evidence(evidence))
 
     return record
 
@@ -339,7 +423,10 @@ def _decode_evidence(content: bytes) -> TransferPublication:
             name = pair[0]
             if not isinstance(name, str):
                 raise ValueError("Invalid retention payload entry name")
-            entries.append((Path(name), _decode_identity(pair[1])))
+            name_path = Path(name)
+            if name_path.is_absolute() or ".." in name_path.parts:
+                raise ValueError("Invalid retention payload entry name")
+            entries.append((name_path, _decode_identity(pair[1])))
         if not entries:
             raise ValueError("Retention transfer evidence has no payload entries")
         return TransferPublication(

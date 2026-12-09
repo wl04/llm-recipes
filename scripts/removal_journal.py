@@ -20,7 +20,7 @@ from removal_entries import EntryIdentity, RemovalEntry, RemovalState, remove_en
 
 _RECORD = "deletion.json"
 _MAX_BYTES = 4 * 1024 * 1024
-_EVIDENCE = re.compile(r"transfer-([0-9]+)\.json")
+_EVIDENCE = re.compile(r"transfer-([0-9a-f]{64})\.json")
 JournalState = Literal["active", "retiring", "complete"]
 
 
@@ -29,9 +29,16 @@ class DeletionProgress:
     operation: str
     models: Path
     entries: tuple[RemovalEntry, ...]
+    categories: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         _operation_id(self.operation)
+        if self.categories is not None and (
+            not self.categories
+            or len(set(self.categories)) != len(self.categories)
+            or any(not name for name in self.categories)
+        ):
+            raise ValueError("Invalid deletion categories")
         if not self.models.is_absolute() or ".." in self.models.parts or not self.entries:
             raise ValueError("Invalid deletion scope")
         paths = {entry.path for entry in self.entries}
@@ -67,21 +74,31 @@ class DeletionJournal:
             raise ValueError("Reopen the deletion journal before retrying")
         return progress.entries
 
-    def record_evidence(self, index: int, content: bytes) -> None:
-        """Durably keep recovery evidence for transfer ``index`` of this operation."""
+    def record_evidence(self, token: str, content: bytes) -> None:
+        """Durably keep recovery evidence for the transfer identified by ``token``."""
         if len(content) > _MAX_BYTES:
             raise ValueError("Retention transfer evidence is too large")
-        replace_private_record(self._fd, _evidence_name(index), content)
+        replace_private_record(self._fd, _evidence_name(token), content)
         _check_named_directory(self._directory, self._fd)
 
-    def read_evidence(self, index: int) -> bytes | None:
-        """Return saved recovery evidence for transfer ``index``, or None when absent."""
+    def read_evidence(self, token: str) -> bytes | None:
+        """Return saved recovery evidence for ``token``, or None when absent."""
         try:
-            content = read_private_record(self._fd, _evidence_name(index), max_bytes=_MAX_BYTES)
+            content = read_private_record(self._fd, _evidence_name(token), max_bytes=_MAX_BYTES)
         except FileNotFoundError:
             return None
         _check_named_directory(self._directory, self._fd)
         return content
+
+    def evidence_tokens(self) -> tuple[str, ...]:
+        """List transfer tokens with published recovery evidence."""
+        try:
+            names = sorted(os.listdir(self._fd))
+        except OSError as error:
+            raise ValueError(f"Cannot inspect retention evidence: {self._directory}") from error
+        tokens = tuple(token for name in names if (token := _evidence_token(name)) is not None)
+        _check_named_directory(self._directory, self._fd)
+        return tokens
 
     def remove_entries(self, *, check: Callable[[RemovalEntry], None] | None = None) -> None:
         """Apply or resume recorded entries after the caller rechecks scope under guards."""
@@ -193,7 +210,11 @@ def removal_journal_state(prefix: Path, operation: str) -> JournalState:
         return "active"
 
 
-_IN_FLIGHT_BLOCKERS = ("Registered output directory is missing: ", "Unresolved log ownership: ")
+_IN_FLIGHT_BLOCKERS = (
+    "Registered output directory is missing: ",
+    "Unresolved log ownership: ",
+    "Unresolved transfer staging: ",
+)
 
 
 @dataclass(frozen=True)
@@ -202,12 +223,18 @@ class RemovalRecovery:
 
     operation: str
     covered: frozenset[Path]
+    categories: tuple[str, ...] | None = None
 
     def explains(self, blocker: str) -> bool:
         """Report whether this operation already durably committed to the blocked path."""
         for marker in _IN_FLIGHT_BLOCKERS:
-            if blocker.startswith(marker):
-                return Path(blocker.removeprefix(marker)) in self.covered
+            if not blocker.startswith(marker):
+                continue
+            path = Path(blocker.removeprefix(marker))
+            if any(path.is_relative_to(scope) for scope in self.covered):
+                return True
+            own = _OWN_RESIDUE.fullmatch(path.name)
+            return own is not None and own[1] == self.operation
         return False
 
     @classmethod
@@ -216,7 +243,8 @@ class RemovalRecovery:
         directory = _journal_directory(prefix, operation)
         with _pinned_directory(directory) as descriptor:
             progress = _read_progress(descriptor, operation)
-        return cls(operation, frozenset(entry.path for entry in progress.entries))
+        covered = {path for entry in progress.entries for path in (entry.path, entry.quarantine)}
+        return cls(operation, frozenset(covered), progress.categories)
 
 
 def _unpublished_directory(descriptor: int, name: str) -> bool:
@@ -269,21 +297,23 @@ def _retirement_marker(directory: Path) -> Path:
     return directory.with_name(f".retired-{directory.name}")
 
 
-def _evidence_name(index: int) -> str:
-    if index < 0:
-        raise ValueError("Invalid retention transfer evidence index")
-    return f"transfer-{index}.json"
+_EVIDENCE_TOKEN = re.compile(r"[0-9a-f]{64}")
+_OWN_RESIDUE = re.compile(r"\.lifecycle-(?:remove|transfer)-([0-9a-f]{32})-[0-9a-f]+")
 
 
-def _evidence_index(name: str) -> int | None:
+def _evidence_name(token: str) -> str:
+    if _EVIDENCE_TOKEN.fullmatch(token) is None:
+        raise ValueError("Invalid retention transfer evidence token")
+    return f"transfer-{token}.json"
+
+
+def _evidence_token(name: str) -> str | None:
     saved = _EVIDENCE.fullmatch(name)
-    if saved is None or saved[1] != str(int(saved[1])):
-        return None
-    return int(saved[1])
+    return None if saved is None else saved[1]
 
 
 def _unexpected_entries(names: Iterable[str]) -> list[str]:
-    return sorted(name for name in names if name != _RECORD and _evidence_index(name) is None)
+    return sorted(name for name in names if name != _RECORD and _evidence_token(name) is None)
 
 
 def _require_completed(progress: DeletionProgress) -> None:
@@ -345,11 +375,16 @@ def read_deletions(prefix: Path, operation: str) -> DeletionProgress:
 
 @contextmanager
 def create_deletion_journal(
-    prefix: Path, operation: str, models: Path, entries: tuple[RemovalEntry, ...]
+    prefix: Path,
+    operation: str,
+    models: Path,
+    entries: tuple[RemovalEntry, ...],
+    *,
+    categories: tuple[str, ...] | None = None,
 ) -> Iterator[DeletionJournal]:
     """Publish durable deletion intent before any of its entries can be detached."""
     directory = _journal_directory(prefix, operation)
-    progress = DeletionProgress(operation, models, entries)
+    progress = DeletionProgress(operation, models, entries, categories)
     if any(entry.state != "pending" for entry in entries):
         raise ValueError("New deletion entries must be pending")
     _check_progress_scope(prefix, progress)
@@ -508,8 +543,13 @@ def _read_progress(descriptor: int, operation: str) -> DeletionProgress:
         raw = json.loads(content)
         if raw["schema"] != 1 or raw["operation"] != operation:
             raise ValueError("Invalid deletion journal identity")
+        saved = raw.get("categories")
+        categories = None if saved is None else tuple(cast("list[str]", saved))
         progress = DeletionProgress(
-            operation, Path(raw["models"]), tuple(_entry(item) for item in raw["entries"])
+            operation,
+            Path(raw["models"]),
+            tuple(_entry(item) for item in raw["entries"]),
+            categories,
         )
         if _encode(progress) != content:
             raise ValueError("Noncanonical deletion journal")

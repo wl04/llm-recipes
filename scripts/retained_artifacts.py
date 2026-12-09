@@ -551,6 +551,54 @@ def _retire_published_exchange(
     _check_retired_exchange(evidence, parent_fd)
 
 
+def retire_recorded_exchange(evidence: TransferPublication) -> None:
+    """Retire staging left by a published transfer the current plan no longer includes."""
+    staging = evidence.staging
+    if not evidence.published or not evidence.entries:
+        raise ValueError(f"Retention recovery evidence is not published: {evidence.link}")
+    if (
+        not staging.name.startswith(".lifecycle-transfer-")
+        or staging.parent != evidence.link.parent
+    ):
+        raise ValueError(f"Invalid retention staging recovery path: {staging}")
+    with _directory(staging.parent) as parent_fd:
+        try:
+            stage_fd = os.open(
+                staging.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
+            )
+        except FileNotFoundError:
+            _verify_retired_exchange(
+                Path(f"/proc/self/fd/{parent_fd}") / evidence.link.name,
+                evidence,
+                parent_fd,
+                lambda _path: None,
+            )
+            return
+        try:
+            stage_info = os.fstat(stage_fd)
+            if (stage_info.st_dev, stage_info.st_ino) != evidence.staging_identity:
+                raise ValueError(f"Retention staging changed: {staging}")
+            names = _stage_contents(stage_fd, staging)
+            if names and names != ["payload"]:
+                raise ValueError(f"Unrecognized retention staging: {staging}")
+            _check_exchange_directories(parent_fd, stage_fd, staging)
+            entry = Path(f"/proc/self/fd/{parent_fd}") / evidence.link.name
+            displaced = Path(f"/proc/self/fd/{stage_fd}") / "payload"
+            if _entries(entry) != evidence.entries:
+                raise ValueError(f"Published retention entries changed: {evidence.link}")
+            if names and Identity.observe(displaced) != evidence.previous_link:
+                raise ValueError(
+                    f"Retention staging is not the displaced reference: {evidence.link}"
+                )
+            if names:
+                displaced.unlink()
+                os.fsync(stage_fd)
+            _remove_empty_stage(parent_fd, stage_fd, staging)
+            _check_retired_exchange(evidence, parent_fd)
+        finally:
+            os.close(stage_fd)
+
+
 def _verify_retired_exchange(
     entry: Path,
     evidence: TransferPublication,
