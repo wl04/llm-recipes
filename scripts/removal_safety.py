@@ -44,7 +44,7 @@ def plan_removal(
         inventory, excluded, departing = _select_categories(inventory, categories)
     preservation = [
         plan_preservation(inventory.models / folder, departing)
-        for folder in ("recipes", "projectors", "comfyui-backups")
+        for folder in ("recipes", "projectors", "comfyui-backups", "comfyui-trials")
     ]
     transfers = sorted(
         (transfer for plan in preservation for transfer in plan.transfers),

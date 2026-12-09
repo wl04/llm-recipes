@@ -106,6 +106,47 @@ def test_guard_removal_scope_refuses_a_stopped_container_mounting_the_scope(
     assert target.is_dir()
 
 
+def test_plan_removal_includes_retained_comfyui_trial_references(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    donor = models / "recipes/alpha"
+    donor.mkdir(parents=True)
+    weights = donor / "model.safetensors"
+    weights.write_bytes(b"weights")
+    link = (
+        models
+        / "comfyui-trials/v1/beta/attempt-01/data/recipes/beta"
+        / "models/checkpoints/model.safetensors"
+    )
+    link.parent.mkdir(parents=True)
+    link.symlink_to(weights)
+
+    plan = plan_removal(prefix, models, "alpha")
+
+    assert [(transfer.link, transfer.source) for transfer in plan.transfers] == [(link, weights)]
+    assert link.readlink() == weights
+    assert weights.read_bytes() == b"weights"
+
+
+def test_plan_removal_rejects_dangling_redirect_of_comfyui_trial_root(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    (models / "recipes/alpha").mkdir(parents=True)
+    (models / "comfyui-trials").symlink_to("missing/../comfyui-trials", target_is_directory=True)
+
+    with pytest.raises(ValueError, match="Not a real consumer directory"):
+        plan_removal(prefix, models, "alpha")
+
+
+def test_plan_removal_reports_blocker_for_nondirectory_consumer_path(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    (models / "recipes/alpha").mkdir(parents=True)
+    projectors = models / "projectors"
+    projectors.write_text("not a directory")
+
+    plan = plan_removal(prefix, models, "alpha")
+
+    assert plan.blockers == (f"Not a real consumer directory: {projectors}",)
+
+
 def test_guard_removal_scope_checks_retained_consumer_mounts_before_yielding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

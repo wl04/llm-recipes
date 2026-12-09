@@ -136,8 +136,16 @@ def plan_preservation(root: Path, departing: tuple[Path, ...]) -> PreservationPl
         return PreservationPlan((), ())
     if not root.is_absolute() or root != root.resolve():
         raise ValueError(f"Redirected or relative consumer root: {root}")
-    if not root.exists():
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
         return PreservationPlan((), ())
+    except OSError as error:
+        return PreservationPlan((), (f"Cannot inspect consumer root: {root}: {error}",))
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"Not a real consumer directory: {root}")
+    if not stat.S_ISDIR(info.st_mode):
+        return PreservationPlan((), (f"Not a real consumer directory: {root}",))
     transfers: list[Transfer] = []
     blockers: list[str] = []
     try:
