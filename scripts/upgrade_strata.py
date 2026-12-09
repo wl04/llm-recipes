@@ -23,7 +23,7 @@ from baseline.host import run_command
 from build_runtime import image_check_command
 from comfyui_upgrade import DEPENDENCY_FILES
 from command_hints import command_hint, link_hint
-from docker_bindings import inspect_overlapping_bindings
+from docker_bindings import inspect_recorded_bindings
 from docker_endpoint import DockerEngine
 from doctor import check_prepared, read_json, strata_weight_path
 from launcher import (
@@ -904,7 +904,9 @@ def manage_trial(
         else:
             check_ready_recipe(previous, models, docker=docker)
     scopes = tuple(path for path in (candidate, *directories) if _directory_exists(path))
-    if bindings := inspect_overlapping_bindings(scopes, engine=engine):
+    if bindings := inspect_recorded_bindings(
+        scopes, prefix=runtime_prefix().expanduser().resolve(), current=engine
+    ):
         binding = bindings[0]
         raise ValueError(
             f"A container still mounts trial artifacts: {binding.container} ({binding.source})"

@@ -361,8 +361,8 @@ def test_rollback_refuses_daemon_drift_before_removing_the_trial(
     upgrade.upgrade(key, options, prepare_only=True)
     record = upgrade.trial_record(key)
     candidate = Path(json.loads(record.read_text())["candidate"])
-    engine = Mock(spec=DockerEngine)
-    engine.identity.side_effect = ["first", "first", "first", "different"]
+    engine = Mock(spec=DockerEngine, endpoint="unix:///fixture.sock")
+    engine.identity.side_effect = ["first"] * 5 + ["different"]
     engine.resolve_mount_source.side_effect = lambda path: path.resolve(strict=True)
     engine.observe.return_value = ""
     pin = Mock(return_value=engine)
@@ -388,7 +388,7 @@ def test_rollback_preserves_trial_when_preparation_path_cannot_be_inspected(
     candidate = Path(json.loads(record.read_text())["candidate"])
     prepared = data_home() / "recipes/first-model/prepared" / key
     prepared.mkdir(parents=True)
-    engine = Mock(spec=DockerEngine)
+    engine = Mock(spec=DockerEngine, endpoint="unix:///fixture.sock")
     engine.identity.return_value = "engine"
     engine.observe.return_value = ""
     monkeypatch.setattr(DockerEngine, "current", lambda **_: engine)

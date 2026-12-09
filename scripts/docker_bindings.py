@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
 from docker_endpoint import DockerEngine
+from serving_engines import engine_observations
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,10 @@ class MountObserver(Protocol):
 
 
 def inspect_overlapping_bindings(
-    paths: Iterable[Path], *, engine: MountObserver | None = None
+    paths: Iterable[Path],
+    *,
+    engine: MountObserver | None = None,
+    expected_daemon: str | None = None,
 ) -> tuple[ContainerBinding, ...]:
     """Refuse incomplete observations; callers hold writer guards across inspection and mutation."""
     scopes = tuple(paths)
@@ -124,6 +128,8 @@ def inspect_overlapping_bindings(
     try:
         engine = engine if engine is not None else DockerEngine.current(interactive=False)
         daemon = engine.identity()
+        if expected_daemon is not None and daemon != expected_daemon:
+            raise ValueError(f"Cannot confirm Docker daemon {expected_daemon} for mount inspection")
         for scope in scopes:
             if engine.resolve_mount_source(scope) != scope:
                 raise ValueError(f"Redirected Docker inspection scope: {scope}")
@@ -133,6 +139,30 @@ def inspect_overlapping_bindings(
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or "").strip()
         raise ValueError(detail or "Cannot inspect Docker mount state") from error
+    return bindings
+
+
+def inspect_recorded_bindings(
+    paths: Iterable[Path], *, prefix: Path, current: DockerEngine
+) -> tuple[ContainerBinding, ...]:
+    """Check mounts on every recorded serving daemon while holding the writer guards."""
+    scopes = tuple(paths)
+    if not scopes:
+        return ()
+    try:
+        observations = engine_observations(prefix, current)
+        bindings = tuple(
+            binding
+            for engine, daemon in observations
+            for binding in inspect_overlapping_bindings(
+                scopes, engine=engine, expected_daemon=daemon
+            )
+        )
+        if observations != engine_observations(prefix, current):
+            raise ValueError("Docker serving daemon observations changed during mount inspection")
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or "").strip()
+        raise ValueError(detail or "Cannot inspect all recorded serving daemons") from error
     return bindings
 
 

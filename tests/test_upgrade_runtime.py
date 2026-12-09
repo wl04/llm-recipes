@@ -71,7 +71,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     shutil.copytree(root, prefix / "app")
     trials.save(prefix / "app/VERSION", {"version": "2", "comfyui_data_guard": True})
     monkeypatch.setattr(trials, "ROOT", root)
-    engine = Mock(spec=DockerEngine)
+    engine = Mock(spec=DockerEngine, endpoint="unix:///fixture.sock")
     engine.identity.return_value = "engine"
     engine.resolve_mount_source.side_effect = lambda path: path.resolve(strict=True)
     engine.observe.side_effect = lambda *args: trials.output("sudo", "docker", *args)

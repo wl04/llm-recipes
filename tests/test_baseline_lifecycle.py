@@ -32,6 +32,7 @@ class FakeDocker:
         self.start_result = done()
         self.running = True
         self.present = True
+        self.creation_operation = ""
         self.stop_result = done()
         self.inspect_error: str | None = None
 
@@ -47,7 +48,11 @@ class FakeDocker:
         if "info" in command:
             return done("fixture-daemon")
         if "create" in command:
+            label = next(arg for arg in command if arg.startswith("io.llm-recipes.serve-creation="))
+            self.creation_operation = label.split("=", 1)[1]
             return self.create_result
+        if "inspect" in command:
+            return done(f"{CONTAINER_ID} {self.creation_operation}")
         if "start" in command:
             return self.start_result
         if "stop" in command:

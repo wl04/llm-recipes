@@ -4,8 +4,9 @@ from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess
 
 import pytest
-from docker_bindings import inspect_overlapping_bindings
+from docker_bindings import inspect_overlapping_bindings, inspect_recorded_bindings
 from docker_endpoint import DockerEngine
+from serving_engines import remember_serving_engine
 
 IDENTITY = "b" * 64
 
@@ -13,6 +14,7 @@ IDENTITY = "b" * 64
 class FakeMountObserver:
     def __init__(self, observe: Callable[..., str]) -> None:
         self.observe = observe
+        self.endpoint = "unix:///fixture.sock"
 
     def identity(self) -> str:
         return "engine"
@@ -167,6 +169,31 @@ def test_inspect_bindings_refuses_unresolved_privileged_source(
 
     with pytest.raises(ValueError, match=r"resolve Docker mount source.*Permission denied"):
         inspect_overlapping_bindings((scope,), engine=engine)
+
+
+def test_inspect_recorded_bindings_finds_mounts_on_the_former_launch_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    former = DockerEngine("unix:///first.sock", interactive=False)
+    current = DockerEngine("unix:///other.sock", interactive=False)
+    scope = tmp_path / "recipe"
+    scope.mkdir()
+    container = fake_engine([bind(scope)])
+    remember_serving_engine(tmp_path, former, "daemon-a")
+
+    def observe(engine: DockerEngine, *args: str) -> str:
+        if args[0] == "info":
+            return "daemon-a" if engine == former else "daemon-b"
+        return container.observe(*args) if engine == former else ""
+
+    monkeypatch.setattr(DockerEngine, "observe", observe)
+    monkeypatch.setattr(DockerEngine, "resolve_mount_source", lambda _engine, path: path)
+
+    (binding,) = inspect_recorded_bindings([scope], prefix=tmp_path, current=current)
+
+    assert binding.container == IDENTITY
+    assert binding.state == "exited"
+    assert binding.source == scope
 
 
 def bind(source: Path, *, writable: bool = True) -> dict[str, object]:

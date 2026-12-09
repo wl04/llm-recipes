@@ -133,6 +133,10 @@ CLI and TUI starts perform fresh readiness checks before creating runtime direct
 
 The CLI, dashboard, and baseline runner create a container on a local Docker Unix socket before starting it by its full container ID. They use only an image already present on that daemon. If a launch is interrupted between creation and startup, `sudo docker ps --all` can show a container in the `Created` state. Check its full ID and mounts on the launch daemon before removing it with `docker container rm`; do not force-remove a running container.
 
+The launcher retains the Unix endpoint and daemon identity before requesting creation. Trial rollback checks mounts on the current daemon and on recorded daemons, including stopped containers. Switching Docker contexts does not make mounts on the previously used daemon disappear from this check. If a recorded daemon is unavailable or has changed identity, rollback refuses to remove files. Restore access to that daemon to retry.
+
+An interrupted or unverified Docker creation also leaves a record under `<runtime-prefix>/serving-engines`. It does not prevent another launch on the same daemon, but unsafe trial cleanup remains blocked: a missing container on the current daemon does not establish what another daemon may have created.
+
 Readiness is not a guarantee that the model fits memory or serves requests. Checks do not execute GPU kernels, verify embedded image build locks, or rehash weights. Use the instance's readiness endpoint to distinguish model loading from a usable service. Coloured status labels remain readable without colour; redirected output and JSON contain no added ANSI formatting.
 
 ## Prepare without starting

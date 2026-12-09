@@ -15,3 +15,8 @@ def isolated_launcher_environment(tmp_path_factory: pytest.TempPathFactory) -> I
         patch.setenv("PI_CODING_AGENT_DIR", str(tmp_path_factory.mktemp("pi") / "agent"))
         patch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path_factory.mktemp("runtime")))
         yield
+
+
+@pytest.fixture(autouse=True)
+def isolated_runtime_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path / "runtime-prefix"))

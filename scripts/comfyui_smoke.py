@@ -89,6 +89,7 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
         scripts / "launcher.py",
         Path(__file__).with_name("docker_endpoint.py"),
         Path(__file__).with_name("serving_start.py"),
+        Path(__file__).with_name("serving_engines.py"),
         Path(__file__).with_name("launcher.py"),
         Path(__file__).with_name("baseline") / "lifecycle.py",
         scripts / "baseline/lifecycle.py",
