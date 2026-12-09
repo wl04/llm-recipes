@@ -17,6 +17,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import paths
 from launcher import Recipe, discover_recipes
+from lifecycle_locks import data_guard
 from model_artifacts import artifact_path
 from prepare_comfyui_models import (
     Checkpoint,
@@ -240,12 +241,14 @@ def main() -> int:
         parser.error("--timeout must be finite and positive")
     try:
         recipe = discover_recipes(ROOT / "recipes")["comfyui"]
-        data = args.models.expanduser().resolve() / recipe.data_subpath
+        models = args.models.expanduser().resolve()
+        data = models / recipe.data_subpath
         if args.prepare:
             checkpoint = load_checkpoint(recipe)
             target = checkpoint.path(data)
             print(f"Preparing {checkpoint.size_bytes:,}-byte checkpoint: {target}", flush=True)
-            prepare_checkpoint(checkpoint, target, data.parents[1])
+            with data_guard(models, exclusive=False):
+                prepare_checkpoint(checkpoint, target, models)
             print(f"Verified SHA-256 {checkpoint.sha256}: {target}")
             return 0
         port = recipe.port if args.port is None else args.port
@@ -255,7 +258,8 @@ def main() -> int:
         versions = read_object(recipe.runtime_directory / "container/versions.lock.json")
         check_service(base, versions, args.timeout)
         if not args.service_only:
-            check_generation(recipe, base, data, args.timeout)
+            with data_guard(models, exclusive=False):
+                check_generation(recipe, base, data, args.timeout)
     except (
         OSError,
         HTTPException,

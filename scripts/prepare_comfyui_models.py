@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 import paths
 from launcher import instance_name
+from lifecycle_locks import data_guard
 from model_artifacts import artifact_path, reuse_download, sha256
 
 RECIPE = Path(__file__).resolve().parents[1] / "recipes/comfyui"
@@ -57,7 +58,10 @@ def parse_checkpoint(lock: object, path: Path, *, workflow: bool = False) -> Che
 
 
 def load_workflow(path: Path) -> list[Checkpoint]:
-    entries = json.loads(path.read_text())
+    try:
+        entries = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid workflow lock {path}: {error}") from error
     if not isinstance(entries, list) or not entries:
         raise ValueError(f"Expected a nonempty model list in {path}")
     return [parse_checkpoint(entry, path, workflow=True) for entry in entries]
@@ -128,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--smoke", action="store_true", help="Prepare only the smoke checkpoint")
     parser.add_argument("--recipe", type=Path, help="Explicit selected recipe directory")
     parser.add_argument("--models", type=Path, default=paths.data_home(), help="Host data root")
+    parser.add_argument("--data-guard-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if (args.workflow is None) == (not args.smoke):
         parser.error("Select either a workflow or --smoke")
@@ -139,17 +144,23 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"Unknown workflow {args.workflow!r}; choose from {', '.join(workflows)}")
     selection = "smoke" if args.smoke else args.workflow
     try:
-        root = paths.recipe_data_dir(args.models.expanduser().resolve(), instance_name(recipe.name))
+        models = args.models.expanduser().resolve()
+        root = paths.recipe_data_dir(models, instance_name(recipe.name))
         if args.smoke:
             lock = recipe / "config/models.lock.json"
             pins = [parse_checkpoint(json.loads(lock.read_text()), lock)]
         else:
             pins = load_workflow(locks / f"{args.workflow}.lock.json")
-        for index, pin in enumerate(pins, 1):
-            target = pin.path(root)
-            action = "Verifying" if target.exists() else "Preparing"
-            print(f"[{index}/{len(pins)}] {action} {target} ({pin.size_bytes:,} bytes)", flush=True)
-            prepare_checkpoint(pin, target, root.parents[1])
+        inherited = args.data_guard_fd
+        with data_guard(models, exclusive=inherited is not None, inherited=inherited):
+            for index, pin in enumerate(pins, 1):
+                target = pin.path(root)
+                action = "Verifying" if target.exists() else "Preparing"
+                print(
+                    f"[{index}/{len(pins)}] {action} {target} ({pin.size_bytes:,} bytes)",
+                    flush=True,
+                )
+                prepare_checkpoint(pin, target, models)
     except (OSError, HTTPException, ValueError, TypeError) as error:
         print(f"Model preparation failed: {error}", file=sys.stderr)
         return 1

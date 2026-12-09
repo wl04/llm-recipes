@@ -377,6 +377,24 @@ def test_run_refuses_to_reuse_an_output_directory(
     assert managed.control.calls == []
 
 
+def test_run_refuses_to_create_output_while_removal_excludes_baseline_writers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from lifecycle_locks import file_guard
+
+    prefix = tmp_path / "runtime"
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(prefix))
+    with FakeServer() as server, file_guard(prefix / "locks/baseline-writers.lock", exclusive=True):
+        code, managed = run_managed(tmp_path, server, monkeypatch)
+
+    assert code == ExitCode.USAGE
+    assert "Operation is busy" in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
+    assert managed.control.calls == []
+
+
 def test_render_rebuilds_results_and_keeps_authored_summary_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

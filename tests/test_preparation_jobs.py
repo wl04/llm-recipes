@@ -520,3 +520,43 @@ def test_run_stage_reports_launch_failure_without_child_exit_evidence(
 
         assert "missing-executable" in job.log_path("download").read_text()
         assert read_job(job.directory).stages[0].returncode is None
+
+
+def test_run_stage_passes_validated_data_guard_to_host_worker(
+    tmp_path: Path,
+    selection: PreparationSelection,
+) -> None:
+    import sys
+
+    from lifecycle_locks import data_guard
+    from preparation_runner import run_stage
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    models = Path(selection.models)
+    worker = (
+        "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1])\n"
+        "from lifecycle_locks import data_guard\n"
+        "with data_guard(Path(sys.argv[2]), exclusive=True, inherited=int(sys.argv[3])):\n"
+        "    print('Holding the inherited guard')\n"
+    )
+
+    with (
+        data_guard(models, exclusive=True) as guard,
+        create_job(tmp_path / "prefix", selection, ("download",)) as job,
+    ):
+        run_stage(
+            job,
+            "download",
+            (sys.executable, "-c", worker, str(scripts), str(models), str(guard)),
+            guards=(guard,),
+            verify=lambda: None,
+            confirm_stopped=lambda: None,
+        )
+
+        assert job.record.state == "completed"
+        assert "Holding the inherited guard" in job.log_path("download").read_text()
+        with (
+            pytest.raises(ValueError, match="Operation is busy"),
+            data_guard(models, exclusive=True),
+        ):
+            pytest.fail("Worker released the parent's data guard")

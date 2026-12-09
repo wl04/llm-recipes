@@ -329,7 +329,7 @@ def _prepare_artifacts(
     step: PreparationStep,
     image: str,
     job: PreparationJournal,
-    guards: tuple[int, ...],
+    guards: tuple[int, int],
     progress: Callable[[str], None] | None,
 ) -> None:
     recipe, selection = plan.recipe, plan.selection
@@ -352,6 +352,7 @@ def _prepare_artifacts(
             target,
             smoke=asset == "smoke",
             workflow=None if asset == "smoke" else asset.removeprefix("workflow:"),
+            data_descriptor=guards[1],
         )
         container = None
     elif step.name == "models":

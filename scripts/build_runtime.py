@@ -8,7 +8,6 @@ import os
 import re
 import stat
 import subprocess
-import sys
 import tempfile
 import uuid
 from collections.abc import Callable
@@ -18,7 +17,7 @@ from typing import Protocol
 
 from baseline.host import repository_revision
 from launcher import discover_recipes, file_sha256, gpu_access_args, gpu_groups, image_reference
-from lifecycle_locks import build_guard
+from lifecycle_locks import build_guard, run_with_guard
 from paths import runtime_prefix
 from recipe_ids import canonical_recipe_id
 
@@ -223,12 +222,7 @@ def _snapshot_context(plan: BuildPlan, context: Path) -> None:
 
 def run_guarded_build(command: list[str], *, pass_fds: tuple[int, ...]) -> int:
     """Keep the build lease alive across sudo's descriptor-closing boundary."""
-    waiter = [
-        sys.executable,
-        "-c",
-        "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], check=False).returncode)",
-    ]
-    return subprocess.run([*waiter, *command], check=False, pass_fds=pass_fds).returncode
+    return run_with_guard(command, pass_fds=pass_fds)
 
 
 def _capture_build(command: list[str]) -> subprocess.CompletedProcess[str]:

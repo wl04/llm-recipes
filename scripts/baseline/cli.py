@@ -12,7 +12,7 @@ import signal
 import sys
 import threading
 import uuid
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +31,7 @@ from launcher import (
     resolve_launch_options,
     select_image,
 )
+from lifecycle_locks import baseline_guard, data_guard
 from local_artifacts import reserve_output
 from recipe_ids import canonical_recipe_id
 
@@ -627,6 +628,17 @@ def _report_run(code: int, writer: RunWriter, root: Path) -> int:
 
 
 def _run_command(args: argparse.Namespace, suite: SuiteConfig, root: Path, recipes: Path) -> int:
+    with ExitStack() as guards:
+        return _run_scoped(args, suite, root, recipes, guards)
+
+
+def _run_scoped(
+    args: argparse.Namespace,
+    suite: SuiteConfig,
+    root: Path,
+    recipes: Path,
+    guards: ExitStack,
+) -> int:
     try:
         found = discover_recipes(recipes)
     except ValueError as error:
@@ -658,6 +670,9 @@ def _run_command(args: argparse.Namespace, suite: SuiteConfig, root: Path, recip
         if aborted is not None:
             return aborted
     try:
+        if recipe is not None:
+            guards.enter_context(data_guard(models, exclusive=False))
+        guards.enter_context(baseline_guard(paths.runtime_prefix(), exclusive=False))
         expectations = vision.load_expectations(root / "assets/checks/amdgpu-top.expected.json")
         corpus = workloads.load_corpus(workloads.default_corpus_directory())
         writer = RunWriter(
@@ -727,7 +742,8 @@ def main(
     args = _parser().parse_args(argv)
     if args.command == "render":
         try:
-            results = render_run(args.run_dir, root)
+            with baseline_guard(paths.runtime_prefix(), exclusive=False):
+                results = render_run(args.run_dir, root)
         except (OSError, ValueError) as error:
             print(f"Cannot render {args.run_dir}: {error}", file=sys.stderr)
             return ExitCode.USAGE

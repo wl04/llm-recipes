@@ -333,3 +333,21 @@ def test_prepare_checkpoint_publishes_only_verified_downloads(
         with pytest.raises(ValueError, match="checksum"):
             models.prepare_checkpoint(checkpoint, target)
         assert list(target.parent.iterdir()) == []
+
+
+def test_check_prepare_refuses_download_while_data_root_is_excluded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from lifecycle_locks import data_guard
+
+    monkeypatch.setattr("sys.argv", ["check_comfyui.py", "--prepare", "--models", str(tmp_path)])
+    monkeypatch.setattr(comfy, "prepare_checkpoint", lambda *_: pytest.fail("Download started"))
+
+    with data_guard(tmp_path, exclusive=True), pytest.raises(SystemExit) as result:
+        comfy.main()
+
+    assert result.value.code == 1
+    assert "Operation is busy" in capsys.readouterr().err
+    assert not (tmp_path / "recipes").exists()

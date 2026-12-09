@@ -99,7 +99,12 @@ def _wait_for_descendants(maybe_cancel: Callable[[], None]) -> None:
         time.sleep(0.1)
 
 
-def _run_child(log: BinaryIO, command: list[str], directory: Path) -> int | None:
+def _run_child(
+    log: BinaryIO,
+    command: list[str],
+    directory: Path,
+    guards: tuple[int, ...],
+) -> int | None:
     try:
         _subreaper()
         if cancellation_requested(directory):
@@ -126,7 +131,11 @@ def _run_child(log: BinaryIO, command: list[str], directory: Path) -> int | None
     plain = _PlainLog()
     try:
         child = subprocess.Popen(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            pass_fds=guards,
         )
     except OSError as error:
         raise _LaunchFailed(str(error)) from error
@@ -159,7 +168,13 @@ def _run_child(log: BinaryIO, command: list[str], directory: Path) -> int | None
     return returncode
 
 
-def _waiter(log_fd: int, directory: Path, name: str, command: list[str]) -> int:
+def _waiter(
+    log_fd: int,
+    directory: Path,
+    name: str,
+    command: list[str],
+    guards: tuple[int, ...],
+) -> int:
     if os.getpid() != os.getpgrp() or os.getpid() != os.getsid(0):
         raise ValueError("Preparation waiter requires its own session")
     # EOF is deliberately not permission to run: the frontend may have crashed before journaling.
@@ -169,7 +184,7 @@ def _waiter(log_fd: int, directory: Path, name: str, command: list[str]) -> int:
             record_worker_result(directory, name, "not-started")
             return 1
         try:
-            returncode = _run_child(log, command, directory)
+            returncode = _run_child(log, command, directory, guards)
         except (_LaunchFailed, _PreflightFailed, OSError, ValueError) as error:
             plain = _PlainLog()
             log.write(plain.feed(f"Preparation worker: {error}\n".encode(), final=True))
@@ -229,6 +244,7 @@ def _execute(
     descriptor = os.open(log_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         environment = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "PYTHONUNBUFFERED": "1"}
+        environment["LLM_RECIPES_GUARD_FDS"] = ",".join(str(guard) for guard in guards)
         worker = subprocess.Popen(
             [
                 sys.executable,
@@ -320,4 +336,8 @@ def run_stage(
 
 
 if __name__ == "__main__":
-    raise SystemExit(_waiter(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4:]))
+    descriptors = os.environ.pop("LLM_RECIPES_GUARD_FDS", "")
+    inherited = tuple(int(part) for part in descriptors.split(",") if part)
+    raise SystemExit(
+        _waiter(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4:], inherited)
+    )

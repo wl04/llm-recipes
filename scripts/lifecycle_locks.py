@@ -3,6 +3,9 @@
 import fcntl
 import hashlib
 import os
+import stat
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,14 +21,28 @@ def file_guard(path: Path, *, exclusive: bool) -> Iterator[int]:
         raise ValueError(f"Redirected lock directory: {path.parent}")
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        try:
-            fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError(f"Operation is busy: {path.name}") from error
+        _lock_descriptor(path, descriptor, exclusive=exclusive)
         yield descriptor
     finally:
         os.close(descriptor)
+
+
+def _lock_descriptor(path: Path, descriptor: int, *, exclusive: bool) -> None:
+    opened = os.fstat(descriptor)
+    named = path.lstat()
+    if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (
+        named.st_dev,
+        named.st_ino,
+    ):
+        raise ValueError(f"Unexpected lock file identity: {path}")
+    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    try:
+        fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        raise ValueError(f"Operation is busy: {path.name}") from error
+    named = path.lstat()
+    if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+        raise ValueError(f"Lock file replaced during acquisition: {path}")
 
 
 def _image_key(image: str) -> str:
@@ -58,9 +75,34 @@ def build_guard(prefix: Path, image: str) -> Iterator[tuple[int, ...]]:
 
 
 @contextmanager
-def data_guard(models: Path, *, exclusive: bool) -> Iterator[int]:
+def data_guard(models: Path, *, exclusive: bool, inherited: int | None = None) -> Iterator[int]:
     """Serialize managed changes to a data root, including reuse across its recipes."""
     if not models.is_absolute() or models != models.resolve():
         raise ValueError(f"Data root must be canonical: {models}")
-    with file_guard(models / ".lifecycle.lock", exclusive=exclusive) as descriptor:
+    lock = models / ".lifecycle.lock"
+    if inherited is not None:
+        if inherited <= 2:
+            raise ValueError("Invalid inherited data guard descriptor")
+        _lock_descriptor(lock, inherited, exclusive=exclusive)
+        yield inherited
+        return
+    with file_guard(lock, exclusive=exclusive) as descriptor:
         yield descriptor
+
+
+@contextmanager
+def baseline_guard(prefix: Path, *, exclusive: bool) -> Iterator[int]:
+    """Protect baseline outputs whose paths can be outside the selected data root."""
+    lock = prefix.expanduser().resolve() / "locks/baseline-writers.lock"
+    with file_guard(lock, exclusive=exclusive) as descriptor:
+        yield descriptor
+
+
+def run_with_guard(command: list[str], *, pass_fds: tuple[int, ...]) -> int:
+    """Run a private interpreter waiter that retains guards across sudo."""
+    waiter = [
+        sys.executable,
+        "-c",
+        "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], check=False).returncode)",
+    ]
+    return subprocess.run([*waiter, *command], check=False, pass_fds=pass_fds).returncode

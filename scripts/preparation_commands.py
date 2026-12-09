@@ -186,6 +186,7 @@ def comfyui_command(
     workflow: str | None = None,
     smoke: bool = False,
     interpreter: str | None = None,
+    data_descriptor: int | None = None,
 ) -> list[str]:
     """Plan only explicitly selected assets, using the host's private interpreter."""
     if (workflow is None) == (not smoke):
@@ -199,5 +200,6 @@ def comfyui_command(
         str(target.recipe),
         "--models",
         str(target.models),
+        *(["--data-guard-fd", str(data_descriptor)] if data_descriptor is not None else ()),
         *selection,
     ]
