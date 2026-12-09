@@ -242,7 +242,7 @@ def test_upgrade_preparation_forwards_private_interpreter_and_immutable_image(
     environment: dict[str, str] = {}
 
     def run(
-        command: list[str], *, check: bool, env: dict[str, str]
+        command: list[str], *, check: bool, cwd: Path | None, env: dict[str, str]
     ) -> subprocess.CompletedProcess[str]:
         commands.append(command)
         environment.update(env)

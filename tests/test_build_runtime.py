@@ -2,7 +2,6 @@ import hashlib
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +35,6 @@ def test_build_uses_selected_comfyui_dependencies_and_checks_by_id(
     image_id = "sha256:" + "a" * 64
 
     def docker(command: list[str], **_options: Any) -> subprocess.CompletedProcess[str]:
-        if command[:2] == [sys.executable, "-c"]:
-            command = command[3:]
         calls.append(command)
         if command[2] == "build":
             context = Path(command[-1])
@@ -47,6 +44,9 @@ def test_build_uses_selected_comfyui_dependencies_and_checks_by_id(
         return subprocess.CompletedProcess(command, 0, stdout=image_id)
 
     monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(
+        build_runtime, "run_guarded_build", lambda command, **_: docker(command).returncode
+    )
     target = "comfyui" if selector == "--recipe" else Path(release).name
     selection = [] if selector == "default" else [selector, target]
 

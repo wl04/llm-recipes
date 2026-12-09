@@ -201,7 +201,7 @@ class LogStreamScreen(ModalScreen[None]):
 def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
     """Start a detached instance and return any launch metadata warning."""
     require_ready(recipe, options)
-    guard: AbstractContextManager[None] = nullcontext()
+    guard: AbstractContextManager[int | None] = nullcontext()
     if recipe.adapter == "comfyui":
         options.models.mkdir(parents=True, exist_ok=True)
         guard = comfyui_data_guard(options.models, exclusive=False)

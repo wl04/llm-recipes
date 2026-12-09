@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -7,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 import upgrade_strata as upgrade
+from docker_endpoint import DockerEngine
 from launcher import local_selections
 from paths import data_home, runtime_prefix
 
@@ -80,9 +82,9 @@ def test_existing_image_is_checked_by_id_only_when_lock_matches(
         run.assert_not_called()
     else:
         upgrade.build_or_check(tmp_path, image, {"pin": "expected"}, 4)
-        run.assert_called_once_with(
+        run.assert_called_once()
+        assert run.call_args.args == (
             ["sudo", "docker", "run", "--rm", "--device=/dev/kfd", "--device=/dev/dri", digest],
-            check=True,
         )
 
 
@@ -168,11 +170,33 @@ def test_adoption_preserves_selections_when_a_predecessor_manifest_is_missing(
     assert "previous" not in json.loads(upgrade.trial_record(second).read_text())
 
 
+def test_adoption_refuses_to_publish_while_data_root_is_excluded(
+    trial_reference: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lifecycle_locks import data_guard
+
+    key = "v0.2.18"
+    options = upgrade.settings(trial_reference / upgrade.RUNTIME / "upgrade.json")
+    monkeypatch.setattr(upgrade, "check_ready_recipe", lambda *_: None)
+    upgrade.upgrade(key, options, prepare_only=True)
+
+    with (
+        data_guard(data_home(), exclusive=True),
+        pytest.raises(ValueError, match="Operation is busy"),
+    ):
+        upgrade.manage(key, delete=False)
+
+    assert not local_selections("first-model")
+    assert "previous" not in json.loads(upgrade.trial_record(key).read_text())
+
+
 def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     trial_reference: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from doctor import _strata_required_files
     from launcher import discover_recipes
+    from test_docker_bindings import FakeMountObserver
 
     root = trial_reference
     models = data_home()
@@ -247,6 +271,32 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
         return query(*args, cwd=cwd)
 
     monkeypatch.setattr(upgrade, "output", fake_output)
+    mounted = False
+
+    def docker(*args: str) -> str:
+        identity = "a" * 64
+        if args[:3] == ("container", "ls", "--all"):
+            return identity if mounted else ""
+        if args != ("container", "inspect", identity):
+            return fake_output("sudo", "docker", *args)
+        return json.dumps(
+            [
+                {
+                    "Id": identity,
+                    "State": {"Status": "exited"},
+                    "Mounts": [
+                        {
+                            "Type": "bind",
+                            "Source": str(data_dir),
+                            "Destination": "/data",
+                            "RW": False,
+                        }
+                    ],
+                }
+            ]
+        )
+
+    monkeypatch.setattr(DockerEngine, "current", lambda **_: FakeMountObserver(docker))
     run(
         ["git", "-C", str(root), "remote", "add", "origin", "git@github.com:example/recipes.git"],
         check=True,
@@ -284,6 +334,14 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
         upgrade.manage(tag, True)
     assert discover_recipes(app / "recipes") == selected
     (data_dir / "backup").rename(data_dir / "prepared.json")
+    mounted = True
+    with pytest.raises(ValueError, match="A container still mounts"):
+        upgrade.manage(tag, True)
+    assert discover_recipes(app / "recipes") == selected
+    assert candidate.is_dir()
+    assert (data_dir / "prepared.json").is_file()
+
+    mounted = False
     upgrade.manage(tag, True)
     upgrade.manage(tag, True)
     assert discover_recipes(app / "recipes") == old
@@ -292,6 +350,65 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     assert not (data_dir / "prepared" / tag).exists()
     assert not candidate.exists()
     assert query("git", "rev-parse", f"strata-{tag}") == revision
+
+
+def test_rollback_refuses_daemon_drift_before_removing_the_trial(
+    trial_reference: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = "v0.2.18"
+    options = upgrade.settings(trial_reference / upgrade.RUNTIME / "upgrade.json")
+    upgrade.upgrade(key, options, prepare_only=True)
+    record = upgrade.trial_record(key)
+    candidate = Path(json.loads(record.read_text())["candidate"])
+    engine = Mock(spec=DockerEngine)
+    engine.identity.side_effect = ["first", "first", "first", "different"]
+    engine.resolve_mount_source.side_effect = lambda path: path.resolve(strict=True)
+    engine.observe.return_value = ""
+    pin = Mock(return_value=engine)
+    monkeypatch.setattr(DockerEngine, "current", pin)
+
+    with pytest.raises(ValueError, match="daemon or trial image changed"):
+        upgrade.manage(key, delete=True)
+
+    assert record.is_file()
+    assert candidate.is_dir()
+    pin.assert_called_once()
+    engine.argv.assert_not_called()
+
+
+def test_rollback_preserves_trial_when_preparation_path_cannot_be_inspected(
+    trial_reference: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = "v0.2.18"
+    options = upgrade.settings(trial_reference / upgrade.RUNTIME / "upgrade.json")
+    upgrade.upgrade(key, options, prepare_only=True)
+    record = upgrade.trial_record(key)
+    candidate = Path(json.loads(record.read_text())["candidate"])
+    prepared = data_home() / "recipes/first-model/prepared" / key
+    prepared.mkdir(parents=True)
+    engine = Mock(spec=DockerEngine)
+    engine.identity.return_value = "engine"
+    engine.observe.return_value = ""
+    monkeypatch.setattr(DockerEngine, "current", lambda **_: engine)
+    stat_path = Path.stat
+
+    def unavailable(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if path == prepared:
+            raise PermissionError(f"Cannot access {prepared}")
+        return stat_path(path, follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as restricted:
+        restricted.setattr(Path, "stat", unavailable)
+        restricted.setattr(Path, "lstat", lambda path: unavailable(path, follow_symlinks=False))
+        with pytest.raises(PermissionError, match="Cannot access"):
+            upgrade.manage(key, delete=True)
+
+    assert record.is_file()
+    assert candidate.is_dir()
+    assert prepared.is_dir()
+    engine.argv.assert_not_called()
 
 
 def test_candidate_preserves_relative_data_home(

@@ -681,7 +681,7 @@ def record_start_facts(
 
 
 @contextmanager
-def comfyui_data_guard(models: Path, *, exclusive: bool) -> Iterator[None]:
+def comfyui_data_guard(models: Path, *, exclusive: bool) -> Iterator[int]:
     """Prevent launcher starts from overlapping an adoption backup."""
     with (models / ".comfyui-data.lock").open("a") as lock:
         try:
@@ -689,7 +689,7 @@ def comfyui_data_guard(models: Path, *, exclusive: bool) -> Iterator[None]:
             fcntl.flock(lock, mode | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("Stop ComfyUI or wait for its adoption backup to finish") from error
-        yield
+        yield lock.fileno()
 
 
 def start_with_facts(

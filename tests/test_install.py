@@ -338,6 +338,25 @@ def test_install_refuses_concurrent_install_without_touching_staging(
     assert (staging / "keep").exists()
 
 
+def test_install_refuses_a_redirected_installation_guard(
+    roots: dict[str, Path],
+    tmp_path: Path,
+) -> None:
+    checkout = tmp_path / "checkout"
+    make_checkout(checkout)
+    prefix = roots["runtime"]
+    prefix.mkdir(parents=True)
+    external = tmp_path / "external-lock"
+    external.touch()
+    (prefix / ".install.lock").symlink_to(external)
+
+    with pytest.raises((ValueError, OSError), match=r"\.install\.lock"):
+        install(checkout, prefix, force=True, with_dependencies=False)
+
+    assert not (prefix / "app").exists()
+    assert not (prefix / "app.new").exists()
+
+
 @pytest.mark.parametrize("drift", [None, "runtime.json", "versions.lock.json", "requirements.lock"])
 def test_install_reconciles_comfyui_only_when_publication_matches(
     tmp_path: Path, drift: str | None

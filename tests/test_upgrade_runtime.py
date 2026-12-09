@@ -14,6 +14,7 @@ import model_smoke
 import pytest
 import upgrade_runtime as upgrade
 import upgrade_strata as trials
+from docker_endpoint import DockerEngine
 from launcher import discover_recipes, local_selections
 
 
@@ -70,6 +71,11 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     shutil.copytree(root, prefix / "app")
     trials.save(prefix / "app/VERSION", {"version": "2", "comfyui_data_guard": True})
     monkeypatch.setattr(trials, "ROOT", root)
+    engine = Mock(spec=DockerEngine)
+    engine.identity.return_value = "engine"
+    engine.resolve_mount_source.side_effect = lambda path: path.resolve(strict=True)
+    engine.observe.side_effect = lambda *args: trials.output("sudo", "docker", *args)
+    monkeypatch.setattr(DockerEngine, "current", lambda **_: engine)
     monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(prefix))
     monkeypatch.setenv("LLM_RECIPES_HOME", str(tmp_path / "weights"))
     subprocess.run(["git", "init", "-qb", "main"], cwd=root, check=True)
@@ -181,7 +187,7 @@ def test_upgrade_requires_native_smoke_and_preserves_live_data_on_rollback(
     monkeypatch.setattr(comfyui_smoke, "run", smoke)
     monkeypatch.setattr(comfyui_smoke, "verify_checkpoint", lambda *a: None)
     monkeypatch.setattr(comfyui_smoke, "check_gpu_idle", lambda *a: None, raising=False)
-    monkeypatch.setattr(trials, "verify_comfyui_image_lock", lambda *a: None)
+    monkeypatch.setattr(trials, "verify_comfyui_image_lock", lambda *a, **kw: None)
 
     def ready(_recipe: object, _models: Path) -> None:
         if not model.exists():
@@ -322,7 +328,7 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     assert (recipe / "config/launch.json").read_bytes() == reference
     assert not local_selections(recipe.name)
 
-    monkeypatch.setattr(trials, "check_ready_recipe", lambda *args: None)
+    monkeypatch.setattr(trials, "check_ready_recipe", lambda *args, **kwargs: None)
     with pytest.raises(SystemExit) as untested:
         upgrade.main([recipe.name, "--adopt", file.stem, "--confirm-model-load"])
     assert untested.value.code == 1

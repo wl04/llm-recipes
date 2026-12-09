@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import json
 import shlex
@@ -12,12 +11,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
 import paths
 from command_hints import command_hint
 from launcher import discover_recipes, file_sha256, local_selections, refresh_sudo_ticket
+from lifecycle_locks import OperationBusy, file_guard
 
 RUNTIME_INCLUDES = ("scripts", "recipes", "runtimes", "assets", "templates")
 RUNTIME_REQUIREMENTS = ("PyYAML==6.0.3", "textual==8.2.8")
@@ -291,11 +292,10 @@ def install(root: Path, prefix: Path, *, force: bool, with_dependencies: bool) -
                 "move the checkout or set LLM_RECIPES_HOME to a separate location"
             )
     prefix = prefix.expanduser().resolve()
-    prefix.mkdir(parents=True, exist_ok=True)
-    with (prefix / ".install.lock").open("a") as lock:
+    with ExitStack() as guards:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
+            guards.enter_context(file_guard(prefix / ".install.lock", exclusive=True))
+        except OperationBusy as error:
             raise RuntimeError("another installation is in progress") from error
         validate_shims(prefix)
         if not force and (instances := running_instances()):

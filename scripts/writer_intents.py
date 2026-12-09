@@ -8,57 +8,13 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+from docker_endpoint import DockerEngine
 from lifecycle_locks import data_guard
 from paths import runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs, retire_preparation_container
-
-
-@dataclass(frozen=True)
-class _Engine:
-    endpoint: str
-    interactive: bool
-
-    def argv(self, *arguments: str) -> list[str]:
-        sudo = ["sudo"] if self.interactive else ["sudo", "-n"]
-        return [*sudo, "docker", "--host", self.endpoint, *arguments]
-
-    def observe(self, *arguments: str) -> str:
-        return _capture(self.argv(*arguments), interactive=self.interactive)
-
-    def identity(self) -> str:
-        identity = self.observe("info", "--format", "{{.ID}}")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:-]{0,127}", identity):
-            raise ValueError("Invalid Docker daemon identity")
-        return identity
-
-
-def _capture(command: list[str], *, interactive: bool) -> str:
-    try:
-        result = subprocess.run(
-            command, capture_output=True, text=True, timeout=None if interactive else 15, check=True
-        )
-    except subprocess.TimeoutExpired as error:
-        raise ValueError("Timed out inspecting the Docker daemon") from error
-    return result.stdout.strip()
-
-
-def _engine(endpoint: str, *, interactive: bool) -> _Engine:
-    socket = endpoint.removeprefix("unix://")
-    if socket == endpoint or not Path(socket).is_absolute() or any(c in socket for c in "\n\r\0"):
-        raise ValueError("Direct preparation requires a local Docker Unix socket")
-    return _Engine("unix://" + str(Path(socket).resolve()), interactive)
-
-
-def _current_engine() -> _Engine:
-    endpoint = _capture(
-        ["sudo", "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
-        interactive=True,
-    )
-    return _engine(endpoint, interactive=True)
 
 
 def _directory(models: Path) -> Path:
@@ -120,7 +76,7 @@ def _validate_recipe(recipe: str) -> None:
 
 
 def _retire(
-    engine: _Engine, daemon: str, recipe: str, operation: str, *, expected: str | None = None
+    engine: DockerEngine, daemon: str, recipe: str, operation: str, *, expected: str | None = None
 ) -> None:
     if engine.identity() != daemon:
         raise ValueError("Docker daemon does not match the recorded direct writer")
@@ -149,7 +105,7 @@ def reconcile_writer(models: Path, operation: str) -> None:
             raise ValueError(f"Incomplete direct writer record: {path}")
         recipe, daemon, endpoint = fields
         _validate_recipe(recipe)
-        engine = _engine(endpoint, interactive=False)
+        engine = DockerEngine.from_endpoint(endpoint, interactive=False)
         if engine.endpoint != endpoint:
             raise ValueError("Docker socket path changed since direct writer launch")
         try:
@@ -172,7 +128,7 @@ def run_direct_writer(models: Path, recipe: str, build: Callable[[str], list[str
         if command[:4] != ["sudo", "docker", "run", "--rm"]:
             raise ValueError("Unexpected direct preparation command")
         try:
-            engine = _current_engine()
+            engine = DockerEngine.current(interactive=True)
             daemon = engine.identity()
         except subprocess.CalledProcessError as error:
             if error.stderr:

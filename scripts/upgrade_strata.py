@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -22,6 +23,8 @@ from baseline.host import run_command
 from build_runtime import image_check_command
 from comfyui_upgrade import DEPENDENCY_FILES
 from command_hints import command_hint, link_hint
+from docker_bindings import inspect_overlapping_bindings
+from docker_endpoint import DockerEngine
 from doctor import check_prepared, read_json, strata_weight_path
 from launcher import (
     Recipe,
@@ -32,8 +35,11 @@ from launcher import (
     local_selections,
     write_json_atomic,
 )
+from lifecycle_locks import data_guard, file_guard, trial_guard
 from model_artifacts import artifact_path
 from paths import data_home, runtime_prefix
+from preparation_recovery import require_no_interrupted_jobs
+from trial_process import retain_trial_guards, run_trial_process
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = Path("runtimes/strata")
@@ -48,6 +54,10 @@ MTP = "terminal/tools/mtp_fetch.py"
 
 def output(*cmd: str, cwd: Path | None = None) -> str:
     return subprocess.check_output(cmd, cwd=cwd or ROOT, text=True).strip()
+
+
+def docker_query(*arguments: str) -> str:
+    return output("sudo", "docker", *arguments)
 
 
 def worktree(
@@ -89,18 +99,15 @@ def worktree(
             )
             if changes or output("git", "diff", "--cached", "--name-only", cwd=path):
                 raise ValueError(f"Review the changes in {path} before updating its reference")
-            subprocess.run(
+            run_trial_process(
                 ["git", "merge", "--ff-only", reference],
                 cwd=path,
-                check=True,
             )
     else:
         if output("git", "branch", "--list", branch, cwd=root):
-            subprocess.run(["git", "worktree", "add", str(path), branch], cwd=root, check=True)
+            run_trial_process(["git", "worktree", "add", str(path), branch], cwd=root)
         else:
-            subprocess.run(
-                ["git", "worktree", "add", "-b", branch, str(path), "HEAD"], cwd=root, check=True
-            )
+            run_trial_process(["git", "worktree", "add", "-b", branch, str(path), "HEAD"], cwd=root)
     return path
 
 
@@ -229,10 +236,10 @@ def build_fingerprint(candidate: Path, runtime: str) -> str:
     return fingerprint.hexdigest()
 
 
-def verify_comfyui_image_lock(image: str, contents: bytes) -> None:
-    digest, _, _ = output(
-        "sudo",
-        "docker",
+def verify_comfyui_image_lock(
+    image: str, contents: bytes, *, docker: Callable[..., str] = docker_query
+) -> None:
+    digest, _, _ = docker(
         "run",
         "--rm",
         "--pull=never",
@@ -251,7 +258,7 @@ def build_or_check(
 ) -> str:
     image_id = output("sudo", "docker", "image", "ls", "--no-trunc", "-q", image)
     if not image_id:
-        subprocess.run(
+        run_trial_process(
             [
                 sys.executable,
                 "scripts/build_runtime.py",
@@ -262,7 +269,6 @@ def build_or_check(
                 str(jobs),
             ],
             cwd=candidate,
-            check=True,
         )
         image_id = output("sudo", "docker", "image", "inspect", "--format", "{{.Id}}", image)
     if runtime == "comfyui":
@@ -270,7 +276,7 @@ def build_or_check(
         path = candidate / "runtimes/comfyui/releases" / key / "container/versions.lock.json"
         verify_comfyui_image_lock(image_id, path.read_bytes())
         print(f"Checking image {image} ({image_id})", flush=True)
-        subprocess.run(image_check_command(image_id, gpu_groups()), check=True)
+        run_trial_process(image_check_command(image_id, gpu_groups()))
         return image_id
     saved = output(
         "sudo",
@@ -286,7 +292,7 @@ def build_or_check(
     if json.loads(saved) != lock:
         raise ValueError(f"{image} already has different inputs; select a new image_suffix")
     print(f"Checking image {image} ({image_id})", flush=True)
-    subprocess.run(image_check_command(image_id, gpu_groups()), check=True)
+    run_trial_process(image_check_command(image_id, gpu_groups()))
     return image_id
 
 
@@ -350,7 +356,7 @@ def upgrade(tag: str, config: dict[str, Any], prepare_only: bool) -> None:
         if saved != json.loads((ROOT / path).read_text()):
             if saved != expected:
                 raise ValueError(f"Conflicting shared runtime edits at {candidate / path}")
-            subprocess.run(["git", "restore", "--", str(path)], cwd=candidate, check=True)
+            run_trial_process(["git", "restore", "--", str(path)], cwd=candidate)
     generated = {
         str(pins / "container/versions.lock.json"): lock,
         str(pins / "runtime.json"): descriptor,
@@ -367,7 +373,7 @@ def upgrade(tag: str, config: dict[str, Any], prepare_only: bool) -> None:
     save(record, {**prior, **state, "image_id": image_id})
     for index, name in enumerate(names, 1):
         print(f"\nPreparing recipe {index}/{len(names)}  {name}", flush=True)
-        subprocess.run(
+        run_trial_process(
             [
                 sys.executable,
                 "runtimes/strata/scripts/prepare_models.py",
@@ -377,7 +383,6 @@ def upgrade(tag: str, config: dict[str, Any], prepare_only: bool) -> None:
                 str(models),
             ],
             cwd=candidate,
-            check=True,
         )
     print(f"\nStrata {key} preparation complete")
     print(f"Candidate checkout  {candidate}")
@@ -512,17 +517,17 @@ def trial_record(key: str, runtime: str = "strata") -> Path:
     return common / f"{runtime}-trials" / (key + ".json")
 
 
-def check_ready_recipe(recipe: Recipe, models: Path) -> None:
+def check_ready_recipe(
+    recipe: Recipe, models: Path, *, docker: Callable[..., str] = docker_query
+) -> None:
     finding = check_prepared(recipe, models)
     if finding.status != "PASS":
         raise ValueError(finding.detail)
     lock_path = recipe.runtime_directory / "container/versions.lock.json"
     if recipe.adapter == "comfyui":
-        verify_comfyui_image_lock(recipe.image, lock_path.read_bytes())
+        verify_comfyui_image_lock(recipe.image, lock_path.read_bytes(), docker=docker)
         return
-    saved = output(
-        "sudo",
-        "docker",
+    saved = docker(
         "run",
         "--pull=never",
         "--rm",
@@ -650,8 +655,22 @@ def manage(
     *,
     verify_adoption: Callable[[dict[str, Any], str], None] | None = None,
 ) -> None:
-    with ExitStack() as guards:
+    with (
+        trial_guard(runtime_prefix(), exclusive=False) as trial,
+        retain_trial_guards(trial),
+        ExitStack() as guards,
+    ):
         manage_trial(key, delete, guards, runtime, verify_adoption=verify_adoption)
+
+
+def _directory_exists(path: Path) -> bool:
+    try:
+        observed = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(observed.st_mode) or path.resolve(strict=True) != path:
+        raise ValueError(f"Unexpected or redirected trial directory: {path}")
+    return True
 
 
 def manage_trial(
@@ -664,11 +683,12 @@ def manage_trial(
 ) -> None:
     record = trial_record(key, runtime)
     candidate = ROOT.with_name(f"{ROOT.name}-{runtime}-{key}")
-    if not record.exists():
-        if delete and not candidate.exists():
+    try:
+        state = json.loads(record.read_text())
+    except FileNotFoundError as error:
+        if delete and not _directory_exists(candidate):
             return
-        raise ValueError(f"Run the upgrade command for {key} first")
-    state = json.loads(record.read_text())
+        raise ValueError(f"Run the upgrade command for {key} first") from error
     models = data_home().resolve()
     if state["candidate"] != str(candidate) or state["models"] != str(models):
         raise ValueError("Use the checkout and model root that prepared this trial")
@@ -680,7 +700,7 @@ def manage_trial(
         raise ValueError("Invalid trial record")
     image = files[str(pins / "runtime.json")]["image"]
     branch = f"{runtime}-{key}"
-    if candidate.exists():
+    if _directory_exists(candidate):
         common = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
         if (
             output(*common, cwd=candidate) != output(*common)
@@ -737,13 +757,11 @@ def manage_trial(
                     raise ValueError(
                         "Installed runtime pins differ; review before refreshing the launcher"
                     )
-            subprocess.run(
-                [sys.executable, str(ROOT / "scripts/install.py"), "install"], check=True
-            )
+            run_trial_process([sys.executable, str(ROOT / "scripts/install.py"), "install"])
     # Serialize selection changes with snapshot installation, after any installer subprocess.
-    runtime_prefix().mkdir(parents=True, exist_ok=True)
-    install_lock = guards.enter_context((runtime_prefix() / ".install.lock").open("a"))
-    fcntl.flock(install_lock, fcntl.LOCK_EX)
+    installation = guards.enter_context(
+        file_guard(runtime_prefix().expanduser().resolve() / ".install.lock", exclusive=True)
+    )
     if runtime == "comfyui" and not delete:
         stamp = app / "VERSION"
         if not stamp.is_file() or read_json(stamp).get("comfyui_data_guard") is not True:
@@ -756,8 +774,19 @@ def manage_trial(
             )
         if verify_adoption is None:
             raise ValueError("ComfyUI adoption requires a verified acceptance receipt")
-        guards.enter_context(comfyui_data_guard(models, exclusive=True))
-        verify_adoption(state, image)
+    if runtime == "comfyui":
+        comfyui = guards.enter_context(comfyui_data_guard(models, exclusive=True))
+        guards.enter_context(retain_trial_guards(comfyui))
+    data = guards.enter_context(data_guard(models, exclusive=True))
+    guards.enter_context(retain_trial_guards(installation, data))
+    require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
+    if not delete:
+        if verify_adoption is not None:
+            verify_adoption(state, image)
+        if runtime != "comfyui":
+            candidates = discover_recipes(candidate / "recipes", local=False)
+            for name in names:
+                check_ready_recipe(candidates[name], models)
     selections = {name: local_selections(name) for name in names}
     for stack in selections.values():
         if str(candidate) in stack and stack[-1] != str(candidate):
@@ -782,12 +811,11 @@ def manage_trial(
             snapshot_comfyui_users(models, key, installed, inactive)
         state["previous"] = previous_ids
         save(record, state)
-        subprocess.run(["git", "add", "--", *files], cwd=candidate, check=True)
+        run_trial_process(["git", "add", "--", *files], cwd=candidate)
         if output("git", "diff", "--cached", "--name-only", cwd=candidate):
-            subprocess.run(
+            run_trial_process(
                 ["git", "commit", "-m", f"Select {runtime} {key} for {len(names)} local recipes"],
                 cwd=candidate,
-                check=True,
             )
         for name in names:
             if name not in active:
@@ -803,28 +831,33 @@ def manage_trial(
                 raise ValueError(
                     f"{path} still selects {key}; revert the published selection first"
                 )
-    image_id = output("sudo", "docker", "image", "ls", "--no-trunc", "-q", image)
+    engine = DockerEngine.current(interactive=True)
+    daemon = engine.identity()
+    docker = engine.observe
+    image_query = ("image", "ls", "--no-trunc", "-q", image)
+    image_id = docker(*image_query)
     for ancestor in {image_id, state.get("image_id")} - {None, ""}:
-        if output("sudo", "docker", "container", "ls", "-aq", "--filter", f"ancestor={ancestor}"):
+        if docker("container", "ls", "-aq", "--filter", f"ancestor={ancestor}"):
             raise ValueError(f"A container still uses {image}")
     directories: list[Path] = []
     for name in [] if runtime == "comfyui" else names:
         root = models / manifest_path(name).parents[1]
-        if root.is_dir():
+        if _directory_exists(root):
             guard = guards.enter_context((root / ".prepare.lock").open("a"))
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            guards.enter_context(retain_trial_guards(guard.fileno()))
         prepared = root / "prepared" / key
         partial = prepared.with_name("." + key + ".partial")
         if any(path.resolve() != path for path in [prepared, partial]):
             raise ValueError("Refusing to remove a redirected preparation directory")
         if (
-            partial.exists()
+            _directory_exists(partial)
             and any(path.name != "preparing.json" for path in partial.iterdir())
             and json.loads((partial / "preparing.json").read_text()).get("image")
             != files[str(pins / "container/versions.lock.json")]
         ):
             raise ValueError(f"Unexpected partial preparation at {partial}")
-        if prepared.exists():
+        if _directory_exists(prepared):
             if runtime == "exllamav3-tabbyapi":
                 model_lock = json.loads(
                     (ROOT / manifest_path(name).parent / "models.lock.json").read_text()
@@ -845,12 +878,11 @@ def manage_trial(
         directories.extend((prepared, partial))
     if image_id and runtime == "comfyui":
         lock = json.dumps(files[str(pins / "container/versions.lock.json")], indent=2) + "\n"
-        verify_comfyui_image_lock(image_id, lock.encode("utf-8"))
+        verify_comfyui_image_lock(image_id, lock.encode("utf-8"), docker=docker)
     elif image_id:
-        embedded = output(
-            "sudo",
-            "docker",
+        embedded = docker(
             "run",
+            "--pull=never",
             "--rm",
             "--network=none",
             "--entrypoint",
@@ -868,26 +900,36 @@ def manage_trial(
             raise ValueError(f"The rollback target for {name} differs from the adopted predecessor")
         if previous.adapter == "comfyui":
             lock_path = previous.runtime_directory / "container/versions.lock.json"
-            verify_comfyui_image_lock(previous.image, lock_path.read_bytes())
+            verify_comfyui_image_lock(previous.image, lock_path.read_bytes(), docker=docker)
         else:
-            check_ready_recipe(previous, models)
+            check_ready_recipe(previous, models, docker=docker)
+    scopes = tuple(path for path in (candidate, *directories) if _directory_exists(path))
+    if bindings := inspect_overlapping_bindings(scopes, engine=engine):
+        binding = bindings[0]
+        raise ValueError(
+            f"A container still mounts trial artifacts: {binding.container} ({binding.source})"
+        )
+    if engine.identity() != daemon or docker(*image_query) != image_id:
+        raise ValueError("Docker daemon or trial image changed during rollback inspection")
     for name in sorted(active):
         save(overlays / (name + ".json"), selections[name][:-1])
-    if candidate.exists():
+    if _directory_exists(candidate):
         for name in files:
             tracked = output("git", "ls-files", "--", name, cwd=candidate)
             if tracked:
-                subprocess.run(["git", "restore", "--", name], cwd=candidate, check=True)
+                run_trial_process(["git", "restore", "--", name], cwd=candidate)
             else:
                 (candidate / name).unlink(missing_ok=True)
-        subprocess.run(["git", "worktree", "remove", str(candidate)], cwd=ROOT, check=True)
+        run_trial_process(["git", "worktree", "remove", str(candidate)], cwd=ROOT)
     if image_id:
-        subprocess.run(["sudo", "docker", "image", "rm", image], check=True)
+        if engine.identity() != daemon or docker(*image_query) != image_id:
+            raise ValueError("Docker daemon or trial image changed before image removal")
+        run_trial_process(engine.argv("image", "rm", image))
     for directory in directories:
-        if directory.exists():
+        if _directory_exists(directory):
             shutil.rmtree(directory)
     if output("git", "branch", "--merged", "HEAD", "--list", branch):
-        subprocess.run(["git", "branch", "-d", branch], cwd=ROOT, check=True)
+        run_trial_process(["git", "branch", "-d", branch], cwd=ROOT)
     record.unlink()
     print(f"Removed trial {key}. Any unmerged adoption commit remains on {branch}.")
 
@@ -911,15 +953,19 @@ def main() -> int:
     args = parser.parse_args()
     try:
         common = Path(output("git", "rev-parse", "--path-format=absolute", "--git-common-dir"))
-        with (common / "strata-upgrade.lock").open("a") as guard:
+        with (
+            trial_guard(runtime_prefix(), exclusive=False) as trial,
+            (common / "strata-upgrade.lock").open("a") as guard,
+        ):
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            config = settings(args.config)
-            if not re.fullmatch(r"v\d+(?:\.\d+)+(?:-[a-zA-Z0-9.-]+)?", args.tag):
-                raise ValueError("Invalid release tag")
-            if args.adopt or args.delete:
-                manage(args.tag + config["image_suffix"], args.delete)
-            else:
-                upgrade(args.tag, config, args.prepare_only)
+            with retain_trial_guards(trial, guard.fileno()):
+                config = settings(args.config)
+                if not re.fullmatch(r"v\d+(?:\.\d+)+(?:-[a-zA-Z0-9.-]+)?", args.tag):
+                    raise ValueError("Invalid release tag")
+                if args.adopt or args.delete:
+                    manage(args.tag + config["image_suffix"], args.delete)
+                else:
+                    upgrade(args.tag, config, args.prepare_only)
     except BlockingIOError:
         parser.exit(1, "Another Strata upgrade is in progress\n")
     except (

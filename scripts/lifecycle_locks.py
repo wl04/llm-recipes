@@ -6,9 +6,13 @@ import os
 import stat
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+
+
+class OperationBusy(ValueError):
+    """Another process holds the requested lifecycle guard."""
 
 
 @contextmanager
@@ -39,7 +43,7 @@ def _lock_descriptor(path: Path, descriptor: int, *, exclusive: bool) -> None:
     try:
         fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
     except BlockingIOError as error:
-        raise ValueError(f"Operation is busy: {path.name}") from error
+        raise OperationBusy(f"Operation is busy: {path.name}") from error
     named = path.lstat()
     if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
         raise ValueError(f"Lock file replaced during acquisition: {path}")
@@ -98,11 +102,29 @@ def baseline_guard(prefix: Path, *, exclusive: bool) -> Iterator[int]:
         yield descriptor
 
 
-def run_with_guard(command: list[str], *, pass_fds: tuple[int, ...]) -> int:
+@contextmanager
+def trial_guard(prefix: Path, *, exclusive: bool) -> Iterator[int]:
+    """Coordinate trial worktrees and their data across checkout boundaries."""
+    lock = prefix.expanduser().resolve() / "locks/trial-writers.lock"
+    with file_guard(lock, exclusive=exclusive) as descriptor:
+        yield descriptor
+
+
+def run_with_guard(
+    command: list[str],
+    *,
+    pass_fds: tuple[int, ...],
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
     """Run a private interpreter waiter that retains guards across sudo."""
     waiter = [
         sys.executable,
         "-c",
-        "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], check=False).returncode)",
+        "import signal, subprocess, sys; "
+        "signal.signal(signal.SIGINT, lambda *_: None); "
+        "sys.exit(subprocess.run(sys.argv[1:], check=False).returncode)",
     ]
-    return subprocess.run([*waiter, *command], check=False, pass_fds=pass_fds).returncode
+    # A front-end interrupt must not kill the process retaining the descriptors.
+    with subprocess.Popen([*waiter, *command], pass_fds=pass_fds, cwd=cwd, env=env) as process:
+        return process.wait()

@@ -26,9 +26,12 @@ from check_comfyui import load_checkpoint
 from command_hints import command_hint
 from doctor import check_configuration, check_prepared, read_json
 from launcher import Recipe, discover_recipes
+from lifecycle_locks import data_guard, trial_guard
 from model_artifacts import artifact_path
 from paths import data_home, runtime_prefix
+from preparation_recovery import require_no_interrupted_jobs
 from recipe_ids import canonical_recipe_id
+from trial_process import retain_trial_guards, run_trial_process
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 HUB = "https://hub.docker.com/v2/repositories/"
@@ -261,9 +264,8 @@ def prepare_models(
         if recipe.draft == "off":
             command.append("--no-draft")
     try:
-        subprocess.run(
+        run_trial_process(
             command,
-            check=True,
             env={
                 **os.environ,
                 "LLM_RECIPES_RUNTIME_IMAGE": image_id,
@@ -359,7 +361,10 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
         files = state["files"]
         if subject in catalog and subject not in trials.trial_names(files):
             raise ValueError(f"{subject} is not part of trial {key}")
-        if args.adopt and runtime == "comfyui":
+        if args.adopt:
+            if runtime != "comfyui":
+                image = files[str(pins / key / "runtime.json")]["image"]
+                check_adoption(subject, key, state, image)
             trials.manage(
                 key,
                 False,
@@ -367,10 +372,8 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
                 verify_adoption=lambda current, image: check_adoption(subject, key, current, image),
             )
             return
-        if args.adopt:
-            check_adoption(subject, key, state, files[str(pins / key / "runtime.json")]["image"])
-        if args.adopt or args.delete:
-            trials.manage(key, bool(args.delete), runtime)
+        if args.delete:
+            trials.manage(key, True, runtime)
             return
         stage_trial(
             subject,
@@ -687,7 +690,11 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
     if args.image_only:
         return
     if runtime == "comfyui":
-        verify_comfyui_trial(record, state, selected, names, models, image_id, key, args.allow_copy)
+        with data_guard(models, exclusive=False):
+            require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
+            verify_comfyui_trial(
+                record, state, selected, names, models, image_id, key, args.allow_copy
+            )
         return
     failures = []
     for name in names:
@@ -718,10 +725,12 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
         recipe = selected[name]
         logs = models / "logs" / f"model-smoke-{runtime}-{key}" / name
         print(f"Model smoke [{index}/{len(names)}]: {name}", flush=True)
-        before = model_smoke.fingerprint(recipe, models)
-        model_smoke.run(recipe, models, image_id, logs)
-        if model_smoke.fingerprint(recipe, models) != before:
-            raise ValueError(f"{name}: model smoke inputs changed while the server was running")
+        with data_guard(models, exclusive=False):
+            require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
+            before = model_smoke.fingerprint(recipe, models)
+            model_smoke.run(recipe, models, image_id, logs)
+            if model_smoke.fingerprint(recipe, models) != before:
+                raise ValueError(f"{name}: model smoke inputs changed while the server was running")
         fingerprints[name] = before
         print(f"{name}: model smoke PASS", flush=True)
     state["model_smoke"] = {"image_id": image_id, "recipes": fingerprints}
@@ -866,9 +875,13 @@ def main(argv: list[str] | None = None) -> int:
         common = Path(
             trials.output("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
         )
-        with (common / f"{runtime}-upgrade.lock").open("a") as guard:
+        with (
+            trial_guard(runtime_prefix(), exclusive=False) as trial,
+            (common / f"{runtime}-upgrade.lock").open("a") as guard,
+        ):
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run(args.subject, runtime, catalog, args)
+            with retain_trial_guards(trial, guard.fileno()):
+                run(args.subject, runtime, catalog, args)
     except (
         KeyError,
         TypeError,
