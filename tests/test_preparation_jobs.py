@@ -429,9 +429,11 @@ def test_run_stage_preserves_child_failure_and_requires_termination_evidence(
         assert record.stages[0].returncode == 23
 
 
+@pytest.mark.parametrize("invalid_marker", [False, True])
 def test_run_stage_keeps_guard_when_frontend_stops_observing(
     tmp_path: Path,
     selection: PreparationSelection,
+    invalid_marker: bool,
 ) -> None:
     import sys
     import time
@@ -459,6 +461,8 @@ def test_run_stage_keeps_guard_when_frontend_stops_observing(
 
     def stop_observing(message: str) -> None:
         exited_child.append(int(message))
+        if invalid_marker:
+            (job.directory / "cancel").mkdir()
         raise RuntimeError("Frontend exited")
 
     try:

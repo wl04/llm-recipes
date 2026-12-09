@@ -3,15 +3,26 @@
 import codecs
 import ctypes
 import os
+import select
+import signal
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
 
-from preparation_jobs import PreparationJournal, identify_process
+from preparation_jobs import (
+    PreparationJournal,
+    cancellation_requested,
+    identify_process,
+    read_worker_result,
+    record_worker_result,
+    request_cancel,
+)
 
 CHUNK_SIZE = 8192
+CANCEL_TIMEOUT = 20.0
 PR_SET_CHILD_SUBREAPER = 36
 
 
@@ -19,6 +30,18 @@ class StageFailed(RuntimeError):
     def __init__(self, stage: str, returncode: int) -> None:
         self.returncode = returncode
         super().__init__(f"Preparation stage {stage} exited with status {returncode}")
+
+
+class StageCancelled(RuntimeError):
+    """Cancellation was requested and owned execution was confirmed stopped."""
+
+
+class _LaunchFailed(RuntimeError):
+    """The command was never spawned."""
+
+
+class _PreflightFailed(RuntimeError):
+    """Waiter setup failed before attempting to start the command."""
 
 
 class _PlainLog:
@@ -65,72 +88,133 @@ def _subreaper() -> None:
         raise OSError(number, os.strerror(number))
 
 
-def _wait_for_descendants() -> None:
+def _wait_for_descendants(maybe_cancel: Callable[[], None]) -> None:
     while True:
         try:
-            os.waitpid(-1, 0)
+            if os.waitpid(-1, os.WNOHANG)[0] != 0:
+                continue
         except ChildProcessError:
             return
+        maybe_cancel()
+        time.sleep(0.1)
 
 
-def _run_child(log: BinaryIO, command: list[str]) -> int:
-    _subreaper()
+def _run_child(log: BinaryIO, command: list[str], directory: Path) -> int | None:
+    try:
+        _subreaper()
+        if cancellation_requested(directory):
+            return None
+    except (OSError, ValueError) as error:
+        raise _PreflightFailed(str(error)) from error
+
+    # We signal only our own session's group and remain alive to reap its children.
+    signal.signal(signal.SIGTERM, lambda _number, _frame: None)
+    sent = False
+    cancel_error: OSError | ValueError | None = None
+
+    def maybe_cancel() -> None:
+        nonlocal sent, cancel_error
+        if sent:
+            return
+        try:
+            if cancellation_requested(directory):
+                os.killpg(os.getpgrp(), signal.SIGTERM)
+                sent = True
+        except (OSError, ValueError) as error:
+            cancel_error = error
+
     plain = _PlainLog()
     try:
-        with subprocess.Popen(
+        child = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        ) as child:
+        )
+    except OSError as error:
+        raise _LaunchFailed(str(error)) from error
+    try:
+        with child:
             if child.stdout is None:
                 raise RuntimeError("Preparation worker requires a diagnostic pipe")
-            while chunk := os.read(child.stdout.fileno(), CHUNK_SIZE):
+            descriptor = child.stdout.fileno()
+            while True:
+                maybe_cancel()
+                if not select.select([descriptor], [], [], 0.1)[0]:
+                    continue
+                chunk = os.read(descriptor, CHUNK_SIZE)
+                if not chunk:
+                    break
                 log.write(plain.feed(chunk))
                 log.flush()
             log.write(plain.feed(b"", final=True))
-            return child.wait()
+            while True:
+                maybe_cancel()
+                try:
+                    returncode = child.wait(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
     finally:
-        _wait_for_descendants()
+        _wait_for_descendants(maybe_cancel)
+    if cancel_error is not None:
+        log.write(plain.feed(f"Cancellation could not be requested: {cancel_error}\n".encode()))
+    return returncode
 
 
-def _waiter(log_fd: int, command: list[str]) -> int:
+def _waiter(log_fd: int, directory: Path, name: str, command: list[str]) -> int:
+    if os.getpid() != os.getpgrp() or os.getpid() != os.getsid(0):
+        raise ValueError("Preparation waiter requires its own session")
     # EOF is deliberately not permission to run: the frontend may have crashed before journaling.
     with os.fdopen(log_fd, "wb") as log:
         if sys.stdin.buffer.read(1) != b"1":
+            os.fsync(log.fileno())
+            record_worker_result(directory, name, "not-started")
             return 1
         try:
-            returncode = _run_child(log, command)
-        except OSError as error:
+            returncode = _run_child(log, command, directory)
+        except (_LaunchFailed, _PreflightFailed, OSError, ValueError) as error:
             plain = _PlainLog()
             log.write(plain.feed(f"Preparation worker: {error}\n".encode(), final=True))
             log.flush()
             os.fsync(log.fileno())
+            if isinstance(error, _LaunchFailed):
+                record_worker_result(directory, name, "launch-failed")
+            elif isinstance(error, _PreflightFailed):
+                record_worker_result(directory, name, "not-started")
             return 1
         log.flush()
         os.fsync(log.fileno())
-    print(returncode, flush=True)
+    record_worker_result(directory, name, "not-started" if returncode is None else str(returncode))
     return 0
 
 
-def _stream_log(worker: subprocess.Popen[bytes], log: int, progress: Callable[[str], None]) -> None:
+def _observe(
+    worker: subprocess.Popen[bytes],
+    directory: Path,
+    log: int,
+    progress: Callable[[str], None] | None,
+) -> None:
     offset = 0
+    deadline = None
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     while True:
-        chunk = os.pread(log, CHUNK_SIZE, offset)
-        if chunk:
+        stopped = worker.poll() is not None
+        if not stopped and cancellation_requested(directory):
+            now = time.monotonic()
+            if deadline is None:
+                deadline = now + CANCEL_TIMEOUT
+            elif now >= deadline:
+                raise ValueError("Cancellation not confirmed; preparation requires recovery")
+        if progress is not None and (chunk := os.pread(log, CHUNK_SIZE, offset)):
             offset += len(chunk)
             if text := decoder.decode(chunk):
                 progress(text)
             continue
+        if stopped:
+            break
         try:
             worker.wait(timeout=0.1)
         except subprocess.TimeoutExpired:
             continue
-        chunk = os.pread(log, CHUNK_SIZE, offset)
-        if not chunk:
-            break
-        offset += len(chunk)
-        if text := decoder.decode(chunk):
-            progress(text)
-    if text := decoder.decode(b"", final=True):
+    if progress is not None and (text := decoder.decode(b"", final=True)):
         progress(text)
 
 
@@ -140,15 +224,22 @@ def _execute(
     command: tuple[str, ...],
     guards: tuple[int, ...],
     progress: Callable[[str], None] | None,
-) -> tuple[int, int]:
+) -> tuple[int, int | None]:
     log_path = job.log_path(name)
     descriptor = os.open(log_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         environment = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "PYTHONUNBUFFERED": "1"}
         worker = subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), str(descriptor), *command],
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                str(descriptor),
+                str(job.directory),
+                name,
+                *command,
+            ],
             stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             pass_fds=(*guards, descriptor),
             start_new_session=True,
@@ -156,7 +247,6 @@ def _execute(
             bufsize=0,
         )
         assert worker.stdin is not None
-        assert worker.stdout is not None
         try:
             with worker.stdin:
                 identity = identify_process(worker.pid)
@@ -164,16 +254,15 @@ def _execute(
                     raise ValueError("Cannot identify the preparation worker")
                 job.record_process(name, identity)
                 worker.stdin.write(b"1")
-            if progress is None:
-                worker.wait()
-            else:
-                _stream_log(worker, descriptor, progress)
-            evidence = worker.stdout.read(32)
-            if worker.returncode != 0 or not evidence.strip():
+            _observe(worker, job.directory, descriptor, progress)
+            if worker.returncode != 0:
                 raise ValueError(f"Preparation worker did not report an exit; see {log_path}")
-            return worker.pid, int(evidence)
+            evidence = read_worker_result(job.directory, name)
+            return worker.pid, None if evidence == "not-started" else int(evidence)
+        except KeyboardInterrupt:
+            request_cancel(job.directory)
+            raise
         finally:
-            worker.stdout.close()
             worker.poll()
     finally:
         os.close(descriptor)
@@ -199,7 +288,8 @@ def run_stage(
     except (Exception, KeyboardInterrupt) as error:
         job.fail_stage(name, str(error) or "Interrupted preparation")
         raise
-    job.record_exit(name, returncode)
+    if returncode is not None:
+        job.record_exit(name, returncode)
     try:
         try:
             os.killpg(group, 0)
@@ -210,9 +300,17 @@ def run_stage(
         confirm_stopped()
     except (Exception, KeyboardInterrupt) as error:
         job.fail_stage(name, str(error) or "Termination not confirmed")
-        if returncode != 0:
+        if returncode is not None and returncode != 0:
             raise StageFailed(name, returncode) from error
         raise
+    if cancellation_requested(job.directory):
+        job.finish_interrupted(
+            execution_stopped=True, cancelled=True, detail="Cancellation confirmed"
+        )
+        raise StageCancelled(f"Preparation stage {name} cancelled")
+    if returncode is None:
+        job.fail_stage(name, "No command execution evidence")
+        raise ValueError("No command execution evidence")
     if returncode != 0:
         failure = StageFailed(name, returncode)
         job.fail_stage(name, str(failure), execution_stopped=True)
@@ -221,4 +319,4 @@ def run_stage(
 
 
 if __name__ == "__main__":
-    raise SystemExit(_waiter(int(sys.argv[1]), sys.argv[2:]))
+    raise SystemExit(_waiter(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4:]))

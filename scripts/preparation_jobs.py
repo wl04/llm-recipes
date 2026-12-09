@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 from launcher import LaunchOptions, Recipe, image_reference, instance_name, validate_options
 from lifecycle_locks import file_guard
 
-JOB_STATES = {"pending", "running", "completed", "failed", "needs-recovery"}
+JOB_STATES = {"pending", "running", "completed", "failed", "cancelled", "needs-recovery"}
 STAGE_STATES = JOB_STATES | {"awaiting-verification"}
 MAX_RECORD_BYTES = 4 * 1024 * 1024
 
@@ -293,6 +293,8 @@ class JobRecord:
             expected = "completed"
         elif "failed" in states:
             expected = "failed"
+        elif "cancelled" in states:
+            expected = "cancelled"
         elif "needs-recovery" in states:
             expected = "needs-recovery"
         if self.state != expected:
@@ -331,6 +333,10 @@ def _write_record(directory: Path, record: JobRecord) -> None:
     content = json.dumps(asdict(record), sort_keys=True, indent=2).encode() + b"\n"
     if len(content) > MAX_RECORD_BYTES:
         raise ValueError("Preparation record is too large")
+    _write_private(directory, "record.json", content)
+
+
+def _write_private(directory: Path, name: str, content: bytes) -> None:
     with _directory_fd(directory) as parent:
         temporary = f".record-{uuid4().hex}"
         descriptor = os.open(
@@ -344,11 +350,30 @@ def _write_record(directory: Path, record: JobRecord) -> None:
                 stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, "record.json", src_dir_fd=parent, dst_dir_fd=parent)
+            os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
             os.fsync(parent)
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(temporary, dir_fd=parent)
+
+
+def record_worker_result(directory: Path, name: str, result: str) -> None:
+    instance_name(name)
+    _write_private(directory, f"{name}.exit", result.encode("ascii") + b"\n")
+
+
+def read_worker_result(directory: Path, name: str) -> str:
+    instance_name(name)
+    with _directory_fd(directory) as parent:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        descriptor = os.open(f"{name}.exit", flags, dir_fd=parent)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("Invalid preparation worker result")
+            result = stream.read(32).decode("ascii").strip()
+    if result not in {"not-started", "launch-failed"} and not re.fullmatch(r"-?[0-9]{1,3}", result):
+        raise ValueError("Invalid preparation worker result")
+    return result
 
 
 def read_job(directory: Path) -> JobRecord:
@@ -480,6 +505,63 @@ class PreparationJournal:
             stage = self._stage(name)
             state = "failed" if execution_stopped else "needs-recovery"
             self._update(replace(stage, state=state, error=error), state=state)
+
+    def finish_interrupted(self, *, execution_stopped: bool, cancelled: bool, detail: str) -> None:
+        """Record the result of reconciliation performed under the operation's writer lease."""
+        with self._lock:
+            if self.record.state not in {"pending", "running", "needs-recovery"}:
+                raise ValueError("Preparation job is not interrupted or active")
+            stage = next(item for item in self.record.stages if not item.verified)
+            state = "needs-recovery"
+            if execution_stopped:
+                state = "cancelled" if cancelled else "failed"
+            self._update(replace(stage, state=state, error=detail), state=state)
+
+
+def job_directory(prefix: Path, identifier: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", identifier):
+        raise ValueError("Invalid preparation job ID")
+    return prefix / "operations/preparation" / identifier
+
+
+@contextmanager
+def open_job(prefix: Path, identifier: str) -> Iterator[PreparationJournal]:
+    """Reopen only an existing record, excluding concurrent journal writers."""
+    directory = job_directory(prefix, identifier)
+    read_job(directory)
+    with file_guard(prefix / "locks/operations" / f"{identifier}.lock", exclusive=True):
+        journal = PreparationJournal(directory, read_job(directory))
+        try:
+            yield journal
+        finally:
+            with journal._lock:
+                journal._active = False
+
+
+def cancellation_requested(directory: Path) -> bool:
+    try:
+        mode = (directory / "cancel").lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise ValueError("Invalid preparation cancellation marker")
+    return True
+
+
+def request_cancel(directory: Path) -> None:
+    """Ask the owned waiter to stop; never signal a PID from an on-disk record."""
+    if read_job(directory).state not in {"pending", "running", "needs-recovery"}:
+        return
+    with _directory_fd(directory) as parent:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        descriptor = os.open("cancel", flags, 0o600, dir_fd=parent)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise ValueError("Invalid preparation cancellation marker")
+            os.fsync(descriptor)
+            os.fsync(parent)
+        finally:
+            os.close(descriptor)
 
 
 @contextmanager
