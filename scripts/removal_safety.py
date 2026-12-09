@@ -1,0 +1,107 @@
+"""Read removal plans and revalidate their scope while managed writers are excluded."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from docker_bindings import inspect_recorded_bindings
+from docker_endpoint import DockerEngine
+from launcher import comfyui_data_guard
+from lifecycle_locks import baseline_guard, data_guard, file_guard, trial_guard
+from local_artifacts import RemovalInventory, inventory_removal
+from preparation_recovery import require_no_interrupted_jobs
+from removal_mounts import require_safe_removal_mounts
+from retained_artifacts import Transfer, plan_preservation
+
+
+@dataclass(frozen=True)
+class RemovalPlan:
+    inventory: RemovalInventory
+    transfers: tuple[Transfer, ...]
+    blockers: tuple[str, ...]
+
+
+def plan_removal(prefix: Path, models: Path, recipe: str) -> RemovalPlan:
+    """Collect ownership and dependent links without modifying either root."""
+    inventory = inventory_removal(prefix, models, recipe)
+    departing = tuple(item.path for item in inventory.artifacts)
+    preservation = [
+        plan_preservation(inventory.models / folder, departing)
+        for folder in ("recipes", "projectors", "comfyui-backups")
+    ]
+    transfers = sorted(
+        (transfer for plan in preservation for transfer in plan.transfers),
+        key=lambda transfer: -transfer.hops,
+    )
+    blockers = (*inventory.blockers, *(reason for plan in preservation for reason in plan.blockers))
+    return RemovalPlan(inventory, tuple(transfers), blockers)
+
+
+@contextmanager
+def guard_removal_scope(plan: RemovalPlan, *, engine: DockerEngine | None = None) -> Iterator[None]:
+    """Exclude managed writers and check mounts without authorizing deletion."""
+    prefix, models, recipe = plan.inventory.prefix, plan.inventory.models, plan.inventory.recipe
+    if any(not root.is_absolute() or root != root.resolve() for root in (prefix, models)):
+        raise ValueError("Removal roots changed since preview")
+    if prefix.is_relative_to(models) or models.is_relative_to(prefix):
+        raise ValueError("Removal requires separate runtime and model roots")
+    if plan.blockers:
+        raise ValueError("Removal plan is blocked: " + "; ".join(plan.blockers))
+    paths = {item.path for item in plan.inventory.artifacts}
+    paths.update(item.ownership for item in plan.inventory.artifacts if item.ownership is not None)
+    paths.update(transfer.link.parent for transfer in plan.transfers)
+    scopes = tuple(sorted(paths))
+    require_safe_removal_mounts(prefix, models, scopes)
+    with (
+        trial_guard(prefix, exclusive=True) as trial,
+        file_guard(prefix / ".install.lock", exclusive=True) as installation,
+        comfyui_data_guard(models, exclusive=True) as comfyui,
+        data_guard(models, exclusive=True) as data,
+        baseline_guard(prefix, exclusive=True) as baseline,
+    ):
+        require_no_interrupted_jobs(prefix, models)
+        if plan_removal(prefix, models, recipe) != plan:
+            raise ValueError("Removal scope changed; review a new plan")
+        if scopes:
+            try:
+                current = engine if engine is not None else DockerEngine.current(interactive=False)
+            except subprocess.CalledProcessError as error:
+                detail = (error.stderr or "").strip() or "Cannot select the Docker daemon"
+                raise ValueError(detail) from error
+            bindings = inspect_recorded_bindings(scopes, prefix=prefix, current=current)
+            if bindings:
+                binding = bindings[0]
+                raise ValueError(
+                    f"A container still mounts removal scope: {binding.container}"
+                    f" ({binding.source})"
+                )
+        require_safe_removal_mounts(prefix, models, scopes)
+        if plan_removal(prefix, models, recipe) != plan:
+            raise ValueError("Removal scope changed; review a new plan")
+        _verify_removal_locks(
+            (
+                (prefix / "locks/trial-writers.lock", trial),
+                (prefix / ".install.lock", installation),
+                (models / ".comfyui-data.lock", comfyui),
+                (models / ".lifecycle.lock", data),
+                (prefix / "locks/baseline-writers.lock", baseline),
+            )
+        )
+        yield
+
+
+def _verify_removal_locks(locks: tuple[tuple[Path, int], ...]) -> None:
+    for path, descriptor in locks:
+        try:
+            unchanged = path.parent.resolve() == path.parent and os.path.samestat(
+                path.lstat(), os.fstat(descriptor)
+            )
+        except OSError as error:
+            raise ValueError(f"Removal lock changed: {path}") from error
+        if not unchanged:
+            raise ValueError(f"Removal lock changed: {path}")

@@ -97,6 +97,20 @@ def test_start_resolves_comfyui_again_while_holding_data_guard(
     assert seen == ["initial lookup", "comfyui:candidate"]
 
 
+def test_comfyui_data_guard_rejects_redirected_lock_file(tmp_path: Path) -> None:
+    target = tmp_path / "unrelated"
+    target.write_text("preserve me")
+    (tmp_path / ".comfyui-data.lock").symlink_to(target)
+
+    with (
+        pytest.raises(OSError, match=r"\.comfyui-data\.lock"),
+        comfyui_data_guard(tmp_path, exclusive=True),
+    ):
+        pytest.fail("Guard followed an unexpected symlink")
+
+    assert target.read_text() == "preserve me"
+
+
 def test_serve_checks_mounted_device_probe_when_image_lock_matches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

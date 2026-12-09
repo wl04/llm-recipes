@@ -35,11 +35,10 @@ from launcher import (
     start_with_facts,
     status_query_command,
 )
-from local_artifacts import inventory_removal
 from preparation_cli import operation_command, prepare_command
 from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
-from retained_artifacts import plan_preservation
+from removal_safety import plan_removal
 from terminal_output import status_line
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -352,21 +351,12 @@ def _launch_ready(recipe: Recipe, options: LaunchOptions) -> int:
 
 
 def _remove_preview(args: argparse.Namespace) -> int:
-    inventory = inventory_removal(
+    plan = plan_removal(
         paths.runtime_prefix().expanduser(),
         args.models.expanduser(),
         canonical_recipe_id(args.recipe),
     )
-    departing = tuple(item.path for item in inventory.artifacts)
-    preservation = [
-        plan_preservation(inventory.models / folder, departing)
-        for folder in ("recipes", "projectors", "comfyui-backups")
-    ]
-    transfers = sorted(
-        (transfer for plan in preservation for transfer in plan.transfers),
-        key=lambda transfer: -transfer.hops,
-    )
-    blockers = [*inventory.blockers, *(reason for plan in preservation for reason in plan.blockers)]
+    inventory, transfers, blockers = plan.inventory, plan.transfers, plan.blockers
     if args.json:
         print(
             json.dumps(

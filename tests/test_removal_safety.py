@@ -1,0 +1,143 @@
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from docker_bindings import ContainerBinding
+from docker_endpoint import DockerEngine
+from lifecycle_locks import baseline_guard, data_guard, trial_guard
+from local_artifacts import reserve_output
+from removal_safety import guard_removal_scope, plan_removal
+
+
+def test_guard_removal_scope_refuses_new_recipe_artifacts_after_preview(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    plan = plan_removal(prefix, models, "alpha")
+    (models / "recipes/alpha").mkdir(parents=True)
+    engine = Mock(spec=DockerEngine)
+
+    with (
+        pytest.raises(ValueError, match="Removal scope changed"),
+        guard_removal_scope(plan, engine=engine),
+    ):
+        pytest.fail("Accepted a plan that did not include the newly created artifacts")
+
+    engine.identity.assert_not_called()
+
+
+@pytest.mark.parametrize("writer", ["trial", "data", "baseline"])
+def test_guard_removal_scope_refuses_while_a_writer_holds_the_lock(
+    tmp_path: Path, writer: str
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    plan = plan_removal(prefix, models, "alpha")
+    guards = {
+        "trial": trial_guard(prefix, exclusive=False),
+        "data": data_guard(models, exclusive=False),
+        "baseline": baseline_guard(prefix, exclusive=False),
+    }
+    engine = Mock(spec=DockerEngine)
+
+    with (
+        guards[writer],
+        pytest.raises(ValueError, match="Operation is busy"),
+        guard_removal_scope(plan, engine=engine),
+    ):
+        pytest.fail("Accepted a scope while a writer was active")
+
+    engine.identity.assert_not_called()
+
+
+def test_guard_removal_scope_refuses_a_stopped_container_mounting_the_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / "recipes/alpha"
+    target.mkdir(parents=True)
+    plan = plan_removal(prefix, models, "alpha")
+    engine = Mock(spec=DockerEngine)
+    inspection = Mock(return_value=(ContainerBinding("a" * 64, "exited", target, "/data", False),))
+    monkeypatch.setattr("removal_safety.inspect_recorded_bindings", inspection)
+
+    with (
+        pytest.raises(ValueError, match="still mounts"),
+        guard_removal_scope(plan, engine=engine),
+    ):
+        pytest.fail("Accepted a scope still mounted into a stopped container")
+
+    inspection.assert_called_once_with((target,), prefix=prefix, current=engine)
+    assert target.is_dir()
+
+
+def test_guard_removal_scope_checks_retained_consumer_mounts_before_yielding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    donor = models / "recipes/alpha"
+    consumer = models / "recipes/beta"
+    donor.mkdir(parents=True)
+    consumer.mkdir()
+    (donor / "model.gguf").write_bytes(b"weights")
+    link = consumer / "model.gguf"
+    link.symlink_to("../alpha/model.gguf")
+    plan = plan_removal(prefix, models, "alpha")
+    engine = Mock(spec=DockerEngine)
+    inspection = Mock(return_value=())
+    monkeypatch.setattr("removal_safety.inspect_recorded_bindings", inspection)
+
+    with guard_removal_scope(plan, engine=engine):
+        inspection.assert_called_once_with((donor, consumer), prefix=prefix, current=engine)
+        assert link.is_symlink()
+
+
+def test_guard_removal_scope_rejects_runtime_prefix_inside_model_tree(tmp_path: Path) -> None:
+    models = tmp_path / "models"
+    prefix = models / "recipes/alpha/installed-runtime"
+    prefix.mkdir(parents=True)
+    plan = plan_removal(prefix, models, "alpha")
+
+    with (
+        pytest.raises(ValueError, match="separate runtime and model roots"),
+        guard_removal_scope(plan),
+    ):
+        pytest.fail("Approved removal of the runtime prefix")
+
+    assert not (prefix / ".install.lock").exists()
+
+
+def test_guard_removal_scope_checks_record_for_an_owned_external_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    output = tmp_path / "external-logs"
+    output.mkdir()
+    reserve_output(prefix, models, "alpha", output, "logs")
+    plan = plan_removal(prefix, models, "alpha")
+    (owner,) = (prefix / "ownership/outputs").glob("*.json")
+    engine = Mock(spec=DockerEngine)
+    inspection = Mock(return_value=())
+    monkeypatch.setattr("removal_safety.inspect_recorded_bindings", inspection)
+
+    with guard_removal_scope(plan, engine=engine):
+        inspection.assert_called_once_with((output, owner), prefix=prefix, current=engine)
+
+
+def test_guard_removal_scope_rejects_replaced_lock_after_docker_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    (models / "recipes/alpha").mkdir(parents=True)
+    plan = plan_removal(prefix, models, "alpha")
+    engine = Mock(spec=DockerEngine)
+
+    def replace_prefix(*_args: object, **_kwargs: object) -> tuple[()]:
+        prefix.rename(prefix.with_name("former"))
+        prefix.mkdir()
+        return ()
+
+    monkeypatch.setattr("removal_safety.inspect_recorded_bindings", replace_prefix)
+
+    with (
+        pytest.raises(ValueError, match="Removal lock changed"),
+        guard_removal_scope(plan, engine=engine),
+    ):
+        pytest.fail("The live runtime prefix is no longer guarded")

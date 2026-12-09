@@ -1,6 +1,5 @@
 """Recipe discovery, launch plans, and process operations shared by CLI interfaces."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -18,7 +17,7 @@ import host_facts
 import paths
 import pi_config
 from docker_endpoint import DockerEngine
-from lifecycle_locks import data_guard, file_guard
+from lifecycle_locks import OperationBusy, data_guard, file_guard
 from local_artifacts import reserve_output
 from serving_start import create_serving_container
 
@@ -690,13 +689,14 @@ def record_start_facts(
 @contextmanager
 def comfyui_data_guard(models: Path, *, exclusive: bool) -> Iterator[int]:
     """Prevent launcher starts from overlapping an adoption backup."""
-    with (models / ".comfyui-data.lock").open("a") as lock:
+    with ExitStack() as guards:
         try:
-            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-            fcntl.flock(lock, mode | fcntl.LOCK_NB)
-        except BlockingIOError as error:
+            descriptor = guards.enter_context(
+                file_guard(models / ".comfyui-data.lock", exclusive=exclusive)
+            )
+        except OperationBusy as error:
             raise ValueError("Stop ComfyUI or wait for its adoption backup to finish") from error
-        yield lock.fileno()
+        yield descriptor
 
 
 @contextmanager
@@ -708,7 +708,6 @@ def serving_guard(recipe: Recipe, models: Path) -> Iterator[tuple[int, ...]]:
     with ExitStack() as guards:
         locks = [guards.enter_context(file_guard(prefix / ".install.lock", exclusive=False))]
         if recipe.adapter == "comfyui":
-            models.mkdir(parents=True, exist_ok=True)
             locks.append(guards.enter_context(comfyui_data_guard(models, exclusive=False)))
         locks.append(guards.enter_context(data_guard(models, exclusive=False)))
         require_no_interrupted_jobs(prefix, models)
