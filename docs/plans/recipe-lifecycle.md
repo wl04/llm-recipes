@@ -93,6 +93,8 @@ Preparation performs only approved missing or invalid stages:
 
 Reusing valid local files is preferred to downloading or converting again. Preparation uses the selected pinned release and never implicitly upgrades it. Host Docker and drivers are diagnosed, not installed automatically.
 
+[Launcher workflows and runtime selection](launcher-workflows.md) covers the independent dashboard flows and explicit candidate builds. A candidate build does not change the selected release.
+
 | Runtime | Preparation stages |
 | --- | --- |
 | ExLlamaV3 / TabbyAPI | Build/reuse the selected image; download/reuse target and source models; convert the draft when required |
