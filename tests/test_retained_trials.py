@@ -4,9 +4,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from removal_safety import plan_removal
+from retained_artifacts import materialize
 from retained_selections import capture_retained_trials
+from retained_verification import bind_retained_transfers
 
 _RUNTIME = "exllamav3-tabbyapi"
+_PAYLOAD_SHA256 = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"
 
 
 def _git(directory: Path, *command: str) -> None:
@@ -37,10 +41,31 @@ def _trial(root: Path, models: Path, runtime: str = _RUNTIME) -> tuple[Path, Pat
     _git(checkout, "commit", "-q", "--allow-empty", "-m", "initial")
     candidate = root / "candidate"
     _git(checkout, "worktree", "add", "-q", "-b", f"{runtime}-v1", str(candidate))
-    lock = {"target": {"revision": "a" * 40}}
+    target = {
+        "repo_id": "owner/target",
+        "revision": "a" * 40,
+        "directory": "target",
+        "files": ["config.json", "model.safetensors"],
+    }
+    lock = {
+        "target": target,
+        "draft": {**target, "repo_id": "owner/draft", "directory": "draft-source"},
+        "conversion": {"directory": "draft", "arguments": ["-b", "3.0"]},
+    }
+    adapter, engine = ("strata", "strata") if runtime == "strata" else ("tabbyapi", "exllamav3")
     files = {
-        "recipes/beta/config/launch.json": {"runtime": release, "port": 5000},
-        f"runtimes/{release}/runtime.json": {"adapter": "tabbyapi"},
+        "recipes/beta/config/launch.json": {
+            "runtime": release,
+            "port": 5000,
+            "context": 4096,
+            "draft": "off",
+            "vision": "off",
+        },
+        f"runtimes/{release}/runtime.json": {
+            "adapter": adapter,
+            "engine": engine,
+            "image": "recipes/test:v1",
+        },
         f"runtimes/{release}/container/versions.lock.json": {"test": "build"},
     }
     for name, contents in files.items():
@@ -118,6 +143,59 @@ def test_capture_retained_trials_accepts_resumed_strata_without_old_model_snapsh
     assert str(candidate / "recipes/beta/config/models.lock.json") in {
         pin.path for pin in trial.inputs
     }
+
+
+def test_bind_retained_transfers_blocks_departing_data_used_directly_by_trial(
+    tmp_path: Path,
+) -> None:
+    models, prefix = tmp_path / "models", tmp_path / "prefix"
+    common, _, _ = _trial(tmp_path, models)
+    (models / "recipes/beta").mkdir(parents=True)
+    plan = plan_removal(prefix, models, "beta")
+    assert not plan.transfers
+
+    with pytest.raises(ValueError, match=r"Retained trial .* directly uses removal scope"):
+        bind_retained_transfers(plan, common.parent, trial_registries=(common,))
+
+    assert (models / "recipes/beta").is_dir()
+
+
+def test_bind_retained_transfers_uses_release_pins_from_unadopted_trial(tmp_path: Path) -> None:
+    models, prefix = tmp_path / "models", tmp_path / "prefix"
+    common, candidate, record = _trial(tmp_path, models)
+    checkout = common.parent
+    state = json.loads(record.read_text())
+    lock = state["model_locks"]["beta"]
+    scripts = candidate / "runtimes" / _RUNTIME / "scripts"
+    scripts.mkdir()
+    (scripts / "serve.py").touch()
+    donor = models / "recipes/alpha/weights"
+    donor.parent.mkdir(parents=True)
+    donor.write_bytes(b"payload")
+    link = models / "recipes/beta/prepared/v1/draft/model.safetensors"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(donor)
+    (link.parent / "prepared.json").write_text(
+        json.dumps(
+            {
+                "source": lock["draft"],
+                "build": {"test": "build"},
+                "arguments": ["-b", "3.0"],
+                "sha256": {
+                    "config.json": "0" * 64,
+                    "model.safetensors": _PAYLOAD_SHA256,
+                },
+            }
+        )
+    )
+    plan = plan_removal(prefix, models, "alpha")
+
+    (proof,) = bind_retained_transfers(plan, checkout, trial_registries=(common,))
+    materialize(proof.transfer, verify=proof.verify, allow_copy=True)
+
+    assert [trial.checkout for trial in proof.trials] == [candidate]
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"payload"
 
 
 def test_capture_retained_trials_skips_disjoint_data_root(tmp_path: Path) -> None:

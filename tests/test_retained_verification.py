@@ -92,7 +92,7 @@ def test_bind_retained_transfers_verifies_staged_bytes_against_applicable_recipe
         )
     plan = plan_removal(prefix, models, "alpha")
 
-    (proof,) = bind_retained_transfers(plan, checkout)
+    (proof,) = bind_retained_transfers(plan, checkout, trial_registries=())
     materialize(proof.transfer, verify=proof.verify, allow_copy=True)
 
     assert not link.is_symlink()
@@ -134,7 +134,7 @@ def test_bind_retained_transfers_selects_versioned_exl3_draft_without_unrelated_
     )
     plan = plan_removal(prefix, models, "alpha")
 
-    (proof,) = bind_retained_transfers(plan, checkout)
+    (proof,) = bind_retained_transfers(plan, checkout, trial_registries=())
     materialize(proof.transfer, verify=proof.verify, allow_copy=True)
 
     assert not link.is_symlink()
@@ -185,7 +185,7 @@ def test_bind_retained_transfers_rejects_conflicting_target_inventory_from_adopt
     plan = plan_removal(prefix, models, "alpha")
 
     with pytest.raises(ValueError, match="Retained file size differs from planned payload"):
-        bind_retained_transfers(plan, checkout)
+        bind_retained_transfers(plan, checkout, trial_registries=())
 
     assert link.is_symlink()
 
@@ -201,7 +201,7 @@ def test_bind_retained_transfers_refuses_conflicting_adopted_recipe(tmp_path: Pa
     plan = plan_removal(prefix, models, "alpha")
 
     with pytest.raises(ValueError, match="Conflicting retained claims"):
-        bind_retained_transfers(plan, checkout)
+        bind_retained_transfers(plan, checkout, trial_registries=())
 
     assert link.is_symlink()
 
@@ -218,6 +218,6 @@ def test_bind_retained_transfers_fails_closed_without_authority_for_scope(
     plan = plan_removal(prefix, models, "alpha")
 
     with pytest.raises(ValueError, match="Cannot establish retained transfer authority"):
-        bind_retained_transfers(plan, checkout)
+        bind_retained_transfers(plan, checkout, trial_registries=())
 
     assert link.is_symlink()

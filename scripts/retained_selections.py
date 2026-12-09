@@ -27,7 +27,9 @@ class RetainedSelections:
     inputs: tuple[SourceInput, ...]
 
 
-def capture_retained_selections(prefix: Path, checkout: Path, recipe: str) -> RetainedSelections:
+def capture_retained_selections(
+    prefix: Path, checkout: Path, recipe: str, *, allow_no_definition: bool = False
+) -> RetainedSelections:
     """Pin the named recipe's base, installed, rollback and adopted definitions.
 
     Missing adopted selections block instead of falling back. The caller must
@@ -47,7 +49,7 @@ def capture_retained_selections(prefix: Path, checkout: Path, recipe: str) -> Re
             continue
         directories.append(selected.parent)
         inputs.extend(_selection_inputs(source, selected))
-    if not directories:
+    if not directories and not allow_no_definition:
         raise ValueError(f"No retained recipe definition for {recipe}")
     if any(snapshot_source_input(Path(pin.path)) != pin for pin in inputs):
         raise ValueError(f"Retained selection changed while reading: {recipe}")
