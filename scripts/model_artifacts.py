@@ -138,16 +138,22 @@ def verify_inventory(
     if not records:
         raise ValueError(f"Empty preparation inventory: {root}")
     for name, record in records.items():
-        path = artifact_path(root, name)
-        info = file_info(path)
-        if info.st_size != record["size"]:
-            raise ValueError(f"Preparation size mismatch: {path}")
-        if (
-            not sizes_only
-            and (verify or info.st_mtime_ns != record["mtime_ns"])
-            and sha256(path) != record["sha256"]
-        ):
-            raise ValueError(f"Preparation checksum mismatch: {path}")
+        verify_file_record(artifact_path(root, name), record, verify=verify, sizes_only=sizes_only)
+
+
+def verify_file_record(
+    path: Path, record: FileRecord, *, verify: bool = False, sizes_only: bool = False
+) -> None:
+    """Validate a file at an already checked path against its preparation record."""
+    info = file_info(path)
+    if info.st_size != record["size"]:
+        raise ValueError(f"Preparation size mismatch: {path}")
+    if (
+        not sizes_only
+        and (verify or info.st_mtime_ns != record["mtime_ns"])
+        and sha256(path) != record["sha256"]
+    ):
+        raise ValueError(f"Preparation checksum mismatch: {path}")
 
 
 def verify_output_receipt(

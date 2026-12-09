@@ -9,12 +9,12 @@ import shutil
 import stat
 import tempfile
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from model_artifacts import PAYLOAD_SUFFIXES, sha256, stage_payload
+from model_artifacts import PAYLOAD_SUFFIXES, FileRecord, sha256, stage_payload, verify_file_record
 
 
 @dataclass(frozen=True)
@@ -267,6 +267,45 @@ def _stage(
     for source_dir, dest_dir in reversed(directories):
         shutil.copystat(source_dir, dest_dir)
         _sync(dest_dir)
+
+
+def verify_transfer_inventory(
+    transfer: Transfer,
+    payload: Path,
+    consumer_root: Path,
+    records: Mapping[str, FileRecord],
+) -> None:
+    """Check a descriptor-backed payload against pinned claims at its consumer paths."""
+    if (
+        not consumer_root.is_absolute()
+        or ".." in consumer_root.parts
+        or not transfer.link.is_relative_to(consumer_root)
+    ):
+        raise ValueError(f"Retention transfer is outside its consumer: {transfer.link}")
+    offset = transfer.link.relative_to(consumer_root)
+    entries = _entries(payload)
+    expected_shape = [(name, stat.S_IFMT(info.mode)) for name, info in transfer.entries]
+    if [(name, stat.S_IFMT(info.mode)) for name, info in entries] != expected_shape:
+        raise ValueError(f"Retention payload layout differs from the plan: {transfer.link}")
+    files = {
+        (offset / name).as_posix(): payload / name
+        for name, info in entries
+        if stat.S_ISREG(info.mode)
+    }
+    if not files:
+        raise ValueError(f"Empty retained file inventory: {transfer.link}")
+    for name in records:
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts or relative.as_posix() != name:
+            raise ValueError(f"Invalid retained file record: {consumer_root / relative}")
+        if relative.is_relative_to(offset) and name not in files:
+            raise ValueError(f"Missing recorded retained file: {consumer_root / relative}")
+    for consumer_name, staged_file in files.items():
+        if (record := records.get(consumer_name)) is None:
+            raise ValueError(f"Unrecorded retained file: {consumer_root / consumer_name}")
+        verify_file_record(staged_file, record, verify=True)
+    if _entries(payload) != entries:
+        raise ValueError(f"Retention payload changed during verification: {transfer.link}")
 
 
 def materialize(

@@ -2,11 +2,13 @@ import os
 from pathlib import Path
 
 import pytest
+from model_artifacts import FileRecord
 from retained_artifacts import (
     TransferPublication,
     materialize,
     plan_preservation,
     resume_materialization,
+    verify_transfer_inventory,
 )
 
 
@@ -55,6 +57,48 @@ def test_materialize_copies_nonpayload_files_inside_directory_link(tmp_path: Pat
     assert (retained / "model.gguf").stat().st_ino == (source / "model.gguf").stat().st_ino
     assert (retained / "receipt.json").stat().st_ino != (source / "receipt.json").stat().st_ino
     assert (retained / "receipt.json").read_bytes() == b"metadata"
+
+
+@pytest.mark.parametrize("claim", ["matching", "mismatch", "unrecorded", "absent"])
+def test_verify_transfer_inventory_checks_the_consumers_exact_staged_bytes(
+    tmp_path: Path, claim: str
+) -> None:
+    donor, consumer = tmp_path / "donor", tmp_path / "consumer"
+    donor.mkdir()
+    consumer.mkdir()
+    source = donor / "pack"
+    source.mkdir()
+    (source / "model.gguf").write_bytes(b"payload")
+    link = consumer / "pack"
+    link.symlink_to(source)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    expected_digest = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"
+    expected: dict[str, FileRecord] = {}
+    if claim != "unrecorded":
+        expected["pack/model.gguf"] = {
+            "size": 7,
+            "mtime_ns": 0,
+            "sha256": "0" * 64 if claim == "mismatch" else expected_digest,
+        }
+    if claim == "absent":
+        expected["pack/index.gguf"] = expected["pack/model.gguf"]
+
+    def verify(staged: Path) -> None:
+        verify_transfer_inventory(transfer, staged, consumer, expected)
+
+    if claim == "matching":
+        materialize(transfer, verify=verify, allow_copy=True)
+        assert not link.is_symlink()
+    else:
+        message = {
+            "mismatch": "checksum mismatch",
+            "unrecorded": "Unrecorded retained file",
+            "absent": "Missing recorded retained file",
+        }[claim]
+        with pytest.raises(ValueError, match=message):
+            materialize(transfer, verify=verify, allow_copy=True)
+        assert link.readlink() == source
+    assert (source / "model.gguf").read_bytes() == (link / "model.gguf").read_bytes() == b"payload"
 
 
 def test_materialize_preserves_link_and_source_when_verification_fails(tmp_path: Path) -> None:
