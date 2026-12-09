@@ -105,7 +105,7 @@ llm-recipes doctor qwen3.8-27b-exl3
 - Preparation receipts, required artifacts, and Strata shard sizes.
 - For ComfyUI, the smoke graph's checkpoint lock and the optional checkpoint's presence and size.
 
-It returns 1 if a check fails and 0 otherwise; warnings require review. Docker inspection uses `sudo -n` with a 15-second timeout per command. Start, lifecycle, and instance-list commands request sudo credentials at startup. `doctor` stays noninteractive; run `sudo -v` first if its Docker checks report an authentication failure. TabbyAPI configuration inspection needs PyYAML; use `.venv/bin/python` after [development setup](project-instructions.md#development-dependencies-and-checks) if the host Python lacks it.
+It returns 1 if a check fails and 0 otherwise; warnings require review. Docker inspection uses `sudo -n` with a 15-second timeout per command. Start, lifecycle, and instance-list commands request sudo credentials at startup. `doctor` stays noninteractive; run `llm-recipes authenticate` first if its Docker checks report an authentication failure. TabbyAPI configuration inspection needs PyYAML; use `.venv/bin/python` after [development setup](project-instructions.md#development-dependencies-and-checks) if the host Python lacks it.
 
 The command creates no directories, downloads nothing, and starts no containers. It checks recipe defaults, not a running instance or launch overrides. It does not inspect your installed Pi settings, rehash weights, verify the image's embedded build lock, execute GPU kernels, or estimate whether the model fits memory. Follow the runtime image check and recipe generation checks for workstation validation.
 
@@ -166,7 +166,7 @@ Direct EXL3 and Strata preparation commands also hold an exclusive data-root loc
 
 ## Remove recipe data and clean selected artifacts
 
-Run `llm-recipes remove <recipe> --dry-run` to inspect the canonical data root, recipe artifacts, registered external outputs, and retained shared resources. Use `--models` to select another root and `--json` for scripting. This inventory does not delete anything or certify that deletion is safe. Review blockers and the listed user-data paths, including ComfyUI inputs, outputs, and settings.
+Run `llm-recipes remove <recipe> --dry-run` to inspect the canonical data root, recipe artifacts, registered external outputs, and retained shared resources. Use `--models` to select another root and `--json` for scripting. This inventory does not delete anything or certify that deletion is safe. Review blockers and the listed user-data paths, including ComfyUI inputs, outputs, and settings. The preview also reports bytes in scope, the bytes deletion is estimated to reclaim, and the extra space an approved independent copy may need. Payload that a retained consumer keeps through a published link is not reclaimed, so the estimate stays below the scope total whenever files are shared.
 
 Run `llm-recipes clean <recipe> --artifacts baselines logs --dry-run` to inspect selected categories only. The categories are `models`, `logs`, `baselines`, `backups`, and `jobs`. `models` includes the entire recipe data tree, including any user data. `baselines` includes logs bundled inside baseline runs; `logs` selects independently registered log directories. The preview lists excluded artifacts separately, computes transfers from non-overlapping selected donors, and reports overlaps with excluded paths as blockers.
 
@@ -240,6 +240,10 @@ The ComfyUI form shows only the instance name and port, with a preview of its br
 If readiness or Docker rejects the start, the form keeps your values and shows the error. After Docker accepts it, the dashboard switches to Instances and selects the new instance when it appears. The status shows its API address while the model loads. Select a running instance and open its dashboard link. Strata opens its web app with the Monitor tab, and TabbyAPI opens its status page. Use **l** to follow logs, **x** to stop the selected instance, **r** to refresh, and **q** to quit. **Esc** closes the log view. Closing the dashboard leaves running instances active.
 
 ![Terminal dashboard Instances tab with an example coding server](../assets/tui/dashboard.svg)
+
+Select a recipe on the Recipes tab and press **R** for complete removal or **c** for selective cleaning. Both screens preview the data root, every path that would be deleted, the transfers published for retained consumers, preserved shared resources, space totals, and blockers. Nothing runs until you choose the action again to confirm it, and editing the root or the categories discards that preview. Recipe-owned user data requires its own authorization checkbox, and a clean starts only after you select the categories it covers. **Authenticate** refreshes credentials outside the worker. A pending removal journal blocks the action until **Reconcile** converges it. The screen refuses to close while an operation is running, and an interrupted run keeps its journal.
+
+![Removal preview in the terminal dashboard](../assets/tui/removal.svg)
 
 For development, run `.venv/bin/python scripts/tui.py` from the checkout.
 

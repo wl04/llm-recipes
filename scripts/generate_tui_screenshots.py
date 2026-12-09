@@ -9,9 +9,13 @@ from dataclasses import replace
 from pathlib import Path
 
 from command_hints import command_hint
+from local_artifacts import LocalArtifact, RemovalInventory
 from preparation_jobs import capture_selection
 from preparation_tui import PreparationScreen
 from recipe_preparation import PreparationStep, RecipePreparationPlan
+from removal_safety import RemovalPlan, RemovalSpace
+from removal_tui import RemovalScreen
+from retained_artifacts import Identity, Transfer
 from textual.widgets import TabbedContent
 from tui import LaunchScreen, LlmRecipesApp, load_recipes
 
@@ -33,8 +37,41 @@ class ScreenshotApp(LlmRecipesApp):
         pass
 
 
+def _removal_plan(recipe: str) -> RemovalPlan:
+    """Fixture inventory with an owned payload, recipe user data, and one retained transfer."""
+    donor = DEMO_MODELS / f"recipes/{recipe}/models/model.exl3"
+    inventory = RemovalInventory(
+        prefix=Path("/home/user/.llm-recipes"),
+        models=DEMO_MODELS,
+        recipe=recipe,
+        artifacts=(
+            LocalArtifact(donor, "models", 1, 1001),
+            LocalArtifact(DEMO_MODELS / f"logs/{recipe}", "logs", 1, 1002),
+            LocalArtifact(DEMO_MODELS / f"baselines/{recipe}", "baselines", 1, 1003),
+        ),
+        shared=(DEMO_MODELS / "runtimes/exllamav3-tabbyapi",),
+        blockers=(),
+        user_data=(DEMO_MODELS / f"recipes/{recipe}/input/reference.png",),
+    )
+    transfers = (
+        Transfer(
+            1,
+            DEMO_MODELS / "recipes/coding/models/model.exl3",
+            donor,
+            donor,
+            Identity(1, 1001, 0o100644, 0, 2_684_354_560),
+            (),
+            2_684_354_560,
+            True,
+        ),
+    )
+    return RemovalPlan(
+        inventory, transfers, (), None, (), RemovalSpace(32_212_254_720, 28_991_029_248, 0)
+    )
+
+
 async def capture() -> dict[str, str]:
-    """Render the Instances tab and the Strata launch form."""
+    """Render the tracked dashboard, form, preparation, and removal views."""
     recipes = load_recipes()
     example = next(recipe for recipe in recipes.values() if recipe.adapter == "tabbyapi")
     strata = next(recipe for recipe in recipes.values() if recipe.adapter == "strata")
@@ -89,10 +126,19 @@ async def capture() -> dict[str, str]:
         await pilot.pause()
         preparation = app.export_screenshot(title="llm-recipes preparation plan")
 
+        await app.pop_screen()
+        removal = RemovalScreen(example, DEMO_MODELS)
+        await app.push_screen(removal)
+        await pilot.pause()
+        removal._previewed(_removal_plan(example.name), (DEMO_MODELS / ".cache",), (), "")
+        await pilot.pause()
+        removal_preview = app.export_screenshot(title="llm-recipes removal preview")
+
     return {
         "dashboard.svg": instances,
         "launch-settings.svg": launch,
         "preparation.svg": preparation,
+        "removal.svg": removal_preview,
     }
 
 

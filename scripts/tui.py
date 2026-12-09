@@ -33,6 +33,7 @@ from launcher import (
 )
 from preparation_tui import PreparationJobsScreen, PreparationScreen
 from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe, require_ready
+from removal_tui import RemovalScreen
 from rich.text import Text
 from terminal_output import STATUS_STYLES
 from textual import events, on, work
@@ -481,6 +482,8 @@ class LlmRecipesApp(App[None]):
         ("d", "show_readiness", "Readiness details"),
         ("p", "prepare_selected", "Prepare"),
         ("j", "show_jobs", "Preparation jobs"),
+        ("R", "remove_selected", "Remove recipe"),
+        ("c", "clean_selected", "Clean artifacts"),
         ("x", "stop_selected", "Stop instance"),
         ("l", "show_logs", "Show logs"),
         ("r", "refresh_all", "Refresh"),
@@ -687,8 +690,32 @@ class LlmRecipesApp(App[None]):
     def action_show_jobs(self) -> None:
         self.push_screen(PreparationJobsScreen())
 
+    def action_remove_selected(self) -> None:
+        self._removal_flow(clean=False)
+
+    def action_clean_selected(self) -> None:
+        self._removal_flow(clean=True)
+
+    def _removal_flow(self, *, clean: bool) -> None:
+        """Open the selected recipe's destructive flow; neither one acts without a preview."""
+        if self.query_one(TabbedContent).active != "recipes":
+            return
+        name = self._selected_name("#recipe-table")
+        if name is not None and (recipe := self._recipes.get(name)) is not None:
+            self.push_screen(
+                RemovalScreen(recipe, DEFAULT_MODELS, clean=clean), self._removal_closed
+            )
+
+    def _removal_closed(self, summary: str | None) -> None:
+        if summary:
+            self.refresh_all()
+            self._status(summary)
+
     async def action_quit(self) -> None:
-        if isinstance(self.screen, (PreparationScreen, PreparationJobsScreen)) and self.screen.busy:
+        if (
+            isinstance(self.screen, (PreparationScreen, PreparationJobsScreen, RemovalScreen))
+            and self.screen.busy
+        ):
             self.screen.action_close()
             return
         await super().action_quit()
