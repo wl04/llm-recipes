@@ -199,7 +199,9 @@ def test_guard_removal_scope_allows_only_the_journal_under_recovery(
     with (
         pytest.raises(ValueError, match="requires reconciliation"),
         guard_removal_scope(
-            plan, engine=engine, recovery=RemovalRecovery("b" * 32, frozenset({recipe}))
+            plan,
+            engine=engine,
+            recovery=RemovalRecovery("b" * 32, frozenset({recipe}), models),
         ),
     ):
         pytest.fail("Recovery hid an unrelated removal journal")
@@ -228,7 +230,7 @@ def test_tolerate_in_flight_keeps_blockers_the_journal_does_not_cover(tmp_path: 
             f"Output retained by another recipe: {unrelated}",
         ),
     )
-    recovery = RemovalRecovery(operation, frozenset({covered}))
+    recovery = RemovalRecovery(operation, frozenset({covered}), models)
 
     assert tolerate_in_flight(blocking, recovery).blockers == (
         f"Unresolved log ownership: {foreign}",

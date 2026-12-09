@@ -553,9 +553,10 @@ def _retire_published_exchange(
 
 def retire_recorded_exchange(evidence: TransferPublication) -> None:
     """Retire staging left by a published transfer the current plan no longer includes."""
+    """Finish retiring staging whose recorded payload is already published at the consumer."""
     staging = evidence.staging
-    if not evidence.published or not evidence.entries:
-        raise ValueError(f"Retention recovery evidence is not published: {evidence.link}")
+    if not evidence.entries:
+        raise ValueError(f"Retention recovery evidence has no payload entries: {evidence.link}")
     if (
         not staging.name.startswith(".lifecycle-transfer-")
         or staging.parent != evidence.link.parent
@@ -585,7 +586,7 @@ def retire_recorded_exchange(evidence: TransferPublication) -> None:
             entry = Path(f"/proc/self/fd/{parent_fd}") / evidence.link.name
             displaced = Path(f"/proc/self/fd/{stage_fd}") / "payload"
             if _entries(entry) != evidence.entries:
-                raise ValueError(f"Published retention entries changed: {evidence.link}")
+                raise ValueError(f"Recorded retention payload is not in place: {evidence.link}")
             if names and Identity.observe(displaced) != evidence.previous_link:
                 raise ValueError(
                     f"Retention staging is not the displaced reference: {evidence.link}"

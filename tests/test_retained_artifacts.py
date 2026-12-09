@@ -561,6 +561,56 @@ def test_retire_recorded_exchange_finishes_staging_for_a_vanished_transfer(
     assert link.read_bytes() == b"payload"
 
 
+def _interrupted_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, TransferPublication]:
+    donor = tmp_path / "donor"
+    donor.mkdir()
+    original = donor / "model.gguf"
+    original.write_bytes(b"payload")
+    link = tmp_path / "kept.gguf"
+    link.symlink_to(original)
+    (transfer,) = plan_preservation(tmp_path, (donor,)).transfers
+    records: list[TransferPublication] = []
+
+    def fail_retirement(*_args: object) -> None:
+        raise OSError("interrupted before staging retirement")
+
+    monkeypatch.setattr(retained_artifacts, "_retire_published_exchange", fail_retirement)
+    with pytest.raises(OSError, match="before staging retirement"):
+        materialize(
+            transfer, verify=lambda _: None, allow_copy=True, record_publication=records.append
+        )
+    return link, records[-1]
+
+
+def test_retire_recorded_exchange_finishes_a_stage_emptied_by_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link, evidence = _interrupted_retirement(tmp_path, monkeypatch)
+    monkeypatch.undo()
+    (evidence.staging / "payload").unlink()
+
+    retire_recorded_exchange(evidence)
+
+    assert not evidence.staging.exists()
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"payload"
+
+
+def test_retire_recorded_exchange_accepts_an_already_retired_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link, evidence = _interrupted_retirement(tmp_path, monkeypatch)
+    retire_recorded_exchange(evidence)
+
+    retire_recorded_exchange(evidence)
+
+    assert not evidence.staging.exists()
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"payload"
+
+
 def test_retire_recorded_exchange_refuses_a_replaced_displaced_reference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

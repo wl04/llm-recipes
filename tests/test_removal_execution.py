@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -115,6 +116,94 @@ def test_execute_removal_requires_destructive_confirmation_for_recipe_user_data(
 
     assert user_data.read_bytes() == b"frame"
     require_no_removal_operations(prefix)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_discards_evidence_whose_consumer_scope_no_longer_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    donor = _donor(models)
+    link = _consumer_link(models, donor)
+    plan = plan_removal(prefix, models, "alpha")
+    retire = removal_journal.DeletionJournal.retire
+    attempts = 0
+
+    def flaky(self: removal_journal.DeletionJournal, *, verify: Callable[[], None]) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("retirement stopped")
+        retire(self, verify=verify)
+
+    monkeypatch.setattr(removal_journal.DeletionJournal, "retire", flaky)
+
+    with pytest.raises(ValueError, match="requires recovery"):
+        execute_removal(
+            plan,
+            checkout=checkout,
+            trial_registries=(),
+            confirm=True,
+            allow_copy=True,
+            engine=Mock(spec=DockerEngine),
+        )
+
+    (operation,) = removal_operations(prefix)
+    token = hashlib.sha256(os.fsencode(link)).hexdigest()
+    evidence = prefix / "operations/removal" / operation / f"transfer-{token}.json"
+    assert evidence.is_file()
+    shutil.rmtree(models / "recipes/beta")
+
+    recovered = recover_removal(
+        prefix,
+        models,
+        "alpha",
+        operation,
+        checkout=checkout,
+        trial_registries=(),
+        engine=Mock(spec=DockerEngine),
+    )
+
+    assert recovered.preserved == ()
+    assert not evidence.exists()
+    assert not list((prefix / "operations/removal").iterdir())
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_refuses_a_journal_from_another_models_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    _donor(models)
+    plan = plan_removal(prefix, models, "alpha")
+    monkeypatch.setattr(
+        removal_execution, "_final_check", Mock(side_effect=ValueError("verification stopped"))
+    )
+    with pytest.raises(ValueError, match="requires recovery"):
+        execute_removal(
+            plan,
+            checkout=checkout,
+            trial_registries=(),
+            confirm=True,
+            engine=Mock(spec=DockerEngine),
+        )
+
+    (operation,) = removal_operations(prefix)
+    other = tmp_path / "other-models"
+    other.mkdir()
+
+    with pytest.raises(ValueError, match="was created for"):
+        recover_removal(
+            prefix,
+            other,
+            "alpha",
+            operation,
+            checkout=checkout,
+            trial_registries=(),
+            engine=Mock(spec=DockerEngine),
+        )
+
+    assert removal_journal_state(prefix, operation) == "active"
 
 
 @pytest.mark.usefixtures("no_containers")

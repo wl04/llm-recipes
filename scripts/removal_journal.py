@@ -36,7 +36,7 @@ class DeletionProgress:
         if self.categories is not None and (
             not self.categories
             or len(set(self.categories)) != len(self.categories)
-            or any(not name for name in self.categories)
+            or any(not isinstance(name, str) or not name for name in self.categories)
         ):
             raise ValueError("Invalid deletion categories")
         if not self.models.is_absolute() or ".." in self.models.parts or not self.entries:
@@ -89,6 +89,16 @@ class DeletionJournal:
             return None
         _check_named_directory(self._directory, self._fd)
         return content
+
+    def remove_evidence(self, token: str) -> None:
+        """Drop evidence whose staging this operation has fully reconciled."""
+        try:
+            os.unlink(_evidence_name(token), dir_fd=self._fd)
+        except FileNotFoundError:
+            pass
+        else:
+            os.fsync(self._fd)
+        _check_named_directory(self._directory, self._fd)
 
     def evidence_tokens(self) -> tuple[str, ...]:
         """List transfer tokens with published recovery evidence."""
@@ -223,6 +233,7 @@ class RemovalRecovery:
 
     operation: str
     covered: frozenset[Path]
+    models: Path
     categories: tuple[str, ...] | None = None
 
     def explains(self, blocker: str) -> bool:
@@ -244,7 +255,7 @@ class RemovalRecovery:
         with _pinned_directory(directory) as descriptor:
             progress = _read_progress(descriptor, operation)
         covered = {path for entry in progress.entries for path in (entry.path, entry.quarantine)}
-        return cls(operation, frozenset(covered), progress.categories)
+        return cls(operation, frozenset(covered), progress.models, progress.categories)
 
 
 def _unpublished_directory(descriptor: int, name: str) -> bool:
@@ -522,7 +533,7 @@ def _ensure_directory(path: Path) -> None:
 
 
 def _encode(progress: DeletionProgress) -> bytes:
-    document = {"schema": 1, **asdict(progress)}
+    document = {"schema": 2, **asdict(progress)}
     return json.dumps(document, sort_keys=True, default=str).encode() + b"\n"
 
 
@@ -541,7 +552,7 @@ def _read_progress(descriptor: int, operation: str) -> DeletionProgress:
     content = read_private_record(descriptor, _RECORD, max_bytes=_MAX_BYTES)
     try:
         raw = json.loads(content)
-        if raw["schema"] != 1 or raw["operation"] != operation:
+        if raw["schema"] != 2 or raw["operation"] != operation:
             raise ValueError("Invalid deletion journal identity")
         saved = raw.get("categories")
         categories = None if saved is None else tuple(cast("list[str]", saved))

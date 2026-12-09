@@ -124,6 +124,11 @@ def recover_removal(
     plan = tolerate_in_flight(
         plan_removal(prefix, models, recipe, categories=recovery.categories), recovery
     )
+    if plan.inventory.models != recovery.models:
+        raise ValueError(
+            f"Removal operation {operation} was created for {recovery.models}, "
+            f"not {plan.inventory.models}"
+        )
     with _recoverable(operation), guard_removal_scope(plan, engine=engine, recovery=recovery):
         proofs = _authority(plan, checkout, trial_registries)
         with open_deletion_journal(prefix, operation) as journal:
@@ -228,11 +233,16 @@ def _publish(
     share = immutable or (lambda _source, _consumer: False)
     planned = {_token(transfer.link) for transfer in plan.transfers}
     for retired in journal.evidence_tokens():
+        content = journal.read_evidence(retired)
+        if content is None:
+            continue
         if retired in planned:
             continue
-        content = journal.read_evidence(retired)
-        if content is not None:
-            retire_recorded_exchange(_decode_evidence(content))
+        evidence = _decode_evidence(content)
+        if _scope_remains(evidence.staging.parent):
+            retire_recorded_exchange(evidence)
+        journal.remove_evidence(retired)
+
     for transfer in plan.transfers:
         proof = proofs.get(transfer.link)
         if proof is None:
@@ -255,6 +265,17 @@ def _publish(
             staging=staging,
             record_publication=recorder,
         )
+
+
+def _scope_remains(directory: Path) -> bool:
+    """Report whether the directory one retired transfer lived in still exists."""
+    try:
+        directory.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise OSError(error.errno, "Cannot inspect retention scope", str(directory)) from error
+    return True
 
 
 def _token(link: Path) -> str:
