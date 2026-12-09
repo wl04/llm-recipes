@@ -36,6 +36,22 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def strata_pack_inputs(lock: dict[str, Any], projector: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep ordered, published target identities separate from projector and MTP settings."""
+    return {
+        "shards": [
+            {"repository": lock["repository"], "revision": lock["revision"], **item}
+            for item in lock["files"]
+            if not projector or item["path"] != projector["source"]
+        ],
+        "options": {"compat_bf16": False, **lock.get("pack", {})},
+    }
+
+
+def strata_mtp_inputs(lock: dict[str, Any]) -> dict[str, Any]:
+    return {key: lock["mtp"][key] for key in ("repository", "revision", "expert_quantization")}
+
+
 def strata_requires_hadamard(native_expert_header: str) -> bool:
     return "experts v5:" in native_expert_header
 

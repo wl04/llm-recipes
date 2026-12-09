@@ -18,6 +18,12 @@ from model_artifacts import (
     strata_requires_hadamard,
     verify_inventory,
 )
+from model_artifacts import (
+    strata_mtp_inputs as mtp_inputs,
+)
+from model_artifacts import (
+    strata_pack_inputs as pack_inputs,
+)
 from mtp_source import cache_path, validate
 
 MTP = Path("mtp/rt")
@@ -38,22 +44,6 @@ LEGACY_EQUIVALENT = {
     "d46f5f268f8ed797e83a5c63a69bffbd7a581cf6",  # v0.2.21
     "4560d03793482ef367294cfbd86a4df8d5679e72",  # v0.2.23
 }
-
-
-def pack_inputs(lock: dict[str, Any], projector: dict[str, Any] | None) -> dict[str, Any]:
-    """Keep ordered, published target identities separate from projector and MTP settings."""
-    return {
-        "shards": [
-            {"repository": lock["repository"], "revision": lock["revision"], **item}
-            for item in lock["files"]
-            if not projector or item["path"] != projector["source"]
-        ],
-        "options": {"compat_bf16": False, **lock.get("pack", {})},
-    }
-
-
-def mtp_inputs(lock: dict[str, Any]) -> dict[str, Any]:
-    return {key: lock["mtp"][key] for key in ("repository", "revision", "expert_quantization")}
 
 
 def validate_pack(folder: Path, inputs: dict[str, Any]) -> None:
