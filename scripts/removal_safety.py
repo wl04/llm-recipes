@@ -6,17 +6,19 @@ import os
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from docker_bindings import inspect_recorded_bindings
 from docker_endpoint import DockerEngine
 from launcher import comfyui_data_guard
 from lifecycle_locks import baseline_guard, data_guard, file_guard, trial_guard
-from local_artifacts import RemovalInventory, inventory_removal
+from local_artifacts import LocalArtifact, RemovalInventory, inventory_removal
 from preparation_recovery import require_no_interrupted_jobs
 from removal_mounts import require_safe_removal_mounts
 from retained_artifacts import Transfer, plan_preservation
+
+REMOVAL_CATEGORIES = ("models", "logs", "baselines", "backups", "jobs")
 
 
 @dataclass(frozen=True)
@@ -24,12 +26,22 @@ class RemovalPlan:
     inventory: RemovalInventory
     transfers: tuple[Transfer, ...]
     blockers: tuple[str, ...]
+    categories: tuple[str, ...] | None = None
+    excluded: tuple[LocalArtifact, ...] = ()
 
 
-def plan_removal(prefix: Path, models: Path, recipe: str) -> RemovalPlan:
+def plan_removal(
+    prefix: Path, models: Path, recipe: str, *, categories: tuple[str, ...] | None = None
+) -> RemovalPlan:
     """Collect ownership and dependent links without modifying either root."""
     inventory = inventory_removal(prefix, models, recipe)
     departing = tuple(item.path for item in inventory.artifacts)
+    excluded: tuple[LocalArtifact, ...] = ()
+    if categories is not None:
+        if not categories or set(categories).difference(REMOVAL_CATEGORIES):
+            raise ValueError("Select one or more recognized cleanup categories")
+        categories = tuple(kind for kind in REMOVAL_CATEGORIES if kind in categories)
+        inventory, excluded, departing = _select_categories(inventory, categories)
     preservation = [
         plan_preservation(inventory.models / folder, departing)
         for folder in ("recipes", "projectors", "comfyui-backups")
@@ -39,7 +51,39 @@ def plan_removal(prefix: Path, models: Path, recipe: str) -> RemovalPlan:
         key=lambda transfer: -transfer.hops,
     )
     blockers = (*inventory.blockers, *(reason for plan in preservation for reason in plan.blockers))
-    return RemovalPlan(inventory, tuple(transfers), blockers)
+    return RemovalPlan(inventory, tuple(transfers), blockers, categories, excluded)
+
+
+def _select_categories(
+    inventory: RemovalInventory, categories: tuple[str, ...]
+) -> tuple[RemovalInventory, tuple[LocalArtifact, ...], tuple[Path, ...]]:
+    selected = tuple(item for item in inventory.artifacts if item.kind in categories)
+    excluded = tuple(item for item in inventory.artifacts if item.kind not in categories)
+    overlaps: list[str] = []
+    departing: list[Path] = []
+    for item in selected:
+        conflicting = [
+            other
+            for other in excluded
+            if item.path.is_relative_to(other.path) or other.path.is_relative_to(item.path)
+        ]
+        if not conflicting:
+            departing.append(item.path)
+        overlaps.extend(
+            f"Selected {item.kind} path overlaps retained {other.kind} path: "
+            f"{item.path} and {other.path}"
+            for other in conflicting
+        )
+    return (
+        replace(
+            inventory,
+            artifacts=selected,
+            blockers=(*inventory.blockers, *overlaps),
+            user_data=inventory.user_data if "models" in categories else (),
+        ),
+        excluded,
+        tuple(departing),
+    )
 
 
 @contextmanager
@@ -65,7 +109,7 @@ def guard_removal_scope(plan: RemovalPlan, *, engine: DockerEngine | None = None
         baseline_guard(prefix, exclusive=True) as baseline,
     ):
         require_no_interrupted_jobs(prefix, models)
-        if plan_removal(prefix, models, recipe) != plan:
+        if plan_removal(prefix, models, recipe, categories=plan.categories) != plan:
             raise ValueError("Removal scope changed; review a new plan")
         if scopes:
             try:
@@ -81,7 +125,7 @@ def guard_removal_scope(plan: RemovalPlan, *, engine: DockerEngine | None = None
                     f" ({binding.source})"
                 )
         require_safe_removal_mounts(prefix, models, scopes)
-        if plan_removal(prefix, models, recipe) != plan:
+        if plan_removal(prefix, models, recipe, categories=plan.categories) != plan:
             raise ValueError("Removal scope changed; review a new plan")
         _verify_removal_locks(
             (

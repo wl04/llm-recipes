@@ -89,6 +89,42 @@ def test_remove_dry_run_reports_scope_without_mutating_artifacts(
     assert not prefix.exists()
 
 
+def test_clean_dry_run_preserves_unselected_artifacts_and_their_donors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from launch import main
+
+    root, prefix = tmp_path / "data", tmp_path / "prefix"
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(prefix))
+    model = root / "recipes/a/model.gguf"
+    model.parent.mkdir(parents=True)
+    (model.parent / "user").mkdir()
+    model.write_bytes(b"payload")
+    retained = root / "recipes/b/model.gguf"
+    retained.parent.mkdir()
+    retained.symlink_to(model)
+    baseline = root / "baselines/a"
+    baseline.mkdir(parents=True)
+
+    status = main(
+        ["clean", "a", "--models", str(root), "--artifacts", "baselines", "--dry-run", "--json"]
+    )
+
+    result = json.loads(capsys.readouterr().out)
+    assert status == 0
+    assert result["categories"] == ["baselines"]
+    assert [item["path"] for item in result["artifacts"]] == [str(baseline)]
+    assert result["excluded"] == [str(model.parent)]
+    assert result["user_data"] == []
+    assert result["transfers"] == []
+    assert baseline.is_dir()
+    assert model.read_bytes() == b"payload"
+    assert retained.is_symlink()
+    assert not prefix.exists()
+
+
 def test_remove_dry_run_reports_cross_root_dependencies_in_preservation_order(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

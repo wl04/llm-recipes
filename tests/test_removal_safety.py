@@ -24,6 +24,44 @@ def test_guard_removal_scope_refuses_new_recipe_artifacts_after_preview(tmp_path
     engine.identity.assert_not_called()
 
 
+def test_plan_cleanup_blocks_overlap_with_an_unselected_registered_output(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    baseline = models / "baselines/alpha"
+    logs = baseline / "server-logs"
+    reserve_output(prefix, models, "alpha", logs, "logs")
+    source = logs / "server.log"
+    source.write_text("retained\n")
+    dependent = models / "recipes/beta/server.log"
+    dependent.parent.mkdir(parents=True)
+    dependent.symlink_to(source)
+
+    plan = plan_removal(prefix, models, "alpha", categories=("baselines",))
+
+    assert [item.path for item in plan.inventory.artifacts] == [baseline]
+    assert [item.path for item in plan.excluded] == [logs]
+    assert plan.transfers == ()
+    assert any("overlaps retained logs path" in issue for issue in plan.blockers)
+
+
+def test_guard_removal_scope_retains_the_preview_categories_during_reinspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    baseline, data = models / "baselines/alpha", models / "recipes/alpha"
+    baseline.mkdir(parents=True)
+    data.mkdir(parents=True)
+    plan = plan_removal(prefix, models, "alpha", categories=("baselines",))
+    engine = Mock(spec=DockerEngine)
+    inspect_bindings = Mock(return_value=())
+    monkeypatch.setattr("removal_safety.inspect_recorded_bindings", inspect_bindings)
+
+    with guard_removal_scope(plan, engine=engine):
+        inspect_bindings.assert_called_once_with((baseline,), prefix=prefix, current=engine)
+
+    assert data.is_dir()
+    assert baseline.is_dir()
+
+
 @pytest.mark.parametrize("writer", ["trial", "data", "baseline"])
 def test_guard_removal_scope_refuses_while_a_writer_holds_the_lock(
     tmp_path: Path, writer: str

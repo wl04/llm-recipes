@@ -38,7 +38,7 @@ from launcher import (
 from preparation_cli import operation_command, prepare_command
 from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
-from removal_safety import plan_removal
+from removal_safety import REMOVAL_CATEGORIES, plan_removal
 from terminal_output import status_line
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,11 +106,16 @@ def parser() -> argparse.ArgumentParser:
     cancel = commands.add_parser("cancel", help="request cancellation of a preparation job")
     cancel.add_argument("identifier")
     commands.add_parser("authenticate", help="reauthenticate for noninteractive Docker commands")
-    remove = commands.add_parser("remove", help="inspect local recipe removal scope")
-    remove.add_argument("recipe")
-    remove.add_argument("--models", type=Path, default=paths.data_home())
-    remove.add_argument("--dry-run", action="store_true", required=True)
-    remove.add_argument("--json", action="store_true")
+    for action in ("remove", "clean"):
+        removal = commands.add_parser(action, help=f"inspect local recipe {action} scope")
+        removal.add_argument("recipe")
+        removal.add_argument("--models", type=Path, default=paths.data_home())
+        removal.add_argument("--dry-run", action="store_true", required=True)
+        removal.add_argument("--json", action="store_true")
+        if action == "clean":
+            removal.add_argument(
+                "--artifacts", nargs="+", choices=REMOVAL_CATEGORIES, required=True
+            )
     start = commands.add_parser("start")
     start.add_argument("recipe", help="recipe directory name; see list")
     start.add_argument("--name", help="instance name (default: recipe directory name)")
@@ -360,13 +365,20 @@ def _remove_preview(args: argparse.Namespace) -> int:
         paths.runtime_prefix().expanduser(),
         args.models.expanduser(),
         canonical_recipe_id(args.recipe),
+        categories=tuple(args.artifacts) if args.action == "clean" else None,
     )
     inventory, transfers, blockers = plan.inventory, plan.transfers, plan.blockers
+    excluded = tuple(item.path for item in plan.excluded)
+    category_details = (
+        {"categories": plan.categories, "excluded": excluded} if plan.categories is not None else {}
+    )
+    action = "Clean" if plan.categories is not None else "Removal"
     if args.json:
         print(
             json.dumps(
                 {
                     **asdict(inventory),
+                    **category_details,
                     "state": "preview",
                     "blockers": blockers,
                     "transfers": [
@@ -382,9 +394,11 @@ def _remove_preview(args: argparse.Namespace) -> int:
             )
         )
     else:
-        print(f"Removal inventory for {inventory.recipe} in {inventory.models}")
+        print(f"{action} inventory for {inventory.recipe} in {inventory.models}")
         for item in inventory.artifacts:
             print(f"  {item.kind}: {item.path}")
+        for path in excluded:
+            print(f"  outside selected categories: {path}")
         for path in inventory.shared:
             print(f"  retained: {path}")
         for path in inventory.user_data:
@@ -395,7 +409,7 @@ def _remove_preview(args: argparse.Namespace) -> int:
                 f"({transfer.logical_bytes:,} bytes)"
             )
         for blocker in blockers:
-            print(status_line("blocked", "Removal", blocker))
+            print(status_line("blocked", action, blocker))
         print("Inventory only; no artifacts changed.")
     return 0
 
@@ -409,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
             from tui import main as run_tui
 
             return run_tui()
-        if args.action == "remove":
+        if args.action in {"remove", "clean"}:
             return _remove_preview(args)
         if args.action == "ps":
             return _ps(args)

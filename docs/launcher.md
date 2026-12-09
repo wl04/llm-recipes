@@ -168,6 +168,8 @@ Direct EXL3 and Strata preparation commands also hold an exclusive data-root loc
 
 Run `llm-recipes remove <recipe> --dry-run` to inspect the canonical data root, recipe artifacts, registered external outputs, and retained shared resources. Use `--models` to select another root and `--json` for scripting. This inventory does not delete anything or certify that deletion is safe. Review blockers and the listed user-data paths, including ComfyUI inputs, outputs, and settings.
 
+Run `llm-recipes clean <recipe> --artifacts baselines logs --dry-run` to inspect selected categories only. The categories are `models`, `logs`, `baselines`, `backups`, and `jobs`. `models` includes the entire recipe data tree, including any user data. `baselines` includes logs bundled inside baseline runs; `logs` selects independently registered log directories. The preview lists excluded artifacts separately, computes transfers from non-overlapping selected donors, and reports overlaps with excluded paths as blockers. Both commands require `--dry-run`; neither authorizes cleanup.
+
 The launcher records ownership before writing to a new log or baseline output directory. Existing nonempty logs without an ownership record are treated as ambiguous: a subsequent launch does not prove that all historical contents belong to its recipe.
 
 The inventory lists symlink dependencies found in retained recipe data, projectors, and ComfyUI backups. The reported transfer size is the logical size of the referenced files; hard links to immutable weights may require no new payload storage. Cyclic, redirected, and unresolved external directory references are reported as blockers.
