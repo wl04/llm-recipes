@@ -188,6 +188,17 @@ def local_selections(recipe: str, *, prefix: Path | None = None) -> list[str]:
     return values
 
 
+def runtime_identifier(value: object) -> str:
+    """Validate a runtime name or release path relative to the runtimes directory."""
+    if not isinstance(value, str) or not re.fullmatch(
+        r"(?:[a-z0-9][a-z0-9-]*|"
+        r"(?:strata|exllamav3-tabbyapi|comfyui)/releases/v[0-9][A-Za-z0-9.-]*)",
+        value,
+    ):
+        raise ValueError("invalid runtime identifier")
+    return value
+
+
 def discover_recipes(directory: Path, *, local: bool = True) -> dict[str, Recipe]:
     """Read recipe-local manifests; reject malformed or unsupported definitions."""
     recipes = {}
@@ -220,13 +231,8 @@ def discover_recipes(directory: Path, *, local: bool = True) -> dict[str, Recipe
             for key in {"port", "context"} & data.keys():
                 if type(data[key]) is not int:
                     raise ValueError(f"{key} must be an integer")
-            if not re.fullmatch(
-                r"(?:[a-z0-9][a-z0-9-]*|"
-                r"(?:strata|exllamav3-tabbyapi|comfyui)/releases/v[0-9][A-Za-z0-9.-]*)",
-                data["runtime"],
-            ):
-                raise ValueError("invalid runtime identifier")
-            runtime = (manifest.parents[3] / "runtimes" / data["runtime"]).resolve()
+            identifier = runtime_identifier(data["runtime"])
+            runtime = (manifest.parents[3] / "runtimes" / identifier).resolve()
             settings = json.loads((runtime / "runtime.json").read_text())
             required = {"adapter", "engine", "image"}
             optional = {"engine_version", "engine_source_version"}

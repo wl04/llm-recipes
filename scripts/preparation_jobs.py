@@ -92,7 +92,8 @@ class SourceInput:
             raise ValueError("Invalid input size")
 
 
-def _snapshot(path: Path) -> SourceInput:
+def snapshot_source_input(path: Path) -> SourceInput:
+    """Hash a regular, unredirected input and reject replacement during the read."""
     _unredirected(path)
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
@@ -200,7 +201,7 @@ def capture_selection(
         recipe.draft,
         recipe.vision,
         assets,
-        tuple(_snapshot(path) for path in sorted(inputs)),
+        tuple(snapshot_source_input(path) for path in sorted(inputs)),
     )
     for path in selection.paths:
         _unredirected(Path(path))
@@ -210,7 +211,8 @@ def capture_selection(
 def verify_selection(selection: PreparationSelection) -> None:
     for path in selection.paths:
         _unredirected(Path(path))
-    if tuple(_snapshot(Path(item.path)) for item in selection.inputs) != selection.inputs:
+    current_inputs = tuple(snapshot_source_input(Path(item.path)) for item in selection.inputs)
+    if current_inputs != selection.inputs:
         raise ValueError("Preparation source inputs changed")
 
 
