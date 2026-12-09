@@ -439,7 +439,7 @@ def diagnose(recipe: Recipe, models: Path, *, devices: Path = Path("/dev")) -> l
         "Docker",
         ["version", "--format", "{{.Server.Version}}"],
         "Check the Docker service."
-        + command_hint("If sudo credentials expired, refresh them", ["sudo", "-v"]),
+        + command_hint("If credentials expired, refresh them", ["llm-recipes", "authenticate"]),
     )
     findings = [docker]
     if docker.status == "PASS":

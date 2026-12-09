@@ -44,7 +44,7 @@ Human status messages use `scripts/terminal_output.py` for semantic colours and 
 | `scripts/upgrade_strata.py` | Enter the candidate checkout, start one recipe or run its baseline, or push the adoption branch. |
 | `scripts/run_baseline.py` / `llm-recipes-baseline` | Import a completed run from its matching checkout, stop conflicting instances, or recover a container after a failed stop. |
 | `scripts/install.py install` | Stop running recipe containers before replacing the installed snapshot. |
-| `llm-recipes doctor` | Refresh expired sudo credentials when Docker inspection fails. |
+| `llm-recipes doctor` | Refresh expired launcher credentials with `llm-recipes authenticate` when Docker inspection fails. |
 | Strata runtime `scripts/serve.py` | Repeat model preparation from the host when weights or preparation metadata fail validation. Use the original data root. |
 | `scripts/generate_configurations.py --check` and `scripts/generate_tui_screenshots.py --check` | Regenerate stale documents or screenshots. |
 | `scripts/record_fixtures.sh` | Review the captured changes and run the repository checks. |
