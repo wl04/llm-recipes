@@ -13,6 +13,7 @@ import pytest
 import tui
 from docker_endpoint import DockerEngine
 from launcher import LaunchOptions, Recipe
+from removal_tui import RemovalScreen
 from serving_start import ServingContainer
 from textual.widgets import (
     Button,
@@ -178,6 +179,52 @@ def test_start_selected_without_focused_row_does_not_run_any_command(
             app.action_start_selected()
             await pilot.pause()
             assert calls == []
+
+    asyncio.run(scenario())
+
+
+def test_removal_keys_open_the_matching_preview_flow() -> None:
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._fill_recipes({RECIPE.name: RECIPE})
+            app.query_one("#recipe-table", DataTable).move_cursor(row=0)
+
+            await pilot.press("R")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, RemovalScreen)
+            assert screen.recipe is RECIPE
+            assert screen.clean is False
+            await pilot.press("escape")
+            await pilot.pause()
+
+            await pilot.press("c")
+            await pilot.pause()
+            assert isinstance(app.screen, RemovalScreen)
+            assert app.screen.clean is True
+
+    asyncio.run(scenario())
+
+
+def test_removal_keys_ignore_missing_rows_and_the_instances_tab() -> None:
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._fill_recipes({})
+            await pilot.press("R")
+            await pilot.press("c")
+            await pilot.pause()
+            assert not isinstance(app.screen, RemovalScreen)
+
+            app._fill_recipes({RECIPE.name: RECIPE})
+            app.query_one(TabbedContent).active = "instances"
+            await pilot.pause()
+            await pilot.press("R")
+            await pilot.pause()
+            assert not isinstance(app.screen, RemovalScreen)
 
     asyncio.run(scenario())
 
