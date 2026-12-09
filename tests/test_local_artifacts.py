@@ -89,6 +89,35 @@ def test_remove_dry_run_reports_scope_without_mutating_artifacts(
     assert not prefix.exists()
 
 
+def test_remove_dry_run_reports_cross_root_dependencies_in_preservation_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    from launch import main
+
+    root = tmp_path / "data"
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path / "prefix"))
+    source = root / "recipes/a/model.gguf"
+    retained = root / "recipes/b/model.gguf"
+    projector = root / "projectors/model.gguf"
+    for path in (source, retained, projector):
+        path.parent.mkdir(parents=True)
+    source.write_bytes(b"unchanged")
+    retained.symlink_to(source)
+    projector.symlink_to(retained)
+
+    status = main(["remove", "a", "--models", str(root), "--dry-run", "--json"])
+
+    result = json.loads(capsys.readouterr().out)
+    assert status == 0
+    assert [item["destination"] for item in result["transfers"]] == [str(projector), str(retained)]
+    assert retained.is_symlink()
+    assert projector.is_symlink()
+
+
 def test_prepare_start_records_external_log_ownership_before_starting(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

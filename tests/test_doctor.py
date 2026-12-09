@@ -93,6 +93,94 @@ def test_prepared_checks_sizes_and_missing_artifacts_for_strata(tmp_path: Path) 
     assert "Missing or empty" in doctor.check_prepared(recipe, models).detail
 
 
+@pytest.mark.parametrize(
+    ("omission", "detail"),
+    [
+        (None, "checksum"),
+        ("index", "Incomplete EXL3 shard index"),
+        ("shard", "Incomplete EXL3 shard index"),
+    ],
+)
+def test_check_prepared_detects_invalid_exl3_receipt_with_full_verification(
+    tmp_path: Path,
+    omission: str | None,
+    detail: str,
+) -> None:
+    from dataclasses import replace
+
+    original = next(recipe for recipe in RECIPES.values() if recipe.adapter == "tabbyapi")
+    recipe_dir = tmp_path / "recipe"
+    (recipe_dir / "config").mkdir(parents=True)
+    spec = {"directory": "weights", "files": ["config.json"]}
+    (recipe_dir / "config/models.lock.json").write_text(json.dumps({"target": spec}))
+    recipe = replace(original, directory=recipe_dir, draft="off")
+    models = tmp_path / "models"
+    weights = models / recipe.data_subpath / "weights"
+    weights.mkdir(parents=True)
+    (weights / "config.json").write_bytes(b"abc")
+    (weights / "model.safetensors").write_bytes(b"payload")
+    hashes = {"config.json": "0" * 64, "model.safetensors": "0" * 64}
+    if omission:
+        index = "model.safetensors.index.json"
+        (weights / index).write_text('{"weight_map":{"weights":"missing.safetensors"}}')
+        if omission == "shard":
+            hashes[index] = "0" * 64
+    receipt = {"source": spec, "sha256": hashes}
+    (weights / "prepared.json").write_text(json.dumps(receipt))
+    assert doctor.check_prepared(recipe, models).status == "PASS"
+
+    finding = doctor.check_prepared(recipe, models, verify=True)
+
+    assert finding.status == "FAIL"
+    assert detail in finding.detail
+
+
+def test_check_prepared_requires_hadamard_coverage_for_v5_pack(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from model_artifacts import inventory
+
+    config = tmp_path / "recipe/config"
+    config.mkdir(parents=True)
+    recipe = replace(STRATA, directory=config.parent, draft="off", vision="off")
+    lock: dict[str, list[dict[str, object]]] = {"files": []}
+    (config / "models.lock.json").write_text(json.dumps(lock))
+    versions = json.loads((recipe.runtime_directory / "container/versions.lock.json").read_text())
+    models = tmp_path / "models"
+    prepared = models / recipe.data_subpath / "prepared" / recipe.runtime_directory.name
+    pack = prepared / "packs/iq3_xxs"
+    for name in (
+        "native_experts.txt",
+        "index.txt",
+        "dense.bin",
+        "tokenizer/tokenizer.json",
+        "tokenizer/chat_template.jinja",
+        "tokenizer/vocab.json",
+    ):
+        path = pack / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "# strata native experts v5:\n" if name == "native_experts.txt" else "payload"
+        )
+    manifest = {"schema": 1, "pack": {"files": inventory(pack)}}
+    (pack / "hadamard.txt").write_text("omitted parameters")
+    (prepared / "artifacts.json").write_text(json.dumps(manifest))
+    (prepared / "prepared.json").write_text(
+        json.dumps(
+            {
+                "models": lock,
+                "image": versions,
+                "artifact_schema": 1,
+            }
+        )
+    )
+
+    finding = doctor.check_prepared(recipe, models, verify=True)
+
+    assert finding.status == "FAIL"
+    assert "Unrecorded serving files: packs/iq3_xxs/hadamard.txt" in finding.detail
+
+
 def test_configuration_reports_port_mismatch(tmp_path: Path) -> None:
     import shutil
     from dataclasses import replace

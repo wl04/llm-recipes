@@ -41,6 +41,7 @@ from preparation_cli import operation_command, prepare_command
 from preparation_recovery import require_no_interrupted_jobs
 from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
+from retained_artifacts import plan_preservation
 from terminal_output import status_line
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -352,8 +353,35 @@ def _remove_preview(args: argparse.Namespace) -> int:
         args.models.expanduser(),
         canonical_recipe_id(args.recipe),
     )
+    departing = tuple(item.path for item in inventory.artifacts)
+    preservation = [
+        plan_preservation(inventory.models / folder, departing)
+        for folder in ("recipes", "projectors", "comfyui-backups")
+    ]
+    transfers = sorted(
+        (transfer for plan in preservation for transfer in plan.transfers),
+        key=lambda transfer: -transfer.hops,
+    )
+    blockers = [*inventory.blockers, *(reason for plan in preservation for reason in plan.blockers)]
     if args.json:
-        print(json.dumps({**asdict(inventory), "state": "preview"}, default=str))
+        print(
+            json.dumps(
+                {
+                    **asdict(inventory),
+                    "state": "preview",
+                    "blockers": blockers,
+                    "transfers": [
+                        {
+                            "source": item.source,
+                            "destination": item.link,
+                            "logical_bytes": item.logical_bytes,
+                        }
+                        for item in transfers
+                    ],
+                },
+                default=str,
+            )
+        )
     else:
         print(f"Removal inventory for {inventory.recipe} in {inventory.models}")
         for item in inventory.artifacts:
@@ -362,7 +390,12 @@ def _remove_preview(args: argparse.Namespace) -> int:
             print(f"  retained: {path}")
         for path in inventory.user_data:
             print(f"  user data (destructive): {path}")
-        for blocker in inventory.blockers:
+        for transfer in transfers:
+            print(
+                f"  preserve: {transfer.link} from {transfer.source} "
+                f"({transfer.logical_bytes:,} bytes)"
+            )
+        for blocker in blockers:
             print(status_line("blocked", "Removal", blocker))
         print("Inventory only; no artifacts changed.")
     return 0

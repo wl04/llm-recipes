@@ -97,6 +97,9 @@ def verify_draft_manifest(
 
 def verify_preparation(config: dict[str, Any], draft_on: bool, recipe: Path, pins: Path) -> None:
     """Verify the mounted prepared models match the locked revisions and conversion settings."""
+    sys.path.append("/repo-scripts")
+    from model_artifacts import verify_inventory
+
     models_lock = exl3_layout.read_object(recipe / "config/models.lock.json")
     recipe_lock = exl3_layout.read_object(RUNTIME / pins / "container/versions.lock.json")
     image_lock = exl3_layout.read_object(Path("/opt/build/versions.lock.json"))
@@ -125,8 +128,6 @@ def verify_preparation(config: dict[str, Any], draft_on: bool, recipe: Path, pin
         if section == "draft_model" and "target" in manifest:
             if manifest["target"] != models_lock["target"]:
                 raise ValueError(f"Converted draft target differs from the model lock: {folder}")
-            sys.path.append("/repo-scripts")
-            from model_artifacts import verify_inventory
 
             if set(manifest["inventory"]) != set(manifest["sha256"]):
                 raise ValueError(f"Incomplete converted draft inventory: {folder}")

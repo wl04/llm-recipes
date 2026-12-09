@@ -155,6 +155,8 @@ Run `llm-recipes remove <recipe> --dry-run` to inspect the canonical data root, 
 
 The launcher records ownership before writing to a new log or baseline output directory. Existing nonempty logs without an ownership record are treated as ambiguous: a subsequent launch does not prove that all historical contents belong to its recipe.
 
+The inventory lists symlink dependencies found in retained recipe data, projectors, and ComfyUI backups. The reported transfer size is the logical size of the referenced files; hard links to immutable weights may require no new payload storage. Cyclic, redirected, and unresolved external directory references are reported as blockers.
+
 ## Foreground and background execution
 
 | Command | Behavior | Ctrl+C |

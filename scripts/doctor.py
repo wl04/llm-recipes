@@ -12,7 +12,15 @@ from urllib.parse import urlsplit
 from check_comfyui import load_checkpoint, read_object
 from command_hints import command_hint
 from launcher import Recipe
-from model_artifacts import strata_pack_path, verify_inventory, verify_output_receipt
+from model_artifacts import (
+    artifact_path,
+    check_exl3_inventory,
+    sha256,
+    strata_pack_path,
+    strata_requires_hadamard,
+    verify_inventory,
+    verify_output_receipt,
+)
 
 
 @dataclass(frozen=True)
@@ -103,7 +111,7 @@ def _strata_required_files(draft: bool, pack: Path) -> list[str]:
     return files
 
 
-def check_prepared(recipe: Recipe, models: Path) -> Finding:
+def check_prepared(recipe: Recipe, models: Path, *, verify: bool = False) -> Finding:
     """Check locked preparation metadata and artifacts for the recipe's default capabilities."""
     try:
         root = models / recipe.data_subpath
@@ -119,15 +127,19 @@ def check_prepared(recipe: Recipe, models: Path) -> Finding:
                     f"Optional checkpoint missing: {path}. "
                     "ComfyUI can start; prepare the optional checkpoint to test generation.",
                 )
+            if verify:
+                artifact_path(root, path.relative_to(root).as_posix())
             if not stat.S_ISREG(info.st_mode) or info.st_size != checkpoint.size_bytes:
                 raise ValueError(f"Checkpoint size differs from the lock: {path}")
+            if verify and sha256(path) != checkpoint.sha256:
+                raise ValueError(f"Checkpoint checksum differs from the lock: {path}")
             return Finding("Prepared models", "PASS", f"Checkpoint size verified: {path}")
         lock = read_json(recipe.directory / "config/models.lock.json")
         versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
         if recipe.adapter == "strata":
-            _check_strata_preparation(lock, versions, root, recipe)
+            _check_strata_preparation(lock, versions, root, recipe, verify=verify)
         else:
-            _check_exl3_preparation(lock, versions, root, recipe)
+            _check_exl3_preparation(lock, versions, root, recipe, verify=verify)
         return Finding("Prepared models", "PASS", f"Metadata and required artifacts: {root}")
     except (OSError, ValueError, KeyError, TypeError) as error:
         code = failure_code(error)
@@ -144,11 +156,18 @@ def strata_weight_path(root: Path, lock: dict[str, Any], name: str) -> Path:
 
 
 def _check_strata_preparation(
-    lock: dict[str, Any], versions: dict[str, Any], root: Path, recipe: Recipe
+    lock: dict[str, Any],
+    versions: dict[str, Any],
+    root: Path,
+    recipe: Recipe,
+    *,
+    verify: bool = False,
 ) -> None:
     """Verify the strata receipt, the locked weight sizes, and the pack layout."""
     prepared = root / "prepared" / recipe.runtime_directory.name if "/" in recipe.runtime else root
     pack_lock = {key: value for key, value in lock.items() if key != "projector"}
+    if verify:
+        artifact_path(prepared, "prepared.json")
     receipt = read_json(prepared / "prepared.json")
     if receipt.get("models") != pack_lock or receipt.get("image") != versions:
         raise ValueError("Preparation receipt differs from model or runtime lock")
@@ -156,13 +175,26 @@ def _check_strata_preparation(
         layout = {"pack": str(strata_pack_path(lock))}
         if recipe.draft == "on":
             layout["mtp"] = "mtp/rt"
-        verify_output_receipt(prepared, layout)
+        required: list[str] = []
+        if verify:
+            pack = strata_pack_path(lock)
+            required = _strata_required_files(recipe.draft == "on", pack)
+            with artifact_path(prepared, str(pack / "native_experts.txt")).open() as index:
+                if strata_requires_hadamard(index.readline()):
+                    required.append(str(pack / "hadamard.txt"))
+        verify_output_receipt(prepared, layout, verify=verify, required=required)
+    elif verify:
+        raise ValueError(f"Missing verified artifact inventory: {prepared}")
     projector = lock.get("projector")
     if projector and recipe.vision == "cpu":
         path = root.parents[1] / projector["path"]
         require_file(path)
         if path.stat().st_size != projector["size_bytes"]:
             raise ValueError(f"Size differs from projector lock: {path}")
+        if verify:
+            artifact_path(root.parents[1], projector["path"])
+            if sha256(path) != projector["sha256"]:
+                raise ValueError(f"Projector checksum differs from the lock: {path}")
     for item in lock["files"]:
         path = strata_weight_path(root, lock, item["path"])
         if projector and item["path"] == projector["source"]:
@@ -170,6 +202,10 @@ def _check_strata_preparation(
         require_file(path)
         if path.stat().st_size != item["size_bytes"]:
             raise ValueError(f"Size differs from model lock: {path}")
+        if verify:
+            artifact_path(root, path.relative_to(root).as_posix())
+            if sha256(path) != item["sha256"]:
+                raise ValueError(f"Model checksum differs from the lock: {path}")
     for filename in _strata_required_files(recipe.draft == "on", strata_pack_path(lock)):
         require_file(prepared / filename)
 
@@ -181,6 +217,7 @@ def _check_exl3_preparation(
     recipe: Recipe,
     *,
     include_target: bool = True,
+    verify: bool = False,
 ) -> None:
     """Verify the preparation receipt and the artifacts of the target and converted draft."""
     entries = [(lock["target"]["directory"], lock["target"], False)] if include_target else []
@@ -193,12 +230,16 @@ def _check_exl3_preparation(
             else root
         )
         folder = parent / directory
+        if verify:
+            artifact_path(folder, "prepared.json")
         receipt = read_json(folder / "prepared.json")
         if receipt.get("source") != spec:
             raise ValueError(f"Model lock differs from preparation receipt: {folder}")
         checksums = receipt.get("sha256")
         if not isinstance(checksums, dict) or not checksums:
             raise ValueError(f"Missing artifact checksums: {folder}")
+        if verify:
+            check_exl3_inventory(folder, set(checksums))
         if converted:
             _check_conversion_receipt(receipt, lock, versions, checksums, folder)
             if receipt.get("target", lock["target"]) != lock["target"]:
@@ -216,6 +257,8 @@ def _check_exl3_preparation(
         require_file(folder / "config.json")
         for filename in checksums:
             require_file(folder / filename)
+            if verify and sha256(artifact_path(folder, filename)) != checksums[filename]:
+                raise ValueError(f"Model checksum differs from the receipt: {folder / filename}")
 
 
 def check_exl3_draft(recipe: Recipe, models: Path) -> Finding:

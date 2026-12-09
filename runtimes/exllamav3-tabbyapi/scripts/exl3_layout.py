@@ -46,19 +46,9 @@ def prepared_root(root: Path, pins: Path) -> Path:
 
 def check_inventory(folder: Path, names: set[str]) -> None:
     """Verify the published EXL3 file list and any referenced weight shards."""
-    if "config.json" not in names or not any(name.endswith(".safetensors") for name in names):
-        raise ValueError(f"Incomplete EXL3 inventory: {folder}")
-    for name in names:
-        path = folder / name
-        if Path(name).name != name or path.resolve() != path.absolute():
-            raise ValueError(f"Redirected EXL3 artifact: {path}")
-        if not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"Missing or empty EXL3 artifact: {path}")
-    index = folder / "model.safetensors.index.json"
-    if index.is_file():
-        files = set(read_object(index)["weight_map"].values())
-        if index.name not in names or not files or not files <= names:
-            raise ValueError(f"Incomplete EXL3 shard index: {index}")
+    from model_artifacts import check_exl3_inventory
+
+    check_exl3_inventory(folder, names)
 
 
 if __name__ == "__main__":

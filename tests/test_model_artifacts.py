@@ -90,3 +90,19 @@ def test_staged_preparation_restarts_marker_only_partial_when_ownership_matches(
     assert (final / "weights.bin").read_bytes() == b"weights"
     assert not partial.exists()
     assert not (final / "preparing.json").exists()
+
+
+def test_verify_output_receipt_rejects_omitted_required_serving_files(tmp_path: Path) -> None:
+    import json
+
+    from model_artifacts import verify_output_receipt
+
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / "index.txt").write_text("index")
+    (pack / "dense.bin").write_text("uncertified payload")
+    manifest = {"schema": 1, "pack": {"files": inventory(pack, ["index.txt"])}}
+    (tmp_path / "artifacts.json").write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match=r"Unrecorded serving files: pack/dense\.bin"):
+        verify_output_receipt(tmp_path, {"pack": "pack"}, verify=True, required=["pack/dense.bin"])

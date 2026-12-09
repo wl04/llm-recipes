@@ -15,6 +15,7 @@ from model_artifacts import (
     stage_files,
     staged_preparation,
     strata_pack_path,
+    strata_requires_hadamard,
     verify_inventory,
 )
 from mtp_source import cache_path, validate
@@ -92,7 +93,7 @@ def validate_pack(folder: Path, inputs: dict[str, Any]) -> None:
     header, *rows = native.read_text().splitlines()
     if not rows or not re.match(r"# strata native experts v[345]:", header):
         raise ValueError(f"Unsupported native expert index: {native}")
-    if "experts v5:" in header and not (folder / "hadamard.txt").is_file():
+    if strata_requires_hadamard(header) and not (folder / "hadamard.txt").is_file():
         raise ValueError(f"Missing Hadamard parameters: {folder / 'hadamard.txt'}")
     for row in rows:
         fields = row.split()

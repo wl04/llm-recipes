@@ -31,6 +31,10 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def strata_requires_hadamard(native_expert_header: str) -> bool:
+    return "experts v5:" in native_expert_header
+
+
 def strata_pack_path(lock: Mapping[str, Any]) -> Path:
     name = lock.get("pack", {}).get("directory", "iq3_xxs")
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
@@ -61,7 +65,7 @@ def reuse_download(data_root: Path, target: Path, size: int, digest: str) -> boo
                         continue
                     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".reuse-") as stage:
                         payload = Path(stage) / "payload"
-                        _stage_payload(source, payload, size, allow_copy=True)
+                        stage_payload(source, payload, size, allow_copy=True)
                         if payload.is_symlink() or sha256(payload) != digest:
                             continue
                         payload.rename(target)
@@ -85,6 +89,24 @@ def file_info(path: Path) -> os.stat_result:
     if not stat.S_ISREG(info.st_mode) or not info.st_size:
         raise ValueError(f"Missing or empty preparation artifact: {path}")
     return info
+
+
+def check_exl3_inventory(folder: Path, names: set[str]) -> None:
+    """Verify the flat EXL3 serving file list and all shards named by its index."""
+    if "config.json" not in names or not any(name.endswith(".safetensors") for name in names):
+        raise ValueError(f"Incomplete EXL3 inventory: {folder}")
+    for name in names:
+        if Path(name).name != name:
+            raise ValueError(f"Invalid EXL3 artifact name: {name}")
+        file_info(artifact_path(folder, name))
+    index = artifact_path(folder, "model.safetensors.index.json")
+    if index.is_file():
+        try:
+            files = set(json.loads(index.read_text())["weight_map"].values())
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ValueError(f"Invalid EXL3 shard index: {index}") from error
+        if index.name not in names or not files or not files <= names:
+            raise ValueError(f"Incomplete EXL3 shard index: {index}")
 
 
 def inventory(root: Path, names: Iterable[str] | None = None) -> dict[str, FileRecord]:
@@ -128,15 +150,30 @@ def verify_inventory(
             raise ValueError(f"Preparation checksum mismatch: {path}")
 
 
-def verify_output_receipt(folder: Path, layout: Mapping[str, str]) -> None:
+def verify_output_receipt(
+    folder: Path,
+    layout: Mapping[str, str],
+    *,
+    verify: bool = False,
+    required: Iterable[str] = (),
+) -> None:
     """Check that a versioned preparation still contains every recorded serving file."""
     metadata = artifact_path(folder, "artifacts.json")
     try:
         receipt = json.loads(metadata.read_text())
         if receipt.get("schema") != 1:
             raise ValueError("unsupported artifact schema")
+        covered: set[str] = set()
         for artifact, relative in layout.items():
-            verify_inventory(folder / relative, receipt[artifact]["files"], sizes_only=True)
+            verify_inventory(
+                folder / relative, receipt[artifact]["files"], sizes_only=not verify, verify=verify
+            )
+            covered.update(
+                (Path(relative) / name).as_posix() for name in receipt[artifact]["files"]
+            )
+        missing = set(required) - covered
+        if missing:
+            raise ValueError(f"Unrecorded serving files: {', '.join(sorted(missing))}")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"Invalid artifact receipt {metadata}: {error}") from error
 
@@ -155,7 +192,7 @@ def stage_files(
         dest = artifact_path(candidate, name)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if source.suffix in PAYLOAD_SUFFIXES:
-            _stage_payload(source, dest, record["size"], allow_copy=allow_copy)
+            stage_payload(source, dest, record["size"], allow_copy=allow_copy)
         else:
             shutil.copyfile(source, dest)
         info = file_info(dest)
@@ -169,14 +206,23 @@ def stage_files(
     return result
 
 
-def _stage_payload(source: Path, dest: Path, size: int, *, allow_copy: bool) -> None:
-    try:
-        os.link(source, dest, follow_symlinks=False)
-    except OSError as error:
-        if error.errno not in UNSUPPORTED_LINK:
-            raise
-    else:
-        return
+def stage_payload(
+    source: Path,
+    dest: Path,
+    size: int,
+    *,
+    allow_copy: bool,
+    share_inode: bool = True,
+) -> None:
+    """Stage bytes at a private destination; callers verify content before publication."""
+    if share_inode:
+        try:
+            os.link(source, dest, follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in UNSUPPORTED_LINK:
+                raise
+        else:
+            return
     try:
         with source.open("rb") as reader, dest.open("xb") as writer:
             fcntl.ioctl(writer.fileno(), FICLONE, reader.fileno())
@@ -188,7 +234,8 @@ def _stage_payload(source: Path, dest: Path, size: int, *, allow_copy: bool) -> 
         return
     if not allow_copy:
         raise ValueError(f"Copying {source} requires {size:,} bytes; retry with --allow-copy")
-    shutil.copyfile(source, dest)
+    with source.open("rb") as reader, dest.open("xb") as writer:
+        shutil.copyfileobj(reader, writer)
 
 
 @contextmanager
