@@ -15,6 +15,7 @@ from launcher import comfyui_data_guard
 from lifecycle_locks import baseline_guard, data_guard, file_guard, trial_guard
 from local_artifacts import LocalArtifact, RemovalInventory, inventory_removal
 from preparation_recovery import require_no_interrupted_jobs
+from removal_journal import RemovalRecovery
 from removal_mounts import require_safe_removal_mounts
 from retained_artifacts import Transfer, plan_preservation
 
@@ -86,16 +87,34 @@ def _select_categories(
     )
 
 
+def tolerate_in_flight(plan: RemovalPlan, recovery: RemovalRecovery) -> RemovalPlan:
+    """Drop blockers for paths this published journal already committed to removing."""
+    blocking = tuple(blocker for blocker in plan.blockers if not recovery.explains(blocker))
+    return plan if blocking == plan.blockers else replace(plan, blockers=blocking)
+
+
 @contextmanager
-def guard_removal_scope(plan: RemovalPlan, *, engine: DockerEngine | None = None) -> Iterator[None]:
+def guard_removal_scope(
+    plan: RemovalPlan,
+    *,
+    engine: DockerEngine | None = None,
+    recovery: RemovalRecovery | None = None,
+) -> Iterator[None]:
     """Exclude managed writers and check mounts without authorizing deletion."""
     prefix, models, recipe = plan.inventory.prefix, plan.inventory.models, plan.inventory.recipe
     if any(not root.is_absolute() or root != root.resolve() for root in (prefix, models)):
         raise ValueError("Removal roots changed since preview")
     if prefix.is_relative_to(models) or models.is_relative_to(prefix):
         raise ValueError("Removal requires separate runtime and model roots")
+    if recovery is not None:
+        plan = tolerate_in_flight(plan, recovery)
     if plan.blockers:
         raise ValueError("Removal plan is blocked: " + "; ".join(plan.blockers))
+
+    def replanned() -> RemovalPlan:
+        current = plan_removal(prefix, models, recipe, categories=plan.categories)
+        return tolerate_in_flight(current, recovery) if recovery is not None else current
+
     paths = {item.path for item in plan.inventory.artifacts}
     paths.update(item.ownership for item in plan.inventory.artifacts if item.ownership is not None)
     paths.update(transfer.link.parent for transfer in plan.transfers)
@@ -109,8 +128,10 @@ def guard_removal_scope(plan: RemovalPlan, *, engine: DockerEngine | None = None
         baseline_guard(prefix, exclusive=True) as baseline,
         file_guard(prefix / "locks/output-ownership.lock", exclusive=True) as ownership,
     ):
-        require_no_interrupted_jobs(prefix, models)
-        if plan_removal(prefix, models, recipe, categories=plan.categories) != plan:
+        require_no_interrupted_jobs(
+            prefix, models, except_removal=recovery.operation if recovery else None
+        )
+        if replanned() != plan:
             raise ValueError("Removal scope changed; review a new plan")
         if scopes:
             try:
@@ -126,7 +147,7 @@ def guard_removal_scope(plan: RemovalPlan, *, engine: DockerEngine | None = None
                     f" ({binding.source})"
                 )
         require_safe_removal_mounts(prefix, models, scopes)
-        if plan_removal(prefix, models, recipe, categories=plan.categories) != plan:
+        if replanned() != plan:
             raise ValueError("Removal scope changed; review a new plan")
         _verify_removal_locks(
             (

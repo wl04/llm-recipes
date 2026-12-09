@@ -93,6 +93,11 @@ def _records(prefix: Path) -> Path:
     return prefix / "ownership/outputs"
 
 
+def ownership_records(prefix: Path) -> Path:
+    """Canonical directory holding per-output ownership records."""
+    return _records(prefix)
+
+
 def _record_path(prefix: Path, path: Path) -> Path:
     return _records(prefix) / (hashlib.sha256(os.fsencode(path)).hexdigest() + ".json")
 

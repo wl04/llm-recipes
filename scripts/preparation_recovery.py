@@ -195,11 +195,13 @@ def iter_jobs(prefix: Path) -> Iterator[tuple[Path, JobRecord]]:
         yield entry, read_job(entry)
 
 
-def require_no_interrupted_jobs(prefix: Path, models: Path) -> None:
+def require_no_interrupted_jobs(
+    prefix: Path, models: Path, *, except_removal: str | None = None
+) -> None:
     from removal_journal import require_no_removal_operations
     from writer_intents import require_no_writer_intents
 
-    require_no_removal_operations(prefix)
+    require_no_removal_operations(prefix, except_operation=except_removal)
     require_no_writer_intents(models)
     for _, record in iter_jobs(prefix):
         if Path(record.selection.models) == models and record.state in UNRESOLVED:

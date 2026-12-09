@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -6,7 +7,9 @@ from docker_bindings import ContainerBinding
 from docker_endpoint import DockerEngine
 from lifecycle_locks import baseline_guard, data_guard, file_guard, trial_guard
 from local_artifacts import reserve_output
-from removal_safety import guard_removal_scope, plan_removal
+from removal_entries import pin_removal_entry
+from removal_journal import RemovalRecovery, create_deletion_journal
+from removal_safety import guard_removal_scope, plan_removal, tolerate_in_flight
 
 
 def test_guard_removal_scope_refuses_new_recipe_artifacts_after_preview(tmp_path: Path) -> None:
@@ -166,6 +169,63 @@ def test_guard_removal_scope_checks_retained_consumer_mounts_before_yielding(
     with guard_removal_scope(plan, engine=engine):
         inspection.assert_called_once_with((donor, consumer), prefix=prefix, current=engine)
         assert link.is_symlink()
+
+
+def _published_journal(prefix: Path, models: Path, operation: str, target: Path) -> None:
+    info = target.lstat()
+    target.parent.chmod(0o700)
+    entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=operation, index=0)
+    with create_deletion_journal(prefix, operation, models, (entry,)):
+        pass
+
+
+def test_guard_removal_scope_allows_only_the_journal_under_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    recipe = models / "recipes/alpha"
+    recipe.mkdir(parents=True)
+    plan = plan_removal(prefix, models, "alpha")
+    engine = Mock(spec=DockerEngine)
+    monkeypatch.setattr("removal_safety.inspect_recorded_bindings", lambda *_a, **_k: ())
+    _published_journal(prefix, models, "a" * 32, recipe)
+
+    with (
+        pytest.raises(ValueError, match="requires reconciliation"),
+        guard_removal_scope(plan, engine=engine),
+    ):
+        pytest.fail("Accepted a scope while a removal journal awaits reconciliation")
+
+    with (
+        pytest.raises(ValueError, match="requires reconciliation"),
+        guard_removal_scope(
+            plan, engine=engine, recovery=RemovalRecovery("b" * 32, frozenset({recipe}))
+        ),
+    ):
+        pytest.fail("Recovery hid an unrelated removal journal")
+
+    with guard_removal_scope(plan, engine=engine, recovery=RemovalRecovery.read(prefix, "a" * 32)):
+        assert recipe.is_dir()
+
+
+def test_tolerate_in_flight_keeps_blockers_the_journal_does_not_cover(tmp_path: Path) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    (models / "recipes/alpha").mkdir(parents=True)
+    plan = plan_removal(prefix, models, "alpha")
+    unrelated = Path("/elsewhere/logs")
+    covered = models / "logs/alpha"
+    blocking = replace(
+        plan,
+        blockers=(
+            f"Unresolved log ownership: {covered}",
+            f"Output retained by another recipe: {unrelated}",
+        ),
+    )
+    recovery = RemovalRecovery("a" * 32, frozenset({covered}))
+
+    assert tolerate_in_flight(blocking, recovery).blockers == (
+        f"Output retained by another recipe: {unrelated}",
+    )
 
 
 def test_guard_removal_scope_rejects_runtime_prefix_inside_model_tree(tmp_path: Path) -> None:
