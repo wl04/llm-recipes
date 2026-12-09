@@ -90,3 +90,37 @@ def test_workflow_reuses_verified_weights_across_runtimes(
     prepare.prepare_checkpoint(model, target, tmp_path)
 
     assert target.samefile(source)
+
+
+@pytest.mark.parametrize("smoke", [False, True])
+def test_main_uses_selected_recipe_without_downloading_unselected_assets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    smoke: bool,
+) -> None:
+    recipe = tmp_path / "catalog/selected-comfyui"
+    payload = b"pinned model"
+    pin = {
+        "repository": "test/repo",
+        "revision": "a" * 40,
+        "filename": "pinned.safetensors",
+        "size_bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    lock = recipe / ("config/models.lock.json" if smoke else "config/workflows/custom.lock.json")
+    lock.parent.mkdir(parents=True)
+    lock.write_text(json.dumps(pin if smoke else [pin]))
+    data = tmp_path / "data"
+    target = data / "recipes/selected-comfyui/models/checkpoints/pinned.safetensors"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(payload)
+    before = target.stat().st_mtime_ns
+    monkeypatch.setattr(prepare, "urlopen", lambda *a, **kw: pytest.fail("Unexpected download"))
+    selection = ["--smoke"] if smoke else ["custom"]
+
+    result = prepare.main(["--recipe", str(recipe), "--models", str(data), *selection])
+
+    assert result == 0
+    assert target.read_bytes() == payload
+    assert target.stat().st_mtime_ns == before
+    assert not (data / "recipes/comfyui").exists()

@@ -13,9 +13,11 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import paths
+from launcher import instance_name
 from model_artifacts import artifact_path, reuse_download, sha256
 
-LOCKS = Path(__file__).resolve().parents[1] / "recipes/comfyui/config/workflows"
+RECIPE = Path(__file__).resolve().parents[1] / "recipes/comfyui"
+LOCKS = RECIPE / "config/workflows"
 
 
 @dataclass(frozen=True)
@@ -122,13 +124,27 @@ def prepare_checkpoint(checkpoint: Checkpoint, path: Path, data_root: Path | Non
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    workflows = sorted(p.name.removesuffix(".lock.json") for p in LOCKS.glob("*.lock.json"))
-    parser.add_argument("workflow", choices=workflows)
+    parser.add_argument("workflow", nargs="?", help="Workflow lock name from the selected recipe")
+    parser.add_argument("--smoke", action="store_true", help="Prepare only the smoke checkpoint")
+    parser.add_argument("--recipe", type=Path, help="Explicit selected recipe directory")
     parser.add_argument("--models", type=Path, default=paths.data_home(), help="Host data root")
     args = parser.parse_args(argv)
-    root = paths.recipe_data_dir(args.models.expanduser().resolve(), "comfyui")
+    if (args.workflow is None) == (not args.smoke):
+        parser.error("Select either a workflow or --smoke")
+    recipe = args.recipe.expanduser().resolve() if args.recipe else RECIPE
+    locks = recipe / "config/workflows" if args.recipe else LOCKS
+    if args.workflow is not None:
+        workflows = sorted(p.name.removesuffix(".lock.json") for p in locks.glob("*.lock.json"))
+        if args.workflow not in workflows:
+            parser.error(f"Unknown workflow {args.workflow!r}; choose from {', '.join(workflows)}")
+    selection = "smoke" if args.smoke else args.workflow
     try:
-        pins = load_workflow(LOCKS / f"{args.workflow}.lock.json")
+        root = paths.recipe_data_dir(args.models.expanduser().resolve(), instance_name(recipe.name))
+        if args.smoke:
+            lock = recipe / "config/models.lock.json"
+            pins = [parse_checkpoint(json.loads(lock.read_text()), lock)]
+        else:
+            pins = load_workflow(locks / f"{args.workflow}.lock.json")
         for index, pin in enumerate(pins, 1):
             target = pin.path(root)
             action = "Verifying" if target.exists() else "Preparing"
@@ -137,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, HTTPException, ValueError, TypeError) as error:
         print(f"Model preparation failed: {error}", file=sys.stderr)
         return 1
-    print(f"Verified {len(pins)} model file(s) for {args.workflow}.")
+    print(f"Verified {len(pins)} model file(s) for {selection}.")
     return 0
 
 

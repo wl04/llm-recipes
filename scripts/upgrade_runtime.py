@@ -262,7 +262,13 @@ def prepare_models(
             command.append("--no-draft")
     try:
         subprocess.run(
-            command, check=True, env={**os.environ, "LLM_RECIPES_RUNTIME_IMAGE": image_id}
+            command,
+            check=True,
+            env={
+                **os.environ,
+                "LLM_RECIPES_RUNTIME_IMAGE": image_id,
+                "LLM_RECIPES_PYTHON": sys.executable,
+            },
         )
         finding = check_prepared(recipe, models)
         if finding.status != "PASS":

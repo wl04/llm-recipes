@@ -1,0 +1,195 @@
+"""Pure preparation argv builders for an already resolved recipe selection."""
+
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from launcher import gpu_access_args, image_reference, instance_name, mount
+
+
+@dataclass(frozen=True)
+class PreparationTarget:
+    """Explicit bind sources and image; command planning never rediscovers a selection."""
+
+    recipe: Path
+    runtime: Path
+    models: Path
+    scripts: Path
+    image: str
+
+
+def _mounts(target: PreparationTarget) -> list[str]:
+    arguments: list[str] = []
+    for source, destination, readonly in (
+        (target.recipe, f"/recipes/{target.recipe.name}", True),
+        (target.runtime, "/runtime", True),
+        (target.models, "/models", False),
+        (target.scripts, "/repo-scripts", True),
+    ):
+        if not source.is_absolute():
+            raise ValueError(f"Preparation paths must be absolute: {source}")
+        arguments += mount(source, destination, readonly=readonly)
+    instance_name(target.recipe.name)
+    return arguments
+
+
+def _container(
+    target: PreparationTarget,
+    *,
+    uid: int,
+    gid: int,
+    operation_id: str | None,
+    noninteractive: bool,
+    offline: bool,
+) -> list[str]:
+    image_reference(target.image)
+    if uid < 0 or gid < 0:
+        raise ValueError("Preparation user and group IDs must be nonnegative")
+    command = ["sudo", *(["-n"] if noninteractive else []), "docker", "run", "--rm"]
+    if operation_id is not None:
+        operation_id = instance_name(operation_id)
+        command += [
+            "--name",
+            f"llm-recipes-prepare-{operation_id}",
+            "--label",
+            f"io.llm-recipes.operation={operation_id}",
+            "--label",
+            f"io.llm-recipes.recipe={instance_name(target.recipe.name)}",
+        ]
+    if offline:
+        command.append("--network=none")
+    if offline or operation_id is not None:
+        command.append("--pull=never")
+    return [*command, "--init", "--user", f"{uid}:{gid}", "--env", "PYTHONUNBUFFERED=1"]
+
+
+def _donor(value: str) -> str:
+    if value != "base" and not re.fullmatch(r"v[0-9][A-Za-z0-9.-]{0,126}", value):
+        raise ValueError("Invalid preparation donor key")
+    return value
+
+
+def exl3_command(
+    target: PreparationTarget,
+    action: str,
+    *,
+    uid: int,
+    gid: int,
+    groups: list[int] | None = None,
+    use_draft: bool = True,
+    donor: str = "base",
+    allow_copy: bool = False,
+    verify: bool = False,
+    operation_id: str | None = None,
+    noninteractive: bool = False,
+) -> list[str]:
+    """Plan target downloads, draft conversion, or an offline local upgrade."""
+    if action not in {"download", "quantize-draft", "upgrade-local"}:
+        raise ValueError("Invalid EXL3 preparation action")
+    if action == "quantize-draft" and not use_draft:
+        raise ValueError("Draft conversion cannot be disabled for quantize-draft")
+    if action != "upgrade-local" and (donor != "base" or allow_copy or verify):
+        raise ValueError("Donor, copy and verification options require upgrade-local")
+    mounts = _mounts(target)
+    local = action == "upgrade-local"
+    command = _container(
+        target,
+        uid=uid,
+        gid=gid,
+        operation_id=operation_id,
+        noninteractive=noninteractive,
+        offline=local,
+    )
+    if action == "quantize-draft" or (local and use_draft):
+        command += gpu_access_args(groups or [])
+    for setting in (
+        "HF_HOME=/models/.cache/huggingface",
+        "XDG_CACHE_HOME=/models/.cache",
+        "TRITON_CACHE_DIR=/models/.cache/triton",
+    ):
+        command += ["--env", setting]
+    if local:
+        command += ["--env", "HF_HUB_OFFLINE=1"]
+    command += [
+        *mounts,
+        target.image,
+        "python3",
+        "/runtime/scripts/prepare_models.py",
+        "--recipe",
+        f"/recipes/{target.recipe.name}",
+        action,
+    ]
+    if local:
+        command += ["--donor", _donor(donor)]
+    if allow_copy:
+        command.append("--allow-copy")
+    if verify:
+        command.append("--verify")
+    if not use_draft:
+        command.append("--no-draft")
+    return command
+
+
+def strata_command(
+    target: PreparationTarget,
+    *,
+    uid: int,
+    gid: int,
+    local_only: bool = False,
+    donor: str = "base",
+    allow_copy: bool = False,
+    verify: bool = False,
+    operation_id: str | None = None,
+    noninteractive: bool = False,
+) -> list[str]:
+    """Plan Strata's CPU-side artifact preparation without probing Docker or devices."""
+    mounts = _mounts(target)
+    command = _container(
+        target,
+        uid=uid,
+        gid=gid,
+        operation_id=operation_id,
+        noninteractive=noninteractive,
+        offline=local_only,
+    )
+    command += ["--env", "HOME=/tmp", "--env", "XDG_CACHE_HOME=/cache", *mounts]
+    command += mount(target.models / ".cache", "/cache")
+    command += [
+        target.image,
+        "python3",
+        "/runtime/scripts/prepare_models.py",
+        "--recipe",
+        f"/recipes/{target.recipe.name}",
+        "--inside-container",
+    ]
+    if local_only:
+        command += ["--local-only", "--donor", _donor(donor)]
+    if allow_copy:
+        command.append("--allow-copy")
+    if verify:
+        command.append("--verify")
+    return command
+
+
+def comfyui_command(
+    target: PreparationTarget,
+    *,
+    workflow: str | None = None,
+    smoke: bool = False,
+    interpreter: str | None = None,
+) -> list[str]:
+    """Plan only explicitly selected assets, using the host's private interpreter."""
+    if (workflow is None) == (not smoke):
+        raise ValueError("Select either a workflow or smoke assets")
+    _mounts(target)
+    selection = ["--smoke"] if smoke else [instance_name(str(workflow))]
+    return [
+        interpreter or sys.executable,
+        str(target.scripts / "prepare_comfyui_models.py"),
+        "--recipe",
+        str(target.recipe),
+        "--models",
+        str(target.models),
+        *selection,
+    ]

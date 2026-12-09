@@ -37,6 +37,20 @@ def recipe(tmp_path: Path) -> Recipe:
     return discover_recipes(tmp_path / "recipes", local=False)["comfyui"]
 
 
+def test_checked_checkpoint_identifies_selected_recipe_in_preparation_hint(
+    recipe: Recipe,
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="Prepare the pinned checkpoint") as error:
+        smoke.checked_checkpoint(recipe, tmp_path / "missing-models")
+
+    message = str(error.value)
+    assert "prepare_comfyui_models.py" in message
+    assert "--recipe" in message
+    assert str(recipe.directory) in message
+    assert "--smoke" in message
+
+
 @pytest.mark.parametrize("missing_workflow", [False, True])
 def test_smoke_requires_files_to_survive_container_recreation(
     recipe: Recipe, missing_workflow: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

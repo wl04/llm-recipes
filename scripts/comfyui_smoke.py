@@ -38,6 +38,7 @@ from launcher import (
     write_json_atomic,
 )
 from model_artifacts import artifact_path, file_info, stage_files
+from preparation_commands import PreparationTarget, comfyui_command
 from prepare_comfyui_models import verify_checkpoint
 
 STARTUP_TIMEOUT = 180.0
@@ -53,11 +54,17 @@ def checked_checkpoint(recipe: Recipe, models: Path) -> Path:
         file_info(target)
         verify_checkpoint(checkpoint, target)
     except (OSError, ValueError) as error:
-        script = recipe.runtime_source.parents[1] / "scripts/check_comfyui.py"
+        preparation = PreparationTarget(
+            recipe.directory,
+            recipe.runtime_source,
+            models,
+            recipe.runtime_source.parents[1] / "scripts",
+            recipe.image,
+        )
         raise ValueError(
             command_hint(
                 f"{recipe.name}: {error}\nPrepare the pinned checkpoint explicitly",
-                [sys.executable, str(script), "--prepare", "--models", str(models)],
+                comfyui_command(preparation, smoke=True),
                 stream=sys.stderr,
             )
         ) from error

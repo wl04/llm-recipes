@@ -37,6 +37,8 @@ python3 scripts/upgrade_runtime.py comfyui --resume <key> --image-only
 
 Replace `<key>` with the printed candidate key. To build independently of the upgrader, run `python3 scripts/build_runtime.py comfyui --version <key> --check` from the printed candidate checkout. `--recipe comfyui` follows that checkout's recipe selection, and omitting `--recipe` and `--version` uses the top-level runtime pins. `--tag` overrides only the local image tag. `--check` never needs a model.
 
+Asset preparation can target a concrete recipe directory with `scripts/prepare_comfyui_models.py --recipe <directory> --models <data-root>`. Add a workflow name to prepare that workflow's locked files, or `--smoke` to prepare only the smoke checkpoint. These actions do not start a service or run generation, and optional workflow assets are not prerequisites for service readiness.
+
 Stop running launcher instances and prepare the checkpoint before running the full trial.
 
 ```bash

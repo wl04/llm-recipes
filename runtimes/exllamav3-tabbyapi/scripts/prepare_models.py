@@ -7,8 +7,10 @@ import argparse
 import fcntl
 import hashlib
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -362,11 +364,40 @@ def model_root(recipe: Path, models: Path) -> Path:
     return models / "recipes" / recipe.name
 
 
+def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
+    sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
+    from launcher import gpu_groups
+    from paths import data_home
+    from preparation_commands import PreparationTarget, exl3_command
+
+    models = (args.models or data_home()).expanduser().resolve()
+    selected_image = exl3_layout.read_object(RUNTIME / pins / "runtime.json")["image"]
+    image = os.environ.get("LLM_RECIPES_RUNTIME_IMAGE") or selected_image
+    needs_gpu = args.action == "quantize-draft" or (
+        args.action == "upgrade-local" and not args.no_draft
+    )
+    target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
+    command = exl3_command(
+        target,
+        args.action,
+        uid=os.getuid(),
+        gid=os.getgid(),
+        groups=gpu_groups() if needs_gpu else [],
+        use_draft=not args.no_draft,
+        donor=args.donor,
+        allow_copy=args.allow_copy,
+        verify=args.verify,
+    )
+    models.mkdir(parents=True, exist_ok=True)
+    return subprocess.run(command, check=False).returncode
+
+
 def cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, required=True)
     parser.add_argument("action", choices=("download", "quantize-draft", "upgrade-local"))
-    parser.add_argument("--models", type=Path, default=Path("/models"))
+    parser.add_argument("--models", type=Path)
+    parser.add_argument("--host", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--donor", default="base")
     parser.add_argument("--allow-copy", action="store_true")
     parser.add_argument("--verify", action="store_true")
@@ -377,7 +408,9 @@ def cli() -> None:
     recipe = args.recipe.resolve()
     try:
         pins = exl3_layout.selection(recipe)
-        args.models = model_root(recipe, args.models)
+        if args.host:
+            parser.exit(_prepare_on_host(args, recipe, pins))
+        args.models = model_root(recipe, args.models or Path("/models"))
     except (OSError, ValueError) as error:
         parser.error(str(error))
     sys.path.append("/repo-scripts")

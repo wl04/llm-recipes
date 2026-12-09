@@ -353,50 +353,26 @@ def main() -> int:
                 verify_local=args.verify,
             )
             return 0
+        sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
+        from preparation_commands import PreparationTarget, strata_command
+
         models = args.models.expanduser().resolve()
-        if any(char in str(models) + str(recipe) + str(RUNTIME) for char in (",", "\n")):
-            raise ValueError("Mount paths must not contain commas or newlines")
-        models.mkdir(parents=True, exist_ok=True)
-        (models / ".cache").mkdir(exist_ok=True)
         key = release_key(config)
         pins = RUNTIME / "releases" / key if key else RUNTIME
         manifest = json.loads((pins / "runtime.json").read_text())
         image = manifest["image"] if args.runtime_image is None else args.runtime_image
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:@-]*", image):
-            raise ValueError("invalid image reference")
-        command = [
-            "sudo",
-            "docker",
-            "run",
-            "--rm",
-            *(["--network=none", "--pull=never"] if args.local_only else []),
-            "--init",
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
-            "--env",
-            "HOME=/tmp",
-            "--env",
-            "XDG_CACHE_HOME=/cache",
-            "--mount",
-            f"type=bind,src={recipe},dst=/recipes/{recipe.name},readonly",
-            "--mount",
-            f"type=bind,src={RUNTIME},dst=/runtime,readonly",
-            "--mount",
-            f"type=bind,src={models},dst=/models",
-            "--mount",
-            f"type=bind,src={models / '.cache'},dst=/cache",
-            "--mount",
-            f"type=bind,src={RUNTIME.parents[1] / 'scripts'},dst=/repo-scripts,readonly",
-            image,
-            "python3",
-            "/runtime/scripts/prepare_models.py",
-            "--recipe",
-            f"/recipes/{recipe.name}",
-            "--inside-container",
-            *(["--local-only", "--donor", args.donor] if args.local_only else []),
-            *(["--allow-copy"] if args.allow_copy else []),
-            *(["--verify"] if args.verify else []),
-        ]
+        target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
+        command = strata_command(
+            target,
+            uid=os.getuid(),
+            gid=os.getgid(),
+            local_only=args.local_only,
+            donor=args.donor,
+            allow_copy=args.allow_copy,
+            verify=args.verify,
+        )
+        models.mkdir(parents=True, exist_ok=True)
+        (models / ".cache").mkdir(exist_ok=True)
         return subprocess.run(command, check=False).returncode
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Preparation failed: {error}", file=sys.stderr)

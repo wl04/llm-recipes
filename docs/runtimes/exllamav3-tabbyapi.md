@@ -19,6 +19,8 @@ For a separate image, pass `--tag candidate` to the builder. Use `--runtime-imag
 
 The recipe's setup guide supplies the `prepare-models.sh` commands for `download` and `quantize-draft`. Its model lock defines downloads, directory names, and conversion arguments.
 
+The host wrapper uses the installed or checkout `.venv` interpreter when available, with `python3` as a fallback. `LLM_RECIPES_PYTHON` explicitly selects the host interpreter; the upgrader passes its own interpreter through this variable. The container uses the selected image's `python3`.
+
 An optional third argument selects the host models directory; its default is the data root (`~/llm-recipes`, overridable with `LLM_RECIPES_HOME`), the same directory `--models` uses. Both commands run as the host UID and mount the recipe and runtime read-only. Quantization also receives GPU access. Downloads verify file sizes and Git/LFS hashes, then save checksum manifests. Converted drafts record source metadata, build pins, conversion arguments, and output checksums. Preparation is locked against another writer in the same model directory.
 
 Interrupted downloads can be rerun. `download --no-draft` prepares only the target; a verified converted draft also makes the original draft download unnecessary. Converted drafts are fully rehashed before reuse, without rerunning conversion or requiring the original weights.

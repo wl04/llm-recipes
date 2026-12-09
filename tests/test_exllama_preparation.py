@@ -485,6 +485,7 @@ def test_prepare_wrapper_forwards_no_draft_without_probing_gpu(
         '#!/bin/sh\nset -eu\ncase "$1" in\n'
         '  */exl3_layout.py) printf "example:pinned\\n";;\n'
         '  */paths.py) printf "%s\\n" "$LLM_RECIPES_HOME";;\n'
+        '  */prepare_models.py) printf "%s\\n" "$@";;\n'
         '  *) echo "unexpected GPU or Python call" >&2; exit 99;;\nesac\n'
     )
     sudo = binaries / "sudo"
@@ -498,6 +499,7 @@ def test_prepare_wrapper_forwards_no_draft_without_probing_gpu(
         **os.environ,
         "PATH": f"{binaries}:{os.defpath}",
         "LLM_RECIPES_HOME": str(models),
+        "LLM_RECIPES_PYTHON": str(python),
     }
     command = ["bash", str(RECIPE_SCRIPTS / "prepare-models.sh"), str(recipe), "download"]
     if explicit_root:
@@ -516,7 +518,8 @@ def test_prepare_wrapper_forwards_no_draft_without_probing_gpu(
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-2:] == ["download", "--no-draft"]
-    assert models.is_dir()
+    assert str(models) in result.stdout
+    assert "--host" in result.stdout.splitlines()
 
 
 @pytest.mark.parametrize(
@@ -597,3 +600,50 @@ def test_local_upgrade_publishes_staged_conversion_without_intermediate_director
     assert sorted(path.name for path in output.iterdir()) == ["converted"]
     assert (output / "converted" / ARTIFACT).read_bytes() == PAYLOAD
     assert not list((tmp_path / "prepared").glob(".*.partial"))
+
+
+def test_cli_host_download_uses_selected_image_and_shared_data_mount(
+    tmp_path: Path,
+    preparation: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    recipe = tmp_path / "recipe"
+    (recipe / "config").mkdir(parents=True)
+    (recipe / "config/launch.json").write_text('{"runtime":"exllamav3-tabbyapi"}')
+    models = tmp_path / "models"
+    image = "sha256:" + "a" * 64
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME_IMAGE", image)
+    commands: list[list[str]] = []
+
+    def run(command: list[str], *, check: bool) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("launcher.gpu_groups", lambda: pytest.fail("GPU probed"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prepare_models.py",
+            "--host",
+            "--recipe",
+            str(recipe),
+            "--models",
+            str(models),
+            "download",
+            "--no-draft",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as result:
+        preparation.cli()
+
+    assert result.value.code == 0
+    assert len(commands) == 1
+    assert image in commands[0]
+    assert f"type=bind,src={models},dst=/models" in commands[0]
+    assert commands[0][-2:] == ["download", "--no-draft"]
+    assert models.is_dir()
