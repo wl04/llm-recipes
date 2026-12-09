@@ -2,6 +2,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import pytest
 def test_build_uses_selected_comfyui_dependencies_and_checks_by_id(
     selector: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path / "prefix"))
     shutil.copytree(build_runtime.ROOT / "runtimes/comfyui", tmp_path / "runtimes/comfyui")
     shutil.copytree(build_runtime.ROOT / "recipes/comfyui", tmp_path / "recipes/comfyui")
     monkeypatch.setattr(build_runtime, "ROOT", tmp_path)
@@ -34,11 +36,14 @@ def test_build_uses_selected_comfyui_dependencies_and_checks_by_id(
     image_id = "sha256:" + "a" * 64
 
     def docker(command: list[str], **_options: Any) -> subprocess.CompletedProcess[str]:
+        if command[:2] == [sys.executable, "-c"]:
+            command = command[3:]
         calls.append(command)
         if command[2] == "build":
             context = Path(command[-1])
             assert (context / "versions.lock.json").read_bytes() == lock_path.read_bytes()
             assert (context / "requirements.lock").read_bytes() == dependencies
+            Path(command[command.index("--iidfile") + 1]).write_text(image_id)
         return subprocess.CompletedProcess(command, 0, stdout=image_id)
 
     monkeypatch.setattr(subprocess, "run", docker)
@@ -47,7 +52,11 @@ def test_build_uses_selected_comfyui_dependencies_and_checks_by_id(
 
     assert build_runtime.main(["comfyui", *selection, "--tag", "local-test", "--check"]) == 0
 
-    assert calls[0][-2].endswith(":local-test")
+    assert calls[0][-2].startswith("llm-recipes-build:")
+    assert any(
+        command[2:4] == ["image", "tag"] and command[-1].endswith(":local-test")
+        for command in calls
+    )
     assert calls[-1] == build_runtime.image_check_command(image_id, [123])
     assert "--mount" not in calls[-1]
 
@@ -55,6 +64,7 @@ def test_build_uses_selected_comfyui_dependencies_and_checks_by_id(
 def test_build_refuses_comfyui_dependency_drift_before_docker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path / "prefix"))
     shutil.copytree(build_runtime.ROOT / "runtimes/comfyui", tmp_path / "runtimes/comfyui")
     monkeypatch.setattr(build_runtime, "ROOT", tmp_path)
     monkeypatch.setattr(build_runtime, "repository_revision", lambda root: "test")

@@ -4,14 +4,22 @@
 import argparse
 import hashlib
 import json
+import os
 import re
-import shutil
+import stat
 import subprocess
+import sys
 import tempfile
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Protocol
 
 from baseline.host import repository_revision
 from launcher import discover_recipes, file_sha256, gpu_access_args, gpu_groups, image_reference
+from lifecycle_locks import build_guard
+from paths import runtime_prefix
 from recipe_ids import canonical_recipe_id
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +69,266 @@ def comfyui_dependency_lock(pins: Path, shared: Path, digest: str) -> Path:
     return lock
 
 
+@dataclass(frozen=True)
+class BuildInput:
+    """A file or directory in the approved Docker context."""
+
+    relative: str
+    source: Path
+    sha256: str
+    mode: int
+    directory: bool
+
+
+@dataclass(frozen=True)
+class BuildPlan:
+    """Concrete runtime inputs approved for a build; planning has no side effects."""
+
+    runtime: Path
+    pins: Path
+    image: str
+    max_jobs: int
+    descriptor: bytes
+    versions: bytes
+    inputs: tuple[BuildInput, ...]
+    fingerprint: str
+
+
+class BuildRunner(Protocol):
+    def __call__(self, command: list[str], *, pass_fds: tuple[int, ...]) -> int:
+        """Run to completion, inheriting the guards for the lifetime of the child."""
+        ...
+
+
+class BuildFailed(subprocess.CalledProcessError):
+    """The builder failed before image verification; retain its exit status."""
+
+
+def _input_bytes(path: Path) -> bytes:
+    if path.is_symlink() or path.absolute() != path.resolve():
+        raise ValueError(f"Build input contains a symlink: {path}")
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"Build input is not a regular file: {path}")
+    return path.read_bytes()
+
+
+def _json_object(contents: bytes, name: str) -> dict[str, object]:
+    try:
+        value: object = json.loads(contents)
+    except ValueError as error:
+        raise ValueError(f"Invalid {name}: {error}") from error
+    if not isinstance(value, dict):
+        raise ValueError(f"Invalid {name}: expected a JSON object")
+    return value
+
+
+def _required_string(metadata: dict[str, object], key: str, name: str) -> str:
+    value = metadata.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Invalid {name}: {key} must be a nonempty string")
+    return value
+
+
+def _build_input(relative: str, path: Path) -> BuildInput:
+    if path.is_symlink() or path.absolute() != path.resolve():
+        raise ValueError(f"Build input contains a symlink: {path}")
+    mode = path.stat().st_mode
+    directory = stat.S_ISDIR(mode)
+    digest = "" if directory else hashlib.sha256(_input_bytes(path)).hexdigest()
+    return BuildInput(relative, path, digest, stat.S_IMODE(mode), directory)
+
+
+def plan_build(
+    runtime: Path, pins: Path, *, image: str | None = None, max_jobs: int = 4
+) -> BuildPlan:
+    """Resolve build inputs without rediscovering or changing the runtime selection."""
+    runtime, pins = runtime.absolute(), pins.absolute()
+    context = runtime / "container"
+    descriptor = _input_bytes(pins / "runtime.json")
+    metadata = _json_object(descriptor, "runtime descriptor")
+    selected_image = _required_string(metadata, "image", "runtime descriptor")
+    _required_string(metadata, "engine", "runtime descriptor")
+    selected_image = image_reference(image if image is not None else selected_image)
+    lock_path = pins / "container/versions.lock.json"
+    versions = _input_bytes(lock_path)
+    lock = _json_object(versions, "runtime lock")
+    base_image = _required_string(lock, "base_image", "runtime lock")
+    build_command(context, base_image, selected_image, max_jobs)
+    sources: dict[str, Path] = {".": context}
+    for path in sorted(context.rglob("*")):
+        if "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        sources[path.relative_to(context).as_posix()] = path
+    if "Dockerfile" not in sources:
+        raise ValueError(f"Missing Dockerfile in {context}")
+    sources["versions.lock.json"] = lock_path
+    if runtime.name == "comfyui":
+        if (
+            lock.get("build_inputs_sha256")
+            and not lock_path.with_name("requirements.lock").is_file()
+        ):
+            raise ValueError("The ComfyUI release is missing its requirements.lock")
+        sources["requirements.lock"] = comfyui_dependency_lock(
+            lock_path.parent, context, _required_string(lock, "requirements_sha256", "runtime lock")
+        )
+        if (expected := lock.get("build_inputs_sha256")) and comfyui_build_fingerprint(
+            context
+        ) != expected:
+            raise ValueError("ComfyUI Docker build inputs differ from the selected lock")
+    inputs = tuple(_build_input(name, path) for name, path in sorted(sources.items()))
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            {
+                "descriptor": hashlib.sha256(descriptor).hexdigest(),
+                "versions": hashlib.sha256(versions).hexdigest(),
+                "inputs": {
+                    item.relative: [item.sha256, item.mode, item.directory] for item in inputs
+                },
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    return BuildPlan(
+        runtime, pins, selected_image, max_jobs, descriptor, versions, inputs, fingerprint
+    )
+
+
+def _verify_plan(plan: BuildPlan) -> None:
+    try:
+        current = plan_build(plan.runtime, plan.pins, image=plan.image, max_jobs=plan.max_jobs)
+    except (OSError, ValueError, KeyError) as error:
+        raise ValueError("Runtime build inputs changed; inspect a fresh build plan") from error
+    if current != plan:
+        raise ValueError("Runtime build inputs changed; inspect a fresh build plan")
+
+
+def _snapshot_context(plan: BuildPlan, context: Path) -> None:
+    context.mkdir()
+    for item in plan.inputs:
+        destination = context / item.relative
+        if item.directory:
+            destination.mkdir(parents=True, exist_ok=True)
+            continue
+        contents = _input_bytes(item.source)
+        if hashlib.sha256(contents).hexdigest() != item.sha256:
+            raise ValueError("Runtime build inputs changed while snapshotting")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(contents)
+        destination.chmod(item.mode)
+    for item in reversed(plan.inputs):
+        if item.directory:
+            (context / item.relative).chmod(item.mode)
+    _verify_plan(plan)
+
+
+def run_guarded_build(command: list[str], *, pass_fds: tuple[int, ...]) -> int:
+    """Keep the build lease alive across sudo's descriptor-closing boundary."""
+    waiter = [
+        sys.executable,
+        "-c",
+        "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], check=False).returncode)",
+    ]
+    return subprocess.run([*waiter, *command], check=False, pass_fds=pass_fds).returncode
+
+
+def _capture_build(command: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, check=False, text=True, capture_output=True, timeout=15)
+
+
+def _verify_image_tag(
+    reference: str,
+    image_id: str,
+    capture: Callable[[list[str]], subprocess.CompletedProcess[str]],
+) -> None:
+    inspection = capture(["sudo", "docker", "image", "inspect", "--format", "{{.Id}}", reference])
+    inspection.check_returncode()
+    if inspection.stdout.strip() != image_id:
+        raise ValueError("Runtime image tag changed during the build")
+
+
+def execute_build(
+    plan: BuildPlan,
+    *,
+    run: BuildRunner | None = None,
+    capture: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+    prefix: Path | None = None,
+    revision: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Build an isolated input snapshot and persist verified immutable image provenance."""
+    prefix = (prefix or runtime_prefix()).expanduser().resolve()
+    run = run or run_guarded_build
+    capture = capture or _capture_build
+    with build_guard(prefix, plan.image) as descriptors:
+        _verify_plan(plan)
+        checkout = revision if revision is not None else repository_revision(ROOT)
+        temporary_image = f"llm-recipes-build:{uuid.uuid4().hex}"
+        with tempfile.TemporaryDirectory(prefix="llm-recipes-build-") as temporary:
+            context = Path(temporary) / "container"
+            _snapshot_context(plan, context)
+            iidfile = Path(temporary) / "image-id"
+            lock = _json_object(plan.versions, "runtime lock")
+            command = build_command(
+                context,
+                _required_string(lock, "base_image", "runtime lock"),
+                temporary_image,
+                plan.max_jobs,
+            )
+            command[3:3] = [
+                "--iidfile",
+                str(iidfile),
+                "--label",
+                f"io.llm-recipes.build-inputs={plan.fingerprint}",
+                "--label",
+                f"io.llm-recipes.build-target={plan.image}",
+            ]
+            returncode = run(command, pass_fds=descriptors)
+            if returncode:
+                raise BuildFailed(returncode, command)
+            image_id = iidfile.read_text().strip()
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+                raise ValueError("Build did not record a valid immutable image ID")
+        _verify_plan(plan)
+        _verify_image_tag(temporary_image, image_id, capture)
+        promotion = ["sudo", "docker", "image", "tag", image_id, plan.image]
+        returncode = run(promotion, pass_fds=descriptors)
+        if returncode:
+            raise subprocess.CalledProcessError(returncode, promotion)
+        _verify_image_tag(plan.image, image_id, capture)
+        cleanup = capture(["sudo", "docker", "image", "rm", temporary_image])
+        cleanup.check_returncode()
+        metadata = _json_object(plan.descriptor, "runtime descriptor")
+        result: dict[str, object] = {
+            "image": plan.image,
+            "image_id": image_id,
+            "checkout": checkout,
+            "engine": metadata["engine"],
+            "engine_version": metadata.get("engine_version"),
+            "engine_source_version": metadata.get("engine_source_version"),
+            "runtime_lock_sha256": hashlib.sha256(plan.versions).hexdigest(),
+            "build_inputs_sha256": plan.fingerprint,
+            "base_image": lock["base_image"],
+            "sources": lock.get("sources"),
+        }
+        receipt_dir = prefix / "builds" / hashlib.sha256(plan.image.encode()).hexdigest()
+        if receipt_dir.resolve() != receipt_dir.absolute():
+            raise ValueError("Redirected build receipt directory")
+        receipt_dir.mkdir(parents=True, exist_ok=True)
+        if receipt_dir.resolve() != receipt_dir.absolute():
+            raise ValueError("Redirected build receipt directory")
+        receipt = receipt_dir / f"{image_id.removeprefix('sha256:')}.json"
+        # A private temporary file avoids following pre-existing receipt symlinks.
+        with tempfile.NamedTemporaryFile(mode="w", dir=receipt_dir, delete=False) as output:
+            try:
+                json.dump(result, output, indent=2)
+                output.write("\n")
+                output.flush()
+                os.fsync(output.fileno())
+                os.replace(output.name, receipt)
+            finally:
+                Path(output.name).unlink(missing_ok=True)
+        return result
+
+
 def main(argv: list[str] | None = None) -> int:
     """Build the image selected by a runtime descriptor or a local candidate tag."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -80,7 +348,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     runtime = ROOT / "runtimes" / args.runtime
-    context = runtime / "container"
     pins = runtime
     if args.version:
         if not re.fullmatch(r"v[0-9][A-Za-z0-9.-]*", args.version):
@@ -93,83 +360,25 @@ def main(argv: list[str] | None = None) -> int:
             if recipe.runtime_source != runtime:
                 parser.error("--recipe must select the requested runtime")
             pins = recipe.runtime_directory
-        lock_path = pins / "container/versions.lock.json"
-        contents = lock_path.read_bytes()
-        digest = hashlib.sha256(contents).hexdigest()
-        lock = json.loads(contents)
-        revision = repository_revision(ROOT)
-        descriptor = json.loads((pins / "runtime.json").read_text())
-        image = descriptor["image"]
+        plan = plan_build(runtime, pins, max_jobs=args.max_jobs)
+        image = plan.image
         if args.tag is not None:
             if not re.fullmatch(r"[\w][\w.-]{0,127}", args.tag, re.ASCII):
                 raise ValueError("invalid Docker tag")
             if "@" in image:
                 raise ValueError("a digest-pinned runtime image cannot be retagged with --tag")
             image = re.sub(r":[^/:]+$", "", image) + ":" + args.tag
-        dependencies = None
-        if args.runtime == "comfyui":
-            if lock.get("build_inputs_sha256") and not (
-                lock_path.with_name("requirements.lock").is_file()
-            ):
-                raise ValueError("The ComfyUI release is missing its requirements.lock")
-            dependencies = comfyui_dependency_lock(
-                lock_path.parent, context, lock["requirements_sha256"]
-            )
-        with tempfile.TemporaryDirectory() as temporary:
-            if pins != runtime:
-                context = shutil.copytree(
-                    context,
-                    Path(temporary) / "container",
-                    ignore=shutil.ignore_patterns("__pycache__"),
-                )
-                (context / "versions.lock.json").write_bytes(contents)
-                if dependencies is not None:
-                    shutil.copyfile(dependencies, context / dependencies.name)
-            if dependencies is not None:
-                comfyui_dependency_lock(context, context, lock["requirements_sha256"])
-                if (expected := lock.get("build_inputs_sha256")) and (
-                    comfyui_build_fingerprint(context) != expected
-                ):
-                    raise ValueError("ComfyUI Docker build inputs differ from the selected lock")
-            build = subprocess.run(
-                build_command(context, lock["base_image"], image, args.max_jobs), check=False
-            )
-        if build.returncode:
-            return build.returncode
-        if file_sha256(lock_path) != digest:
-            raise ValueError("runtime lock changed during the build")
-        if dependencies is not None and file_sha256(dependencies) != lock["requirements_sha256"]:
-            raise ValueError("requirements.lock changed during the build")
-        inspection = subprocess.run(
-            ["sudo", "docker", "image", "inspect", "--format", "{{.Id}}", image],
-            check=True,
-            text=True,
-            stdout=subprocess.PIPE,
-        )
-        image_id = image_reference(inspection.stdout.strip())
-        print(
-            json.dumps(
-                {
-                    "image": image,
-                    "image_id": image_id,
-                    "checkout": revision,
-                    "engine": descriptor["engine"],
-                    "engine_version": descriptor.get("engine_version"),
-                    "engine_source_version": descriptor.get("engine_source_version"),
-                    "runtime_lock_sha256": digest,
-                    "base_image": lock["base_image"],
-                    "sources": lock.get("sources"),
-                },
-                indent=2,
-            ),
-            flush=True,
-        )
+        result = execute_build(replace(plan, image=image))
+        image_id = str(result["image_id"])
+        print(json.dumps(result, indent=2), flush=True)
         if args.check:
             return subprocess.run(
                 image_check_command(image_id, gpu_groups()),
                 check=False,
             ).returncode
-    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+    except BuildFailed as error:
+        return error.returncode
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"build_runtime: {error}\n")
     return 0
 

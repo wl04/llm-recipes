@@ -51,6 +51,12 @@ Choose a prepared recipe for `doctor`. The script only renames existing `recipes
 
 If interrupted, rerun `--apply` to finish, or stop users of the data and run `python3 scripts/migrate_recipe_ids.py --rollback` to restore the journaled directory names. Keep `<data root>/.recipe-id-migration-v1.json`: it identifies the original directories by device and inode. Rollback moves whole directories, including any files subsequently added to them; it does not revert file contents or the installed launcher. If you return to the old names after installing, reinstall from the matching old checkout before serving again. For a collision or identity mismatch, inspect both paths and the journal rather than deleting either copy.
 
+## Runtime build provenance
+
+The runtime builder snapshots the selected release's build inputs and checks their contents and permissions before and after building. It obtains the immutable image ID from Docker's build result and publishes the requested tag only after input and image verification. The optional GPU image check remains an explicit, separate check; building an image does not prepare weights or start a service.
+
+Builds targeting the same image are serialized within the application prefix, including Docker Hub aliases and implicit `latest` tags. A shared installation lock protects the snapshot from installer activation and local-selection updates during the build. Successful builds store JSON provenance under `<runtime prefix>/builds/`, including the immutable image ID and build-input fingerprint. Interrupted or rejected builds can retain isolated `llm-recipes-build:*` tags; these are not evidence of completed recipe preparation.
+
 ## Upgrade a container runtime
 
 The upgrader supports Strata, ExLlamaV3, and [ComfyUI](../recipes/comfyui/setup.md#test-a-runtime-upgrade). Run it from the main checkout with the GPU free. For Strata and ExLlamaV3, a runtime ID selects the installed model recipes under `LLM_RECIPES_HOME` (default `~/llm-recipes`); a supported recipe ID from `llm-recipes list` selects one recipe. Recipes present only in the catalog are skipped in runtime mode.
