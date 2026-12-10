@@ -369,7 +369,7 @@ class LocalPreparation:
         tools = {**pack_tools, **self.tool_hashes("mtp_rt.py", "_paths.py")}
         dest = stage / MTP
         vocab_digest = sha256(self.vocab)
-        intermediate = None
+        intermediates: list[tuple[Path, dict[str, Any]]] = []
         for donor in self.mtp_donors():
             old = receipt(donor)
             if not old or "mtp" not in old.get("models", {}):
@@ -408,14 +408,9 @@ class LocalPreparation:
                 )
                 return {"mtp": {**record, "files": files, "vocabulary": vocab_digest}}
             gguf = records.get("mtp_gguf")
-            if (
-                intermediate is None
-                and gguf
-                and gguf["inputs"] == inputs
-                and gguf["tools"] == pack_tools
-            ):
-                intermediate = (donor, gguf)
-        return self.rebuild_mtp(stage, run, inputs, pack_tools, tools, vocab_digest, intermediate)
+            if gguf and gguf["inputs"] == inputs and gguf["tools"] == pack_tools:
+                intermediates.append((donor, gguf))
+        return self.rebuild_mtp(stage, run, inputs, pack_tools, tools, vocab_digest, intermediates)
 
     def local_mtp_source(self) -> Path:
         repo, revision = self.mtp["repository"], self.mtp["revision"]
@@ -441,7 +436,7 @@ class LocalPreparation:
         pack_tools: dict[str, Any],
         tools: dict[str, Any],
         vocab_digest: str,
-        intermediate: tuple[Path, dict[str, Any]] | None,
+        intermediates: list[tuple[Path, dict[str, Any]]],
     ) -> dict[str, Any]:
         quant = self.mtp["expert_quantization"]
         dest = stage / MTP
@@ -449,12 +444,12 @@ class LocalPreparation:
         folder.mkdir()
         name = f"mtp-{quant}.gguf"
         staged_gguf: tuple[dict[str, FileRecord], dict[str, Any]] | None = None
-        if intermediate:
-            donor, old = intermediate
+        for donor, old in intermediates:
             verify_inventory(donor / "mtp", old["files"], verify=self.verify)
             try:
                 files = stage_files(donor / "mtp", folder, old["files"], allow_copy=self.allow_copy)
                 staged_gguf = (files, old["producer"])
+                break
             except CopyApprovalRequired:
                 if donor.is_relative_to(self.root):
                     raise

@@ -204,6 +204,45 @@ def test_upgrade_rebuilds_only_pack_when_target_inputs_change(
     assert (old / MTP / "experts.bin").samefile(new / MTP / "experts.bin")
 
 
+def test_rebuild_mtp_tries_local_intermediate_after_cross_mount_failure(
+    tmp_path: Path, reuse: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "recipes/ista"
+    previous = root / "prepared" / OLD_KEY
+    sibling = tmp_path / "recipes/unsloth/prepared" / NEW_KEY
+    lock, projector = install(root, compat=False)
+    tools = candidate_tools(tmp_path)
+    local = reuse.LocalPreparation(
+        root, NEW_KEY, OLD_KEY, lock, projector, NEW, tools, {}, allow_copy=False, verify=False
+    )
+    filename = "mtp-q2_0.gguf"
+    for donor in (sibling, previous):
+        save(donor / "mtp" / filename, b"quantized")
+    intermediates = [
+        (donor, {"files": reuse.inventory(donor / "mtp", [filename]), "producer": OLD})
+        for donor in (sibling, previous)
+    ]
+    link = os.link
+
+    def link_with_mount_boundary(source: Path, destination: Path, **options: Any) -> None:
+        if source.is_relative_to(sibling):
+            raise OSError(errno.EXDEV, "cross-mount hard link")
+        link(source, destination, **options)
+
+    monkeypatch.setattr(os, "link", link_with_mount_boundary)
+    monkeypatch.setattr(fcntl, "ioctl", Mock(side_effect=OSError(errno.EOPNOTSUPP, "no reflinks")))
+    stage = root / "prepared/stage"
+    stage.mkdir()
+
+    def run(script: str, *args: str) -> None:
+        assert script == "mtp_rt.py"
+        shutil.copytree(previous / MTP, Path(args[args.index("--out") + 1]))
+
+    local.rebuild_mtp(stage, run, {}, {}, {}, "", intermediates)
+
+    assert (stage / "mtp" / filename).samefile(previous / "mtp" / filename)
+
+
 def test_upgrade_replaces_only_vocabulary_when_its_digest_changes(
     tmp_path: Path, reuse: ModuleType
 ) -> None:
