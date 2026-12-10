@@ -36,7 +36,6 @@ from launcher import (
     discover_recipes,
     gpu_groups,
     validate_selection,
-    write_json_atomic,
 )
 from lifecycle_locks import data_guard, file_guard, trial_guard
 from model_artifacts import artifact_path, file_info, source_bundle
@@ -484,17 +483,46 @@ def matches_trial_file(path: Path, value: object) -> bool:
     return contents == value
 
 
-def save_trial_file(path: Path, value: object) -> None:
-    if not isinstance(value, str):
-        save(path, value)
-        return
-    if path.exists() and matches_trial_file(path, value):
-        return
+def _replace_trial_file(
+    path: Path,
+    contents: str,
+    *,
+    scratch: Path,
+    check_destination: Callable[[], None] | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as temporary:
-        temporary.write(value.encode("utf-8"))
+    with tempfile.NamedTemporaryFile(
+        prefix=".trial-", dir=scratch, delete_on_close=False
+    ) as temporary:
+        temporary.write(contents.encode("utf-8"))
         temporary.close()
+        if check_destination is not None:
+            check_destination()
         Path(temporary.name).replace(path)
+
+
+def _check_stage_destination(path: Path, value: object, original_manifest: bytes | None) -> None:
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError(f"Invalid candidate file: {path}")
+    if path.exists() and (
+        not path.is_file()
+        or (
+            not matches_trial_file(path, value)
+            and (original_manifest is None or path.read_bytes() != original_manifest)
+        )
+    ):
+        raise ValueError(f"Conflicting candidate file: {path}")
+
+
+def save_trial_file(path: Path, value: object, *, scratch: Path, original: bytes | None) -> None:
+    if path.is_file() and matches_trial_file(path, value):
+        return
+    _replace_trial_file(
+        path,
+        value if isinstance(value, str) else json.dumps(value, indent=2) + "\n",
+        scratch=scratch,
+        check_destination=lambda: _check_stage_destination(path, value, original),
+    )
 
 
 def stage_files(
@@ -522,24 +550,20 @@ def stage_files(
         raise ValueError(f"Conflicting trial inputs at {record}")
     manifests = {manifest_path(name) for name in names}
     root = source or ROOT
+    writes = []
     for name, value in generated.items():
         path = Path(name)
-        if (
-            path.is_absolute()
-            or ".." in path.parts
-            or (candidate / path).resolve() != candidate / path
-        ):
+        if path.is_absolute() or ".." in path.parts:
             raise ValueError(f"Invalid candidate file: {name}")
-        dest = candidate / name
-        if (
-            dest.exists()
-            and not matches_trial_file(dest, trial_file_value(path, value))
-            and (Path(name) not in manifests or dest.read_bytes() != (root / name).read_bytes())
-        ):
-            raise ValueError(f"Conflicting candidate file: {dest}")
+        dest = candidate / path
+        contents = trial_file_value(path, value)
+        original = (root / path).read_bytes() if path in manifests else None
+        _check_stage_destination(dest, contents, original)
+        writes.append((dest, contents, original))
     save(record, {**prior, **state})
-    for name, value in generated.items():
-        save_trial_file(candidate / name, trial_file_value(Path(name), value))
+    # Stage beside the worktree so a hard stop cannot leave scratch in the checkout.
+    for dest, contents, original in writes:
+        save_trial_file(dest, contents, scratch=candidate.parent, original=original)
     return state
 
 
@@ -559,8 +583,7 @@ def trial_names(files: dict[str, Any]) -> list[str]:
 
 def save(path: Path, value: object) -> None:
     if not path.exists() or json.loads(path.read_text()) != value:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(path, value)
+        _replace_trial_file(path, json.dumps(value, indent=2) + "\n", scratch=path.parent)
 
 
 def trial_record(key: str, runtime: str = "strata") -> Path:

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -370,12 +371,14 @@ def interrupt_attach(
     save = upgrade_strata.save_trial_file
     written = 0
 
-    def fail_during_staging(path: Path, value: object) -> None:
+    def fail_during_staging(
+        path: Path, value: object, *, scratch: Path, original: bytes | None
+    ) -> None:
         nonlocal written
         assert candidate.states()[RECIPES[0]]["candidate"] is not None
         if written == after_writes:
             raise OSError("interrupted candidate staging")
-        save(path, value)
+        save(path, value, scratch=scratch, original=original)
         written += 1
 
     with monkeypatch.context() as patch:
@@ -403,7 +406,78 @@ def test_resume_finishes_saved_staging_when_attach_writes_are_interrupted(
     assert "model_smoke" in candidate.states()[RECIPES[0]]
 
 
-@pytest.mark.parametrize("conflict", ["manifest", "descriptor", "saved-scope"])
+@pytest.mark.parametrize(
+    ("target", "published", "retry_action"),
+    [
+        ("record", False, "attach"),
+        ("record", True, "resume"),
+        ("launch.json", False, "resume"),
+        ("runtime.json", False, "resume"),
+        ("runtime.json", True, "resume"),
+    ],
+)
+def test_trial_retries_with_the_printed_action_when_rename_is_interrupted(
+    candidate: InstalledCandidate,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    published: bool,
+    retry_action: str,
+) -> None:
+    rename = os.replace
+    attempted: dict[Path, tuple[Path, bytes]] = {}
+
+    def interrupt_rename(source: str | Path, destination: str | Path) -> None:
+        dest = Path(destination)
+        if dest.name == target or (
+            target == "record" and dest.parent.name == "strata-trials" and dest.suffix == ".json"
+        ):
+            scratch = Path(source)
+            contents = scratch.read_bytes()
+            assert json.loads(contents)
+            assert scratch.stat().st_dev == dest.parent.stat().st_dev
+            attempted[scratch] = (dest, contents)
+            if published:
+                rename(source, dest)
+            raise OSError("interrupted at publication")
+        rename(source, dest)
+
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupt_rename)
+        assert launch.main(candidate.command(RECIPES[0], "attach")) == 1
+    candidate.verification.assert_not_called()
+    assert bool(candidate.states()) == (retry_action == "resume")
+    output = capsys.readouterr().err
+    assert "interrupted at publication" in output
+    (retry,) = (shlex.split(line) for line in output.splitlines() if " runtime-trial " in line)
+    assert retry == [
+        str(candidate.prefix / "bin/llm-recipes"),
+        *candidate.command(RECIPES[0], retry_action),
+    ]
+    ((scratch, (dest, contents)),) = attempted.items()
+    (worktree,) = candidate.source.parent.glob(f"{candidate.source.name}-strata-*")
+    assert not scratch.is_relative_to(worktree)
+    if published:
+        assert dest.read_bytes() == contents
+        assert not scratch.exists()
+    else:
+        if target == "launch.json":
+            assert dest.read_bytes() == (candidate.source / dest.relative_to(worktree)).read_bytes()
+        else:
+            assert not dest.exists()
+        # A hard stop cannot run the temporary-file context manager's cleanup.
+        scratch.write_bytes(contents)
+
+    assert launch.main(retry[1:]) == 0
+
+    candidate.verification.assert_called_once()
+    assert "model_smoke" in candidate.states()[RECIPES[0]]
+    if not published:
+        assert scratch.read_bytes() == contents
+
+
+@pytest.mark.parametrize("conflict", ["manifest", "descriptor", "saved-scope", "unknown-scratch"])
 def test_resume_does_not_publish_missing_files_when_interrupted_staging_conflicts(
     candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch, conflict: str
 ) -> None:
@@ -414,6 +488,9 @@ def test_resume_does_not_publish_missing_files_when_interrupted_staging_conflict
     if conflict == "saved-scope":
         (record,) = (candidate.source / ".git/strata-trials").glob("*.json")
         changed = json.dumps({**state, "models": str(candidate.models.parent)})
+    elif conflict == "unknown-scratch":
+        record = worktree / upgrade_strata.manifest_path(RECIPES[0]).with_name("launch.json.tmp")
+        changed = "user-owned file that resembles scratch"
     else:
         suffix = "/launch.json" if conflict == "manifest" else "/runtime.json"
         (record,) = (worktree / name for name in files if name.endswith(suffix))

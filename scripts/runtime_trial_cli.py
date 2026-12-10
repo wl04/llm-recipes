@@ -304,10 +304,11 @@ class AttachedTrial:
                 immutable_id=image_id,
             )
         except OSError, ValueError, subprocess.SubprocessError:
+            retry = "resume" if record.is_file() else "attach"
             print(
                 command_hint(
-                    "Resume verification with the same scope",
-                    self.command("resume"),
+                    "Retry verification with the same scope",
+                    self.command(retry),
                     stream=sys.stderr,
                 ),
                 file=sys.stderr,
