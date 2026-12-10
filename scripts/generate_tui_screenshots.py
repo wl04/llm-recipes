@@ -127,7 +127,7 @@ async def capture() -> dict[str, str]:
             (PreparationStep("build", network=True), PreparationStep("models", network=True)),
             (),
         )
-        screen._previewed(plan, "")
+        screen._previewed(screen._read_inputs(), plan, "")
         await pilot.pause()
         preparation = app.export_screenshot(title="llm-recipes preparation plan")
 

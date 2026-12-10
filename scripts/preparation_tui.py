@@ -2,6 +2,7 @@
 
 import os
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 from subprocess import SubprocessError
 from typing import ClassVar
@@ -19,6 +20,14 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, RichLog, Select, Static, Switch
+
+
+@dataclass(frozen=True)
+class _PreparationInputs:
+    root: str
+    draft: str | None
+    vision: str | None
+    asset: str | None
 
 
 class PreparationScreen(ModalScreen[str]):
@@ -39,7 +48,7 @@ class PreparationScreen(ModalScreen[str]):
         super().__init__()
         self.recipe = recipe
         self.models = models
-        self.plan: RecipePreparationPlan | None = None
+        self._displayed_preview: tuple[_PreparationInputs, RecipePreparationPlan] | None = None
         self.busy = False
         self._job: Path | None = None
         self._summary = ""
@@ -101,36 +110,40 @@ class PreparationScreen(ModalScreen[str]):
     def _status(self, message: str, style: str = "step") -> None:
         self.query_one("#prep-status", Static).update(Text(message, style=STATUS_STYLES[style]))
 
-    def _approvable_plan(self) -> RecipePreparationPlan | None:
-        plan = self.plan
-        if self.busy or plan is None or plan.blockers or not plan.stages:
+    def _approvable_preview(self) -> tuple[_PreparationInputs, RecipePreparationPlan] | None:
+        preview = self._displayed_preview
+        if self.busy or preview is None:
             return None
-        return plan
+        _, plan = preview
+        return preview if not plan.blockers and plan.stages else None
 
     def _enable_buttons(self) -> None:
         for widget in self.query("Input, Select, Switch, #prep-preview, #prep-auth"):
             widget.disabled = self.busy
-        self.query_one("#prep-confirm", Button).disabled = self._approvable_plan() is None
+        self.query_one("#prep-confirm", Button).disabled = self._approvable_preview() is None
         self.query_one("#prep-cancel", Button).disabled = not self.busy or self._job is None
 
-    def _clear_plan(self) -> None:
-        self.plan = None
+    def _clear_preview(self) -> None:
+        self._displayed_preview = None
         self.query_one("#prep-plan", Static).update("Preview the plan before approving it.")
 
-    def _invalidate_plan(self) -> None:
-        if not self.busy and self.plan is not None:
-            self._clear_plan()
-            self._enable_buttons()
-            self._status("Inputs changed. Preview again.")
+    def _discard_stale_preview(self) -> None:
+        self._clear_preview()
+        self._enable_buttons()
+        self._status("Inputs changed. Preview again.")
+
+    def _invalidate_preview(self) -> None:
+        if not self.busy and self._displayed_preview is not None:
+            self._discard_stale_preview()
 
     def on_input_changed(self) -> None:
-        self._invalidate_plan()
+        self._invalidate_preview()
 
     def on_select_changed(self) -> None:
-        self._invalidate_plan()
+        self._invalidate_preview()
 
     def on_switch_changed(self) -> None:
-        self._invalidate_plan()
+        self._invalidate_preview()
 
     def action_close(self) -> None:
         if self.busy:
@@ -145,7 +158,7 @@ class PreparationScreen(ModalScreen[str]):
         elif action == "prep-cancel" and self._job is not None and self.busy:
             self._cancel(self._job)
         elif action == "prep-auth" and not self.busy:
-            self._clear_plan()
+            self._clear_preview()
             self._enable_buttons()
             try:
                 with self.app.suspend():
@@ -156,24 +169,29 @@ class PreparationScreen(ModalScreen[str]):
                 self._status("Authenticated. Preview again.", "success")
         elif action == "prep-preview" and not self.busy:
             self._begin_preview()
-        elif action == "prep-confirm" and (plan := self._approvable_plan()) is not None:
-            self.busy = True
-            self._job = None
-            self._enable_buttons()
-            log = self.query_one("#prep-log", RichLog)
-            log.clear()
-            log.display = True
-            self._status("Rechecking the approved plan…")
-            self._prepare(plan)
+        elif action == "prep-confirm":
+            self._confirm()
 
-    def _begin_preview(self) -> None:
-        self._clear_plan()
-        self.query_one("#prep-log", RichLog).display = False
-        root = self.query_one("#prep-root", Input).value.strip()
-        if not root:
-            self._enable_buttons()
-            self._status("Enter a data root.", "error")
+    def _confirm(self) -> None:
+        preview = self._approvable_preview()
+        if preview is None:
             return
+        inputs, plan = preview
+        # Control values can change before their Changed messages arrive.
+        if inputs != self._read_inputs():
+            self._discard_stale_preview()
+            return
+        self.busy = True
+        self._job = None
+        self._enable_buttons()
+        log = self.query_one("#prep-log", RichLog)
+        log.clear()
+        log.display = True
+        self._status("Rechecking the approved plan…")
+        self._prepare(plan)
+
+    def _read_inputs(self) -> _PreparationInputs:
+        root = self.query_one("#prep-root", Input).value.strip()
         draft = vision = asset = None
         if ADAPTER_CAPABILITIES[self.recipe.adapter].llm_options:
             draft = "on" if self.query_one("#prep-draft", Switch).value else "off"
@@ -181,27 +199,44 @@ class PreparationScreen(ModalScreen[str]):
         elif self.recipe.adapter == "comfyui":
             selected = str(self.query_one("#prep-asset", Select).value)
             asset = None if selected == "service" else selected
+        return _PreparationInputs(root, draft, vision, asset)
+
+    def _begin_preview(self) -> None:
+        self._clear_preview()
+        self.query_one("#prep-log", RichLog).display = False
+        inputs = self._read_inputs()
+        if not inputs.root:
+            self._enable_buttons()
+            self._status("Enter a data root.", "error")
+            return
         self.busy = True
         self._enable_buttons()
         self._status("Inspecting the selected inputs…")
-        self._preview(Path(root), draft=draft, vision=vision, asset=asset)
+        self._preview(inputs)
 
     @work(thread=True)
-    def _preview(
-        self, models: Path, *, draft: str | None, vision: str | None, asset: str | None
-    ) -> None:
+    def _preview(self, inputs: _PreparationInputs) -> None:
         try:
             plan = plan_recipe_preparation(
-                self.recipe, models, asset=asset, draft=draft, vision=vision
+                self.recipe,
+                Path(inputs.root),
+                asset=inputs.asset,
+                draft=inputs.draft,
+                vision=inputs.vision,
             )
         except (OSError, ValueError, KeyError, TypeError, SubprocessError) as error:
-            self.app.call_from_thread(self._previewed, None, str(error))
+            self.app.call_from_thread(self._previewed, inputs, None, str(error))
         else:
-            self.app.call_from_thread(self._previewed, plan, "")
+            self.app.call_from_thread(self._previewed, inputs, plan, "")
 
-    def _previewed(self, plan: RecipePreparationPlan | None, error: str) -> None:
-        self.plan = plan
+    def _previewed(
+        self, inputs: _PreparationInputs, plan: RecipePreparationPlan | None, error: str
+    ) -> None:
         self.busy = False
+        if inputs != self._read_inputs():
+            self._discard_stale_preview()
+            return
+        self._displayed_preview = (inputs, plan) if plan is not None else None
         self._enable_buttons()
         if plan is None:
             self._status(error, "error")
@@ -286,7 +321,7 @@ class PreparationScreen(ModalScreen[str]):
 
     def _finished(self, summary: str, style: str) -> None:
         self.busy = False
-        self._clear_plan()
+        self._clear_preview()
         self._summary = summary
         self._enable_buttons()
         location = f" · Logs: {self._job}" if self._job else ""

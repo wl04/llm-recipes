@@ -242,6 +242,93 @@ def test_prepare_invalidates_comfyui_preview_when_asset_changes(
     assert requested == [None, "workflow:trellis2"]
 
 
+def test_prepare_refuses_approval_when_draft_change_notification_is_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipes = discover_recipes(Path(__file__).resolve().parents[1] / "recipes")
+    recipe = next(recipe for recipe in recipes.values() if recipe.adapter == "strata")
+    plan = _plan(recipe, tmp_path)
+    prepared: list[RecipePreparationPlan] = []
+
+    def prepare(selected: RecipePreparationPlan, **_callbacks: object) -> tuple[None, str]:
+        prepared.append(selected)
+        return None, "ready"
+
+    monkeypatch.setattr(preparation_tui, "plan_recipe_preparation", lambda *_a, **_k: plan)
+    monkeypatch.setattr(preparation_tui, "prepare_recipe", prepare)
+
+    async def scenario() -> None:
+        app = _app_with_prepare(recipe, tmp_path)
+        async with app.run_test(size=(100, 32)) as pilot:
+            screen = app.screen
+            assert isinstance(screen, PreparationScreen)
+            confirm = screen.query_one("#prep-confirm", Button)
+            draft = screen.query_one("#prep-draft", Switch)
+            await pilot.click("#prep-preview")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert not confirm.disabled
+
+            draft.value = not draft.value
+            assert not confirm.disabled
+            screen.on_button_pressed(Button.Pressed(confirm))
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+
+            assert not prepared
+            assert confirm.disabled
+            assert "Inputs changed. Preview again." in str(
+                screen.query_one("#prep-status", Static).content
+            )
+
+    asyncio.run(scenario())
+
+
+def test_preview_discards_comfyui_plan_when_asset_changes_during_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = discover_recipes(Path(__file__).resolve().parents[1] / "recipes")["comfyui"]
+    inspecting = threading.Event()
+    release = threading.Event()
+
+    def preview(
+        recipe: Recipe, models: Path, *, asset: str | None = None, **_options: object
+    ) -> RecipePreparationPlan:
+        if asset is None:
+            inspecting.set()
+            assert release.wait(5), "The preview worker was not released"
+        return _plan(recipe, models, asset=asset)
+
+    monkeypatch.setattr(preparation_tui, "plan_recipe_preparation", preview)
+
+    async def scenario() -> None:
+        app = _app_with_prepare(recipe, tmp_path)
+        async with app.run_test(size=(100, 32)) as pilot:
+            screen = app.screen
+            asset = screen.query_one("#prep-asset", Select)
+            confirm = screen.query_one("#prep-confirm", Button)
+            details = screen.query_one("#prep-plan", Static)
+            screen.query_one("#prep-preview", Button).active_effect_duration = 0
+            try:
+                await pilot.click("#prep-preview")
+                assert await asyncio.to_thread(inspecting.wait, 5)
+                assert asset.disabled
+                asset.value = "smoke"
+                await pilot.pause()
+            finally:
+                release.set()
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+
+            assert not asset.disabled
+            assert confirm.disabled
+            assert recipe.runtime not in str(details.content)
+
+            await pilot.click("#prep-preview")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert not confirm.disabled
+            assert "Assets: smoke" in str(details.content)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("blocked", [True, False])
 def test_prepare_requires_new_preview_and_approval_after_authentication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
