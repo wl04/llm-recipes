@@ -218,10 +218,13 @@ def comfyui_command(
     interpreter: str | None = None,
     data_descriptor: int | None = None,
     approved_files: tuple[str, ...] | None = None,
+    lock_sha256: str | None = None,
 ) -> list[str]:
     """Plan only explicitly selected assets, using the host's private interpreter."""
     if (workflow is None) == (not smoke):
         raise ValueError("Select either a workflow or smoke assets")
+    if data_descriptor is not None and (approved_files is None or lock_sha256 is None):
+        raise ValueError("Managed asset preparation requires an approved lock digest and files")
     _mounts(target)
     selection = ["--smoke"] if smoke else [instance_name(str(workflow))]
     return [
@@ -233,5 +236,6 @@ def comfyui_command(
         str(target.models),
         *(["--data-guard-fd", str(data_descriptor)] if data_descriptor is not None else ()),
         *selection,
+        *(["--lock-sha256", lock_sha256] if lock_sha256 is not None else ()),
         *(["--approved-files", *approved_files] if approved_files is not None else ()),
     ]

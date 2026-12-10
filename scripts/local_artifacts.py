@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from lifecycle_locks import file_guard
+from model_artifacts import source_bundle
 from paths import create_managed_directory, data_home
 
 OutputKind = Literal["logs", "baselines"]
@@ -95,40 +96,70 @@ def _known_data_roots(models: Path, owners: Iterable[OutputOwner]) -> set[Path]:
     return {models, data_home().expanduser().resolve(), *(Path(owner.models) for owner in owners)}
 
 
-def _require_no_shared_source_scope(path: Path, roots: set[Path], *, nested: bool = False) -> None:
+def _has_source_bundle(models: Path) -> bool:
+    if models.is_symlink():
+        return False
+    with os.scandir(models) as entries:
+        for child in entries:
+            if not child.is_dir(follow_symlinks=False):
+                continue
+            try:
+                source_bundle(models.parent, child.name)
+            except ValueError:
+                continue
+            return True
+    return False
+
+
+def _require_no_shared_source_scope(
+    path: Path, roots: set[Path], *, nested: bool = False, output: bool = False
+) -> None:
+    if path != path.resolve():
+        raise ValueError(f"Redirected removal or output scope: {path}")
     for root in roots:
         if _overlaps(path, root / "models"):
             raise ValueError(f"Output overlaps shared model storage: {path} ({root / 'models'})")
+    reserve_models_name = output
     for ancestor in (path, *path.parents):
-        if ancestor.name == "models" and (ancestor.parent / ".lifecycle.lock").is_file():
+        if ancestor in roots:
+            reserve_models_name = False
+        if ancestor.name == "models" and (
+            reserve_models_name or (ancestor.parent / ".lifecycle.lock").is_file()
+        ):
             raise ValueError(f"Output overlaps shared model storage: {path} ({ancestor})")
-    if nested and not path.is_symlink() and path.is_dir():
+    if nested and path.is_dir():
         for directory, children, names in os.walk(path, onerror=_raise_walk_error):
-            if "models" in children and ".lifecycle.lock" in names:
-                raise ValueError(
-                    f"Output contains shared model storage: {Path(directory) / 'models'}"
-                )
+            if "models" not in children:
+                continue
+            candidate = Path(directory) / "models"
+            # Recipe-local legacy layouts also use models/; do not classify them by name alone.
+            if ".lifecycle.lock" in names or _has_source_bundle(candidate):
+                raise ValueError(f"Output contains shared model storage: {candidate}")
 
 
 def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
-def require_no_shared_source_scope(prefix: Path, models: Path, *scopes: Path) -> None:
+def require_no_shared_source_scope(
+    prefix: Path, models: Path, path: Path, quarantine: Path
+) -> None:
     """Guard original and quarantined scopes, including resumed output deletion."""
-    data_scopes = tuple(path for path in scopes if not path.is_relative_to(prefix))
-    if not data_scopes:
+    if path.is_relative_to(prefix) and quarantine.is_relative_to(prefix):
         return
-    roots = _known_data_roots(models, (owner for _, owner, _ in _read_owners(prefix)))
-    for path in data_scopes:
-        _require_no_shared_source_scope(path, roots, nested=True)
+    owners = [owner for _, owner, _ in _read_owners(prefix)]
+    roots = _known_data_roots(models, owners)
+    output = not path.is_relative_to(models) or any(owner.path == str(path) for owner in owners)
+    for scope in (path, quarantine):
+        _require_no_shared_source_scope(scope, roots, nested=True, output=output)
 
 
 def _shared_source_blockers(artifacts: Iterable[LocalArtifact], roots: set[Path]) -> list[str]:
     blockers = []
     for item in artifacts:
+        output = item.ownership is not None
         try:
-            _require_no_shared_source_scope(item.path, roots, nested=item.ownership is not None)
+            _require_no_shared_source_scope(item.path, roots, nested=True, output=output)
         except (OSError, ValueError) as error:
             blockers.append(str(error))
     return blockers
@@ -246,7 +277,7 @@ def reserve_output(
         ambiguous = path == shared_logs
         owners = _read_owners(prefix)
         roots = _known_data_roots(models, (owner for _, owner, _ in owners))
-        _require_no_shared_source_scope(path, roots, nested=allow_legacy)
+        _require_no_shared_source_scope(path, roots, nested=True, output=True)
         for _, owner, _ in owners:
             existing = Path(owner.path)
             if not _overlaps(path, existing):

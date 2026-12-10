@@ -71,16 +71,30 @@ def parse_checkpoint(
     return Checkpoint(**{"model_id": None, **lock})
 
 
-def load_smoke_checkpoint(recipe: Path) -> Checkpoint:
-    lock = recipe / "config/models.lock.json"
-    return parse_checkpoint(json.loads(lock.read_text()), lock)
-
-
-def load_workflow(path: Path, *, retained_claim: bool = False) -> list[Checkpoint]:
+def _read_lock(path: Path, lock_sha256: str | None) -> object:
+    lock = artifact_path(path.parent, path.name)
+    descriptor = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError(f"Model lock is not a regular file: {lock}")
+        contents = stream.read()
+    if lock_sha256 is not None and hashlib.sha256(contents).hexdigest() != lock_sha256:
+        raise ValueError(f"Approved model lock changed: {lock}; preview preparation again")
     try:
-        entries = json.loads(path.read_text())
-    except json.JSONDecodeError as error:
-        raise ValueError(f"Invalid workflow lock {path}: {error}") from error
+        return json.loads(contents)
+    except ValueError as error:
+        raise ValueError(f"Invalid model lock {lock}: {error}") from error
+
+
+def load_smoke_checkpoint(recipe: Path, *, lock_sha256: str | None = None) -> Checkpoint:
+    lock = recipe / "config/models.lock.json"
+    return parse_checkpoint(_read_lock(lock, lock_sha256), lock)
+
+
+def load_workflow(
+    path: Path, *, retained_claim: bool = False, lock_sha256: str | None = None
+) -> list[Checkpoint]:
+    entries = _read_lock(path, lock_sha256)
     if not isinstance(entries, list) or not entries:
         raise ValueError(f"Expected a nonempty model list in {path}")
     checkpoints = [
@@ -285,10 +299,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--recipe", type=Path, help="Explicit selected recipe directory")
     parser.add_argument("--models", type=Path, default=paths.data_home(), help="Host data root")
     parser.add_argument("--data-guard-fd", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--lock-sha256", help=argparse.SUPPRESS)
     parser.add_argument("--approved-files", nargs="*", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.data_guard_fd is not None and args.approved_files is None:
-        parser.error("Managed asset preparation requires approved files")
+    if args.data_guard_fd is not None and (args.approved_files is None or args.lock_sha256 is None):
+        parser.error("Managed asset preparation requires an approved lock digest and files")
     if (args.workflow is None) == (not args.smoke):
         parser.error("Select either a workflow or --smoke")
     recipe = args.recipe.expanduser().resolve() if args.recipe else RECIPE
@@ -301,9 +316,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         models = args.models.expanduser().resolve()
         if args.smoke:
-            pins = [load_smoke_checkpoint(recipe)]
+            pins = [load_smoke_checkpoint(recipe, lock_sha256=args.lock_sha256)]
         else:
-            pins = load_workflow(locks / f"{args.workflow}.lock.json")
+            pins = load_workflow(locks / f"{args.workflow}.lock.json", lock_sha256=args.lock_sha256)
         approved = set(args.approved_files) if args.approved_files is not None else None
         locked = {pin.path(models).relative_to(models).as_posix() for pin in pins}
         if approved is not None and approved - locked:

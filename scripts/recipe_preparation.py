@@ -87,15 +87,27 @@ class RecipePreparationPlan:
         }
 
 
-def _checkpoints(recipe: Recipe, asset: str) -> tuple[Path, list[Checkpoint]]:
+def _asset_lock(recipe: Recipe, asset: str) -> Path:
     if asset == "smoke":
-        lock = recipe.directory / "config/models.lock.json"
-        return lock, [load_smoke_checkpoint(recipe.directory)]
+        return recipe.directory / "config/models.lock.json"
     if not asset.startswith("workflow:"):
         raise ValueError("Invalid ComfyUI asset selection")
     workflow = instance_name(asset.removeprefix("workflow:"))
-    lock = recipe.directory / "config/workflows" / f"{workflow}.lock.json"
-    return lock, load_workflow(lock)
+    return recipe.directory / "config/workflows" / f"{workflow}.lock.json"
+
+
+def _approved_checkpoints(
+    recipe: Recipe, asset: str, selection: PreparationSelection
+) -> tuple[str, list[Checkpoint]]:
+    lock = _asset_lock(recipe, asset)
+    approved = next((item for item in selection.inputs if item.path == str(lock)), None)
+    if approved is None:
+        raise ValueError(f"Missing approved ComfyUI lock: {lock}")
+    if asset == "smoke":
+        return approved.sha256, [
+            load_smoke_checkpoint(recipe.directory, lock_sha256=approved.sha256)
+        ]
+    return approved.sha256, load_workflow(lock, lock_sha256=approved.sha256)
 
 
 def _model_check(recipe: Recipe, models: Path) -> None:
@@ -142,12 +154,12 @@ def _exl3_steps(recipe: Recipe, models: Path) -> tuple[list[PreparationStep], st
     return stages, hashlib.sha256(content).hexdigest()
 
 
-def _selected_exl3_lock_sha256(selection: PreparationSelection) -> str:
+def _selected_model_lock_sha256(selection: PreparationSelection) -> str:
     lock_path = Path(selection.recipe_directory) / "config/models.lock.json"
     for source in selection.inputs:
         if source.path == str(lock_path):
             return source.sha256
-    raise ValueError(f"EXL3 model lock was not approved: {lock_path}")
+    raise ValueError(f"Model lock was not approved: {lock_path}")
 
 
 def _pinned_inputs(recipe: Recipe) -> set[Path]:
@@ -198,7 +210,7 @@ def plan_recipe_preparation(
     build = None
     image_id = None
     inputs = _pinned_inputs(recipe)
-    exl3_lock_sha256 = None
+    model_lock_sha256 = None
     for finding in findings:
         if finding.id == "image" and finding.status == "ready":
             if re.fullmatch(r"sha256:[a-f0-9]{64}", finding.detail):
@@ -220,9 +232,11 @@ def plan_recipe_preparation(
             blockers.append(f"{finding.id}: {finding.detail}")
         elif finding.id == "models" and finding.status == "needs-preparation":
             if recipe.adapter == "strata":
-                model_lock = doctor.read_json(recipe.directory / "config/models.lock.json")
                 missing_sources: list[str] = []
                 try:
+                    model_content = (recipe.directory / "config/models.lock.json").read_bytes()
+                    model_lock = json.loads(model_content)
+                    model_lock_sha256 = hashlib.sha256(model_content).hexdigest()
                     missing_sources.extend(
                         path.relative_to(models).as_posix()
                         for path, _ in strata_weight_sources(
@@ -247,13 +261,21 @@ def plan_recipe_preparation(
                 )
             elif recipe.adapter == "tabbyapi":
                 try:
-                    exl3_steps, exl3_lock_sha256 = _exl3_steps(recipe, models)
+                    exl3_steps, model_lock_sha256 = _exl3_steps(recipe, models)
                     stages.extend(exl3_steps)
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     blockers.append(str(error))
     if asset is not None:
-        lock, checkpoints = _checkpoints(recipe, asset)
-        inputs.add(lock)
+        inputs.add(_asset_lock(recipe, asset))
+    selection = capture_selection(
+        recipe,
+        models,
+        scripts=SCRIPTS,
+        inputs=tuple(inputs),
+        assets=() if asset is None else (asset,),
+    )
+    if asset is not None:
+        _, checkpoints = _approved_checkpoints(recipe, asset, selection)
         missing_bytes = 0
         missing_files: list[str] = []
         for checkpoint in checkpoints:
@@ -272,15 +294,10 @@ def plan_recipe_preparation(
                     "assets", network=True, peak_bytes=missing_bytes, files=tuple(missing_files)
                 )
             )
-    selection = capture_selection(
-        recipe,
-        models,
-        scripts=SCRIPTS,
-        inputs=tuple(inputs),
-        assets=() if asset is None else (asset,),
-    )
-    if exl3_lock_sha256 is not None and exl3_lock_sha256 != _selected_exl3_lock_sha256(selection):
-        raise ValueError("EXL3 model lock changed while planning; preview preparation again")
+    if model_lock_sha256 is not None and model_lock_sha256 != _selected_model_lock_sha256(
+        selection
+    ):
+        raise ValueError("Model lock changed while planning; preview preparation again")
     return RecipePreparationPlan(
         recipe,
         selection,
@@ -412,7 +429,7 @@ def _prepare_artifacts(
     container: str | None = name
     if step.name == "assets":
         [asset] = selection.assets
-        _, checkpoints = _checkpoints(recipe, asset)
+        lock_sha256, checkpoints = _approved_checkpoints(recipe, asset, selection)
 
         def verify_assets() -> None:
             for checkpoint in checkpoints:
@@ -425,6 +442,7 @@ def _prepare_artifacts(
             workflow=None if asset == "smoke" else asset.removeprefix("workflow:"),
             data_descriptor=guards[1],
             approved_files=step.files,
+            lock_sha256=lock_sha256,
         )
         container = None
     elif step.name == "models":
@@ -432,10 +450,7 @@ def _prepare_artifacts(
         create_managed_directory(artifact_path(models, recipe.data_subpath.as_posix()))
         if any(path.startswith("models/") for path in step.files):
             create_managed_directory(artifact_path(models, "models"))
-        model_lock = str(recipe.directory / "config/models.lock.json")
-        lock_sha256 = next(
-            source.sha256 for source in selection.inputs if source.path == model_lock
-        )
+        lock_sha256 = _selected_model_lock_sha256(selection)
         command = strata_command(
             target,
             uid=os.getuid(),
@@ -460,7 +475,7 @@ def _prepare_artifacts(
             operation_id=operation,
             noninteractive=True,
             approved_files=None if step.gpu else step.files,
-            model_lock_sha256=None if step.gpu else _selected_exl3_lock_sha256(selection),
+            model_lock_sha256=None if step.gpu else _selected_model_lock_sha256(selection),
         )
         if not step.gpu:
             verify = partial(_verify_downloads, recipe, models, source=use_draft)

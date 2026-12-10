@@ -261,6 +261,8 @@ def test_main_refuses_unapproved_file_lost_after_download_begins(
                 str(data_root),
                 "--data-guard-fd",
                 str(guard),
+                "--lock-sha256",
+                hashlib.sha256(lock.read_bytes()).hexdigest(),
                 "--approved-files",
                 "models/source/missing.safetensors",
             ]
@@ -270,6 +272,58 @@ def test_main_refuses_unapproved_file_lost_after_download_begins(
     assert "preview preparation again" in capsys.readouterr().err
     assert restored.with_name("missing.safetensors").read_bytes() == b"asset"
     assert not restored.exists()
+
+
+@pytest.mark.parametrize("workflow", [False, True])
+def test_main_refuses_same_path_with_lock_edited_after_approval(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    workflow: bool,
+) -> None:
+    from lifecycle_locks import data_guard
+
+    recipe = tmp_path / "recipe"
+    lock = recipe / ("config/workflows/test.lock.json" if workflow else "config/models.lock.json")
+    lock.parent.mkdir(parents=True)
+    pin = {
+        "model_id": "source",
+        "repository": "test/approved",
+        "revision": "a" * 40,
+        "filename": "file.safetensors",
+        "size_bytes": 5,
+        "sha256": hashlib.sha256(b"asset").hexdigest(),
+    }
+    original = json.dumps([pin] if workflow else pin).encode()
+    lock.write_bytes(original)
+    approved_digest = hashlib.sha256(original).hexdigest()
+    changed = {**pin, "repository": "test/replaced", "revision": "b" * 40}
+    lock.write_text(json.dumps([changed] if workflow else changed))
+    data = tmp_path / "data"
+    monkeypatch.setattr(
+        prepare, "urlopen", lambda *_a, **_k: pytest.fail("Downloaded unapproved asset")
+    )
+
+    with data_guard(data, exclusive=True) as guard:
+        result = prepare.main(
+            [
+                "test" if workflow else "--smoke",
+                "--recipe",
+                str(recipe),
+                "--models",
+                str(data),
+                "--data-guard-fd",
+                str(guard),
+                "--lock-sha256",
+                approved_digest,
+                "--approved-files",
+                "models/source/file.safetensors",
+            ]
+        )
+
+    assert result == 1
+    assert "lock changed" in capsys.readouterr().err
+    assert not (data / "models").exists()
 
 
 def test_verify_checkpoint_for_use_reuses_prepared_identity_and_rechecks_modified_bytes(

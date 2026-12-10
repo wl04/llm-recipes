@@ -161,9 +161,25 @@ def test_comfyui_command_uses_explicit_recipe_and_private_interpreter(
 def test_comfyui_command_passes_only_approved_download_paths(target: PreparationTarget) -> None:
     reviewed = "models/source-id/model.safetensors"
 
-    command = comfyui_command(target, smoke=True, data_descriptor=31, approved_files=(reviewed,))
+    approved_digest = "a" * 64
 
-    assert command[-5:] == ["--data-guard-fd", "31", "--smoke", "--approved-files", reviewed]
+    command = comfyui_command(
+        target,
+        smoke=True,
+        data_descriptor=31,
+        approved_files=(reviewed,),
+        lock_sha256=approved_digest,
+    )
+
+    assert command[-7:] == [
+        "--data-guard-fd",
+        "31",
+        "--smoke",
+        "--lock-sha256",
+        approved_digest,
+        "--approved-files",
+        reviewed,
+    ]
 
 
 def test_comfyui_command_requires_explicit_asset_selection(target: PreparationTarget) -> None:

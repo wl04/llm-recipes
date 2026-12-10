@@ -904,23 +904,71 @@ def test_reserve_output_rejects_shared_bundle_of_another_known_data_root(tmp_pat
         reserve_output(prefix, primary, "alpha", secondary / "models/source-id", "logs")
 
 
-def test_execute_removal_revalidates_registered_output_when_another_root_gains_a_source(
-    tmp_path: Path, no_containers: None
-) -> None:
-    from lifecycle_locks import data_guard
+@pytest.mark.parametrize("output", ["models", "models/source-id", "models/source-id/logs"])
+def test_reserve_output_rejects_reserved_external_model_paths(tmp_path: Path, output: str) -> None:
+    prefix, _, primary = _roots(tmp_path)
+    external = tmp_path / "other-data" / output
 
-    prefix, checkout, primary = _roots(tmp_path)
+    with pytest.raises(ValueError, match="shared model"):
+        reserve_output(prefix, primary, "alpha", external, "logs")
+
+    assert not external.exists()
+
+
+def test_reserve_output_allows_external_models_name_prefix(tmp_path: Path) -> None:
+    prefix, _, primary = _roots(tmp_path)
+    output = tmp_path / "models-backup" / "source-id"
+
+    reserve_output(prefix, primary, "alpha", output, "logs")
+
+    assert output.is_dir()
+
+
+def test_plan_removal_blocks_legacy_output_inside_fresh_restored_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import local_artifacts
+
+    prefix, _, primary = _roots(tmp_path)
     secondary = tmp_path / "other-data"
     bundle = secondary / "models/source-id"
-    reserve_output(prefix, primary, "alpha", bundle, "logs")
-    previous = plan_removal(prefix, primary, "alpha")
-    with data_guard(secondary, exclusive=False):
-        source = bundle / "restored.safetensors"
-        source.write_bytes(_PAYLOAD)
+    with monkeypatch.context() as old_registration:
+        old_registration.setattr(
+            local_artifacts, "_require_no_shared_source_scope", lambda *_a, **_k: None
+        )
+        reserve_output(prefix, primary, "alpha", bundle, "logs")
+    source = bundle / "restored.safetensors"
+    source.write_bytes(_PAYLOAD)
 
-    with pytest.raises(ValueError, match="Removal scope changed"):
+    plan = plan_removal(prefix, primary, "alpha")
+
+    assert any("shared model" in blocker for blocker in plan.blockers)
+    assert source.read_bytes() == _PAYLOAD
+    assert not (secondary / ".lifecycle.lock").exists()
+
+
+def test_execute_removal_rechecks_for_fresh_nested_bundle_immediately_before_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_containers: None
+) -> None:
+    prefix, checkout, primary = _roots(tmp_path)
+    output = tmp_path / "registered-output"
+    reserve_output(prefix, primary, "alpha", output, "logs")
+    plan = plan_removal(prefix, primary, "alpha")
+    secondary = output / "other-data"
+    source = secondary / "models/source-id/source.safetensors"
+    check_mounts = removal_execution._check_mounts
+
+    def restore_after_planning(prefix: Path, models: Path, scopes: tuple[Path, ...]) -> None:
+        check_mounts(prefix, models, scopes)
+        if scopes[0] == output:
+            source.parent.mkdir(parents=True)
+            source.write_bytes(_PAYLOAD)
+
+    monkeypatch.setattr(removal_execution, "_check_mounts", restore_after_planning)
+
+    with pytest.raises(ValueError, match=r"requires recovery: .*shared model"):
         execute_removal(
-            previous,
+            plan,
             checkout=checkout,
             trial_registries=(),
             confirm=True,
@@ -928,9 +976,25 @@ def test_execute_removal_revalidates_registered_output_when_another_root_gains_a
         )
 
     assert source.read_bytes() == _PAYLOAD
+    assert not (secondary / ".lifecycle.lock").exists()
     assert any(
         "shared model" in blocker for blocker in plan_removal(prefix, primary, "alpha").blockers
     )
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_plan_removal_blocks_implicit_baseline_containing_markerless_source(tmp_path: Path) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    source = models / "baselines/alpha/other-data/models/shared-model/source.safetensors"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_PAYLOAD)
+
+    plan = plan_removal(prefix, models, "alpha")
+
+    assert any("shared model" in blocker for blocker in plan.blockers)
+    with pytest.raises(ValueError, match="shared model"):
+        execute_removal(plan, checkout=checkout, trial_registries=(), confirm=True)
+    assert source.read_bytes() == _PAYLOAD
 
 
 def test_plan_removal_blocks_external_output_containing_a_managed_data_root(tmp_path: Path) -> None:
