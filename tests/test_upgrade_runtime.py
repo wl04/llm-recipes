@@ -397,7 +397,7 @@ def test_resolver_rejects_python_override_and_strata_pytorch(checkout: Path) -> 
         upgrade.main([name, "--pytorch", "2.15.0"])
 
 
-def test_select_recipes_finds_restored_strata_bundle_without_recipe_data(
+def test_select_recipes_requires_explicit_recipe_for_restored_only_strata_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = Path(__file__).resolve().parents[1]
@@ -412,7 +412,9 @@ def test_select_recipes_finds_restored_strata_bundle_without_recipe_data(
     shard.write_bytes(b"fixture")
     monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path / "prefix"))
 
-    selected = upgrade.select_recipes("strata", "strata", catalog, data_root)
+    with pytest.raises(ValueError, match="No local strata model installations"):
+        upgrade.select_recipes("strata", "strata", catalog, data_root)
+    selected = upgrade.select_recipes("strata", target.name, catalog, data_root)
 
     assert selected == [target]
     assert not (data_root / "recipes").exists()
@@ -424,15 +426,13 @@ def test_runtime_upgrade_builds_once_and_resumes_saved_installed_recipes(
     recipes = discover_recipes(checkout / "recipes", local=False)
     names = sorted(name for name, recipe in recipes.items() if recipe.adapter == "strata")
     for name in names:
-        lock = json.loads((recipes[name].directory / "config/models.lock.json").read_text())
-        shard = checkout.parent / "weights" / "models" / lock["model_id"] / lock["files"][0]["path"]
-        shard.parent.mkdir(parents=True)
-        shard.write_bytes(b"fixture")
+        receipt = (
+            checkout.parent / "weights" / recipes[name].data_subpath / "prepared/base/prepared.json"
+        )
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text("{}")
     catalog = checkout / "recipes/catalog-only"
     shutil.copytree(recipes[names[0]].directory, catalog)
-    catalog_lock = catalog / "config/models.lock.json"
-    metadata = json.loads(catalog_lock.read_text())
-    catalog_lock.write_text(json.dumps({**metadata, "model_id": "catalog-only"}))
     subprocess.run(["git", "add", "."], cwd=checkout, check=True)
     subprocess.run(["git", "commit", "-qm", "catalog fixture"], cwd=checkout, check=True)
     monkeypatch.setattr(upgrade, "registry_tags", lambda *args: [image("10.2.0-full")])

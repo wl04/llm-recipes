@@ -100,6 +100,19 @@ def test_strata_command_mounts_only_selected_outputs_writable_for_offline_prepar
     assert not target.models.exists()
 
 
+def test_strata_command_mounts_source_writable_only_for_approved_acquisition(
+    target: PreparationTarget,
+) -> None:
+    path = "models/shared-model/model.gguf"
+
+    command = strata_command(target, uid=1000, gid=1000, approved_downloads=(path,))
+
+    assert "--network=none" not in command
+    assert f"type=bind,src={target.models},dst=/models,readonly" in command
+    assert f"type=bind,src={target.models / 'models'},dst=/models/models" in command
+    assert command[-2:] == ["--allow-download", path]
+
+
 @pytest.mark.parametrize("field", ["recipe", "runtime", "models", "scripts"])
 def test_preparation_commands_reject_invalid_mounts_before_execution(
     target: PreparationTarget,
@@ -223,8 +236,7 @@ def test_prepare_direct_uses_shared_planner_when_data_root_is_available(
 
     assert result.returncode == 0, result.stderr
     assert image in result.stderr.splitlines()
-    suffix = ",readonly" if adapter == "tabbyapi" else ""
-    assert f"type=bind,src={models},dst=/models{suffix}" in result.stderr.splitlines()
+    assert f"type=bind,src={models},dst=/models,readonly" in result.stderr.splitlines()
     assert models.is_dir()
 
 

@@ -175,6 +175,11 @@ def test_prepare_records_selected_lock_without_touching_baseline(
     lock_path = tmp_path / "runtimes" / selected / "container/versions.lock.json"
     lock_path.parent.mkdir(parents=True)
     lock_path.write_text(json.dumps(versions))
+    stage = root / "prepared" / (".v0.2.18.partial" if versioned else ".base.partial")
+    stage.mkdir(parents=True)
+    model_inputs = {name: value for name, value in lock.items() if name != "projector"}
+    (stage / "preparing.json").write_text(json.dumps({"models": model_inputs, "image": versions}))
+    (stage / "prepared.tmp").symlink_to(baseline)
     original_read = Path.read_text
     calls: list[list[str]] = []
     urls: list[str] = []
@@ -239,6 +244,7 @@ def test_prepare_records_selected_lock_without_touching_baseline(
     output = root / "prepared/v0.2.18" if versioned else root / "prepared/base"
     assert json.loads((output / "prepared.json").read_text()) == {"models": lock, "image": versions}
     assert baseline.read_text() == "baseline receipt"
+    assert not (output / "prepared.tmp").is_symlink()
     source = lock["files"][-1]["path"]
     assert not (root / "models" / source).exists()
     if optional:
@@ -291,7 +297,7 @@ def test_prepare_host_mounts_runtime_and_selected_recipe(
         assert prepare.main() == 0
 
     (command,) = calls
-    assert f"type=bind,src={models},dst=/models" in command
+    assert f"type=bind,src={models},dst=/models,readonly" in command
     assert f"type=bind,src={UNSLOTH},dst=/recipes/{UNSLOTH.name},readonly" in command
     assert f"type=bind,src={RUNTIME},dst=/runtime,readonly" in command
     assert command[-4:] == [

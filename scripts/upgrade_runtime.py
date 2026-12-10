@@ -29,7 +29,7 @@ from exl3_artifacts import locked_files as locked_exl3_files
 from exl3_artifacts import source_path as exl3_source_path
 from launcher import Recipe, discover_recipes
 from lifecycle_locks import data_guard, trial_guard
-from model_artifacts import artifact_path, source_bundle
+from model_artifacts import artifact_path
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
 from recipe_ids import canonical_recipe_id
@@ -307,9 +307,10 @@ def select_recipes(
         if recipe.adapter == "tabbyapi":
             present = exl3_source_path(models, lock["target"]).is_dir()
         else:
-            bundle = source_bundle(models, lock["model_id"])
-            candidates = (artifact_path(bundle, file["path"]) for file in lock["files"])
-            present = any(path.is_file() for path in candidates) or (root / "prepared").is_dir()
+            present = any(
+                path.is_file() and path.resolve() == path
+                for path in artifact_path(root, "prepared").glob("*/prepared.json")
+            )
         if present:
             selected.append(recipe)
     if not selected:

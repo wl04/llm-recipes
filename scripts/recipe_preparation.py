@@ -415,6 +415,8 @@ def _prepare_artifacts(
     elif step.name == "models":
         create_managed_directory(artifact_path(models, ".cache"))
         create_managed_directory(artifact_path(models, recipe.data_subpath.as_posix()))
+        if any(path.startswith("models/") for path in step.files):
+            create_managed_directory(artifact_path(models, "models"))
         command = strata_command(
             target,
             uid=os.getuid(),

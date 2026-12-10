@@ -192,6 +192,8 @@ def prepare_weights(
     for path, item in strata_weight_sources(root, lock, projector, use_vision=use_vision):
         relative = path.relative_to(data_root).as_posix()
         allowed = approved_downloads is None or relative in approved_downloads
+        if not allowed and not path.is_file():
+            raise ValueError(f"Unapproved download {path}; preview again")
         url = (
             f"https://huggingface.co/{item.get('repository', lock['repository'])}/resolve/"
             f"{item.get('revision', lock['revision'])}/{item['path']}"
@@ -420,8 +422,13 @@ def main() -> int:
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--no-draft", action="store_true", help="Skip MTP preparation")
     parser.add_argument("--no-vision", action="store_true", help="Skip projector preparation")
-    parser.add_argument("--restrict-downloads", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--allow-download", action="append", default=[], help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--allow-download",
+        action="append",
+        default=[],
+        metavar="DATA_ROOT_PATH",
+        help="Authorize one missing source; use llm-recipes prepare for a reviewed list",
+    )
     args = parser.parse_args()
     recipe = args.recipe.expanduser().resolve()
     try:
@@ -436,9 +443,7 @@ def main() -> int:
                 verify_local=args.verify,
                 use_draft=not args.no_draft,
                 use_vision=not args.no_vision,
-                approved_downloads=(
-                    frozenset(args.allow_download) if args.restrict_downloads else None
-                ),
+                approved_downloads=frozenset(args.allow_download),
             )
             return 0
         sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
@@ -456,8 +461,9 @@ def main() -> int:
 
         def command(operation: str) -> list[str]:
             create_managed_directory(artifact_path(models, ".cache"))
-            if args.local_only:
-                create_managed_directory(artifact_path(models, folder.as_posix()))
+            create_managed_directory(artifact_path(models, folder.as_posix()))
+            if any(path.startswith("models/") for path in args.allow_download):
+                create_managed_directory(artifact_path(models, "models"))
             return strata_command(
                 target,
                 uid=os.getuid(),
@@ -468,6 +474,7 @@ def main() -> int:
                 verify=args.verify,
                 use_draft=not args.no_draft,
                 use_vision=not args.no_vision,
+                approved_downloads=tuple(args.allow_download),
                 operation_id=operation,
             )
 

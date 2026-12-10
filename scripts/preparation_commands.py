@@ -150,7 +150,7 @@ def strata_command(
     local_only: bool = False,
     use_draft: bool = True,
     use_vision: bool = True,
-    approved_downloads: tuple[str, ...] | None = None,
+    approved_downloads: tuple[str, ...] = (),
     donor: str = "base",
     allow_copy: bool = False,
     verify: bool = False,
@@ -161,7 +161,7 @@ def strata_command(
     if local_only and not (use_draft and use_vision):
         raise ValueError("Local upgrade preparation requires the full artifact set")
     offline = local_only or approved_downloads == ()
-    mounts = _mounts(target, readonly=offline)
+    mounts = _mounts(target, readonly=True)
     command = _container(
         target,
         uid=uid,
@@ -171,12 +171,12 @@ def strata_command(
         offline=offline,
     )
     command += ["--env", "HOME=/tmp", "--env", "XDG_CACHE_HOME=/cache", *mounts]
-    if offline:
-        recipe_data = Path("recipes") / target.recipe.name
-        command += mount(target.models / recipe_data, f"/models/{recipe_data.as_posix()}")
+    recipe_data = Path("recipes") / target.recipe.name
+    command += mount(target.models / recipe_data, f"/models/{recipe_data.as_posix()}")
     command += mount(target.models / ".cache", "/cache")
-    if offline:
-        command += mount(target.models / ".cache", "/models/.cache")
+    command += mount(target.models / ".cache", "/models/.cache")
+    if any(path.startswith("models/") for path in approved_downloads):
+        command += mount(target.models / "models", "/models/models")
     command += [
         target.image,
         "python3",
@@ -185,10 +185,8 @@ def strata_command(
         f"/recipes/{target.recipe.name}",
         "--inside-container",
     ]
-    if approved_downloads is not None:
-        command.append("--restrict-downloads")
-        for path in approved_downloads:
-            command += ["--allow-download", path]
+    for path in approved_downloads:
+        command += ["--allow-download", path]
     if not use_draft:
         command.append("--no-draft")
     if not use_vision:
