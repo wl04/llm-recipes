@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from urllib import request
 
 from build_runtime import comfyui_dependency_lock
+from upstream_release import IncompatibleRelease
 
 REPOSITORY = "Comfy-Org/ComfyUI"
 FRAMEWORK = {"torch", "torchvision"}
@@ -73,11 +74,15 @@ def resolver_inputs(upstream: str, trusted: str) -> list[str]:
     for line in requirement_lines(upstream):
         match = UPSTREAM_REQUIREMENT.fullmatch(line)
         if not match:
-            raise ValueError(f"Unsupported ComfyUI requirement: {line!r}; review before upgrading")
+            raise IncompatibleRelease(
+                f"Unsupported ComfyUI requirement: {line!r}; review before upgrading"
+            )
         name = re.sub(r"[-_.]+", "-", match[1]).lower()
         if name in FRAMEWORK:
             if line.lower() != name:
-                raise ValueError(f"Review ComfyUI's new {name} constraint against the AMD image")
+                raise IncompatibleRelease(
+                    f"Review ComfyUI's new {name} constraint against the AMD image"
+                )
         else:
             requirements.add(line)
     return [*sorted(wheel_pins.values()), *sorted(requirements)]
@@ -106,6 +111,7 @@ def compile_wheels(inputs: str, previous: str, python: str) -> tuple[str, str]:
             [
                 uv,
                 "--no-config",
+                "--no-cache",
                 "pip",
                 "compile",
                 "requirements.in",

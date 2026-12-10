@@ -101,6 +101,7 @@ def build_snapshot(root: Path, destination: Path) -> None:
         "repo_commit": commit,
         "repo_dirty": dirty,
         "trial_registry": trial_registry,
+        "source_checkout": str(root.resolve()) if commit is not None else None,
         "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "version": "2",
         "runtime_selection": 1,

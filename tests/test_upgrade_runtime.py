@@ -20,6 +20,7 @@ from exl3_artifacts import inspect_source, record_source_preparation
 from exl3_fixtures import ARTIFACT, PAYLOAD, locked_source, restore_source, write_conversion
 from launcher import discover_recipes, local_selections
 from paths import runtime_prefix
+from test_exllamav3_release import exllamav3_archive
 
 
 def image(tag: str, arch: str = "amd64") -> dict[str, Any]:
@@ -313,7 +314,8 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     ]
     monkeypatch.setattr(upgrade, "registry_tags", lambda *args: tags)
     monkeypatch.setattr(trials, "resolve_revision", lambda repo, tag: "b" * 40)
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(b"archive"))
+    archive = exllamav3_archive()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(archive))
     build = Mock(return_value="sha256:" + "8" * 64)
     monkeypatch.setattr(trials, "build_or_check", build)
     original = trials.output
@@ -352,7 +354,7 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     lock = build.call_args.args[2]
     assert lock["torch_version"] == f"{current_torch}+rocm10.2.0"
     assert lock["sources"]["tabbyAPI"] == source_lock["sources"]["tabbyAPI"]
-    assert lock["sources"]["exllamav3"]["archive_sha256"] == hashlib.sha256(b"archive").hexdigest()
+    assert lock["sources"]["exllamav3"]["archive_sha256"] == hashlib.sha256(archive).hexdigest()
     assert state["container_python"] == "Python 3.12.3"
     assert (recipe / "config/launch.json").read_bytes() == reference
     assert not local_selections(recipe.name)

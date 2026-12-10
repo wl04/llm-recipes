@@ -39,6 +39,7 @@ from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
 from removal_cli import recover_command, removal_command
 from removal_safety import REMOVAL_CATEGORIES
+from runtime_build_cli import add_runtime_build_arguments, runtime_build_command
 from terminal_output import status_line
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +55,12 @@ def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="action", required=True)
     commands.add_parser("tui", help="open the terminal dashboard")
+    add_runtime_build_arguments(
+        commands.add_parser(
+            "build-runtime",
+            help="plan and build a standalone runtime image without a recipe",
+        )
+    )
     list_command = commands.add_parser(
         "list", help="list recipes and their selected runtime images"
     )
@@ -407,6 +414,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "recover" and args.confirm_not_created and not args.serving:
         cli.error("--confirm-not-created requires --serving")
     try:
+        if args.action == "build-runtime":
+            return runtime_build_command(args, application=ROOT)
         if args.action == "tui":
             from tui import main as run_tui
 

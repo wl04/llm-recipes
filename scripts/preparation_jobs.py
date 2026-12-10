@@ -537,8 +537,12 @@ def cancellation_requested(directory: Path) -> bool:
 
 def request_cancel(directory: Path) -> None:
     """Ask the owned waiter to stop; never signal a PID from an on-disk record."""
-    if read_job(directory).state not in {"pending", "running", "needs-recovery"}:
-        return
+    if read_job(directory).state in {"pending", "running", "needs-recovery"}:
+        request_worker_cancel(directory)
+
+
+def request_worker_cancel(directory: Path) -> None:
+    """Publish a cancellation request in the owned waiter's directory."""
     with _directory_fd(directory) as parent:
         flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
         descriptor = os.open("cancel", flags, 0o600, dir_fd=parent)

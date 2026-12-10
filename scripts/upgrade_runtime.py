@@ -26,6 +26,7 @@ from check_comfyui import load_checkpoint
 from command_hints import command_hint
 from doctor import check_configuration, check_prepared, read_json
 from exl3_artifacts import locked_files as locked_exl3_files
+from exllamav3_release import inspect_source_archive
 from launcher import Recipe, discover_recipes
 from lifecycle_locks import data_guard, trial_guard
 from model_artifacts import artifact_path
@@ -33,6 +34,7 @@ from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
 from recipe_ids import canonical_recipe_id
 from trial_process import retain_trial_guards, run_trial_process
+from upstream_release import IncompatibleRelease
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 HUB = "https://hub.docker.com/v2/repositories/"
@@ -51,12 +53,17 @@ class BaseImage:
     python: str | None
 
 
-def json_url(url: str) -> dict[str, Any]:
+def read_upstream_json(url: str) -> object:
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
             result = json.load(response)
     except (OSError, ValueError) as error:
         raise ValueError(f"Cannot read release metadata from {url}: {error}") from error
+    return result
+
+
+def json_url(url: str) -> dict[str, Any]:
+    result = read_upstream_json(url)
     if not isinstance(result, dict):
         raise ValueError(f"Expected a JSON object from {url}")
     return result
@@ -131,13 +138,106 @@ def resolve(
     pytorch: str | None,
     requirements: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, str]]:
-    runtime = recipe.runtime_source.name
-    if recipe.adapter == "comfyui":
-        return resolve_comfyui(recipe, release, rocm, pytorch)
-    repo = REPOS[recipe.adapter]
-    lock = read_json(recipe.runtime_directory / "container/versions.lock.json")
-    descriptor = read_json(recipe.runtime_directory / "runtime.json")
-    python = lock["python_version"] if recipe.adapter == "tabbyapi" else None
+    if recipe.adapter == "strata" and requirements is None:
+        model = read_json(recipe.directory / "config/models.lock.json")
+        requirements = {recipe.name: model["mtp"]}
+    return resolve_runtime(
+        trials.ROOT,
+        recipe.runtime_source.name,
+        recipe.runtime_directory,
+        recipe.adapter,
+        recipe.image,
+        release,
+        rocm,
+        pytorch,
+        requirements or {},
+    )
+
+
+def stable_release_tags(adapter: str) -> tuple[str, ...]:
+    """Return stable release tags in descending numeric version order."""
+    repo = comfyui_upgrade.REPOSITORY if adapter == "comfyui" else REPOS[adapter]
+    tags = set()
+    page = 1
+    while True:
+        rows = read_upstream_json(
+            f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}"
+        )
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise ValueError(f"Invalid release list from {repo}")
+        for row in rows:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(tag := row.get("tag_name"), str)
+                or type(row.get("draft")) is not bool
+                or type(row.get("prerelease")) is not bool
+            ):
+                raise ValueError(f"Invalid release metadata from {repo}")
+            if not row["draft"] and not row["prerelease"] and re.fullmatch("v" + VERSION, tag):
+                tags.add(tag)
+        if len(rows) < 100:
+            break
+        page += 1
+    return tuple(sorted(tags, key=lambda tag: tuple(map(int, tag[1:].split("."))), reverse=True))
+
+
+def resolve_latest_runtime(
+    root: Path,
+    runtime: str,
+    pins: Path,
+    adapter: str,
+    image: str,
+    rocm: str | None,
+    pytorch: str | None,
+) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, str], tuple[str, ...]]:
+    """Fall back only when the resolver proves an upstream release incompatible."""
+    if adapter == "comfyui" and (rocm is not None or pytorch not in (None, "current")):
+        raise ValueError("ComfyUI keeps its pinned AMD image; omit --rocm and --pytorch")
+    if adapter == "strata" and pytorch is not None:
+        raise ValueError("--pytorch applies only to ExLlamaV3")
+    for value in (rocm, None if pytorch == "current" else pytorch):
+        if value is not None and not re.fullmatch(VERSION, value):
+            raise ValueError(f"Expected a stable X.Y.Z version, got {value!r}")
+    rejected = []
+    for tag in stable_release_tags(adapter):
+        try:
+            key, lock, descriptor, dependencies = resolve_runtime(
+                root,
+                runtime,
+                pins,
+                adapter,
+                image,
+                tag,
+                rocm,
+                pytorch,
+                {},
+            )
+        except IncompatibleRelease as error:
+            rejected.append(f"{tag}: {error}")
+            continue
+        return key, lock, descriptor, dependencies, tuple(rejected)
+    detail = "; ".join(rejected) or "no stable releases"
+    raise ValueError(f"No compatible {runtime} release: {detail}")
+
+
+def resolve_runtime(
+    root: Path,
+    runtime: str,
+    pins: Path,
+    adapter: str,
+    image: str,
+    release: str | None,
+    rocm: str | None,
+    pytorch: str | None,
+    requirements: dict[str, dict[str, Any]],
+) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, str]]:
+    """Resolve a release against explicit build pins; model constraints are optional."""
+    if adapter == "comfyui":
+        return resolve_comfyui(root, pins, image, release, rocm, pytorch)
+    repo = REPOS[adapter]
+    lock = read_json(pins / "container/versions.lock.json")
+    descriptor = read_json(pins / "runtime.json")
+    python = lock["python_version"] if adapter == "tabbyapi" else None
     if pytorch is not None and not python:
         raise ValueError("--pytorch applies only to ExLlamaV3")
     if pytorch == "current":
@@ -157,12 +257,9 @@ def resolve(
     lock.update(
         base_tag=base.tag,
         base_image=f"{base.repository}@{base.digest}",
-        build_inputs_sha256=trials.build_fingerprint(trials.ROOT, runtime),
+        build_inputs_sha256=trials.build_fingerprint(root, runtime),
     )
-    if recipe.adapter == "strata":
-        if requirements is None:
-            model = read_json(recipe.directory / "config/models.lock.json")
-            requirements = {recipe.name: model["mtp"]}
+    if adapter == "strata":
         revision, checksum, engine = trials.release(
             release, requirements, lock.get("engine_options", {})
         )
@@ -171,8 +268,9 @@ def resolve(
     else:
         revision = trials.resolve_revision(f"https://github.com/{repo}.git", release)
         url = f"https://codeload.github.com/{repo}/tar.gz/{revision}"
-        with urllib.request.urlopen(url, timeout=120) as archive:
-            checksum = hashlib.file_digest(archive, "sha256").hexdigest()
+        if base.python is None or base.torch is None:
+            raise ValueError("An ExLlamaV3 base image must pin Python and Torch")
+        checksum = inspect_source_archive(url, base.python, base.torch)
         engine = release.removeprefix("v")
         lock["sources"]["exllamav3"].update(revision=revision, archive_sha256=checksum)
         lock["torch_version"] = f"{base.torch}+rocm{base.rocm}"
@@ -184,13 +282,13 @@ def resolve(
     descriptor.update(
         engine_source_version=release,
         engine_version=engine,
-        image=recipe.image.rsplit(":", 1)[0] + ":" + key,
+        image=image.rsplit(":", 1)[0] + ":" + key,
     )
     return key, lock, descriptor, {}
 
 
 def resolve_comfyui(
-    recipe: Recipe, release: str | None, rocm: str | None, pytorch: str | None
+    root: Path, pins: Path, image: str, release: str | None, rocm: str | None, pytorch: str | None
 ) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, str]]:
     if rocm is not None or pytorch not in (None, "current"):
         raise ValueError("ComfyUI keeps its pinned AMD image; omit --rocm and --pytorch")
@@ -199,10 +297,10 @@ def resolve_comfyui(
         release = str(json_url(f"https://api.github.com/repos/{repo}/releases/latest")["tag_name"])
     if not re.fullmatch("v" + VERSION, release):
         raise ValueError(f"Expected a stable ComfyUI release tag, got {release!r}")
-    selected = recipe.runtime_directory / "container"
-    shared = trials.ROOT / "runtimes/comfyui/container"
+    selected = pins / "container"
+    shared = root / "runtimes/comfyui/container"
     lock = read_json(selected / "versions.lock.json")
-    descriptor = read_json(recipe.runtime_directory / "runtime.json")
+    descriptor = read_json(pins / "runtime.json")
     revision = trials.resolve_revision(f"https://github.com/{repo}.git", release)
     checksum, upstream = comfyui_upgrade.source_requirements(revision)
     deps, resolver = comfyui_upgrade.resolve_dependencies(
@@ -223,7 +321,7 @@ def resolve_comfyui(
     descriptor.update(
         engine_source_version=release,
         engine_version=release[1:],
-        image=recipe.image.rsplit(":", 1)[0] + ":" + key,
+        image=image.rsplit(":", 1)[0] + ":" + key,
     )
     return key, lock, descriptor, deps
 

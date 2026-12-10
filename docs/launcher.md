@@ -43,11 +43,60 @@ The [catalog](../README.md#recipes) lists service-first recipe IDs. The launcher
 
 An alias selects `<data home>/recipes/<canonical-recipe-id>/`. The launcher neither looks in the historical directory nor renames local files. Catalog entries and default instance names use the canonical ID; explicit instance names, `status`, `logs`, `stop`, and `session` use the exact instance name.
 
-## Runtime build provenance
+## Build a standalone runtime
 
-The runtime builder snapshots the selected release's build inputs and checks their contents and permissions before and after building. It obtains the immutable image ID from Docker's build result and publishes the requested tag only after input and image verification. The optional GPU image check remains an explicit, separate check; building an image does not prepare weights or start a service.
+Build a runtime without selecting a recipe, reading a model directory, or probing a GPU. The result is an immutable Docker image ID, not a release selection. It does not replace a recipe's image tag, verify model compatibility, prepare weights, or start a service.
 
-Builds targeting the same image are serialized within the application prefix, including Docker Hub aliases and implicit `latest` tags. A shared installation lock protects the snapshot from installer activation and local-selection updates during the build. Successful builds store JSON provenance under `<runtime prefix>/builds/`, including the immutable image ID and build-input fingerprint. Interrupted or rejected builds can retain isolated `llm-recipes-build:*` tags; these are not evidence of completed recipe preparation.
+Use the exact Git checkout that supplied the installed launcher. An installed prefix must name the clean source commit, checkout and trial registry in its `app/VERSION`; reinstall it from that checkout if the stamp does not match. For a checkout-only build, run `.venv/bin/python scripts/launch.py` in place of `llm-recipes` and use a prefix without an installed `app`. All jobs and approvals are scoped to their source and prefix. An installed `llm-recipes` defaults to its own prefix; the checkout entry point uses `LLM_RECIPES_RUNTIME` or `~/.llm-recipes`.
+
+Set `source` and `prefix` to the source checkout and installation prefix. Preview an exact tracked release offline, or use the family base with `--release default`. Release IDs are directory names under `runtimes/<family>/releases/`, not upstream version guesses. Families are `strata`, `exllamav3-tabbyapi`, and `comfyui`.
+
+```bash
+source=/path/to/llm-recipes-checkout
+prefix="$HOME/.llm-recipes"
+llm-recipes build-runtime --source "$source" --prefix "$prefix" \
+  plan strata --release v0.2.21 --max-jobs 2 > runtime-plan.json
+llm-recipes build-runtime --source "$source" --prefix "$prefix" review runtime-plan.json
+```
+
+For upstream lookup, explicitly select the baseline with `--variant default` or a tracked release ID:
+
+```bash
+llm-recipes build-runtime --source "$source" --prefix "$prefix" \
+  plan exllamav3-tabbyapi --latest --variant default --pytorch current > runtime-plan.json
+llm-recipes build-runtime --source "$source" --prefix "$prefix" review runtime-plan.json
+```
+
+Latest lookup tries stable versions in descending order, skipping only sources that the relevant layout or dependency checks positively reject. Network, malformed metadata, and unclassified dependency resolver failures stop lookup. Strata checks its source layout and build options without using model-specific draft requirements. ExLlamaV3 holds TabbyAPI and its baseline Python minor; `--pytorch current` also holds the Torch version, while `--rocm X.Y.Z` or `--pytorch X.Y.Z` restricts the matching AMD stack. ComfyUI holds its baseline AMD stack and uses a temporary `uv` workspace if its wheel pins need resolving.
+
+ExLlamaV3 lookup validates the archive and checks build, project, and optional requirements before classifying Python or Torch compatibility. A package requirement can be a bare name or use comma-separated `<`, `<=`, `==`, `!=`, `>=`, or `>` comparisons against versions with one to three numeric components. A single `platform_system ==` or `!=` marker with a quoted `Linux`, `Windows`, or `Darwin` is supported; the default Torch requirement must be unconditional. Extras on requirement names, direct URLs, and other specifier or marker forms stop lookup, as do malformed or dynamic metadata, corrupt archives, and Python constraints that need an unknown patch version. Lookup does not execute upstream code or prove that the wheel compiles.
+
+The plan is read-only apart from the shell's output redirection. Its review shows the checkout, release and baseline, source pins, base digest, held components, and build requirements. Builds need Docker on Linux/amd64, a current sudo ticket, network access to fetch pinned inputs, and RAM and disk for the build. `--max-jobs` limits compiler parallelism where supported; the preview does not estimate memory or disk usage. Copy `plan_sha256` from `review` so approval fails if a different preview is at the same path:
+
+```bash
+plan_sha256='paste the plan_sha256 printed by review'
+sudo -v
+llm-recipes build-runtime --source "$source" --prefix "$prefix" \
+  apply runtime-plan.json --plan-sha256 "$plan_sha256" --yes
+```
+
+`apply` prints a job ID to stderr before starting and returns a JSON result with `image_id` on success. Use the reported job ID for the commands below. The status includes the attempt log path. These commands do not resolve upstream again.
+
+```bash
+job=0123456789abcdef0123456789abcdef  # replace with the reported job ID
+llm-recipes build-runtime --source "$source" --prefix "$prefix" status "$job"
+llm-recipes build-runtime --source "$source" --prefix "$prefix" cancel "$job"
+llm-recipes build-runtime --source "$source" --prefix "$prefix" reconcile "$job"
+llm-recipes build-runtime --source "$source" --prefix "$prefix" retry "$job"
+```
+
+Jobs live under `<runtime prefix>/operations/runtime-build/<job>/`. `plan.json` records the approved bytes and scope; `record.json` records the current attempt and its result. Attempts retain their own plain logs and exit evidence. `cancel` or Ctrl+C in the foreground requests that the owned Docker client stop; it does not prune Docker resources or promise that daemon-side cache work has stopped. If the frontend exits, `reconcile` requires the execution lease to be free and checks durable client exit and image ownership evidence. Proven failures and cancellations can be reconciled after checkout or installation drift. Missing evidence leaves the job unreconciled, not retryable. Retry accepts approved, failed or cancelled jobs and uses the same plan with a fresh attempt ID; it refuses stale checkout, installation or build inputs. No standalone attempt tags or retags an image. An untagged image can be removed by Docker pruning; recorded provenance does not guarantee the image is still present.
+
+### Recipe builder provenance
+
+The recipe builder snapshots the selected release's build inputs and checks their contents and permissions before and after building. It obtains the immutable image ID from Docker's build result and publishes the requested tag only after input and image verification. The optional GPU image check is explicit and separate.
+
+Builds targeting the same image are serialized within the application prefix, including Docker Hub aliases and implicit `latest` tags. A shared installation lock protects the snapshot from installer activation and local-selection updates. Successful recipe builds store JSON provenance under `<runtime prefix>/builds/`. Interrupted or rejected recipe builds can retain isolated `llm-recipes-build:*` tags; these are not evidence of completed recipe preparation.
 
 ## Upgrade a container runtime
 

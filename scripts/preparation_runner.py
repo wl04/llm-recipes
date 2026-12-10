@@ -14,11 +14,12 @@ from typing import BinaryIO
 
 from preparation_jobs import (
     PreparationJournal,
+    ProcessIdentity,
     cancellation_requested,
     identify_process,
     read_worker_result,
     record_worker_result,
-    request_cancel,
+    request_worker_cancel,
 )
 
 CHUNK_SIZE = 8192
@@ -233,14 +234,16 @@ def _observe(
         progress(text)
 
 
-def _execute(
-    job: PreparationJournal,
+def run_waited_command(
+    directory: Path,
     name: str,
     command: tuple[str, ...],
+    record_process: Callable[[ProcessIdentity], None],
     guards: tuple[int, ...],
     progress: Callable[[str], None] | None,
 ) -> tuple[int, int | None]:
-    log_path = job.log_path(name)
+    """Gate owned execution on durable launch intent while retaining inherited leases."""
+    log_path = directory / f"{name}.log"
     descriptor = os.open(log_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         environment = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "PYTHONUNBUFFERED": "1"}
@@ -250,7 +253,7 @@ def _execute(
                 sys.executable,
                 str(Path(__file__).resolve()),
                 str(descriptor),
-                str(job.directory),
+                str(directory),
                 name,
                 *command,
             ],
@@ -269,15 +272,15 @@ def _execute(
                 identity = identify_process(worker.pid)
                 if identity is None:
                     raise ValueError("Cannot identify the preparation worker")
-                job.record_process(name, identity)
+                record_process(identity)
                 worker.stdin.write(b"1")
-            _observe(worker, job.directory, descriptor, progress)
+            _observe(worker, directory, descriptor, progress)
             if worker.returncode != 0:
                 raise ValueError(f"Preparation worker did not report an exit; see {log_path}")
-            evidence = read_worker_result(job.directory, name)
+            evidence = read_worker_result(directory, name)
             return worker.pid, None if evidence == "not-started" else int(evidence)
         except KeyboardInterrupt:
-            request_cancel(job.directory)
+            request_worker_cancel(directory)
             raise
         finally:
             worker.poll()
@@ -301,7 +304,15 @@ def run_stage(
         raise ValueError("Preparation requires a command")
     job.begin_stage(name, container=container)
     try:
-        group, returncode = _execute(job, name, command, guards, progress)
+        job.log_path(name)
+        group, returncode = run_waited_command(
+            job.directory,
+            name,
+            command,
+            lambda identity: job.record_process(name, identity),
+            guards,
+            progress,
+        )
     except (Exception, KeyboardInterrupt) as error:
         job.fail_stage(name, str(error) or "Interrupted preparation")
         raise

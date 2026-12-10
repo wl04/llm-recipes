@@ -54,6 +54,7 @@ from runtime_selection import (
     selection_path,
 )
 from trial_process import retain_trial_guards, run_trial_process
+from upstream_release import IncompatibleRelease
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = Path("runtimes/strata")
@@ -140,13 +141,13 @@ def inspect_source(files: dict[str, str], requirements: dict[str, dict[str, str]
     ]
     for name in required:
         if name not in files:
-            raise ValueError(f"Unsupported Strata layout: missing {name}")
+            raise IncompatibleRelease(f"Unsupported Strata layout: missing {name}")
     for name, target in [(TARGETS, "strata"), (VISION, "strata-vision")]:
         if not re.search(r"add_executable\(\s*" + target + r"\s", files[name], re.I):
-            raise ValueError(f"Missing CMake target {target} in {name}")
+            raise IncompatibleRelease(f"Missing CMake target {target} in {name}")
     version = re.search(r"project\(\s*strata\s+VERSION\s+([\d.]+)\b", files[ENGINE], re.I)
     if not version:
-        raise ValueError(f"Missing Strata project version in {ENGINE}")
+        raise IncompatibleRelease(f"Missing Strata project version in {ENGINE}")
     for recipe, mtp in requirements.items():
         vocabulary = "terminal/data/" + mtp["draft_vocabulary"]
         if vocabulary not in files:
@@ -195,7 +196,9 @@ def release(
     declarations = "\n".join(text for name, text in files.items() if name.startswith("engine/"))
     for key in options:
         if not re.search(rf"(?im)^\s*option\(\s*{key}\s", declarations):
-            raise ValueError(f"Engine does not declare Boolean CMake option {key} in {tag}")
+            raise IncompatibleRelease(
+                f"Engine does not declare Boolean CMake option {key} in {tag}"
+            )
     return revision, digest, inspect_source(files, requirements)
 
 

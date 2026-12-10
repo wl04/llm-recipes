@@ -24,7 +24,7 @@ from recipe_ids import canonical_recipe_id
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build_command(context: Path, base: str, image: str, max_jobs: int) -> list[str]:
+def build_command(context: Path, base: str, image: str | None, max_jobs: int) -> list[str]:
     """Validate the build arguments and construct the Docker build command."""
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}", base):
         raise ValueError("base_image must be pinned by SHA-256")
@@ -39,8 +39,7 @@ def build_command(context: Path, base: str, image: str, max_jobs: int) -> list[s
         f"BASE_IMAGE={base}",
         "--build-arg",
         f"MAX_JOBS={max_jobs}",
-        "--tag",
-        image_reference(image),
+        *(["--tag", image_reference(image)] if image is not None else []),
         str(context),
     ]
 
@@ -77,6 +76,19 @@ class BuildInput:
     sha256: str
     mode: int
     directory: bool
+
+
+@dataclass(frozen=True)
+class FrozenBuildInput:
+    """A context entry with its approved bytes; None denotes a directory."""
+
+    relative: str
+    mode: int
+    contents: bytes | None
+
+    @property
+    def digest(self) -> str:
+        return "" if self.contents is None else hashlib.sha256(self.contents).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -175,21 +187,28 @@ def plan_build(
         ) != expected:
             raise ValueError("ComfyUI Docker build inputs differ from the selected lock")
     inputs = tuple(_build_input(name, path) for name, path in sorted(sources.items()))
-    fingerprint = hashlib.sha256(
+    fingerprint = build_fingerprint(
+        descriptor, versions, {i.relative: (i.sha256, i.mode, i.directory) for i in inputs}
+    )
+    return BuildPlan(
+        runtime, pins, selected_image, max_jobs, descriptor, versions, inputs, fingerprint
+    )
+
+
+def build_fingerprint(
+    descriptor: bytes, versions: bytes, inputs: dict[str, tuple[str, int, bool]]
+) -> str:
+    """Fingerprint the descriptor, version lock and mode-sensitive context."""
+    return hashlib.sha256(
         json.dumps(
             {
                 "descriptor": hashlib.sha256(descriptor).hexdigest(),
                 "versions": hashlib.sha256(versions).hexdigest(),
-                "inputs": {
-                    item.relative: [item.sha256, item.mode, item.directory] for item in inputs
-                },
+                "inputs": inputs,
             },
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    return BuildPlan(
-        runtime, pins, selected_image, max_jobs, descriptor, versions, inputs, fingerprint
-    )
 
 
 def _verify_plan(plan: BuildPlan) -> None:
@@ -201,23 +220,37 @@ def _verify_plan(plan: BuildPlan) -> None:
         raise ValueError("Runtime build inputs changed; inspect a fresh build plan")
 
 
-def _snapshot_context(plan: BuildPlan, context: Path) -> None:
-    context.mkdir()
+def freeze_build_inputs(plan: BuildPlan) -> tuple[FrozenBuildInput, ...]:
+    """Retain the exact reviewed bytes, refusing a change during capture."""
+    inputs = []
     for item in plan.inputs:
+        contents = None if item.directory else _input_bytes(item.source)
+        frozen = FrozenBuildInput(item.relative, item.mode, contents)
+        if frozen.digest != item.sha256:
+            raise ValueError("Runtime build inputs changed while snapshotting")
+        inputs.append(frozen)
+    _verify_plan(plan)
+    return tuple(inputs)
+
+
+def write_build_context(inputs: tuple[FrozenBuildInput, ...], context: Path) -> None:
+    """Materialize validated entries into a fresh Docker context."""
+    context.mkdir()
+    for item in inputs:
         destination = context / item.relative
-        if item.directory:
+        if item.contents is None:
             destination.mkdir(parents=True, exist_ok=True)
             continue
-        contents = _input_bytes(item.source)
-        if hashlib.sha256(contents).hexdigest() != item.sha256:
-            raise ValueError("Runtime build inputs changed while snapshotting")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(contents)
+        destination.write_bytes(item.contents)
         destination.chmod(item.mode)
-    for item in reversed(plan.inputs):
-        if item.directory:
+    for item in reversed(inputs):
+        if item.contents is None:
             (context / item.relative).chmod(item.mode)
-    _verify_plan(plan)
+
+
+def _snapshot_context(plan: BuildPlan, context: Path) -> None:
+    write_build_context(freeze_build_inputs(plan), context)
 
 
 def run_guarded_build(command: list[str], *, pass_fds: tuple[int, ...]) -> int:
