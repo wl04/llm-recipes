@@ -127,6 +127,25 @@ def _show_trial_handoff(scope: BuildScope, job: BuildJob) -> None:
         plan = bind_trial_installation(plan)
     except (OSError, ValueError) as error:
         print(f"Runtime trial prerequisite: {error}", file=sys.stderr)
+        application = scope.prefix / "app"
+        if not application.exists() and not application.is_symlink():
+            print(
+                command_hint(
+                    "After installing the matching checkout, get the handoff for this job",
+                    [
+                        str(scope.prefix / "bin/llm-recipes"),
+                        "build-runtime",
+                        "--source",
+                        str(scope.checkout),
+                        "--prefix",
+                        str(scope.prefix),
+                        "status",
+                        job.identifier,
+                    ],
+                    stream=sys.stderr,
+                ),
+                file=sys.stderr,
+            )
         return
     print(
         command_hint(

@@ -16,7 +16,7 @@ import upgrade_strata as trials
 from comfyui_upgrade import DEPENDENCY_FILES
 from command_hints import command_hint
 from doctor import read_json
-from launcher import Recipe, discover_recipes
+from launcher import Recipe, discover_recipes, refresh_sudo_ticket
 from lifecycle_locks import file_guard, trial_guard
 from preparation_recovery import require_no_interrupted_jobs
 from runtime_build_jobs import (
@@ -163,32 +163,38 @@ class AttachedTrial:
             raise ValueError("Candidate has missing or unexpected release files")
         return files
 
+    def metadata(self) -> dict[str, Any]:
+        release = Path(self.recipe.runtime).name if "/" in self.recipe.runtime else "base"
+        return {
+            "build_attachment": self.scope(),
+            "model_locks": {self.recipe.name: upgrade_runtime.validated_model_lock(self.recipe)},
+            "donors": {self.recipe.name: release},
+        }
+
     def check_state(self, state: dict[str, Any], files: dict[str, Any]) -> None:
         if (
-            state.get("build_attachment") != self.scope()
+            any(state.get(name) != value for name, value in self.metadata().items())
             or state.get("candidate") != str(self.candidate)
             or state.get("models") != str(self.models)
             or state.get("files") != files
-            or state.get("model_locks")
-            != {self.recipe.name: upgrade_runtime.validated_model_lock(self.recipe)}
             or state.get("image_id") not in (None, self.job.image_id)
         ):
             raise ValueError(
                 "Requested recipe, build, installation or data root differs from the attached trial"
             )
 
-    def check_worktree(self, files: dict[str, Any], *, staged: bool) -> None:
+    def check_worktree(self, files: dict[str, Any], *, complete: bool = True) -> None:
         candidate = self.candidate
         if candidate.resolve() != candidate:
             raise ValueError(f"Redirected candidate checkout: {candidate}")
-        excluded = [f":(exclude){name}" for name in files] if staged else []
+        excluded = [f":(exclude){name}" for name in files]
         git = ["git", "-C", str(candidate)]
         changed = subprocess.check_output(
             [*git, "diff", "--name-only", self.plan.source.commit, "--", ".", *excluded], timeout=15
         )
         untracked = subprocess.check_output([*git, "ls-files", "--others", "-z"], timeout=15)
         if changed.strip() or any(
-            name not in (files if staged else {})
+            name not in files
             and Path(name).suffix != ".pyc"
             and "__pycache__" not in Path(name).parts
             for name in untracked.decode().split("\0")
@@ -197,17 +203,17 @@ class AttachedTrial:
             raise ValueError("Candidate files differ from the approved source checkout")
         config = _config_hashes(candidate / trials.manifest_path(self.recipe.name).parent)
         expected = dict(self.config)
-        if staged:
+        if files:
             config.pop("launch.json", None)
             expected.pop("launch.json", None)
-            for name, value in files.items():
-                path = candidate / name
-                if (
-                    path.resolve() != path
-                    or not path.is_file()
-                    or not trials.matches_trial_file(path, value)
-                ):
-                    raise ValueError(f"Candidate file differs from the approved trial: {path}")
+        for name, value in files.items():
+            path = candidate / name
+            if path.is_symlink() or path.resolve() != path:
+                raise ValueError(f"Redirected candidate file: {path}")
+            if not complete and not path.exists():
+                continue
+            if not path.is_file() or (complete and not trials.matches_trial_file(path, value)):
+                raise ValueError(f"Candidate file differs from the approved trial: {path}")
         if config != expected:
             raise ValueError("Candidate recipe configuration differs from the approved scope")
 
@@ -220,13 +226,13 @@ class AttachedTrial:
         if not self.candidate.is_dir():
             raise ValueError(f"Attached trial checkout is missing: {self.candidate}")
         self.check_out()
-        self.check_worktree(files, staged=True)
+        self.check_worktree(files)
 
         def verify_adoption(current: dict[str, Any], image: str) -> None:
             if self.job.image_id is None:
                 raise ValueError("Attached adoption requires an immutable build result")
             self.check_state(current, files)
-            self.check_worktree(files, staged=True)
+            self.check_worktree(files)
             upgrade_runtime.check_adoption(
                 self.recipe.name,
                 self.key,
@@ -265,35 +271,29 @@ class AttachedTrial:
         if record.resolve() != record:
             raise ValueError(f"Redirected trial record: {record}")
         files = self.files()
-        model_lock = upgrade_runtime.validated_model_lock(self.recipe)
         if action == "attach":
             if record.exists():
                 raise ValueError("This build is already attached to the recipe; use resume")
-            self.check_out()
-            self.check_worktree(files, staged=False)
-            release = Path(self.recipe.runtime).name if "/" in self.recipe.runtime else "base"
-            trials.stage_files(
-                record,
-                {},
-                files,
-                candidate,
-                self.models,
-                [self.recipe.name],
-                metadata={
-                    "build_attachment": self.scope(),
-                    "model_locks": {self.recipe.name: model_lock},
-                    "donors": {self.recipe.name: release},
-                },
-                source=self.plan.source.checkout,
-            )
+            state = {}
         else:
             state = read_json(record)
             self.check_state(state, files)
             if not candidate.is_dir():
                 raise ValueError(f"Attached trial checkout is missing: {candidate}")
-            self.check_out()
-        self.check_worktree(files, staged=True)
+        self.check_out()
+        self.check_worktree(files if state else {}, complete=False)
         try:
+            trials.stage_files(
+                record,
+                state,
+                files,
+                candidate,
+                self.models,
+                [self.recipe.name],
+                metadata=self.metadata(),
+                source=self.plan.source.checkout,
+            )
+            self.check_worktree(files)
             upgrade_runtime.run_trial(
                 self.plan.family,
                 self.key,
@@ -314,7 +314,7 @@ class AttachedTrial:
             )
             raise
         try:
-            self.check_worktree(files, staged=True)
+            self.check_worktree(files)
         except OSError, ValueError, subprocess.SubprocessError:
             state = read_json(record)
             state.pop("model_smoke", None)
@@ -385,6 +385,7 @@ def _run_scoped_trial(
         plan = bind_trial_installation(plan)
         validate_runtime_build(plan)
     else:
+        refresh_sudo_ticket()
         plan, job = inspect_runtime_build_result(scope, job.identifier, for_trial=True)
     catalog = discover_recipes(application / "recipes", name=args.recipe, local=False)
     if (recipe := catalog.get(args.recipe)) is None or recipe.runtime_source.name != plan.family:

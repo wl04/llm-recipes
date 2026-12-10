@@ -94,7 +94,7 @@ Jobs live under `<runtime prefix>/operations/runtime-build/<job>/`. `plan.json` 
 
 ### Verify a build for one recipe
 
-A successful job prints a `runtime-trial` command on stderr without changing the JSON result. Replace `RECIPE` with one canonical recipe ID from `llm-recipes list` and `DATA_ROOT` with the model data directory to verify. Use the installed executable at the prefix named in the command. For a checkout-only build, install the same clean checkout into that prefix first. The trial binds the installed snapshot, Git registry, reviewed build closure and immutable image ID to the selected recipe, its model lock and launch defaults, and the data root.
+With a matching installation, a successful job prints a `runtime-trial` command on stderr without changing the JSON result. Replace `RECIPE` with one canonical recipe ID from `llm-recipes list` and `DATA_ROOT` with the model data directory to verify. Use the installed executable at the prefix named in the command. For a checkout-only build, install the same clean checkout into that prefix, then run the printed scoped `build-runtime status` command to get the handoff. The trial binds the installed snapshot, Git registry, reviewed build closure and immutable image ID to the selected recipe, its model lock and launch defaults, and the data root.
 
 For example, to verify a Strata build with the family base selected:
 

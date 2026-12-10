@@ -14,13 +14,14 @@ import launch
 import model_smoke
 import pytest
 import runtime_build_jobs as jobs
+import runtime_trial_cli
 import upgrade_runtime
 import upgrade_strata
 from comfyui_upgrade import DEPENDENCY_FILES
 from docker_endpoint import DockerEngine
 from launcher import Recipe, discover_recipes
 from runtime_build_plan import plan_exact_build, plan_latest_build
-from test_docker_bindings import FakeMountObserver
+from test_docker_bindings import IDENTITY, FakeMountObserver, bind
 from test_runtime_build_jobs import IMAGE_ID, DockerBuild
 from test_runtime_build_plan import runtime_checkout as runtime_checkout
 from trial_process import run_trial_process
@@ -95,7 +96,7 @@ def candidate(
     monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(source.parent / "unexpected prefix"))
     monkeypatch.setenv("LLM_RECIPES_HOME", str(source.parent / "unexpected models"))
     install_after_build = scenario == "checkout-only"
-    if not install_after_build:
+    if scenario not in {"checkout-only", "before-first-install"}:
         assert install.install(source, prefix, force=True, with_dependencies=False) == 0
     models.mkdir()
     if comfyui:
@@ -132,7 +133,10 @@ def candidate(
         "_inspect_result",
         lambda image, job, _: ORIGINAL_INSPECT_RESULT(image, job, docker.capture),
     )
-    monkeypatch.setattr(launch, "ROOT", prefix / "app")
+    monkeypatch.setattr(
+        launch, "ROOT", source if scenario == "before-first-install" else prefix / "app"
+    )
+    monkeypatch.setattr(runtime_trial_cli, "refresh_sudo_ticket", Mock())
     monkeypatch.chdir(models)
     monkeypatch.setattr(
         upgrade_runtime, "resolve", Mock(side_effect=AssertionError("must not resolve"))
@@ -239,6 +243,75 @@ def test_build_runtime_prints_executable_handoff_for_nondefault_install(
     ).stdout
 
 
+@pytest.mark.parametrize("candidate", ["before-first-install"], indirect=True)
+def test_build_runtime_prints_scoped_status_retry_before_first_install(
+    candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = [
+        "build-runtime",
+        "--source",
+        str(candidate.source),
+        "--prefix",
+        str(candidate.prefix),
+        "status",
+        candidate.result.identifier,
+    ]
+    capsys.readouterr()
+
+    assert launch.main(status) == 0
+
+    output = capsys.readouterr()
+    assert json.loads(output.out)["image_id"] == IMAGE_ID
+    assert "Install the approved source checkout" in output.err
+    retry = next(shlex.split(line) for line in output.err.splitlines() if "build-runtime" in line)
+    assert retry == [str(candidate.prefix / "bin/llm-recipes"), *status]
+    assert (
+        install.install(candidate.source, candidate.prefix, force=True, with_dependencies=False)
+        == 0
+    )
+    result = subprocess.run(retry, capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout)["image_id"] == IMAGE_ID
+    assert "runtime-trial" in result.stderr
+
+
+@pytest.mark.parametrize("accepts_credentials", [True, False])
+def test_attach_authenticates_once_before_inspection_when_sudo_ticket_is_missing(
+    candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch, accepts_credentials: bool
+) -> None:
+    authenticated = False
+    inspect_result = jobs._inspect_result
+
+    def authenticate() -> None:
+        nonlocal authenticated
+        if not accepts_credentials:
+            raise ValueError("sudo credentials were not accepted")
+        authenticated = True
+
+    def inspect_with_ticket(image: str, job: jobs.BuildJob, capture: jobs.DockerCapture) -> None:
+        if not authenticated:
+            raise subprocess.CalledProcessError(
+                1,
+                ["sudo", "-n", "docker", "image", "inspect", image],
+                stderr="a password is required",
+            )
+        inspect_result(image, job, capture)
+
+    refresh = Mock(side_effect=authenticate)
+    inspect = Mock(side_effect=inspect_with_ticket)
+    monkeypatch.setattr(runtime_trial_cli, "refresh_sudo_ticket", refresh)
+    monkeypatch.setattr(jobs, "_inspect_result", inspect)
+
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == int(not accepts_credentials)
+
+    refresh.assert_called_once_with()
+    if accepts_credentials:
+        assert inspect.call_count == candidate.verification.call_count == 1
+    else:
+        inspect.assert_not_called()
+        candidate.verification.assert_not_called()
+        assert not candidate.states()
+
+
 def test_attach_records_independent_acceptance_when_consumers_diverge(
     candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -291,6 +364,72 @@ def test_resume_rejects_changed_scope_without_using_cached_acceptance(
     assert candidate.verification.call_count == 1
 
 
+def interrupt_attach(
+    candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch, *, after_writes: int
+) -> dict[str, object]:
+    save = upgrade_strata.save_trial_file
+    written = 0
+
+    def fail_during_staging(path: Path, value: object) -> None:
+        nonlocal written
+        assert candidate.states()[RECIPES[0]]["candidate"] is not None
+        if written == after_writes:
+            raise OSError("interrupted candidate staging")
+        save(path, value)
+        written += 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(upgrade_strata, "save_trial_file", fail_during_staging)
+        assert launch.main(candidate.command(RECIPES[0], "attach")) == 1
+    candidate.verification.assert_not_called()
+    return candidate.states()[RECIPES[0]]
+
+
+@pytest.mark.parametrize("after_writes", [0, 2])
+def test_resume_finishes_saved_staging_when_attach_writes_are_interrupted(
+    candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch, after_writes: int
+) -> None:
+    state = interrupt_attach(candidate, monkeypatch, after_writes=after_writes)
+    files = state["files"]
+    assert isinstance(files, dict)
+    worktree = Path(str(state["candidate"]))
+    (lock,) = (worktree / name for name in files if name.endswith("/versions.lock.json"))
+    assert not lock.exists()
+
+    assert launch.main(candidate.command(RECIPES[0], "resume")) == 0
+
+    assert lock.read_text() == files[str(lock.relative_to(worktree))]
+    candidate.verification.assert_called_once()
+    assert "model_smoke" in candidate.states()[RECIPES[0]]
+
+
+@pytest.mark.parametrize("conflict", ["manifest", "descriptor", "saved-scope"])
+def test_resume_does_not_publish_missing_files_when_interrupted_staging_conflicts(
+    candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch, conflict: str
+) -> None:
+    state = interrupt_attach(candidate, monkeypatch, after_writes=0)
+    worktree = Path(str(state["candidate"]))
+    files = state["files"]
+    assert isinstance(files, dict)
+    if conflict == "saved-scope":
+        (record,) = (candidate.source / ".git/strata-trials").glob("*.json")
+        changed = json.dumps({**state, "models": str(candidate.models.parent)})
+    else:
+        suffix = "/launch.json" if conflict == "manifest" else "/runtime.json"
+        (record,) = (worktree / name for name in files if name.endswith(suffix))
+        changed = '{"edited": true}\n'
+        record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(changed)
+    generated = [worktree / name for name in files]
+    before_resume = {path: path.read_bytes() for path in generated if path.exists()}
+
+    assert launch.main(candidate.command(RECIPES[0], "resume")) == 1
+
+    assert {path: path.read_bytes() for path in generated if path.exists()} == before_resume
+    assert record.read_text() == changed
+    candidate.verification.assert_not_called()
+
+
 def test_resume_rechecks_image_and_model_when_scope_is_unchanged(
     candidate: InstalledCandidate,
 ) -> None:
@@ -332,12 +471,29 @@ def test_adopt_and_rollback_preserve_canonical_recipe_when_shared_build_results_
     predecessor_image = original[RECIPES[0]].image
     image_tags = {predecessor_image: BASE_IMAGE}
     queried_images = []
+    mounts: list[dict[str, object]] = []
     output = upgrade_strata.output
 
     def docker(*args: str) -> str:
         if args[:2] == ("container", "ls"):
             assert all("ancestor=" not in arg for arg in args)
-            return ""
+            return IDENTITY if mounts else ""
+        if args == ("container", "inspect", IDENTITY):
+            return json.dumps(
+                [
+                    {
+                        "Id": IDENTITY,
+                        "State": {"Status": "exited"},
+                        "Config": {
+                            "Labels": {
+                                "io.llm-recipes.managed": "true",
+                                "io.llm-recipes.recipe": RECIPES[1],
+                            }
+                        },
+                        "Mounts": mounts,
+                    }
+                ]
+            )
         assert args[:2] == ("image", "inspect")
         queried_images.append(args[-1])
         return image_tags.get(args[-1], args[-1])
@@ -376,6 +532,33 @@ def test_adopt_and_rollback_preserve_canonical_recipe_when_shared_build_results_
         Mock(side_effect=AssertionError("must not look up candidate during rollback")),
     )
     image_tags[predecessor_image] = "sha256:" + "c" * 64
+    first, second = (Path(str(candidate.states()[name]["candidate"])) for name in RECIPES)
+    release = Path(adopted[RECIPES[0]].runtime).name
+    prepared = candidate.models / "recipes" / RECIPES[0] / "prepared" / release
+    prepared.mkdir(parents=True)
+    target_runtime = adopted[RECIPES[0]].runtime_source
+    assert target_runtime.is_relative_to(first)
+    other_runtime = second / target_runtime.relative_to(first)
+    assert other_runtime.is_dir()
+    mounts.extend(
+        [
+            {**bind(candidate.models, writable=False), "Destination": "/models"},
+            {**bind(other_runtime, writable=False), "Destination": "/runtime"},
+        ]
+    )
+    mounts.append({**bind(target_runtime, writable=False), "Destination": "/target"})
+    assert launch.main(candidate.command(RECIPES[0], "rollback")) == 1
+    assert str(target_runtime) in capsys.readouterr().err
+    mounts.pop()
+    mounts.append(bind(prepared, writable=False))
+    assert launch.main(candidate.command(RECIPES[0], "rollback")) == 1
+    assert str(prepared) in capsys.readouterr().err
+    mounts.pop()
+    mounts[0]["RW"] = True
+    assert launch.main(candidate.command(RECIPES[0], "rollback")) == 1
+    assert str(candidate.models) in capsys.readouterr().err
+    mounts[0]["RW"] = False
+
     assert launch.main(candidate.command(RECIPES[0], "rollback")) == 0
 
     assert queried_images == [BASE_IMAGE]

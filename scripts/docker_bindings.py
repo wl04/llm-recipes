@@ -22,6 +22,8 @@ class ContainerBinding:
     source: Path
     destination: str
     writable: bool
+    managed_recipe: str | None = None
+    canonical_bind: bool = False
 
 
 def _container_ids(docker: Callable[..., str]) -> tuple[str, ...]:
@@ -83,6 +85,15 @@ def _overlap(first: Path, second: Path) -> bool:
     return first.is_relative_to(second) or second.is_relative_to(first)
 
 
+def _managed_recipe(container: dict[str, Any]) -> str | None:
+    config = container.get("Config")
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    if not isinstance(labels, dict) or labels.get("io.llm-recipes.managed") != "true":
+        return None
+    recipe = labels.get("io.llm-recipes.recipe")
+    return recipe if isinstance(recipe, str) and recipe else None
+
+
 def _container_bindings(
     container: dict[str, Any],
     scopes: tuple[Path, ...],
@@ -97,6 +108,7 @@ def _container_bindings(
         return
     if not isinstance(mounts, list):
         raise ValueError("Incomplete Docker mount inventory")
+    managed_recipe = _managed_recipe(container)
     for mount in mounts:
         destination, writable = mount["Destination"], mount["RW"]
         if not isinstance(destination, str) or not PurePosixPath(destination).is_absolute():
@@ -106,7 +118,15 @@ def _container_bindings(
         for raw in _sources(mount, docker):
             canonical = resolve_source(raw)
             if any(_overlap(source, scope) for source in (canonical, raw) for scope in scopes):
-                yield ContainerBinding(container["Id"], state, canonical, destination, writable)
+                yield ContainerBinding(
+                    container["Id"],
+                    state,
+                    canonical,
+                    destination,
+                    writable,
+                    managed_recipe,
+                    canonical_bind=mount["Type"] == "bind" and canonical == raw,
+                )
 
 
 class MountObserver(Protocol):

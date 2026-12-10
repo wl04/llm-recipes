@@ -24,7 +24,7 @@ from baseline.host import run_command
 from build_runtime import image_check_command
 from comfyui_upgrade import DEPENDENCY_FILES
 from command_hints import command_hint, link_hint
-from docker_bindings import inspect_recorded_bindings
+from docker_bindings import ContainerBinding, inspect_recorded_bindings
 from docker_endpoint import DockerEngine
 from doctor import check_prepared, read_json, strata_weight_path
 from exl3_artifacts import conversion_path
@@ -897,10 +897,22 @@ def manage_trial(
             raise ValueError("The attached trial is not selected for this recipe")
         engine = DockerEngine.current(interactive=True)
         daemon = engine.identity()
-        # A shared immutable image is not an ownership boundary for another recipe's containers.
         prepared = models / manifest_path(names[0]).parents[1] / "prepared" / key
         scopes = tuple(path for path in (candidate, prepared) if _directory_exists(path))
-        _require_no_trial_mounts(scopes, prefix, engine)
+
+        def shared_models_mount(binding: ContainerBinding) -> bool:
+            # An unrelated recipe's standard read-only data mount does not select this trial.
+            return (
+                binding.canonical_bind
+                and binding.source == models
+                and binding.destination == "/models"
+                and not binding.writable
+                and binding.managed_recipe not in (None, names[0])
+                and not candidate.is_relative_to(models)
+                and not models.is_relative_to(candidate)
+            )
+
+        _require_no_trial_mounts(scopes, prefix, engine, ignore=shared_models_mount)
         rollbacks = _rollback_selections(app, active, models, engine.observe)
         if engine.identity() != daemon:
             raise ValueError("Docker daemon changed during rollback inspection")
@@ -1028,9 +1040,16 @@ def manage_trial(
     print(f"Removed trial {key}. Any unmerged adoption commit remains on {branch}.")
 
 
-def _require_no_trial_mounts(scopes: tuple[Path, ...], prefix: Path, engine: DockerEngine) -> None:
-    if bindings := inspect_recorded_bindings(scopes, prefix=prefix, current=engine):
-        binding = bindings[0]
+def _require_no_trial_mounts(
+    scopes: tuple[Path, ...],
+    prefix: Path,
+    engine: DockerEngine,
+    *,
+    ignore: Callable[[ContainerBinding], bool] | None = None,
+) -> None:
+    for binding in inspect_recorded_bindings(scopes, prefix=prefix, current=engine):
+        if ignore is not None and ignore(binding):
+            continue
         raise ValueError(
             f"A container still mounts trial artifacts: {binding.container} ({binding.source})"
         )
