@@ -110,16 +110,6 @@ def parser() -> argparse.ArgumentParser:
     recover.add_argument(
         "--models", type=Path, help="data root for direct writer or removal recovery"
     )
-    recover.add_argument(
-        "--trial-registry",
-        type=Path,
-        action="append",
-        default=[],
-        help="Git common directory holding retained trials (repeatable)",
-    )
-    recover.add_argument(
-        "--allow-copy", action="store_true", help="permit a retained payload copy when needed"
-    )
     recover.add_argument("--json", action="store_true")
     cancel = commands.add_parser("cancel", help="request cancellation of a preparation job")
     cancel.add_argument("identifier")
@@ -142,18 +132,6 @@ def parser() -> argparse.ArgumentParser:
             "--yes-user-data",
             action="store_true",
             help="additionally authorize deleting recipe-owned user data",
-        )
-        removal.add_argument(
-            "--allow-copy",
-            action="store_true",
-            help="copy a retained payload when neither a hard link nor a reflink is available",
-        )
-        removal.add_argument(
-            "--trial-registry",
-            type=Path,
-            action="append",
-            default=[],
-            help="Git common directory holding retained trials (repeatable)",
         )
         removal.add_argument("--json", action="store_true")
         if action == "clean":
@@ -434,14 +412,14 @@ def main(argv: list[str] | None = None) -> int:
 
             return run_tui()
         if args.action in {"remove", "clean"}:
-            return removal_command(args, checkout=ROOT)
+            return removal_command(args)
         if args.action == "ps":
             return _ps(args)
         if args.action == "status" and args.json:
             return _status(args)
         if args.action in ("jobs", "recover", "cancel", "authenticate"):
             if args.action == "recover" and args.removal:
-                return recover_command(args, checkout=ROOT)
+                return recover_command(args)
             return operation_command(args)
         if args.action not in ("start", "list", "doctor", "readiness", "prepare"):
             return _lifecycle(args)

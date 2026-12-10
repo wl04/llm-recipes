@@ -32,53 +32,21 @@ def write_source(directory: Path) -> None:
 
 
 @pytest.mark.parametrize("layout", ["recipes/old", "recipes/other/prepared/v0.2.18"])
-def test_shared_source_imports_completed_preparation_offline(tmp_path: Path, layout: str) -> None:
+def test_shared_source_fetches_without_importing_recipe_tensors(
+    tmp_path: Path, layout: str
+) -> None:
     donor = tmp_path / layout
     write_source(donor / "mtp")
     (donor / "prepared.json").write_text(
         json.dumps({"models": {"mtp": {"repository": REPO, "revision": REV}}})
     )
-    fetch = Mock(side_effect=AssertionError("unexpected fetch"))
-    ready = source.shared_source(tmp_path, REPO, REV, HASHES, fetch)
-
-    assert (ready / "tensors/mtp.test.bin").read_bytes() == PAYLOAD
-    assert source.shared_source(tmp_path, REPO, REV, HASHES, fetch) == ready
-    fetch.assert_not_called()
-
-
-@pytest.mark.parametrize("fault", ["hash", "absent", "revision", "inventory", "manifest"])
-def test_shared_source_fetches_when_donor_is_unsuitable(tmp_path: Path, fault: str) -> None:
-    donor = tmp_path / "recipes/old"
-    write_source(donor / "mtp")
-    (donor / "prepared.json").write_text(
-        json.dumps(
-            {
-                "models": {
-                    "mtp": {
-                        "repository": REPO,
-                        "revision": "b" * 40 if fault == "revision" else REV,
-                    }
-                }
-            }
-        )
-    )
-    tensor = donor / "mtp/tensors/mtp.test.bin"
-    if fault == "hash":
-        tensor.write_bytes(b"bad!")
-        (tensor.parent / "verified.json").write_text(
-            json.dumps({"mtp.test": [4, tensor.stat().st_mtime_ns, HASHES["mtp.test"]]})
-        )
-    elif fault == "absent":
-        tensor.unlink()
-    elif fault == "inventory":
-        (donor / "mtp/mtp-inventory.json").write_text("{}")
-    elif fault == "manifest":
-        (donor / "mtp/mtp-manifest.json").write_text("[]")
-
     fetch = Mock(side_effect=write_source)
+
     ready = source.shared_source(tmp_path, REPO, REV, HASHES, fetch)
-    assert (ready / "tensors/mtp.test.bin").read_bytes() == PAYLOAD
+
     fetch.assert_called_once()
+    assert (ready / "tensors/mtp.test.bin").read_bytes() == PAYLOAD
+    assert not (ready / "tensors/mtp.test.bin").samefile(donor / "mtp/tensors/mtp.test.bin")
 
 
 def test_shared_source_serializes_concurrent_recipes(tmp_path: Path) -> None:

@@ -10,6 +10,7 @@ from removal_journal import (
     finish_deletion_retirement,
     open_deletion_journal,
     read_deletions,
+    removal_operations,
 )
 
 pytestmark = pytest.mark.usefixtures("owner_only_umask")
@@ -62,7 +63,7 @@ def test_deletion_journal_recovers_interrupted_retirement_cleanup(
     info = target.lstat()
     entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
     registry = prefix / "operations/removal"
-    marker = registry / f".retired-{OPERATION}"
+    marker = registry / f".deleted-{OPERATION}"
 
     with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)) as journal:
         journal.remove_entries()
@@ -105,7 +106,7 @@ def test_finish_deletion_retirement_syncs_registry_after_interrupted_final_sync(
     info = target.lstat()
     entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
     registry = prefix / "operations/removal"
-    marker = registry / f".retired-{OPERATION}"
+    marker = registry / f".deleted-{OPERATION}"
     sync = os.fsync
 
     def sync_until_marker_is_removed(descriptor: int) -> None:
@@ -135,7 +136,7 @@ def test_finish_deletion_retirement_syncs_registry_after_interrupted_final_sync(
 
 def test_deletion_journal_resumes_approved_entries_after_write_failure(tmp_path: Path) -> None:
     prefix, models = tmp_path / "prefix", tmp_path / "models"
-    target = models / "recipes" / "recipe"
+    target = models / "recipes" / "alpha"
     target.mkdir(parents=True)
     (target / "model").write_bytes(b"model")
     info = target.lstat()
@@ -336,7 +337,7 @@ def test_deletion_journal_record_pins_schema_and_scope(tmp_path: Path) -> None:
     assert (restored.models, restored.recipe, restored.categories) == (models, "beta", ("logs",))
     record = prefix / "operations/removal" / OPERATION / "deletion.json"
     document = json.loads(record.read_bytes())
-    assert document["schema"] == 3
+    assert document["schema"] == 4
     record.write_text(json.dumps({**document, "schema": 1}, sort_keys=True))
 
     with pytest.raises(ValueError, match="Unsupported deletion journal schema"):
@@ -383,3 +384,59 @@ def test_deletion_journal_rejects_out_of_order_durable_progress(tmp_path: Path) 
         read_deletions(prefix, OPERATION)
 
     assert all(item.path.exists() for item in approved)
+
+
+@pytest.mark.parametrize(
+    "outside_scope",
+    ["models/bundle", ".cache/strata", "projectors/model", "recipes/beta", "comfyui-trials/v1"],
+)
+def test_create_deletion_journal_rejects_shared_or_other_recipe_entries(
+    tmp_path: Path, outside_scope: str
+) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / outside_scope
+    target.mkdir(parents=True)
+    identity = target.stat()
+    entry = pin_removal_entry(
+        target, (identity.st_dev, identity.st_ino), operation=OPERATION, index=0
+    )
+
+    with (
+        pytest.raises(ValueError, match="scope"),
+        create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)),
+    ):
+        pytest.fail("Published deletion intent outside recipe scope")
+
+    assert target.is_dir()
+    assert removal_operations(prefix) == ()
+
+
+@pytest.mark.parametrize("kind", ["directory", "symlink", "hardlink", "nonprivate", "wrong_name"])
+def test_open_deletion_journal_rejects_untrusted_record_residue(tmp_path: Path, kind: str) -> None:
+    prefix, models = tmp_path / "prefix", tmp_path / "models"
+    target = models / "artifact"
+    target.mkdir(parents=True)
+    info = target.stat()
+    entry = pin_removal_entry(target, (info.st_dev, info.st_ino), operation=OPERATION, index=0)
+    with create_deletion_journal(prefix, OPERATION, models, "alpha", (entry,)):
+        pass
+    directory = prefix / "operations/removal" / OPERATION
+    extra = directory / (".record-meta" if kind == "wrong_name" else f".record-{'f' * 32}")
+    if kind == "directory":
+        extra.mkdir()
+    elif kind == "symlink":
+        extra.symlink_to(target)
+    elif kind == "hardlink":
+        extra.hardlink_to(directory / "deletion.json")
+    else:
+        extra.touch()
+        extra.chmod(0o640 if kind == "nonprivate" else 0o600)
+
+    with (
+        pytest.raises(ValueError, match="Unexpected deletion journal entries"),
+        open_deletion_journal(prefix, OPERATION),
+    ):
+        pytest.fail("Opened a journal containing untrusted residue")
+
+    assert extra.exists()
+    assert target.is_dir()

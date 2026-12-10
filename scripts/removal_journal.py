@@ -1,4 +1,4 @@
-"""Durable, ordered deletion progress for an already approved and preserved scope."""
+"""Durable, ordered deletion progress for an already approved deletion scope."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -15,13 +15,18 @@ from uuid import uuid4
 
 from atomic_rename import rename_without_replacement
 from lifecycle_locks import file_guard
+from local_artifacts import SHARED_DATA_DIRECTORIES
 from private_records import read_private_record, replace_private_record
 from removal_entries import EntryIdentity, RemovalEntry, RemovalState, remove_entry
 
 _RECORD = "deletion.json"
 _MAX_BYTES = 4 * 1024 * 1024
+_RECORD_TEMPORARY = re.compile(r"\.record-[0-9a-f]{32}")
 _RECIPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-_EVIDENCE = re.compile(r"transfer-([0-9a-f]{64})\.json")
+_SCHEMA = 4
+_RETIRED = ".deleted-"
+_LEGACY_RETIRED = ".retired-"
+_UNSUPPORTED = "Use compatible software to finish the operation or manually reconcile its scope."
 JournalState = Literal["active", "retiring", "complete"]
 
 
@@ -32,10 +37,13 @@ class DeletionProgress:
     recipe: str
     entries: tuple[RemovalEntry, ...]
     categories: tuple[str, ...] | None = None
+    user_data_approved: bool = False
 
     def __post_init__(self) -> None:
         _operation_id(self.operation)
         _recipe_id(self.recipe)
+        if type(self.user_data_approved) is not bool:
+            raise ValueError("Invalid user-data approval")
         if self.categories is not None and (
             not self.categories
             or len(set(self.categories)) != len(self.categories)
@@ -72,46 +80,15 @@ class DeletionJournal:
     @property
     def entries(self) -> tuple[RemovalEntry, ...]:
         """The exact saved entries; reading them does not authorize deletion."""
+        return self.progress.entries
+
+    @property
+    def progress(self) -> DeletionProgress:
+        """The durable intent and progress this writer opened."""
         progress = self._progress
         if progress is None:
             raise ValueError("Reopen the deletion journal before retrying")
-        return progress.entries
-
-    def record_evidence(self, token: str, content: bytes) -> None:
-        """Durably keep recovery evidence for the transfer identified by ``token``."""
-        if len(content) > _MAX_BYTES:
-            raise ValueError("Retention transfer evidence is too large")
-        replace_private_record(self._fd, _evidence_name(token), content)
-        _check_named_directory(self._directory, self._fd)
-
-    def read_evidence(self, token: str) -> bytes | None:
-        """Return saved recovery evidence for ``token``, or None when absent."""
-        try:
-            content = read_private_record(self._fd, _evidence_name(token), max_bytes=_MAX_BYTES)
-        except FileNotFoundError:
-            return None
-        _check_named_directory(self._directory, self._fd)
-        return content
-
-    def remove_evidence(self, token: str) -> None:
-        """Drop recovery evidence this operation has settled or cannot recover."""
-        try:
-            os.unlink(_evidence_name(token), dir_fd=self._fd)
-        except FileNotFoundError:
-            pass
-        else:
-            os.fsync(self._fd)
-        _check_named_directory(self._directory, self._fd)
-
-    def evidence_tokens(self) -> tuple[str, ...]:
-        """List transfer tokens with published recovery evidence."""
-        try:
-            names = sorted(os.listdir(self._fd))
-        except OSError as error:
-            raise ValueError(f"Cannot inspect retention evidence: {self._directory}") from error
-        tokens = tuple(token for name in names if (token := _evidence_token(name)) is not None)
-        _check_named_directory(self._directory, self._fd)
-        return tokens
+        return progress
 
     def remove_entries(self, *, check: Callable[[RemovalEntry], None] | None = None) -> None:
         """Apply or resume recorded entries after the caller rechecks scope under guards."""
@@ -138,9 +115,7 @@ class DeletionJournal:
         with _pinned_directory(self._directory.parent) as parent:
             _check_named_directory(self._directory.parent, parent)
             self._check_progress(progress)
-            unexpected = _unexpected_entries(_directory_entries(self._directory, self._fd))
-            if unexpected:
-                raise ValueError(f"Unexpected deletion journal entries: {unexpected}")
+            _require_deletion_records(self._directory, self._fd)
             rename_without_replacement(parent, self._directory.name, marker.name)
             _check_named_directory(marker, self._fd)
             _check_named_directory(marker.parent, parent)
@@ -197,9 +172,15 @@ def removal_operations(prefix: Path) -> tuple[str, ...]:
         operations: dict[str, None] = {}
         try:
             for name in sorted(os.listdir(descriptor)):
-                operation = name.removeprefix(".retired-")
+                operation = (
+                    name.removeprefix(_RETIRED)
+                    if name.startswith(_RETIRED)
+                    else name.removeprefix(_LEGACY_RETIRED)
+                )
                 if re.fullmatch(r"[0-9a-f]{32}", operation):
-                    operations.setdefault(operation, None)
+                    if operation in operations:
+                        raise ValueError(f"Conflicting removal journal entries for {operation}")
+                    operations[operation] = None
                 elif not _unpublished_directory(descriptor, name):
                     raise ValueError(f"Unrecognized removal journal entry: {directory / name}")
         except OSError as error:
@@ -214,6 +195,7 @@ def removal_journal_state(prefix: Path, operation: str) -> JournalState:
     if not directory.parent.is_dir():
         return "complete"
     with _pinned_directory(directory.parent) as parent:
+        _require_no_legacy_marker(directory, parent)
         if _observe_marker(_retirement_marker(directory), parent) is not None:
             return "retiring"
         try:
@@ -226,7 +208,6 @@ def removal_journal_state(prefix: Path, operation: str) -> JournalState:
 _IN_FLIGHT_BLOCKERS = (
     "Registered output directory is missing: ",
     "Unresolved log ownership: ",
-    "Unresolved transfer staging: ",
 )
 
 
@@ -234,11 +215,29 @@ _IN_FLIGHT_BLOCKERS = (
 class RemovalRecovery:
     """One published journal and the exact paths its saved entries already cover."""
 
-    operation: str
-    covered: frozenset[Path]
-    models: Path
-    recipe: str
-    categories: tuple[str, ...] | None = None
+    progress: DeletionProgress
+
+    @property
+    def operation(self) -> str:
+        return self.progress.operation
+
+    @property
+    def recipe(self) -> str:
+        return self.progress.recipe
+
+    @property
+    def models(self) -> Path:
+        return self.progress.models
+
+    @property
+    def categories(self) -> tuple[str, ...] | None:
+        return self.progress.categories
+
+    @property
+    def covered(self) -> frozenset[Path]:
+        return frozenset(
+            path for entry in self.progress.entries for path in (entry.path, entry.quarantine)
+        )
 
     def explains(self, blocker: str) -> bool:
         """Report whether this operation already durably committed to the blocked path."""
@@ -246,22 +245,13 @@ class RemovalRecovery:
             if not blocker.startswith(marker):
                 continue
             path = Path(blocker.removeprefix(marker))
-            if any(path.is_relative_to(scope) for scope in self.covered):
-                return True
-            own = _OWN_RESIDUE.fullmatch(path.name)
-            return own is not None and own[1] == self.operation
+            return any(path.is_relative_to(scope) for scope in self.covered)
         return False
 
     @classmethod
     def read(cls, prefix: Path, operation: str) -> RemovalRecovery:
         """Read saved coverage without acquiring the journal's writer lease."""
-        directory = _journal_directory(prefix, operation)
-        with _pinned_directory(directory) as descriptor:
-            progress = _read_progress(descriptor, operation)
-        covered = {path for entry in progress.entries for path in (entry.path, entry.quarantine)}
-        return cls(
-            operation, frozenset(covered), progress.models, progress.recipe, progress.categories
-        )
+        return cls(read_deletions(prefix, operation))
 
 
 def _unpublished_directory(descriptor: int, name: str) -> bool:
@@ -288,6 +278,7 @@ def finish_deletion_retirement(prefix: Path, operation: str) -> None:
             pass
         else:
             raise ValueError(f"Deletion journal still requires final verification: {directory}")
+        _require_no_legacy_marker(directory, parent)
         observed = _observe_marker(marker, parent)
         if observed is None:
             _check_named_directory(directory.parent, parent)
@@ -311,26 +302,47 @@ def _observe_marker(marker: Path, parent: int) -> os.stat_result | None:
 
 
 def _retirement_marker(directory: Path) -> Path:
-    return directory.with_name(f".retired-{directory.name}")
+    return directory.with_name(f"{_RETIRED}{directory.name}")
 
 
-_EVIDENCE_TOKEN = re.compile(r"[0-9a-f]{64}")
-_OWN_RESIDUE = re.compile(r"\.lifecycle-(?:remove|transfer)-([0-9a-f]{32})-[0-9a-f]+")
+def _require_no_legacy_marker(directory: Path, parent: int) -> None:
+    marker = directory.with_name(f"{_LEGACY_RETIRED}{directory.name}")
+    if _observe_marker(marker, parent) is not None:
+        raise ValueError(f"Unsupported legacy deletion retirement: {marker}. {_UNSUPPORTED}")
 
 
-def _evidence_name(token: str) -> str:
-    if _EVIDENCE_TOKEN.fullmatch(token) is None:
-        raise ValueError("Invalid retention transfer evidence token")
-    return f"transfer-{token}.json"
+def _require_deletion_records(directory: Path, descriptor: int) -> tuple[bool, tuple[str, ...]]:
+    """Distinguish durable intent from private files never published by atomic replacement."""
+    names = _directory_entries(directory, descriptor)
+    temporary: list[str] = []
+    unexpected: list[str] = []
+    for name in sorted(names - {_RECORD}):
+        if not _RECORD_TEMPORARY.fullmatch(name):
+            unexpected.append(name)
+            continue
+        try:
+            info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            # A read-only observer can race a writer publishing the temporary.
+            continue
+        if (
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.geteuid()
+            and not stat.S_IMODE(info.st_mode) & ~0o600
+            and info.st_nlink == 1
+            and info.st_size <= _MAX_BYTES
+        ):
+            temporary.append(name)
+        else:
+            unexpected.append(name)
+    if unexpected:
+        raise ValueError(f"Unexpected deletion journal entries: {unexpected}. {_UNSUPPORTED}")
+    return _RECORD in names, tuple(temporary)
 
 
-def _evidence_token(name: str) -> str | None:
-    saved = _EVIDENCE.fullmatch(name)
-    return None if saved is None else saved[1]
-
-
-def _unexpected_entries(names: Iterable[str]) -> list[str]:
-    return sorted(name for name in names if name != _RECORD and _evidence_token(name) is None)
+def _discard_record_temporaries(descriptor: int, temporary: tuple[str, ...]) -> None:
+    for name in temporary:
+        os.unlink(name, dir_fd=descriptor)
 
 
 def _require_completed(progress: DeletionProgress) -> None:
@@ -348,18 +360,13 @@ def _verify_deleted_entries(progress: DeletionProgress) -> None:
 
 def _purge_retired_directory(marker: Path, descriptor: int, parent: int, operation: str) -> None:
     try:
-        entries = _directory_entries(marker, descriptor)
-        unexpected = _unexpected_entries(entries)
-        if unexpected:
-            raise ValueError(f"Unexpected deletion retirement entries: {unexpected}")
-        recorded = _RECORD in entries
+        recorded, temporary = _require_deletion_records(marker, descriptor)
         if recorded:
             _require_completed(_read_progress(descriptor, operation))
             os.fsync(parent)
             _check_named_directory(marker, descriptor)
             _check_named_directory(marker.parent, parent)
-        for name in sorted(name for name in entries if name != _RECORD):
-            os.unlink(name, dir_fd=descriptor)
+        _discard_record_temporaries(descriptor, temporary)
         if recorded:
             os.unlink(_RECORD, dir_fd=descriptor)
         os.fsync(descriptor)
@@ -385,6 +392,7 @@ def read_deletions(prefix: Path, operation: str) -> DeletionProgress:
     directory = _journal_directory(prefix, operation)
     with _pinned_directory(directory) as descriptor:
         progress = _read_progress(descriptor, operation)
+        _require_deletion_records(directory, descriptor)
         _check_progress_scope(prefix, progress)
         _check_named_directory(directory, descriptor)
         return progress
@@ -399,10 +407,11 @@ def create_deletion_journal(
     entries: tuple[RemovalEntry, ...],
     *,
     categories: tuple[str, ...] | None = None,
+    user_data_approved: bool = False,
 ) -> Iterator[DeletionJournal]:
     """Publish durable deletion intent before any of its entries can be detached."""
     directory = _journal_directory(prefix, operation)
-    progress = DeletionProgress(operation, models, recipe, entries, categories)
+    progress = DeletionProgress(operation, models, recipe, entries, categories, user_data_approved)
     if any(entry.state != "pending" for entry in entries):
         raise ValueError("New deletion entries must be pending")
     _check_progress_scope(prefix, progress)
@@ -423,6 +432,7 @@ def _publish_intent(directory: Path, progress: DeletionProgress) -> Iterator[int
     staging = directory.with_name(f".new-{uuid4().hex}")
     with _pinned_directory(directory.parent) as parent:
         marker = _retirement_marker(directory)
+        _require_no_legacy_marker(directory, parent)
         if _observe_marker(marker, parent) is not None:
             raise ValueError(f"Deletion retirement requires reconciliation: {marker}")
         try:
@@ -453,14 +463,17 @@ def open_deletion_journal(prefix: Path, operation: str) -> Iterator[DeletionJour
         _pinned_directory(directory) as descriptor,
     ):
         progress = _read_progress(descriptor, operation)
+        _check_progress_scope(prefix, progress)
+        _, temporary = _require_deletion_records(directory, descriptor)
         with _pinned_directory(directory.parent) as parent:
+            _check_named_directory(directory, descriptor)
+            _discard_record_temporaries(descriptor, temporary)
             os.fsync(descriptor)
             os.fsync(parent)
             _check_named_directory(directory.parent, parent)
             _check_named_directory(directory, descriptor)
             if _read_progress(descriptor, operation) != progress:
                 raise ValueError("Deletion journal changed during recovery")
-        _check_progress_scope(prefix, progress)
         yield from _borrow_writer(directory, descriptor, progress)
 
 
@@ -503,12 +516,34 @@ def _check_progress_scope(prefix: Path, progress: DeletionProgress) -> None:
     models = progress.models
     if models.is_relative_to(prefix) or prefix.is_relative_to(models):
         raise ValueError("Deletion requires separate runtime and model roots")
-    protected = (prefix / "operations" / "removal", prefix / "locks")
+    shared = tuple(models / name for name in (*SHARED_DATA_DIRECTORIES, "comfyui-trials"))
     for entry in progress.entries:
-        if prefix.is_relative_to(entry.path) or any(
-            path.is_relative_to(entry.path) or entry.path.is_relative_to(path) for path in protected
+        path = entry.path
+        if prefix.is_relative_to(path) or any(
+            root.is_relative_to(path) or path.is_relative_to(root) for root in shared
         ):
-            raise ValueError(f"Deletion entry overlaps journal or locks: {entry.path}")
+            raise ValueError(f"Deletion entry overlaps protected scope: {path}")
+        if path.is_relative_to(prefix) and path.parent not in (
+            prefix / "operations/preparation",
+            prefix / "ownership/outputs",
+        ):
+            raise ValueError(f"Deletion entry overlaps protected runtime scope: {path}")
+        if path.is_relative_to(models) and not _matches_data_scope(progress, path):
+            raise ValueError(f"Deletion entry is outside its recipe scope: {path}")
+
+
+def _matches_data_scope(progress: DeletionProgress, path: Path) -> bool:
+    root, *parts = path.relative_to(progress.models).parts
+    recipe = progress.recipe
+    if root == "recipes":
+        return parts == [recipe]
+    if root == "comfyui-backups":
+        return len(parts) == 2 and parts[1] == recipe
+    if root == "baselines":
+        return bool(parts) and parts[0] == recipe
+    if root == "logs":
+        return len(parts) == 1
+    return True
 
 
 @contextmanager
@@ -545,7 +580,7 @@ def _ensure_directory(path: Path) -> None:
 
 
 def _encode(progress: DeletionProgress) -> bytes:
-    document = {"schema": 3, **asdict(progress)}
+    document = {"schema": _SCHEMA, **asdict(progress)}
     return json.dumps(document, sort_keys=True, default=str).encode() + b"\n"
 
 
@@ -564,8 +599,8 @@ def _read_progress(descriptor: int, operation: str) -> DeletionProgress:
     content = read_private_record(descriptor, _RECORD, max_bytes=_MAX_BYTES)
     try:
         raw = json.loads(content)
-        if raw["schema"] != 3:
-            raise ValueError("Unsupported deletion journal schema")
+        if raw["schema"] != _SCHEMA:
+            raise ValueError(f"Unsupported deletion journal schema. {_UNSUPPORTED}")
         if raw["operation"] != operation:
             raise ValueError("Invalid deletion journal identity")
         saved = raw.get("categories")
@@ -576,6 +611,7 @@ def _read_progress(descriptor: int, operation: str) -> DeletionProgress:
             str(raw["recipe"]),
             tuple(_entry(item) for item in raw["entries"]),
             categories,
+            raw["user_data_approved"],
         )
         if _encode(progress) != content:
             raise ValueError("Noncanonical deletion journal")

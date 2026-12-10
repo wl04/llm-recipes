@@ -15,7 +15,6 @@ from preparation_tui import PreparationScreen
 from recipe_preparation import PreparationStep, RecipePreparationPlan
 from removal_safety import RemovalPlan, RemovalSpace
 from removal_tui import RemovalScreen
-from retained_artifacts import Identity, Transfer
 from textual.widgets import TabbedContent
 from tui import LaunchScreen, LlmRecipesApp, load_recipes
 
@@ -38,40 +37,26 @@ class ScreenshotApp(LlmRecipesApp):
 
 
 def _removal_plan(recipe: str) -> RemovalPlan:
-    """Fixture inventory with an owned payload, recipe user data, and one retained transfer."""
-    donor = DEMO_MODELS / f"recipes/{recipe}/models/model.exl3"
+    """Fixture inventory with recipe-owned payloads and a retained shared bundle."""
     inventory = RemovalInventory(
         prefix=Path("/home/user/.llm-recipes"),
         models=DEMO_MODELS,
         recipe=recipe,
         artifacts=(
-            LocalArtifact(donor, "models", 1, 1001),
+            LocalArtifact(DEMO_MODELS / f"recipes/{recipe}", "models", 1, 1001),
             LocalArtifact(DEMO_MODELS / f"logs/{recipe}", "logs", 1, 1002),
             LocalArtifact(DEMO_MODELS / f"baselines/{recipe}", "baselines", 1, 1003),
         ),
-        shared=(DEMO_MODELS / "runtimes/exllamav3-tabbyapi",),
+        shared=(DEMO_MODELS / "models/example-exl3",),
         blockers=(),
         user_data=(DEMO_MODELS / f"recipes/{recipe}/input/reference.png",),
     )
-    transfers = (
-        Transfer(
-            1,
-            DEMO_MODELS / "recipes/coding/models/model.exl3",
-            donor,
-            donor,
-            Identity(1, 1001, 0o100644, 0, 2_684_354_560),
-            (),
-            2_684_354_560,
-            True,
-        ),
-    )
     return RemovalPlan(
         inventory,
-        transfers,
         (),
         None,
         (),
-        RemovalSpace(32_212_254_720, 28_991_029_248, 2_684_354_560),
+        RemovalSpace(32_212_254_720, 28_991_029_248),
     )
 
 
@@ -135,7 +120,7 @@ async def capture() -> dict[str, str]:
         removal = RemovalScreen(example, DEMO_MODELS)
         await app.push_screen(removal)
         await pilot.pause()
-        removal._previewed(_removal_plan(example.name), (DEMO_MODELS / ".cache",), (), "")
+        removal._previewed(_removal_plan(example.name), (), "")
         await pilot.pause()
         removal_preview = app.export_screenshot(title="llm-recipes removal preview")
 

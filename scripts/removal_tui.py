@@ -8,7 +8,6 @@ from typing import ClassVar
 from launcher import Recipe, refresh_sudo_ticket
 from paths import runtime_prefix
 from recipe_ids import canonical_recipe_id
-from removal_cli import CHECKOUT, trial_registries
 from removal_execution import execute_removal, recover_removal
 from removal_journal import removal_journal_state, removal_operations
 from removal_safety import REMOVAL_CATEGORIES, RemovalPlan, plan_removal
@@ -44,7 +43,6 @@ class RemovalScreen(ModalScreen[str]):
         self.plan: RemovalPlan | None = None
         self.busy = False
         self.armed = False
-        self.registries: tuple[Path, ...] = ()
         self.pending: tuple[str, ...] = ()
         self._operation: str | None = None
         self._summary = ""
@@ -82,18 +80,13 @@ class RemovalScreen(ModalScreen[str]):
                         yield self._make_checkbox(category, identifier=CATEGORY_PREFIX + category)
             with VerticalScroll(id="removal-details"):
                 yield Static(
-                    "Preview the exact paths, transfers, and user data before confirming.",
+                    "Preview the exact paths and user data before confirming.",
                     id="removal-scope",
                     markup=False,
                 )
             yield self._make_checkbox(
                 "Authorize deleting recipe-owned user data",
                 identifier="removal-user-data",
-                disabled=True,
-            )
-            yield self._make_checkbox(
-                "Allow a verified copy when neither a hard link nor a reflink is available",
-                identifier="removal-allow-copy",
                 disabled=True,
             )
             yield Static("", id="removal-status", markup=False)
@@ -124,8 +117,6 @@ class RemovalScreen(ModalScreen[str]):
         for checkbox in self._checkboxes:
             if checkbox.id == "removal-user-data":
                 checkbox.disabled = self.busy or plan is None or not plan.inventory.user_data
-            elif checkbox.id == "removal-allow-copy":
-                checkbox.disabled = self.busy or plan is None or not plan.transfers
             else:
                 checkbox.disabled = self.busy
         confirm = self.query_one("#removal-confirm", Button)
@@ -225,26 +216,19 @@ class RemovalScreen(ModalScreen[str]):
                 canonical_recipe_id(self.recipe.name),
                 categories=tuple(categories) if categories is not None else None,
             )
-            registries = trial_registries(CHECKOUT, ())
-            pending = tuple(
-                operation
-                for operation in removal_operations(prefix)
-                if removal_journal_state(prefix, operation) != "complete"
-            )
+            pending = removal_operations(prefix)
         except WORKER_ERRORS as error:
-            self.app.call_from_thread(self._previewed, None, (), (), str(error))
+            self.app.call_from_thread(self._previewed, None, (), str(error))
         else:
-            self.app.call_from_thread(self._previewed, plan, registries, pending, "")
+            self.app.call_from_thread(self._previewed, plan, pending, "")
 
     def _previewed(
         self,
         plan: RemovalPlan | None,
-        registries: tuple[Path, ...],
         pending: tuple[str, ...],
         error: str,
     ) -> None:
         self.plan = plan
-        self.registries = registries
         self.pending = pending
         self._operation = pending[0] if pending else None
         self.busy = False
@@ -253,7 +237,7 @@ class RemovalScreen(ModalScreen[str]):
         if plan is None:
             self._status(error, "error")
             return
-        self.query_one("#removal-scope", Static).update(self._describe(plan, registries, pending))
+        self.query_one("#removal-scope", Static).update(self._describe(plan, pending))
         if pending:
             self._status(
                 f"Removal journal {pending[0]} awaits reconciliation; choose Reconcile.", "blocked"
@@ -268,31 +252,20 @@ class RemovalScreen(ModalScreen[str]):
     def _describe(
         self,
         plan: RemovalPlan,
-        registries: tuple[Path, ...],
         pending: tuple[str, ...],
     ) -> Text:
         inventory = plan.inventory
         text = Text(f"{self.kind} {inventory.recipe} in {inventory.models}\n")
-        text.append(
-            f"Trial registries: {', '.join(str(path) for path in registries)}\n", style="dim"
-        )
         for artifact in inventory.artifacts:
             text.append(f"delete {artifact.kind}: {artifact.path}\n")
         for artifact in plan.excluded:
             text.append(f"kept outside selected categories: {artifact.path}\n", style="dim")
         for path in inventory.shared:
             text.append(f"retained shared resource: {path}\n", style="cyan")
-        for transfer in plan.transfers:
-            text.append(
-                f"preserve: {transfer.link} from {transfer.source} "
-                f"({transfer.logical_bytes:,} bytes)\n",
-                style="cyan",
-            )
         space = plan.space
         text.append(
             f"space: {space.logical_bytes:,} bytes in scope; estimated reclaimable "
-            f"{space.reclaimable_bytes:,} bytes; extra space for independent copies up to "
-            f"{space.staging_bytes:,} bytes\n",
+            f"{space.reclaimable_bytes:,} bytes\n",
             style="dim",
         )
         for path in inventory.user_data:
@@ -321,8 +294,7 @@ class RemovalScreen(ModalScreen[str]):
             self.query_one("#removal-confirm", Button).focus()
             self._status(
                 f"Choose Confirm to delete {len(plan.inventory.artifacts)} path(s) in "
-                f"{plan.inventory.models}; {len(plan.transfers)} retained consumer path(s) are "
-                "published before any deletion.",
+                f"{plan.inventory.models}. Shared artifacts are not deleted.",
                 "warning",
             )
             return
@@ -331,29 +303,15 @@ class RemovalScreen(ModalScreen[str]):
         self._operation = None
         self._controls()
         self._status("Revalidating the approved scope under the data-root lock…")
-        self._execute(
-            plan,
-            self.registries,
-            user_data.value,
-            self._checkbox("removal-allow-copy").value,
-        )
+        self._execute(plan, user_data.value)
 
     @work(thread=True)
-    def _execute(
-        self,
-        plan: RemovalPlan,
-        registries: tuple[Path, ...],
-        confirm_user_data: bool,
-        allow_copy: bool,
-    ) -> None:
+    def _execute(self, plan: RemovalPlan, confirm_user_data: bool) -> None:
         try:
             result = execute_removal(
                 plan,
-                checkout=CHECKOUT,
-                trial_registries=registries,
                 confirm=True,
                 confirm_user_data=confirm_user_data,
-                allow_copy=allow_copy,
                 started=lambda operation: self.app.call_from_thread(
                     self._journal_started, operation
                 ),
@@ -363,8 +321,7 @@ class RemovalScreen(ModalScreen[str]):
         else:
             self.app.call_from_thread(
                 self._finished,
-                f"Deleted {len(result.deleted)} path(s) and preserved "
-                f"{len(result.preserved)} retained consumer(s)",
+                f"Deleted {len(result.deleted)} path(s)",
                 "success",
             )
 
@@ -390,53 +347,38 @@ class RemovalScreen(ModalScreen[str]):
         if not root or operation is None:
             self._status("Enter a data root before reconciling.", "error")
             return
-        allow_copy = self._checkbox("removal-allow-copy").value
         self.busy = True
         self._controls()
         self._status(f"Reconciling removal journal {operation}…")
-        self._reconcile(Path(root), operation, allow_copy)
+        self._reconcile(Path(root), operation)
 
     @work(thread=True)
-    def _reconcile(self, models: Path, operation: str, allow_copy: bool) -> None:
+    def _reconcile(self, models: Path, operation: str) -> None:
         prefix = runtime_prefix().expanduser().resolve()
         try:
             state = removal_journal_state(prefix, operation)
-            registries = trial_registries(CHECKOUT, ())
-            result = recover_removal(
-                prefix,
-                models,
-                operation,
-                checkout=CHECKOUT,
-                trial_registries=registries,
-                allow_copy=allow_copy,
-            )
+            result = recover_removal(prefix, models, operation)
         except WORKER_ERRORS as error:
             self.app.call_from_thread(self._finished, str(error), "error")
         else:
-            self.app.call_from_thread(
-                self._reconciled, operation, state, registries, result.deleted, result.preserved
-            )
+            self.app.call_from_thread(self._reconciled, operation, state, result.deleted)
 
     def _reconciled(
         self,
         operation: str,
         state: str,
-        registries: tuple[Path, ...],
         deleted: tuple[Path, ...],
-        preserved: tuple[Path, ...],
     ) -> None:
         self.busy = False
         self.armed = False
         self.plan = None
-        self.registries = registries
         self.pending = tuple(item for item in self.pending if item != operation)
         self._operation = self.pending[0] if self.pending else None
         complete = state == "complete"
         summary = (
             "No pending removal journal; nothing to apply"
             if complete
-            else f"Reconciled {operation}: published {len(deleted)} pending path(s) and preserved "
-            f"{len(preserved)} retained consumer(s)"
+            else f"Reconciled {operation}: deleted {len(deleted)} pending path(s)"
         )
         self._summary = summary
         self._controls()

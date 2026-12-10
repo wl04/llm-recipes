@@ -44,7 +44,6 @@ def test_plan_cleanup_blocks_overlap_with_an_unselected_registered_output(tmp_pa
 
     assert [item.path for item in plan.inventory.artifacts] == [baseline]
     assert [item.path for item in plan.excluded] == [logs]
-    assert plan.transfers == ()
     assert any("overlaps retained logs path" in issue for issue in plan.blockers)
 
 
@@ -111,7 +110,7 @@ def test_guard_removal_scope_refuses_a_stopped_container_mounting_the_scope(
     assert target.is_dir()
 
 
-def test_plan_removal_includes_retained_comfyui_trial_references(tmp_path: Path) -> None:
+def test_plan_removal_blocks_retained_comfyui_trial_references(tmp_path: Path) -> None:
     prefix, models = tmp_path / "prefix", tmp_path / "models"
     donor = models / "recipes/alpha"
     donor.mkdir(parents=True)
@@ -127,7 +126,7 @@ def test_plan_removal_includes_retained_comfyui_trial_references(tmp_path: Path)
 
     plan = plan_removal(prefix, models, "alpha")
 
-    assert [(transfer.link, transfer.source) for transfer in plan.transfers] == [(link, weights)]
+    assert any(str(link) in blocker for blocker in plan.blockers)
     assert link.readlink() == weights
     assert weights.read_bytes() == b"weights"
 
@@ -137,8 +136,9 @@ def test_plan_removal_rejects_dangling_redirect_of_comfyui_trial_root(tmp_path: 
     (models / "recipes/alpha").mkdir(parents=True)
     (models / "comfyui-trials").symlink_to("missing/../comfyui-trials", target_is_directory=True)
 
-    with pytest.raises(ValueError, match="Not a real consumer directory"):
-        plan_removal(prefix, models, "alpha")
+    plan = plan_removal(prefix, models, "alpha")
+
+    assert any("Expected a real directory" in blocker for blocker in plan.blockers)
 
 
 def test_plan_removal_reports_blocker_for_nondirectory_consumer_path(tmp_path: Path) -> None:
@@ -149,28 +149,9 @@ def test_plan_removal_reports_blocker_for_nondirectory_consumer_path(tmp_path: P
 
     plan = plan_removal(prefix, models, "alpha")
 
-    assert plan.blockers == (f"Not a real consumer directory: {projectors}",)
-
-
-def test_guard_removal_scope_checks_retained_consumer_mounts_before_yielding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    prefix, models = tmp_path / "prefix", tmp_path / "models"
-    donor = models / "recipes/alpha"
-    consumer = models / "recipes/beta"
-    donor.mkdir(parents=True)
-    consumer.mkdir()
-    (donor / "model.gguf").write_bytes(b"weights")
-    link = consumer / "model.gguf"
-    link.symlink_to("../alpha/model.gguf")
-    plan = plan_removal(prefix, models, "alpha")
-    engine = Mock(spec=DockerEngine)
-    inspection = Mock(return_value=())
-    monkeypatch.setattr("removal_safety.inspect_recorded_bindings", inspection)
-
-    with guard_removal_scope(plan, engine=engine):
-        inspection.assert_called_once_with((donor, consumer), prefix=prefix, current=engine)
-        assert link.is_symlink()
+    assert plan.blockers == (
+        f"Cannot inspect consumer root {projectors}: Expected a real directory",
+    )
 
 
 def _published_journal(prefix: Path, models: Path, operation: str, target: Path) -> None:
@@ -198,18 +179,20 @@ def test_guard_removal_scope_allows_only_the_journal_under_recovery(
     ):
         pytest.fail("Accepted a scope while a removal journal awaits reconciliation")
 
+    with guard_removal_scope(plan, engine=engine, recovery=RemovalRecovery.read(prefix, "a" * 32)):
+        assert recipe.is_dir()
+
+    _published_journal(prefix, models, "b" * 32, recipe)
+    other = RemovalRecovery.read(prefix, "b" * 32)
     with (
         pytest.raises(ValueError, match="requires reconciliation"),
         guard_removal_scope(
             plan,
             engine=engine,
-            recovery=RemovalRecovery("b" * 32, frozenset({recipe}), models, "alpha"),
+            recovery=other,
         ),
     ):
         pytest.fail("Recovery hid an unrelated removal journal")
-
-    with guard_removal_scope(plan, engine=engine, recovery=RemovalRecovery.read(prefix, "a" * 32)):
-        assert recipe.is_dir()
 
 
 def test_tolerate_in_flight_keeps_blockers_the_journal_does_not_cover(tmp_path: Path) -> None:
@@ -219,22 +202,25 @@ def test_tolerate_in_flight_keeps_blockers_the_journal_does_not_cover(tmp_path: 
     unrelated = Path("/elsewhere/logs")
     covered = models / "logs/alpha"
     operation = "a" * 32
-    own_quarantine = models / f"logs/alpha/.lifecycle-remove-{operation}-1"
+    own_quarantine = covered.parent / f".lifecycle-remove-{operation}-0"
     own_staging = models / f"recipes/beta/models/.lifecycle-transfer-{operation}-0a1b2c3d"
     foreign = models / f"logs/gamma/.lifecycle-remove-{'f' * 32}-0"
     blocking = replace(
         plan,
         blockers=(
             f"Unresolved log ownership: {covered}",
-            f"Unresolved transfer staging: {own_staging}",
+            f"Unresolved legacy transfer staging: {own_staging}",
             f"Unresolved log ownership: {own_quarantine}",
             f"Unresolved log ownership: {foreign}",
             f"Output retained by another recipe: {unrelated}",
         ),
     )
-    recovery = RemovalRecovery(operation, frozenset({covered}), models, "alpha")
+    covered.mkdir(parents=True)
+    _published_journal(prefix, models, operation, covered)
+    recovery = RemovalRecovery.read(prefix, operation)
 
     assert tolerate_in_flight(blocking, recovery).blockers == (
+        f"Unresolved legacy transfer staging: {own_staging}",
         f"Unresolved log ownership: {foreign}",
         f"Output retained by another recipe: {unrelated}",
     )
@@ -357,7 +343,7 @@ def test_plan_removal_reports_untrusted_directories_without_changing_permissions
     assert all(directory.stat().st_mode & 0o777 == 0o775 for directory in unsafe)
 
 
-def test_plan_space_separates_logical_from_reclaimable_and_staging_bytes(tmp_path: Path) -> None:
+def test_plan_space_estimates_reclaimable_bytes_with_hardlinks(tmp_path: Path) -> None:
     prefix, models = tmp_path / "prefix", tmp_path / "models"
     owned = models / "recipes/alpha/models/model.safetensors"
     owned.parent.mkdir(parents=True)
@@ -379,5 +365,4 @@ def test_plan_space_separates_logical_from_reclaimable_and_staging_bytes(tmp_pat
     plan = plan_removal(prefix, models, "alpha")
 
     assert plan.space.logical_bytes == 20
-    assert plan.space.reclaimable_bytes == 3
-    assert plan.space.staging_bytes == 12
+    assert plan.space.reclaimable_bytes == 15

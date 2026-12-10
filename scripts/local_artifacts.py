@@ -18,6 +18,7 @@ from model_artifacts import source_bundle
 from paths import create_managed_directory, data_home
 
 OutputKind = Literal["logs", "baselines"]
+SHARED_DATA_DIRECTORIES = ("models", "projectors", ".cache")
 
 
 @dataclass(frozen=True)
@@ -87,8 +88,19 @@ def _validate_output_scope(
         path.is_relative_to(recipe_baselines) and path != recipe_baselines
     ):
         return
-    reserved = ("models", "recipes", "projectors", "baselines", "logs", "comfyui-backups", ".cache")
+    reserved = (
+        *SHARED_DATA_DIRECTORIES,
+        "recipes",
+        "baselines",
+        "logs",
+        "comfyui-backups",
+    )
     if any(_overlaps(path, models / name) for name in reserved):
+        raise ValueError(f"Output overlaps managed data: {path}")
+
+
+def _require_outside_trial_scope(path: Path, models: Path) -> None:
+    if _overlaps(path, models / "comfyui-trials"):
         raise ValueError(f"Output overlaps managed data: {path}")
 
 
@@ -272,6 +284,7 @@ def reserve_output(
     if path != path.resolve():
         raise ValueError(f"Redirected output ownership path: {path}")
     _validate_output_scope(prefix, models, recipe, path, kind)
+    _require_outside_trial_scope(path, models)
     with file_guard(prefix / "locks/output-ownership.lock", exclusive=True):
         shared_logs = models / "logs"
         ambiguous = path == shared_logs
@@ -363,6 +376,11 @@ def inventory_removal(
             if owner.verified:
                 registered.add(path)
             if owner.models == str(models) and owner.recipe == recipe:
+                try:
+                    _require_outside_trial_scope(path, models)
+                except ValueError as error:
+                    blockers.append(str(error))
+                    continue
                 if not owner.verified:
                     blockers.append(f"Unresolved legacy output ownership: {path}")
                     continue
@@ -399,9 +417,7 @@ def inventory_removal(
     shared = tuple(
         path
         for path in (
-            models / "models",
-            models / "projectors",
-            models / ".cache",
+            *(models / name for name in SHARED_DATA_DIRECTORIES),
             prefix / "app",
             prefix / "builds",
         )
@@ -409,14 +425,17 @@ def inventory_removal(
     )
     recipe_data = models / "recipes" / recipe
     user_data = (
-        tuple(
-            path
-            for name in ("input", "output", "user")
-            if (path := recipe_data / name).exists() or path.is_symlink()
-        )
-        if any(item.path == recipe_data for item in artifacts)
-        else ()
+        recipe_user_data(recipe_data) if any(item.path == recipe_data for item in artifacts) else ()
     )
     return RemovalInventory(
         prefix, models, recipe, tuple(artifacts), shared, tuple(blockers), user_data
+    )
+
+
+def recipe_user_data(recipe_data: Path) -> tuple[Path, ...]:
+    """Report user directories or links at a recipe's data path."""
+    return tuple(
+        path
+        for name in ("input", "output", "user")
+        if (path := recipe_data / name).exists() or path.is_symlink()
     )

@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import re
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -95,34 +94,6 @@ def shared_source(
             validate(ready, url, hashes)
             print(f"Reusing verified MTP source: {ready}", flush=True)
             return ready
-        recipes = models / "recipes"
-        stage = parent / f"{revision}.import"
-        for pattern in ("*/prepared/*/prepared.json", "*/prepared.json"):
-            for receipt in sorted(recipes.glob(pattern)):
-                donor = receipt.parent / "mtp"
-                if not (donor / "mtp-manifest.json").is_file():
-                    continue
-                try:
-                    mtp = json.loads(receipt.read_text())["models"]["mtp"]
-                    if mtp["repository"] != repository or mtp["revision"] != revision:
-                        continue
-                    if stage.exists():
-                        shutil.rmtree(stage)
-                    (stage / "tensors").mkdir(parents=True)
-                    for metadata in ("mtp-inventory.json", "mtp-manifest.json"):
-                        shutil.copyfile(donor / metadata, stage / metadata)
-                    for name in hashes:
-                        file = Path("tensors") / f"{name}.bin"
-                        shutil.copyfile(donor / file, stage / file)
-                    validate(stage, url, hashes)
-                except (FileNotFoundError, KeyError, TypeError, ValueError) as error:
-                    print(f"Skipping MTP source {donor}: {error}", flush=True)
-                    continue
-                stage.rename(ready)
-                print(f"Imported verified MTP source from {donor}", flush=True)
-                return ready
-        if stage.exists():
-            shutil.rmtree(stage)
         partial = parent / f"{revision}.partial"
         print(f"Fetching MTP source into {partial}", flush=True)
         fetch(partial)

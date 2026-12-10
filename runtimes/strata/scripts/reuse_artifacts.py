@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from model_artifacts import (
-    CopyApprovalRequired,
     FileRecord,
     artifact_path,
     inventory,
@@ -355,25 +354,16 @@ class LocalPreparation:
             validate_pack(dest, self.pack)
         return {"inputs": self.pack, "tools": tools, "producer": producer, "files": files}
 
-    def mtp_donors(self) -> list[Path]:
-        recipes = self.data / "recipes"
-        candidates = [self.donor / "prepared.json"]
-        candidates += sorted(recipes.glob(f"*/prepared/{self.final.name}/prepared.json"))
-        candidates += sorted(recipes.glob("*/prepared/*/prepared.json"))
-        candidates += sorted(recipes.glob("*/prepared.json"))
-        return list(dict.fromkeys(path.parent for path in candidates if path.parent != self.final))
-
     def prepare_mtp(self, stage: Path, run: Callable[..., None]) -> dict[str, Any]:
         inputs = {**self.mtp, "tensors": self.tensors}
         pack_tools = self.tool_hashes("mtp_pack.py", "_paths.py")
         tools = {**pack_tools, **self.tool_hashes("mtp_rt.py", "_paths.py")}
         dest = stage / MTP
         vocab_digest = sha256(self.vocab)
-        intermediates: list[tuple[Path, dict[str, Any]]] = []
-        for donor in self.mtp_donors():
-            old = receipt(donor)
-            if not old or "mtp" not in old.get("models", {}):
-                continue
+        intermediate = None
+        donor = self.donor
+        old = receipt(donor)
+        if old and "mtp" in old.get("models", {}):
             records = artifact_receipt(donor)
             record = records.get("mtp")
             if (
@@ -391,13 +381,7 @@ class LocalPreparation:
                 vocab_matches = source_files[VOCAB]["sha256"] == vocab_digest
                 if not vocab_matches:
                     del source_files[VOCAB]
-                try:
-                    files = stage_files(source, dest, source_files, allow_copy=self.allow_copy)
-                except CopyApprovalRequired:
-                    if donor.is_relative_to(self.root):
-                        raise
-                    shutil.rmtree(dest)
-                    continue
+                files = stage_files(source, dest, source_files, allow_copy=self.allow_copy)
                 if not vocab_matches:
                     shutil.copyfile(self.vocab, dest / VOCAB)
                     files.update(inventory(dest, [VOCAB]))
@@ -409,8 +393,8 @@ class LocalPreparation:
                 return {"mtp": {**record, "files": files, "vocabulary": vocab_digest}}
             gguf = records.get("mtp_gguf")
             if gguf and gguf["inputs"] == inputs and gguf["tools"] == pack_tools:
-                intermediates.append((donor, gguf))
-        return self.rebuild_mtp(stage, run, inputs, pack_tools, tools, vocab_digest, intermediates)
+                intermediate = (donor, gguf)
+        return self.rebuild_mtp(stage, run, inputs, pack_tools, tools, vocab_digest, intermediate)
 
     def local_mtp_source(self) -> Path:
         repo, revision = self.mtp["repository"], self.mtp["revision"]
@@ -419,13 +403,12 @@ class LocalPreparation:
         if cached.exists():
             validate(cached, url, self.tensors)
             return cached
-        for donor in self.mtp_donors():
-            source = donor / "mtp"
-            if (source / "mtp-manifest.json").is_file() and source.resolve() == source:
-                old = (receipt(donor) or {}).get("models", {}).get("mtp", {})
-                if old.get("repository") == repo and old.get("revision") == revision:
-                    validate(source, url, self.tensors)
-                    return source
+        source = self.donor / "mtp"
+        if (source / "mtp-manifest.json").is_file() and source.resolve() == source:
+            old = (receipt(self.donor) or {}).get("models", {}).get("mtp", {})
+            if old.get("repository") == repo and old.get("revision") == revision:
+                validate(source, url, self.tensors)
+                return source
         raise ValueError(f"Missing local MTP tensors: {cached}")
 
     def rebuild_mtp(
@@ -436,26 +419,25 @@ class LocalPreparation:
         pack_tools: dict[str, Any],
         tools: dict[str, Any],
         vocab_digest: str,
-        intermediates: list[tuple[Path, dict[str, Any]]],
+        intermediate: tuple[Path, dict[str, Any]] | None,
     ) -> dict[str, Any]:
         quant = self.mtp["expert_quantization"]
         dest = stage / MTP
         folder = dest.parent
         folder.mkdir()
         name = f"mtp-{quant}.gguf"
-        staged_gguf: tuple[dict[str, FileRecord], dict[str, Any]] | None = None
-        for donor, old in intermediates:
+        if intermediate:
+            donor, old = intermediate
             verify_inventory(donor / "mtp", old["files"], verify=self.verify)
-            try:
-                files = stage_files(donor / "mtp", folder, old["files"], allow_copy=self.allow_copy)
-                staged_gguf = (files, old["producer"])
-                break
-            except CopyApprovalRequired:
-                if donor.is_relative_to(self.root):
-                    raise
-                shutil.rmtree(folder)
-                folder.mkdir()
-        if staged_gguf is None:
+            gguf_files = stage_files(
+                donor / "mtp", folder, old["files"], allow_copy=self.allow_copy
+            )
+            producer = old["producer"]
+            print(
+                f"{self.root.name}: rebuilding MTP runtime from the existing quantized GGUF",
+                flush=True,
+            )
+        else:
             source = self.local_mtp_source()
             print(
                 f"{self.root.name}: rebuilding MTP runtime from verified local tensors", flush=True
@@ -465,12 +447,6 @@ class LocalPreparation:
             )
             gguf_files = inventory(folder, [name])
             producer = self.build
-        else:
-            gguf_files, producer = staged_gguf
-            print(
-                f"{self.root.name}: rebuilding MTP runtime from the existing quantized GGUF",
-                flush=True,
-            )
         run("mtp_rt.py", "--gguf", str(folder / name), "--out", str(dest))
         shutil.copyfile(self.vocab, dest / VOCAB)
         validate_mtp(dest, quant)

@@ -33,7 +33,7 @@ class Checkpoint:
     filename: str
     size_bytes: int
     sha256: str
-    model_id: str | None
+    model_id: str
 
     @property
     def url(self) -> str:
@@ -47,14 +47,10 @@ class Checkpoint:
         return artifact_path(source_bundle(data_root, self.model_id), self.filename)
 
 
-def parse_checkpoint(
-    lock: object, path: Path, *, workflow: bool = False, retained_claim: bool = False
-) -> Checkpoint:
+def parse_checkpoint(lock: object, path: Path, *, workflow: bool = False) -> Checkpoint:
     if not isinstance(lock, dict):
         raise ValueError(f"Expected a model object in {path}")
-    # Historical recipe-local claims can predate the shared bundle ID.
-    if not retained_claim or "model_id" in lock:
-        source_bundle(Path(), lock.get("model_id"))
+    source_bundle(Path(), lock.get("model_id"))
     filename = r"[\w.-]+\.safetensors"
     if workflow:
         filename = rf"(?:[\w-]+/)?{filename}"
@@ -68,7 +64,7 @@ def parse_checkpoint(
             raise ValueError(f"Invalid {key} in {path}")
     if type(lock.get("size_bytes")) is not int or lock["size_bytes"] <= 0:
         raise ValueError(f"Invalid size_bytes in {path}")
-    return Checkpoint(**{"model_id": None, **lock})
+    return Checkpoint(**lock)
 
 
 def _read_lock(path: Path, lock_sha256: str | None) -> object:
@@ -91,17 +87,12 @@ def load_smoke_checkpoint(recipe: Path, *, lock_sha256: str | None = None) -> Ch
     return parse_checkpoint(_read_lock(lock, lock_sha256), lock)
 
 
-def load_workflow(
-    path: Path, *, retained_claim: bool = False, lock_sha256: str | None = None
-) -> list[Checkpoint]:
+def load_workflow(path: Path, *, lock_sha256: str | None = None) -> list[Checkpoint]:
     entries = _read_lock(path, lock_sha256)
     if not isinstance(entries, list) or not entries:
         raise ValueError(f"Expected a nonempty model list in {path}")
-    checkpoints = [
-        parse_checkpoint(entry, path, workflow=True, retained_claim=retained_claim)
-        for entry in entries
-    ]
-    return checkpoints if retained_claim else list(_model_projection(checkpoints).values())
+    checkpoints = [parse_checkpoint(entry, path, workflow=True) for entry in entries]
+    return list(_model_projection(checkpoints).values())
 
 
 def _model_projection(checkpoints: Iterable[Checkpoint]) -> dict[str, Checkpoint]:

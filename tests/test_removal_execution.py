@@ -1,17 +1,14 @@
-import hashlib
 import json
 import os
 import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 import removal_execution
 import removal_journal
-import retained_artifacts
 from docker_endpoint import DockerEngine
 from doctor import check_prepared
 from launcher import discover_recipes
@@ -25,7 +22,6 @@ from removal_journal import (
     require_no_removal_operations,
 )
 from removal_safety import plan_removal
-from retained_artifacts import Transfer
 
 _PAYLOAD = b"payload"
 _DIGEST = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"
@@ -92,12 +88,12 @@ def _consumer_link(models: Path, donor: Path) -> Path:
 
 
 def test_execute_removal_refuses_unconfirmed_scope_and_preserves_every_path(tmp_path: Path) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _consumer_link(models, _donor(models))
     plan = plan_removal(prefix, models, "alpha")
 
     with pytest.raises(ValueError, match="requires explicit confirmation"):
-        execute_removal(plan, checkout=checkout, trial_registries=(), confirm=False)
+        execute_removal(plan, confirm=False)
 
     assert (models / "recipes/alpha/donor.safetensors").read_bytes() == _PAYLOAD
     require_no_removal_operations(prefix)
@@ -106,7 +102,7 @@ def test_execute_removal_refuses_unconfirmed_scope_and_preserves_every_path(tmp_
 def test_execute_removal_requires_destructive_confirmation_for_recipe_user_data(
     tmp_path: Path,
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     user_data = models / "recipes/alpha/input/frame.png"
     user_data.parent.mkdir(parents=True)
@@ -115,7 +111,7 @@ def test_execute_removal_requires_destructive_confirmation_for_recipe_user_data(
     assert plan.inventory.user_data
 
     with pytest.raises(ValueError, match="user data"):
-        execute_removal(plan, checkout=checkout, trial_registries=(), confirm=True)
+        execute_removal(plan, confirm=True)
 
     assert user_data.read_bytes() == b"frame"
     require_no_removal_operations(prefix)
@@ -125,7 +121,8 @@ def test_execute_removal_requires_destructive_confirmation_for_recipe_user_data(
 def test_execute_removal_preserves_verified_source_used_by_another_recipe(
     tmp_path: Path,
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
+    checkout = tmp_path / "checkout"
     shutil.copytree(checkout / "recipes/beta", checkout / "recipes/alpha")
     recipes = discover_recipes(checkout / "recipes", local=False)
     source = models / "models/shared-model/model.safetensors"
@@ -141,8 +138,6 @@ def test_execute_removal_preserves_verified_source_used_by_another_recipe(
     plan = plan_removal(prefix, models, "alpha")
     execute_removal(
         plan,
-        checkout=checkout,
-        trial_registries=(),
         confirm=True,
         confirm_user_data=True,
         engine=DockerEngine("unix:///test.sock", interactive=False),
@@ -165,110 +160,10 @@ def test_reserve_output_refuses_shared_model_bundle_as_writable_logs(tmp_path: P
 
 
 @pytest.mark.usefixtures("no_containers")
-def test_recover_removal_discards_evidence_whose_consumer_scope_no_longer_exists(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    prefix, checkout, models = _roots(tmp_path)
-    donor = _donor(models)
-    link = _consumer_link(models, donor)
-    plan = plan_removal(prefix, models, "alpha")
-    retire = removal_journal.DeletionJournal.retire
-    attempts = 0
-
-    def flaky(self: removal_journal.DeletionJournal, *, verify: Callable[[], None]) -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise OSError("retirement stopped")
-        retire(self, verify=verify)
-
-    monkeypatch.setattr(removal_journal.DeletionJournal, "retire", flaky)
-
-    with pytest.raises(ValueError, match="requires recovery"):
-        execute_removal(
-            plan,
-            checkout=checkout,
-            trial_registries=(),
-            confirm=True,
-            allow_copy=True,
-            engine=Mock(spec=DockerEngine),
-        )
-
-    (operation,) = removal_operations(prefix)
-    token = hashlib.sha256(os.fsencode(link)).hexdigest()
-    evidence = prefix / "operations/removal" / operation / f"transfer-{token}.json"
-    assert evidence.is_file()
-    shutil.rmtree(models / "recipes/beta")
-
-    recovered = recover_removal(
-        prefix,
-        models,
-        operation,
-        checkout=checkout,
-        trial_registries=(),
-        engine=Mock(spec=DockerEngine),
-    )
-
-    assert recovered.preserved == ()
-    assert not evidence.exists()
-    assert not list((prefix / "operations/removal").iterdir())
-
-
-@pytest.mark.usefixtures("no_containers")
-def test_recover_removal_refuses_evidence_bound_to_another_consumer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    prefix, checkout, models = _roots(tmp_path)
-    donor = _donor(models)
-    link = _consumer_link(models, donor)
-    plan = plan_removal(prefix, models, "alpha")
-    retire = removal_journal.DeletionJournal.retire
-    attempts = 0
-
-    def flaky(self: removal_journal.DeletionJournal, *, verify: Callable[[], None]) -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise OSError("retirement stopped")
-        retire(self, verify=verify)
-
-    monkeypatch.setattr(removal_journal.DeletionJournal, "retire", flaky)
-    with pytest.raises(ValueError, match="requires recovery"):
-        execute_removal(
-            plan,
-            checkout=checkout,
-            trial_registries=(),
-            confirm=True,
-            allow_copy=True,
-            engine=Mock(spec=DockerEngine),
-        )
-
-    (operation,) = removal_operations(prefix)
-    token = hashlib.sha256(os.fsencode(link)).hexdigest()
-    evidence = prefix / "operations/removal" / operation / f"transfer-{token}.json"
-    document = json.loads(evidence.read_bytes())
-    document["link"] = str(models / "recipes/gamma/models/other.gguf")
-    evidence.write_text(json.dumps(document, sort_keys=True))
-
-    with pytest.raises(ValueError, match="does not match its identity"):
-        recover_removal(
-            prefix,
-            models,
-            operation,
-            checkout=checkout,
-            trial_registries=(),
-            engine=Mock(spec=DockerEngine),
-        )
-
-    assert evidence.is_file()
-    assert removal_journal_state(prefix, operation) == "active"
-
-
-@pytest.mark.usefixtures("no_containers")
 def test_recover_removal_refuses_a_journal_from_another_models_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     plan = plan_removal(prefix, models, "alpha")
     monkeypatch.setattr(
@@ -277,8 +172,6 @@ def test_recover_removal_refuses_a_journal_from_another_models_root(
     with pytest.raises(ValueError, match="requires recovery"):
         execute_removal(
             plan,
-            checkout=checkout,
-            trial_registries=(),
             confirm=True,
             engine=Mock(spec=DockerEngine),
         )
@@ -292,8 +185,6 @@ def test_recover_removal_refuses_a_journal_from_another_models_root(
             prefix,
             other,
             operation,
-            checkout=checkout,
-            trial_registries=(),
             engine=Mock(spec=DockerEngine),
         )
 
@@ -301,68 +192,10 @@ def test_recover_removal_refuses_a_journal_from_another_models_root(
 
 
 @pytest.mark.usefixtures("no_containers")
-def test_execute_removal_materializes_retained_consumer_before_deleting_donor(
-    tmp_path: Path,
-) -> None:
-    prefix, checkout, models = _roots(tmp_path)
-    donor = _donor(models)
-    link = _consumer_link(models, donor)
-    donor_inode = donor.stat().st_ino
-    logs = models / "logs/alpha"
-    reserve_output(prefix, models, "alpha", logs, "logs")
-    plan = plan_removal(prefix, models, "alpha")
-
-    result = execute_removal(
-        plan,
-        checkout=checkout,
-        trial_registries=(),
-        confirm=True,
-        allow_copy=True,
-        engine=Mock(spec=DockerEngine),
-    )
-
-    assert not (models / "recipes/alpha").exists()
-    assert not logs.exists()
-    assert not link.is_symlink()
-    assert link.read_bytes() == _PAYLOAD
-    assert link.stat().st_ino != donor_inode
-    assert not list((prefix / "ownership/outputs").glob("*.json"))
-    assert not list((prefix / "operations/removal").iterdir())
-    assert removal_operations(prefix) == ()
-    assert result.preserved == (link,)
-    assert {models / "recipes/alpha", logs} <= set(result.deleted)
-    assert plan_removal(prefix, models, "alpha").inventory.artifacts == ()
-
-
-@pytest.mark.usefixtures("no_containers")
-def test_execute_removal_shares_certified_immutable_payload_instead_of_copying(
-    tmp_path: Path,
-) -> None:
-    prefix, checkout, models = _roots(tmp_path)
-    donor = _donor(models)
-    link = _consumer_link(models, donor)
-    donor_inode = donor.stat().st_ino
-    plan = plan_removal(prefix, models, "alpha")
-
-    execute_removal(
-        plan,
-        checkout=checkout,
-        trial_registries=(),
-        confirm=True,
-        immutable=lambda _source, _consumer: True,
-        engine=Mock(spec=DockerEngine),
-    )
-
-    assert link.stat().st_ino == donor_inode
-    assert link.read_bytes() == _PAYLOAD
-    assert not donor.exists()
-
-
-@pytest.mark.usefixtures("no_containers")
 def test_execute_removal_keeps_the_journal_fence_when_final_verification_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     plan = plan_removal(prefix, models, "alpha")
     with monkeypatch.context() as stale_plan:
@@ -370,8 +203,6 @@ def test_execute_removal_keeps_the_journal_fence_when_final_verification_fails(
         with pytest.raises(ValueError, match="requires recovery"):
             execute_removal(
                 plan,
-                checkout=checkout,
-                trial_registries=(),
                 confirm=True,
                 engine=Mock(spec=DockerEngine),
             )
@@ -387,7 +218,7 @@ def test_execute_removal_keeps_the_journal_fence_when_final_verification_fails(
 def test_recover_removal_finishes_a_partially_applied_journal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     logs = models / "logs/alpha"
     reserve_output(prefix, models, "alpha", logs, "logs")
@@ -406,8 +237,6 @@ def test_recover_removal_finishes_a_partially_applied_journal(
         with pytest.raises(ValueError, match="requires recovery"):
             execute_removal(
                 plan,
-                checkout=checkout,
-                trial_registries=(),
                 confirm=True,
                 engine=Mock(spec=DockerEngine),
             )
@@ -422,8 +251,6 @@ def test_recover_removal_finishes_a_partially_applied_journal(
         prefix,
         models,
         operation,
-        checkout=checkout,
-        trial_registries=(),
         engine=Mock(spec=DockerEngine),
     )
 
@@ -438,7 +265,7 @@ def test_recover_removal_finishes_a_partially_applied_journal(
 def test_recover_removal_finishes_interrupted_journal_retirement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     plan = plan_removal(prefix, models, "alpha")
     with monkeypatch.context() as interrupted_retirement:
@@ -448,8 +275,6 @@ def test_recover_removal_finishes_interrupted_journal_retirement(
         with pytest.raises(ValueError, match="requires recovery"):
             execute_removal(
                 plan,
-                checkout=checkout,
-                trial_registries=(),
                 confirm=True,
                 engine=Mock(spec=DockerEngine),
             )
@@ -461,8 +286,6 @@ def test_recover_removal_finishes_interrupted_journal_retirement(
         prefix,
         models,
         operation,
-        checkout=checkout,
-        trial_registries=(),
         engine=Mock(spec=DockerEngine),
     )
 
@@ -474,13 +297,11 @@ def test_recover_removal_finishes_interrupted_journal_retirement(
 def test_recover_removal_converges_when_the_operation_already_finished(
     tmp_path: Path,
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     plan = plan_removal(prefix, models, "alpha")
     result = execute_removal(
         plan,
-        checkout=checkout,
-        trial_registries=(),
         confirm=True,
         engine=Mock(spec=DockerEngine),
     )
@@ -489,29 +310,26 @@ def test_recover_removal_converges_when_the_operation_already_finished(
         prefix,
         models,
         result.operation,
-        checkout=checkout,
-        trial_registries=(),
         engine=Mock(spec=DockerEngine),
     )
 
     assert again.deleted == ()
-    assert again.preserved == ()
     require_no_removal_operations(prefix)
 
 
-@pytest.mark.usefixtures("no_containers")
-def test_execute_removal_blocks_while_retention_staging_is_unresolved(tmp_path: Path) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+@pytest.mark.parametrize("staging_recipe", ["alpha", "beta"])
+def test_execute_removal_keeps_unresolved_legacy_staging(
+    tmp_path: Path, staging_recipe: str
+) -> None:
+    prefix, _, models = _roots(tmp_path)
     _consumer_link(models, _donor(models))
-    staging = models / "recipes/beta/models/.lifecycle-transfer-orphan"
-    staging.mkdir()
+    staging = models / "recipes" / staging_recipe / "models/.lifecycle-transfer-orphan"
+    staging.mkdir(parents=True)
     plan = plan_removal(prefix, models, "alpha")
 
     with pytest.raises(ValueError, match="blocked"):
         execute_removal(
             plan,
-            checkout=checkout,
-            trial_registries=(),
             confirm=True,
             engine=Mock(spec=DockerEngine),
         )
@@ -523,7 +341,7 @@ def test_execute_removal_blocks_while_retention_staging_is_unresolved(tmp_path: 
 
 @pytest.mark.usefixtures("no_containers")
 def test_execute_removal_removes_ownership_records_of_nested_outputs(tmp_path: Path) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     outer = models / "baselines/alpha"
     stamp = outer / "20260212T090000Z"
@@ -534,8 +352,6 @@ def test_execute_removal_removes_ownership_records_of_nested_outputs(tmp_path: P
 
     execute_removal(
         plan,
-        checkout=checkout,
-        trial_registries=(),
         confirm=True,
         engine=Mock(spec=DockerEngine),
     )
@@ -548,118 +364,10 @@ def test_execute_removal_removes_ownership_records_of_nested_outputs(tmp_path: P
 
 
 @pytest.mark.usefixtures("no_containers")
-def test_recover_removal_keeps_evidence_bound_to_its_consumer_after_the_plan_reorders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    prefix, checkout, models = _roots(tmp_path)
-    donor = _donor(models)
-    beta = _consumer_link(models, donor)
-    shutil.copytree(checkout / "recipes/beta", checkout / "recipes/gamma")
-    gamma = models / "recipes/gamma/models/checkpoints/model.safetensors"
-    gamma.parent.mkdir(parents=True)
-    gamma.symlink_to(donor)
-    plan = plan_removal(prefix, models, "alpha")
-    assert {transfer.link for transfer in plan.transfers} == {beta, gamma}
-    publish = retained_artifacts.materialize
-
-    def interrupted(transfer: Transfer, **kwargs: object) -> None:
-        if transfer.link == gamma:
-            raise ValueError("injected staging interruption")
-        cast("Callable[..., None]", publish)(transfer, **kwargs)
-
-    with monkeypatch.context() as stopped:
-        stopped.setattr(removal_execution, "materialize", interrupted)
-        with pytest.raises(ValueError, match="requires recovery"):
-            execute_removal(
-                plan,
-                checkout=checkout,
-                trial_registries=(),
-                confirm=True,
-                allow_copy=True,
-                engine=Mock(spec=DockerEngine),
-            )
-
-    (operation,) = removal_operations(prefix)
-    assert beta.is_file()
-    assert gamma.is_symlink()
-
-    recovered = recover_removal(
-        prefix,
-        models,
-        operation,
-        checkout=checkout,
-        trial_registries=(),
-        allow_copy=True,
-        engine=Mock(spec=DockerEngine),
-    )
-
-    assert recovered.preserved == (gamma,)
-    assert gamma.is_file()
-    assert gamma.read_bytes() == _PAYLOAD
-    assert beta.read_bytes() == _PAYLOAD
-    assert not donor.exists()
-    assert removal_operations(prefix) == ()
-    require_no_removal_operations(prefix)
-
-
-@pytest.mark.usefixtures("no_containers")
-def test_recover_removal_clears_its_own_unrecorded_staging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    prefix, checkout, models = _roots(tmp_path)
-    donor = _donor(models)
-    link = _consumer_link(models, donor)
-    plan = plan_removal(prefix, models, "alpha")
-    left: list[Path] = []
-
-    def interrupted(_transfer: Transfer, **kwargs: object) -> None:
-        staging = kwargs["staging"]
-        assert isinstance(staging, Path)
-        (staging / "payload").mkdir(parents=True)
-        (staging / "payload" / "model.safetensors").write_bytes(_PAYLOAD)
-        left.append(staging)
-        raise OSError("interrupted while staging")
-
-    with monkeypatch.context() as stopped:
-        stopped.setattr(removal_execution, "materialize", interrupted)
-        with pytest.raises(ValueError, match="requires recovery"):
-            execute_removal(
-                plan,
-                checkout=checkout,
-                trial_registries=(),
-                confirm=True,
-                allow_copy=True,
-                engine=Mock(spec=DockerEngine),
-            )
-
-    (operation,) = removal_operations(prefix)
-    (staging,) = left
-    assert staging.is_dir()
-    assert staging.name.startswith(f".lifecycle-transfer-{operation}-")
-
-    recover_removal(
-        prefix,
-        models,
-        operation,
-        checkout=checkout,
-        trial_registries=(),
-        allow_copy=True,
-        engine=Mock(spec=DockerEngine),
-    )
-
-    assert not staging.exists()
-    assert link.is_file()
-    assert link.read_bytes() == _PAYLOAD
-    assert not donor.exists()
-    assert removal_operations(prefix) == ()
-    require_no_removal_operations(prefix)
-
-
-@pytest.mark.usefixtures("no_containers")
 def test_recover_removal_refuses_a_journal_covering_another_recipes_record(
     tmp_path: Path,
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     foreign = models / "logs/gamma"
     foreign.mkdir(parents=True)
@@ -684,8 +392,6 @@ def test_recover_removal_refuses_a_journal_covering_another_recipes_record(
             prefix,
             models,
             operation,
-            checkout=checkout,
-            trial_registries=(),
             engine=Mock(spec=DockerEngine),
         )
 
@@ -696,7 +402,7 @@ def test_recover_removal_refuses_a_journal_covering_another_recipes_record(
 def test_recover_removal_tolerates_its_own_quarantined_payload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     logs = models / "logs/alpha"
     reserve_output(prefix, models, "alpha", logs, "logs")
@@ -716,8 +422,6 @@ def test_recover_removal_tolerates_its_own_quarantined_payload(
         with pytest.raises(ValueError, match="requires recovery"):
             execute_removal(
                 plan,
-                checkout=checkout,
-                trial_registries=(),
                 confirm=True,
                 engine=Mock(spec=DockerEngine),
             )
@@ -734,8 +438,6 @@ def test_recover_removal_tolerates_its_own_quarantined_payload(
         prefix,
         models,
         operation,
-        checkout=checkout,
-        trial_registries=(),
         engine=Mock(spec=DockerEngine),
     )
 
@@ -750,7 +452,7 @@ def test_recover_removal_tolerates_its_own_quarantined_payload(
 def test_recover_removal_converges_on_a_nested_outputs_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     _donor(models)
     stamp = models / "baselines/alpha/20260212T090000Z"
     stamp.mkdir(parents=True)
@@ -769,8 +471,6 @@ def test_recover_removal_converges_on_a_nested_outputs_record(
         with pytest.raises(ValueError, match="requires recovery"):
             execute_removal(
                 plan,
-                checkout=checkout,
-                trial_registries=(),
                 confirm=True,
                 engine=Mock(spec=DockerEngine),
             )
@@ -783,8 +483,6 @@ def test_recover_removal_converges_on_a_nested_outputs_record(
         prefix,
         models,
         operation,
-        checkout=checkout,
-        trial_registries=(),
         engine=Mock(spec=DockerEngine),
     )
 
@@ -799,7 +497,7 @@ def test_recover_removal_converges_on_a_nested_outputs_record(
 def test_recover_removal_resumes_a_category_scoped_journal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     donor = _donor(models)
     logs = models / "logs/alpha"
     reserve_output(prefix, models, "alpha", logs, "logs")
@@ -820,8 +518,6 @@ def test_recover_removal_resumes_a_category_scoped_journal(
         with pytest.raises(ValueError, match="requires recovery"):
             execute_removal(
                 plan,
-                checkout=checkout,
-                trial_registries=(),
                 confirm=True,
                 engine=Mock(spec=DockerEngine),
             )
@@ -833,8 +529,6 @@ def test_recover_removal_resumes_a_category_scoped_journal(
         prefix,
         models,
         operation,
-        checkout=checkout,
-        trial_registries=(),
         engine=Mock(spec=DockerEngine),
     )
 
@@ -885,9 +579,7 @@ def test_execute_removal_keeps_exl3_source_and_surviving_recipe_receipt(tmp_path
     assert all(check_prepared(recipe, models).status == "PASS" for recipe in recipes.values())
     plan = plan_removal(prefix, models, "alpha")
 
-    execute_removal(
-        plan, checkout=checkout, trial_registries=(), confirm=True, engine=Mock(spec=DockerEngine)
-    )
+    execute_removal(plan, confirm=True, engine=Mock(spec=DockerEngine))
 
     assert not (models / "recipes/alpha").exists()
     assert (bundle / ARTIFACT).read_bytes() == PAYLOAD
@@ -950,7 +642,7 @@ def test_plan_removal_blocks_legacy_output_inside_fresh_restored_bundle(
 def test_execute_removal_rechecks_for_fresh_nested_bundle_immediately_before_deletion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_containers: None
 ) -> None:
-    prefix, checkout, primary = _roots(tmp_path)
+    prefix, _, primary = _roots(tmp_path)
     output = tmp_path / "registered-output"
     reserve_output(prefix, primary, "alpha", output, "logs")
     plan = plan_removal(prefix, primary, "alpha")
@@ -969,8 +661,6 @@ def test_execute_removal_rechecks_for_fresh_nested_bundle_immediately_before_del
     with pytest.raises(ValueError, match=r"requires recovery: .*shared model"):
         execute_removal(
             plan,
-            checkout=checkout,
-            trial_registries=(),
             confirm=True,
             engine=DockerEngine("unix:///test.sock", interactive=False),
         )
@@ -984,7 +674,7 @@ def test_execute_removal_rechecks_for_fresh_nested_bundle_immediately_before_del
 
 @pytest.mark.usefixtures("no_containers")
 def test_plan_removal_blocks_implicit_baseline_containing_markerless_source(tmp_path: Path) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     source = models / "baselines/alpha/other-data/models/shared-model/source.safetensors"
     source.parent.mkdir(parents=True)
     source.write_bytes(_PAYLOAD)
@@ -993,13 +683,13 @@ def test_plan_removal_blocks_implicit_baseline_containing_markerless_source(tmp_
 
     assert any("shared model" in blocker for blocker in plan.blockers)
     with pytest.raises(ValueError, match="shared model"):
-        execute_removal(plan, checkout=checkout, trial_registries=(), confirm=True)
+        execute_removal(plan, confirm=True)
     assert source.read_bytes() == _PAYLOAD
 
 
 @pytest.mark.usefixtures("no_containers")
 def test_clean_removes_logs_with_markerless_source_in_excluded_baseline(tmp_path: Path) -> None:
-    prefix, checkout, models = _roots(tmp_path)
+    prefix, _, models = _roots(tmp_path)
     source = models / "baselines/alpha/other-data/models/shared-model/source.safetensors"
     source.parent.mkdir(parents=True)
     source.write_bytes(_PAYLOAD)
@@ -1010,14 +700,46 @@ def test_clean_removes_logs_with_markerless_source_in_excluded_baseline(tmp_path
     plan = plan_removal(prefix, models, "alpha", categories=("logs",))
     execute_removal(
         plan,
-        checkout=checkout,
-        trial_registries=(),
         confirm=True,
         engine=DockerEngine("unix:///test.sock", interactive=False),
     )
 
     assert not logs.exists()
     assert source.read_bytes() == _PAYLOAD
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_keeps_markerless_bundle_in_a_quarantined_implicit_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, _, models = _roots(tmp_path)
+    baseline = models / "baselines/alpha"
+    baseline.mkdir(parents=True)
+    plan = plan_removal(prefix, models, "alpha", categories=("baselines",))
+    engine = Mock(spec=DockerEngine)
+    write_progress = removal_journal._write_progress
+
+    def interrupt_after_detach(descriptor: int, progress: removal_journal.DeletionProgress) -> None:
+        write_progress(descriptor, progress)
+        if progress.entries[0].state == "detached":
+            raise OSError("Interrupted after detach")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(removal_journal, "_write_progress", interrupt_after_detach)
+        with pytest.raises(ValueError, match="Interrupted after detach"):
+            execute_removal(plan, confirm=True, engine=engine)
+
+    (operation,) = removal_operations(prefix)
+    (entry,) = removal_journal.read_deletions(prefix, operation).entries
+    source = entry.quarantine / "other-data/models/shared-model/source.safetensors"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_PAYLOAD)
+
+    with pytest.raises(ValueError, match=r"requires recovery: .*shared model"):
+        recover_removal(prefix, models, operation, engine=engine)
+
+    assert source.read_bytes() == _PAYLOAD
+    assert removal_operations(prefix) == (operation,)
 
 
 def test_plan_removal_blocks_external_output_containing_a_managed_data_root(tmp_path: Path) -> None:
@@ -1037,3 +759,147 @@ def test_plan_removal_blocks_external_output_containing_a_managed_data_root(tmp_
     assert any(
         str(bundle.parent) in blocker and "shared model" in blocker for blocker in plan.blockers
     )
+
+
+@pytest.mark.parametrize(
+    "layout", ["recipes/beta", "comfyui-backups/old/beta", "comfyui-trials/v1/beta"]
+)
+def test_execute_removal_leaves_legacy_link_chain_and_recipe_intact(
+    tmp_path: Path, layout: str
+) -> None:
+    prefix, _, models = _roots(tmp_path)
+    source = _donor(models)
+    alias = models / "projectors/legacy.safetensors"
+    alias.parent.mkdir()
+    alias.symlink_to(source)
+    survivor = models / layout / "legacy.safetensors"
+    survivor.parent.mkdir(parents=True)
+    survivor.symlink_to(alias)
+
+    with pytest.raises(ValueError, match="Legacy consumer depends on removal scope"):
+        execute_removal(
+            plan_removal(prefix, models, "alpha"),
+            confirm=True,
+        )
+
+    assert survivor.is_symlink()
+    assert alias.is_symlink()
+    assert survivor.read_bytes() == _PAYLOAD
+    assert removal_operations(prefix) == ()
+
+
+@pytest.mark.parametrize("schema", [3, 317])
+@pytest.mark.parametrize("state", ["pending", "completed"])
+def test_recover_removal_refuses_unsupported_operations_without_mutating_scope(
+    tmp_path: Path, schema: int, state: str
+) -> None:
+    prefix, _, models = _roots(tmp_path)
+    target = _donor(models).parent
+    operation = uuid4().hex
+    entry = pin_removal_entry(
+        target, (target.stat().st_dev, target.stat().st_ino), operation=operation, index=0
+    )
+    with create_deletion_journal(prefix, operation, models, "alpha", (entry,)) as journal:
+        if state == "completed":
+            journal.remove_entries()
+    record = prefix / "operations/removal" / operation / "deletion.json"
+    payload = json.loads(record.read_bytes())
+    payload["schema"] = schema
+    record.write_text(json.dumps(payload, sort_keys=True) + "\n")
+
+    with pytest.raises(ValueError, match=r"Unsupported deletion journal schema.*compatible"):
+        recover_removal(prefix, models, operation)
+
+    assert target.exists() == (state == "pending")
+    assert json.loads(record.read_bytes()) == payload
+    with pytest.raises(ValueError, match="requires reconciliation"):
+        require_no_removal_operations(prefix)
+
+
+@pytest.mark.parametrize("retired", [False, True])
+def test_recover_removal_keeps_legacy_exchange_evidence(tmp_path: Path, retired: bool) -> None:
+    prefix, _, models = _roots(tmp_path)
+    target = _donor(models).parent
+    operation = uuid4().hex
+    registry = prefix / "operations/removal"
+    marker = registry / (f".retired-{operation}" if retired else operation)
+    if retired:
+        marker.mkdir(parents=True)
+    else:
+        identity = target.stat()
+        entry = pin_removal_entry(
+            target, (identity.st_dev, identity.st_ino), operation=operation, index=0
+        )
+        with create_deletion_journal(prefix, operation, models, "alpha", (entry,)):
+            pass
+    evidence = marker / f"transfer-{'a' * 64}.json"
+    evidence.write_text('{"published": true}\n')
+
+    with pytest.raises(ValueError, match="Use compatible software"):
+        recover_removal(prefix, models, operation)
+
+    assert evidence.read_text() == '{"published": true}\n'
+    assert target.is_dir()
+    assert removal_operations(prefix) == (operation,)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_refuses_user_data_not_authorized_by_saved_intent(tmp_path: Path) -> None:
+    prefix, _, models = _roots(tmp_path)
+    target = _donor(models).parent
+    operation = uuid4().hex
+    identity = target.stat()
+    entry = pin_removal_entry(
+        target, (identity.st_dev, identity.st_ino), operation=operation, index=0
+    )
+    with create_deletion_journal(prefix, operation, models, "alpha", (entry,)):
+        pass
+    (target / "input").symlink_to("missing")
+
+    with pytest.raises(ValueError, match="user data explicitly"):
+        recover_removal(prefix, models, operation, engine=Mock(spec=DockerEngine))
+
+    assert (target / "input").is_symlink()
+    assert removal_operations(prefix) == (operation,)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_recover_removal_replays_when_progress_write_crashes_before_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix, _, models = _roots(tmp_path)
+    target = _donor(models).parent
+    plan = plan_removal(prefix, models, "alpha")
+    engine = Mock(spec=DockerEngine)
+    write_progress = removal_journal._write_progress
+    staged_name = f".record-{'f' * 32}"
+
+    def crash_before_replace(descriptor: int, progress: removal_journal.DeletionProgress) -> None:
+        if progress.entries[0].state == "detached":
+            temporary = os.open(staged_name, os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=descriptor)
+            with os.fdopen(temporary, "wb") as stream:
+                stream.write(removal_journal._encode(progress))
+                stream.flush()
+                os.fsync(stream.fileno())
+            raise OSError("Interrupted before progress replacement")
+        write_progress(descriptor, progress)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(removal_journal, "_write_progress", crash_before_replace)
+        with pytest.raises(ValueError, match="Interrupted before progress replacement"):
+            execute_removal(plan, confirm=True, engine=engine)
+
+    (operation,) = removal_operations(prefix)
+    staged = prefix / "operations/removal" / operation / staged_name
+    (entry,) = removal_journal.read_deletions(prefix, operation).entries
+    assert entry.state == "pending"
+    assert not target.exists()
+    assert entry.quarantine.is_dir()
+    assert staged.is_file()
+
+    result = recover_removal(prefix, models, operation, engine=engine)
+
+    assert result.deleted == (target,)
+    assert not entry.quarantine.exists()
+    assert not staged.exists()
+    assert removal_operations(prefix) == ()

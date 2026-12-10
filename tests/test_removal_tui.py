@@ -10,13 +10,11 @@ from local_artifacts import LocalArtifact, RemovalInventory
 from removal_execution import RemovalResult
 from removal_safety import RemovalPlan, RemovalSpace
 from removal_tui import RemovalScreen
-from retained_artifacts import Identity, Transfer
 from textual.app import App
 from textual.pilot import Pilot
 from textual.widgets import Button, Checkbox, Input, Static
 
 ROOT = Path(__file__).resolve().parents[1]
-PAYLOAD = Identity(1, 42, 0o100644, 1_700_000_000_000_000_000, 8)
 JOURNAL = "a" * 32
 
 
@@ -43,19 +41,7 @@ def _plan(
         blockers=blockers,
         user_data=user_data,
     )
-    transfers = (
-        Transfer(
-            hops=1,
-            link=models / "recipes" / "retained" / "models" / "model.gguf",
-            source=donor,
-            original_target=donor,
-            link_identity=PAYLOAD,
-            entries=(),
-            logical_bytes=8_192,
-            share_payloads=True,
-        ),
-    )
-    return RemovalPlan(inventory, transfers, blockers, None, (), RemovalSpace(12_288, 4_096, 8_192))
+    return RemovalPlan(inventory, blockers, None, (), RemovalSpace(12_288, 4_096))
 
 
 def _observe(
@@ -76,21 +62,16 @@ def _observe(
     def execute_removal(target: RemovalPlan, **kwargs: Any) -> RemovalResult:
         calls["applied"].append(kwargs)
         kwargs["started"]("b" * 32)
-        return RemovalResult(
-            "b" * 32, (target.inventory.models / "gone",), (Path("/kept/model.gguf"),)
-        )
+        return RemovalResult("b" * 32, (target.inventory.models / "gone",))
 
     def recover_removal(
         prefix: Path, models: Path, operation: str, **_kwargs: Any
     ) -> RemovalResult:
         calls["recovered"].append((prefix, models, operation))
-        return RemovalResult(operation, (models / "gone",), ())
+        return RemovalResult(operation, (models / "gone",))
 
     monkeypatch.setattr(removal_tui, "runtime_prefix", lambda: tmp_path / "runtime")
     monkeypatch.setattr(removal_tui, "plan_removal", plan_removal)
-    monkeypatch.setattr(
-        removal_tui, "trial_registries", lambda *_a, **_k: (Path("/checkout/.git"),)
-    )
     monkeypatch.setattr(removal_tui, "removal_operations", lambda *_a, **_k: journals)
     monkeypatch.setattr(removal_tui, "removal_journal_state", lambda *_a, **_k: state)
     monkeypatch.setattr(removal_tui, "execute_removal", execute_removal)
@@ -152,8 +133,7 @@ def test_removal_screen_deletes_only_after_preview_and_explicit_confirmation(
             preview = _previewed(screen)
             assert "delete models: " in preview
             assert "retained shared resource: " in preview
-            assert "preserve: " in preview
-            assert "8,192 bytes" in preview
+            assert "4,096 bytes" in preview
             assert "estimated reclaimable 4,096 bytes" in preview
             assert not confirm.disabled
 

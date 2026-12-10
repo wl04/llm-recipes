@@ -18,33 +18,36 @@ from local_artifacts import LocalArtifact, RemovalInventory, inventory_removal
 from preparation_recovery import require_no_interrupted_jobs
 from removal_entries import has_safe_directory_permissions
 from removal_journal import RemovalRecovery
+from removal_links import is_legacy_transfer_residue, legacy_link_blockers
 from removal_mounts import require_safe_removal_mounts
-from retained_artifacts import Transfer, plan_preservation
 
 REMOVAL_CATEGORIES = ("models", "logs", "baselines", "backups", "jobs")
 
 
 @dataclass(frozen=True)
 class RemovalSpace:
-    """Bytes a scope holds, bytes its deletion frees, and extra bytes staging may need."""
+    """Bytes held by the selected scope and estimated bytes freed by deletion."""
 
     logical_bytes: int
     reclaimable_bytes: int
-    staging_bytes: int
 
 
 @dataclass(frozen=True)
 class RemovalPlan:
     inventory: RemovalInventory
-    transfers: tuple[Transfer, ...]
     blockers: tuple[str, ...]
     categories: tuple[str, ...] | None = None
     excluded: tuple[LocalArtifact, ...] = ()
-    space: RemovalSpace = RemovalSpace(0, 0, 0)
+    space: RemovalSpace = RemovalSpace(0, 0)
 
 
 def plan_removal(
-    prefix: Path, models: Path, recipe: str, *, categories: tuple[str, ...] | None = None
+    prefix: Path,
+    models: Path,
+    recipe: str,
+    *,
+    categories: tuple[str, ...] | None = None,
+    recovery: RemovalRecovery | None = None,
 ) -> RemovalPlan:
     """Collect ownership and dependent links without modifying either root."""
     inventory = inventory_removal(prefix, models, recipe, deletion_categories=categories)
@@ -55,24 +58,16 @@ def plan_removal(
             raise ValueError("Select one or more recognized cleanup categories")
         categories = tuple(kind for kind in REMOVAL_CATEGORIES if kind in categories)
         inventory, excluded, departing = _select_categories(inventory, categories)
-    preservation = [
-        plan_preservation(inventory.models / folder, departing)
-        for folder in ("recipes", "projectors", "comfyui-backups", "comfyui-trials")
-    ]
-    transfers = tuple(
-        sorted(
-            (transfer for plan in preservation for transfer in plan.transfers),
-            key=lambda transfer: -transfer.hops,
-        )
-    )
     records = tuple(item.ownership for item in inventory.artifacts if item.ownership is not None)
-    space, permission_blockers = _measure_scope(departing, records, transfers)
+    space, permission_blockers = _measure_scope(departing, records)
+    link_scopes = (*departing, *sorted(recovery.covered)) if recovery is not None else departing
     blockers = (
         *inventory.blockers,
-        *(reason for plan in preservation for reason in plan.blockers),
+        *legacy_link_blockers(inventory.models, link_scopes),
         *permission_blockers,
     )
-    return RemovalPlan(inventory, transfers, blockers, categories, excluded, space)
+    plan = RemovalPlan(inventory, blockers, categories, excluded, space)
+    return tolerate_in_flight(plan, recovery) if recovery is not None else plan
 
 
 def _select_categories(
@@ -111,43 +106,41 @@ Measured = dict[tuple[int, int], tuple[int, int]]
 
 
 def _measure_scope(
-    paths: tuple[Path, ...], records: tuple[Path, ...], transfers: tuple[Transfer, ...]
+    paths: tuple[Path, ...], records: tuple[Path, ...]
 ) -> tuple[RemovalSpace, tuple[str, ...]]:
     measured: Measured = {}
     unsafe: set[Path] = set()
+    residue: set[Path] = set()
     for parent in {path.parent for path in (*paths, *records)}:
         if not has_safe_directory_permissions(parent.lstat()):
             unsafe.add(parent)
     for path in paths:
         try:
-            _measure(path, measured, unsafe)
+            _measure(path, measured, unsafe, residue)
         except FileNotFoundError:
             continue
         except OSError as error:
             raise ValueError(f"Cannot measure the size of {path}: {error}") from error
-    retained = {
-        (identity.device, identity.inode)
-        for transfer in transfers
-        for _, identity in transfer.entries
-        if stat.S_ISREG(identity.mode)
-    }
     space = RemovalSpace(
         sum(size for size, _ in measured.values()),
-        sum(size for key, (size, links) in measured.items() if links == 1 and key not in retained),
-        sum(transfer.logical_bytes for transfer in transfers),
+        sum(size for size, links in measured.values() if links == 1),
     )
-    blockers = tuple(
-        f"Removal directory permits uncoordinated writes: {path}" for path in sorted(unsafe)
+    blockers = (
+        *(f"Removal directory permits uncoordinated writes: {path}" for path in sorted(unsafe)),
+        *(f"Unresolved legacy transfer staging: {path}" for path in sorted(residue)),
     )
     return space, blockers
 
 
-def _measure(root: Path, measured: Measured, unsafe: set[Path]) -> None:
+def _measure(root: Path, measured: Measured, unsafe: set[Path], residue: set[Path]) -> None:
     """Count unique regular-file inodes and inspect directories without following links."""
     pending = [root]
     while pending:
         current = pending.pop()
         observed = current.lstat()
+        if is_legacy_transfer_residue(current):
+            residue.add(current)
+            continue
         if stat.S_ISREG(observed.st_mode):
             measured[(observed.st_dev, observed.st_ino)] = (observed.st_size, observed.st_nlink)
             continue
@@ -183,12 +176,12 @@ def guard_removal_scope(
         raise ValueError("Removal plan is blocked: " + "; ".join(plan.blockers))
 
     def replanned() -> RemovalPlan:
-        current = plan_removal(prefix, models, recipe, categories=plan.categories)
-        return tolerate_in_flight(current, recovery) if recovery is not None else current
+        return plan_removal(prefix, models, recipe, categories=plan.categories, recovery=recovery)
 
     paths = {item.path for item in plan.inventory.artifacts}
     paths.update(item.ownership for item in plan.inventory.artifacts if item.ownership is not None)
-    paths.update(transfer.link.parent for transfer in plan.transfers)
+    if recovery is not None:
+        paths.update(recovery.covered)
     scopes = tuple(sorted(paths))
     require_safe_removal_mounts(prefix, models, scopes)
     with (
@@ -204,13 +197,14 @@ def guard_removal_scope(
         )
         if replanned() != plan:
             raise ValueError("Removal scope changed; review a new plan")
-        if scopes:
+        existing_scopes = tuple(path for path in scopes if _is_present(path))
+        if existing_scopes:
             try:
                 current = engine if engine is not None else DockerEngine.current(interactive=False)
             except subprocess.CalledProcessError as error:
                 detail = (error.stderr or "").strip() or "Cannot select the Docker daemon"
                 raise ValueError(detail) from error
-            bindings = inspect_recorded_bindings(scopes, prefix=prefix, current=current)
+            bindings = inspect_recorded_bindings(existing_scopes, prefix=prefix, current=current)
             if bindings:
                 binding = bindings[0]
                 raise ValueError(
@@ -231,6 +225,14 @@ def guard_removal_scope(
             )
         )
         yield
+
+
+def _is_present(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _verify_removal_locks(locks: tuple[tuple[Path, int], ...]) -> None:

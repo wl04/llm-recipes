@@ -1,10 +1,7 @@
 """CPU-only Strata candidates using small, structurally valid legacy preparations."""
 
-import errno
-import fcntl
 import hashlib
 import json
-import os
 import shutil
 from pathlib import Path
 from types import ModuleType
@@ -123,30 +120,24 @@ def split_image_tools(source: Path) -> Path:
 
 @pytest.mark.parametrize("layout", ["legacy", "engine-terminal"])
 @pytest.mark.parametrize("rocm_only", [False, True])
-def test_upgrade_prefers_recipe_local_mtp_when_sibling_is_on_another_mount(
-    tmp_path: Path, reuse: ModuleType, layout: str, rocm_only: bool, monkeypatch: pytest.MonkeyPatch
+def test_upgrade_reuses_own_pack_and_mtp_without_sources(
+    tmp_path: Path, reuse: ModuleType, layout: str, rocm_only: bool
 ) -> None:
     roots = [tmp_path / "recipes" / name for name in ("ista", "unsloth")]
     source = tmp_path / "opt/src"
     tools = candidate_tools(source / "strata") if layout == "legacy" else split_image_tools(source)
     unexpected = Mock(side_effect=AssertionError("unexpected converter"))
     build = {**OLD, "base_tag": "10.3.0-full"} if rocm_only else NEW
-    link = os.link
 
-    def link_with_mount_boundary(source: Path, destination: Path, **options: Any) -> None:
-        if roots[0] in source.parents and roots[1] in destination.parents:
-            raise OSError(errno.EXDEV, "cross-mount hard link")
-        link(source, destination, **options)
-
-    monkeypatch.setattr(os, "link", link_with_mount_boundary)
-    monkeypatch.setattr(fcntl, "ioctl", Mock(side_effect=OSError(errno.EOPNOTSUPP, "no reflinks")))
-
-    for root, compat in zip(roots, (False, True), strict=True):
+    predecessor_keys = (OLD_KEY, "v0.2.22")
+    for root, compat, key in zip(roots, (False, True), predecessor_keys, strict=True):
         lock, projector = install(root, compat=compat)
+        if key != OLD_KEY:
+            (root / "prepared" / OLD_KEY).rename(root / "prepared" / key)
         local = reuse.LocalPreparation(
             root,
             NEW_KEY,
-            OLD_KEY,
+            key,
             lock,
             projector,
             build,
@@ -158,8 +149,8 @@ def test_upgrade_prefers_recipe_local_mtp_when_sibling_is_on_another_mount(
         local.prepare(unexpected, unexpected, unexpected)
 
     a, b = [root / "prepared" / NEW_KEY for root in roots]
-    for root, staged in zip(roots, (a, b), strict=True):
-        donor = root / "prepared" / OLD_KEY
+    for root, staged, key in zip(roots, (a, b), predecessor_keys, strict=True):
+        donor = root / "prepared" / key
         assert (staged / PACK / "dense.bin").samefile(donor / PACK / "dense.bin")
         assert not (staged / PACK / "index.txt").samefile(donor / PACK / "index.txt")
         artifacts = json.loads((staged / "artifacts.json").read_text())
@@ -168,6 +159,10 @@ def test_upgrade_prefers_recipe_local_mtp_when_sibling_is_on_another_mount(
         assert (donor / PACK / "dense.bin").read_bytes() == b"fixture"
     assert not (a / PACK / "dense.bin").samefile(b / PACK / "dense.bin")
     assert not (a / MTP / "experts.bin").samefile(b / MTP / "experts.bin")
+    for root, staged, key in zip(roots, (a, b), predecessor_keys, strict=True):
+        assert (staged / MTP / "experts.bin").samefile(
+            root / "prepared" / key / MTP / "experts.bin"
+        )
     shutil.rmtree(roots[0] / "prepared" / OLD_KEY)
     shutil.rmtree(a)
     assert (b / MTP / "experts.bin").read_bytes() == b"fixture"
@@ -202,45 +197,6 @@ def test_upgrade_rebuilds_only_pack_when_target_inputs_change(
     new = root / "prepared" / NEW_KEY
     assert not (old / PACK / "dense.bin").samefile(new / PACK / "dense.bin")
     assert (old / MTP / "experts.bin").samefile(new / MTP / "experts.bin")
-
-
-def test_rebuild_mtp_tries_local_intermediate_after_cross_mount_failure(
-    tmp_path: Path, reuse: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "recipes/ista"
-    previous = root / "prepared" / OLD_KEY
-    sibling = tmp_path / "recipes/unsloth/prepared" / NEW_KEY
-    lock, projector = install(root, compat=False)
-    tools = candidate_tools(tmp_path)
-    local = reuse.LocalPreparation(
-        root, NEW_KEY, OLD_KEY, lock, projector, NEW, tools, {}, allow_copy=False, verify=False
-    )
-    filename = "mtp-q2_0.gguf"
-    for donor in (sibling, previous):
-        save(donor / "mtp" / filename, b"quantized")
-    intermediates = [
-        (donor, {"files": reuse.inventory(donor / "mtp", [filename]), "producer": OLD})
-        for donor in (sibling, previous)
-    ]
-    link = os.link
-
-    def link_with_mount_boundary(source: Path, destination: Path, **options: Any) -> None:
-        if source.is_relative_to(sibling):
-            raise OSError(errno.EXDEV, "cross-mount hard link")
-        link(source, destination, **options)
-
-    monkeypatch.setattr(os, "link", link_with_mount_boundary)
-    monkeypatch.setattr(fcntl, "ioctl", Mock(side_effect=OSError(errno.EOPNOTSUPP, "no reflinks")))
-    stage = root / "prepared/stage"
-    stage.mkdir()
-
-    def run(script: str, *args: str) -> None:
-        assert script == "mtp_rt.py"
-        shutil.copytree(previous / MTP, Path(args[args.index("--out") + 1]))
-
-    local.rebuild_mtp(stage, run, {}, {}, {}, "", intermediates)
-
-    assert (stage / "mtp" / filename).samefile(previous / "mtp" / filename)
 
 
 def test_upgrade_replaces_only_vocabulary_when_its_digest_changes(

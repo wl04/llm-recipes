@@ -101,7 +101,7 @@ def test_remove_dry_run_reports_scope_without_mutating_artifacts(
     assert not prefix.exists()
 
 
-def test_clean_dry_run_preserves_unselected_artifacts_and_their_donors(
+def test_clean_dry_run_preserves_unselected_artifacts_and_dependencies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import json
@@ -131,14 +131,14 @@ def test_clean_dry_run_preserves_unselected_artifacts_and_their_donors(
     assert set(result["artifacts"][0]) == {"path", "kind", "device", "inode", "ownership"}
     assert result["excluded"] == [str(model.parent)]
     assert result["user_data"] == []
-    assert result["transfers"] == []
+    assert "transfers" not in result
     assert baseline.is_dir()
     assert model.read_bytes() == b"payload"
     assert retained.is_symlink()
     assert not prefix.exists()
 
 
-def test_remove_dry_run_reports_cross_root_dependencies_in_preservation_order(
+def test_remove_dry_run_blocks_cross_root_legacy_links(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -161,8 +161,9 @@ def test_remove_dry_run_reports_cross_root_dependencies_in_preservation_order(
     status = main(["remove", "a", "--models", str(root), "--dry-run", "--json"])
 
     result = json.loads(capsys.readouterr().out)
-    assert status == 0
-    assert [item["destination"] for item in result["transfers"]] == [str(projector), str(retained)]
+    assert status == 1
+    assert any(str(projector) in blocker for blocker in result["blockers"])
+    assert any(str(retained) in blocker for blocker in result["blockers"])
     assert retained.is_symlink()
     assert projector.is_symlink()
 
@@ -253,3 +254,28 @@ def test_inventory_removal_rejects_record_without_explicit_verification(tmp_path
 
     assert not inventory.artifacts
     assert inventory.blockers == (f"Invalid output ownership record: {record}",)
+
+
+def test_reserve_output_allows_unrelated_logs_with_a_historical_trial_output(
+    tmp_path: Path,
+) -> None:
+    from local_artifacts import OutputOwner, _publish_owner, _record_path
+
+    prefix, models = tmp_path / "prefix", tmp_path / "data"
+    old_logs = models / "comfyui-trials/v1/alpha/logs"
+    old_logs.mkdir(parents=True)
+    info = old_logs.stat()
+    _publish_owner(
+        _record_path(prefix, old_logs),
+        OutputOwner(str(models), "alpha", str(old_logs), "logs", info.st_dev, info.st_ino, True),
+    )
+    safe_logs = models / "logs/beta"
+
+    reserve_output(prefix, models, "beta", safe_logs, "logs")
+    with pytest.raises(ValueError, match="managed data"):
+        reserve_output(prefix, models, "gamma", old_logs.with_name("new-logs"), "logs")
+    plan = inventory_removal(prefix, models, "alpha")
+
+    assert safe_logs.is_dir()
+    assert old_logs.is_dir()
+    assert any(str(old_logs) in blocker for blocker in plan.blockers)
