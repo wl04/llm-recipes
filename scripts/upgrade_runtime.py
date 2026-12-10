@@ -13,7 +13,7 @@ import tarfile
 import urllib.parse
 import urllib.request
 from collections.abc import Collection, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +26,6 @@ from check_comfyui import load_checkpoint
 from command_hints import command_hint
 from doctor import check_configuration, check_prepared, read_json
 from exl3_artifacts import locked_files as locked_exl3_files
-from exl3_artifacts import source_path as exl3_source_path
 from launcher import Recipe, discover_recipes
 from lifecycle_locks import data_guard, trial_guard
 from model_artifacts import artifact_path
@@ -242,12 +241,20 @@ def preparation_commands(recipe: Recipe, models: Path) -> list[list[str]]:
                 str(models),
             ]
         ]
-    commands = [
-        ["bash", str(scripts / "prepare-models.sh"), str(recipe.directory), "download", str(models)]
+    launch = recipe.directory.parents[1] / "scripts/launch.py"
+    return [
+        [
+            sys.executable,
+            str(launch),
+            "prepare",
+            recipe.name,
+            "--models",
+            str(models),
+            "--draft",
+            recipe.draft,
+            "--dry-run",
+        ]
     ]
-    if recipe.draft == "on":
-        commands.append([*commands[0][:3], "quantize-draft", str(models)])
-    return commands
 
 
 def prepare_models(
@@ -262,7 +269,15 @@ def prepare_models(
     if recipe.adapter == "strata":
         command = [*commands[0], "--local-only", "--runtime-image", image_id, *options]
     else:
-        command = [*commands[0][:3], "upgrade-local", str(models), *options]
+        wrapper = recipe.runtime_source / "scripts/prepare-models.sh"
+        command = [
+            "bash",
+            str(wrapper),
+            str(recipe.directory),
+            "upgrade-local",
+            str(models),
+            *options,
+        ]
         if recipe.draft == "off":
             command.append("--no-draft")
     try:
@@ -303,9 +318,8 @@ def select_recipes(
             if load_checkpoint(recipe).path(models).is_file():
                 selected.append(recipe)
             continue
-        lock = read_json(recipe.directory / "config/models.lock.json")
         if recipe.adapter == "tabbyapi":
-            present = exl3_source_path(models, lock["target"]).is_dir()
+            present = check_prepared(replace(recipe, draft="off"), models).status == "PASS"
         else:
             present = any(
                 path.is_file() and path.resolve() == path

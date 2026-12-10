@@ -1,5 +1,7 @@
 """Plan and execute preparation for one effective recipe selection."""
 
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -114,8 +116,9 @@ def _verify_downloads(recipe: Recipe, models: Path, *, source: bool) -> None:
         check_source_preparation(models, prepared, spec)
 
 
-def _exl3_steps(recipe: Recipe, models: Path) -> list[PreparationStep]:
-    lock = doctor.read_json(recipe.directory / "config/models.lock.json")
+def _exl3_steps(recipe: Recipe, models: Path) -> tuple[list[PreparationStep], str]:
+    content = (recipe.directory / "config/models.lock.json").read_bytes()
+    lock = json.loads(content)
     prepared = _exl3_prepared(recipe, models)
     convert = False
     if recipe.draft == "on":
@@ -136,7 +139,15 @@ def _exl3_steps(recipe: Recipe, models: Path) -> list[PreparationStep]:
         stages.append(PreparationStep("download", network=bool(missing), files=tuple(missing)))
     if convert:
         stages.append(PreparationStep("convert", gpu=True))
-    return stages
+    return stages, hashlib.sha256(content).hexdigest()
+
+
+def _selected_exl3_lock_sha256(selection: PreparationSelection) -> str:
+    lock_path = Path(selection.recipe_directory) / "config/models.lock.json"
+    for source in selection.inputs:
+        if source.path == str(lock_path):
+            return source.sha256
+    raise ValueError(f"EXL3 model lock was not approved: {lock_path}")
 
 
 def _pinned_inputs(recipe: Recipe) -> set[Path]:
@@ -187,6 +198,7 @@ def plan_recipe_preparation(
     build = None
     image_id = None
     inputs = _pinned_inputs(recipe)
+    exl3_lock_sha256 = None
     for finding in findings:
         if finding.id == "image" and finding.status == "ready":
             if re.fullmatch(r"sha256:[a-f0-9]{64}", finding.detail):
@@ -235,7 +247,8 @@ def plan_recipe_preparation(
                 )
             elif recipe.adapter == "tabbyapi":
                 try:
-                    stages.extend(_exl3_steps(recipe, models))
+                    exl3_steps, exl3_lock_sha256 = _exl3_steps(recipe, models)
+                    stages.extend(exl3_steps)
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     blockers.append(str(error))
     if asset is not None:
@@ -266,6 +279,8 @@ def plan_recipe_preparation(
         inputs=tuple(inputs),
         assets=() if asset is None else (asset,),
     )
+    if exl3_lock_sha256 is not None and exl3_lock_sha256 != _selected_exl3_lock_sha256(selection):
+        raise ValueError("EXL3 model lock changed while planning; preview preparation again")
     return RecipePreparationPlan(
         recipe,
         selection,
@@ -445,6 +460,7 @@ def _prepare_artifacts(
             operation_id=operation,
             noninteractive=True,
             approved_files=None if step.gpu else step.files,
+            model_lock_sha256=None if step.gpu else _selected_exl3_lock_sha256(selection),
         )
         if not step.gpu:
             verify = partial(_verify_downloads, recipe, models, source=use_draft)

@@ -13,9 +13,8 @@ python3 scripts/build_runtime.py exllamav3-tabbyapi --recipe tabbyapi-qwen3.8-27
 Allow approximately 16 GiB for the target and draft downloads, plus space for the image, build cache and draft conversion. Download both models and convert the DFlash2 draft to 3 bpw using the locked `mul1` codebook and output scales.
 
 ```bash
-recipe=recipes/tabbyapi-qwen3.8-27b-exl3
-bash runtimes/exllamav3-tabbyapi/scripts/prepare-models.sh "$recipe" download
-bash runtimes/exllamav3-tabbyapi/scripts/prepare-models.sh "$recipe" quantize-draft
+llm-recipes prepare tabbyapi-qwen3.8-27b-exl3 --dry-run
+llm-recipes prepare tabbyapi-qwen3.8-27b-exl3
 ```
 
 [Model lock](config/models.lock.json) · [Preparation and file layout](../../docs/runtimes/exllamav3-tabbyapi.md#preparation)

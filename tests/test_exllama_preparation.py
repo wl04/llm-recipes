@@ -1,5 +1,6 @@
 """Check model download integrity without the Hub or model weights."""
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -299,7 +300,9 @@ def test_prepare_downloads_skips_original_draft_when_conversion_is_not_needed(
     if use_draft:
         write_conversion(prepared / "converted", conversion_lock, build)
 
-    preparation.prepare_downloads(tmp_path, prepared, conversion_lock, build, use_draft=use_draft)
+    preparation.prepare_downloads(
+        tmp_path, prepared, conversion_lock, build, use_draft=use_draft, approved=()
+    )
 
     assert not (tmp_path / "models/original").exists()
     assert (prepared.parent / "exl3-source/target.json").is_file()
@@ -312,7 +315,7 @@ def test_prepare_downloads_verifies_original_draft_when_conversion_is_missing(
     restore_source(tmp_path, "original")
     prepared = tmp_path / "recipes/example/prepared/base"
 
-    preparation.prepare_downloads(tmp_path, prepared, conversion_lock, {})
+    preparation.prepare_downloads(tmp_path, prepared, conversion_lock, {}, approved=())
 
     assert (prepared.parent / "exl3-source/original.json").is_file()
 
@@ -327,6 +330,7 @@ def test_cli_downloads_only_target_when_drafting_is_disabled(
     (recipe / "config").mkdir(parents=True)
     (recipe / "config/launch.json").write_text('{"runtime":"exllamav3-tabbyapi"}')
     (recipe / "config/models.lock.json").write_text(json.dumps(conversion_lock))
+    checksum = hashlib.sha256((recipe / "config/models.lock.json").read_bytes()).hexdigest()
     read_object = preparation.exl3_layout.read_object
 
     def read_lock(path: Path) -> object:
@@ -347,6 +351,9 @@ def test_cli_downloads_only_target_when_drafting_is_disabled(
             str(tmp_path / "data"),
             "download",
             "--no-draft",
+            "--model-lock-sha256",
+            checksum,
+            "--approved-files",
         ],
     )
 
@@ -390,7 +397,7 @@ def test_prepare_wrapper_forwards_no_draft_without_probing_gpu(
     command = ["bash", str(RECIPE_SCRIPTS / "prepare-models.sh"), str(recipe), "download"]
     if explicit_root:
         command.append(str(models))
-    command.append("--no-draft")
+    command += ["--no-draft", "--approved-files", "bundle/model.safetensors"]
 
     result = subprocess.run(
         command,
@@ -403,7 +410,12 @@ def test_prepare_wrapper_forwards_no_draft_without_probing_gpu(
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-2:] == ["download", "--no-draft"]
+    assert result.stdout.splitlines()[-4:] == [
+        "download",
+        "--no-draft",
+        "--approved-files",
+        "bundle/model.safetensors",
+    ]
     assert str(models) in result.stdout
     assert "--host" in result.stdout.splitlines()
 
@@ -490,6 +502,8 @@ def test_cli_host_download_uses_selected_image_and_shared_data_mount(
     recipe = tmp_path / "recipe"
     (recipe / "config").mkdir(parents=True)
     (recipe / "config/launch.json").write_text('{"runtime":"exllamav3-tabbyapi"}')
+    content = b"{}\n"
+    (recipe / "config/models.lock.json").write_bytes(content)
     models = tmp_path / "models"
     image = "sha256:" + "a" * 64
     monkeypatch.setenv("LLM_RECIPES_RUNTIME_IMAGE", image)
@@ -526,6 +540,8 @@ def test_cli_host_download_uses_selected_image_and_shared_data_mount(
             str(models),
             "download",
             "--no-draft",
+            "--approved-files",
+            "bundle/model.safetensors",
         ],
     )
 
@@ -537,7 +553,9 @@ def test_cli_host_download_uses_selected_image_and_shared_data_mount(
     assert image in commands[0]
     assert f"type=bind,src={models},dst=/models,readonly" in commands[0]
     assert f"type=bind,src={models / 'models'},dst=/models/models" in commands[0]
-    assert commands[0][-2:] == ["download", "--no-draft"]
+    command = commands[0]
+    assert command[-3:] == ["--approved-files", "bundle/model.safetensors", "--no-draft"]
+    assert command[command.index("--model-lock-sha256") + 1] == hashlib.sha256(content).hexdigest()
     assert models.is_dir()
 
 
@@ -553,7 +571,9 @@ def test_prepare_downloads_verifies_restored_source_offline_for_two_recipes(
     second = tmp_path / "recipes/second/prepared/base"
 
     for prepared in (first, second):
-        preparation.prepare_downloads(tmp_path, prepared, {"target": spec}, {}, use_draft=False)
+        preparation.prepare_downloads(
+            tmp_path, prepared, {"target": spec}, {}, use_draft=False, approved=()
+        )
 
     assert {file.name: file.read_bytes() for file in bundle.iterdir()} == files
     for prepared in (first, second):
@@ -571,7 +591,9 @@ def test_prepare_downloads_refuses_conflicting_sidecar_before_fetching_missing_w
     prepared = tmp_path / "recipes/example/prepared/base"
 
     with pytest.raises(ValueError, match=r"Checksum mismatch.*tokenizer\.json"):
-        preparation.prepare_downloads(tmp_path, prepared, {"target": spec}, {}, use_draft=False)
+        preparation.prepare_downloads(
+            tmp_path, prepared, {"target": spec}, {}, use_draft=False, approved=()
+        )
 
     assert not (bundle / ARTIFACT).exists()
     assert (bundle / "tokenizer.json").read_bytes() == b"!" * len(files["tokenizer.json"])
@@ -596,7 +618,176 @@ def test_prepare_downloads_keeps_conflict_when_a_destination_appears_during_stag
     hub.__dict__["hf_hub_download"] = fetch
 
     with pytest.raises(FileExistsError):
-        preparation.prepare_downloads(tmp_path, prepared, {"target": spec}, {}, use_draft=False)
+        preparation.prepare_downloads(
+            tmp_path,
+            prepared,
+            {"target": spec},
+            {},
+            use_draft=False,
+            approved=(f"target/{ARTIFACT}",),
+        )
 
     assert (bundle / ARTIFACT).read_bytes() == b"conflict"
     assert not (prepared.parent / "exl3-source/target.json").exists()
+
+
+def test_prepare_downloads_refuses_staged_file_edited_during_second_fetch(
+    tmp_path: Path, preparation: ModuleType, hub: ModuleType
+) -> None:
+    spec = locked_source("target")
+    bundle = restore_source(tmp_path, "target", {"tokenizer.json": SOURCE_FILES["tokenizer.json"]})
+    prepared = tmp_path / "recipes/example/prepared/base"
+
+    def fetch(_repo: str, filename: str, *, revision: str, local_dir: Path) -> str:
+        assert revision == spec["revision"]
+        if filename == ARTIFACT:
+            (local_dir / "config.json").write_bytes(b"!!")
+        path = local_dir / filename
+        path.write_bytes(SOURCE_FILES[filename])
+        return str(path)
+
+    hub.__dict__["hf_hub_download"] = fetch
+
+    with pytest.raises(ValueError, match=r"Checksum mismatch.*config\.json"):
+        preparation.prepare_downloads(
+            tmp_path,
+            prepared,
+            {"target": spec},
+            {},
+            use_draft=False,
+            approved=("target/config.json", f"target/{ARTIFACT}"),
+        )
+
+    assert sorted(path.name for path in bundle.iterdir()) == ["tokenizer.json"]
+    assert not (prepared.parent / "exl3-source/target.json").exists()
+
+
+@pytest.mark.parametrize("approved", [(), (f"target/{ARTIFACT}",)])
+def test_cli_host_download_constrains_hub_calls_to_explicit_approval(
+    tmp_path: Path,
+    preparation: ModuleType,
+    hub: ModuleType,
+    approved: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections.abc import Callable
+
+    spec = locked_source("target")
+    recipe = tmp_path / "recipe"
+    (recipe / "config").mkdir(parents=True)
+    (recipe / "config/launch.json").write_text('{"runtime":"exllamav3-tabbyapi"}')
+    (recipe / "config/models.lock.json").write_text(json.dumps({"target": spec}))
+    data = tmp_path / "data"
+    bundle = restore_source(
+        data,
+        "target",
+        {name: content for name, content in SOURCE_FILES.items() if name != ARTIFACT},
+    )
+    read_object = preparation.exl3_layout.read_object
+    calls: list[str] = []
+
+    def read_fixture(path: Path) -> object:
+        if path.name == "versions.lock.json":
+            return {"image": "locked:test"}
+        return read_object(path)
+
+    def fetch(_repo: str, filename: str, *, revision: str, local_dir: Path) -> str:
+        assert revision == spec["revision"]
+        calls.append(filename)
+        path = local_dir / filename
+        path.write_bytes(SOURCE_FILES[filename])
+        return str(path)
+
+    def run_container(root: Path, recipe_name: str, build: Callable[[str], list[str]]) -> int:
+        assert (root, recipe_name) == (data, recipe.name)
+        command = build("test-operation")
+        action = command[command.index("download") :]
+        with monkeypatch.context() as container:
+            container.setattr(
+                sys,
+                "argv",
+                ["prepare_models.py", "--recipe", str(recipe), "--models", str(data), *action],
+            )
+            try:
+                preparation.cli()
+            except SystemExit as error:
+                if not isinstance(error.code, int):
+                    raise
+                return error.code
+        return 0
+
+    hub.__dict__["hf_hub_download"] = fetch
+    monkeypatch.setattr(preparation.exl3_layout, "read_object", read_fixture)
+    monkeypatch.setattr("writer_intents.run_direct_writer", run_container)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prepare_models.py",
+            "--host",
+            "--recipe",
+            str(recipe),
+            "--models",
+            str(data),
+            "download",
+            "--no-draft",
+            "--approved-files",
+            *approved,
+        ],
+    )
+
+    with pytest.raises(SystemExit) as result:
+        preparation.cli()
+
+    assert result.value.code == (0 if approved else 1)
+    assert calls == ([ARTIFACT] if approved else [])
+    assert (bundle / ARTIFACT).is_file() == bool(approved)
+
+
+def test_cli_download_rejects_same_path_model_lock_drift_before_hub_call(
+    tmp_path: Path,
+    preparation: ModuleType,
+    hub: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    recipe = tmp_path / "recipe"
+    config = recipe / "config"
+    config.mkdir(parents=True)
+    (config / "launch.json").write_text('{"runtime":"exllamav3-tabbyapi"}')
+    pinned = locked_source("target")
+    digest = hashlib.sha256(json.dumps({"target": pinned}).encode()).hexdigest()
+    (config / "models.lock.json").write_text(
+        json.dumps({"target": {**pinned, "revision": "b" * 40}})
+    )
+    models = tmp_path / "data"
+    read_object = preparation.exl3_layout.read_object
+    monkeypatch.setattr(
+        preparation.exl3_layout,
+        "read_object",
+        lambda path: {} if path.name == "versions.lock.json" else read_object(path),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prepare_models.py",
+            "--recipe",
+            str(recipe),
+            "--models",
+            str(models),
+            "download",
+            "--no-draft",
+            "--model-lock-sha256",
+            digest,
+            "--approved-files",
+            *(f"target/{name}" for name in SOURCE_FILES),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as result:
+        preparation.cli()
+
+    assert result.value.code == 1
+    assert "EXL3 model lock changed after approval" in capsys.readouterr().err
+    assert not models.exists()

@@ -217,3 +217,31 @@ def test_main_selects_draft_and_build_from_recipe_release(
     served = YAML(typ="safe").load(instance / "config.yml")
     assert served["model"]["model_dir"] == str(tmp_path / "data/models")
     assert served["draft_model"]["draft_model_dir"] == str(draft.parent)
+
+
+def test_check_conversion_refuses_same_size_edited_draft_without_rehash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from exl3_artifacts import check_conversion
+    from exl3_fixtures import ARTIFACT, PAYLOAD
+
+    lock = {
+        "target": locked_source("target"),
+        "draft": locked_source("source"),
+        "conversion": {"directory": "converted", "arguments": ["-b", "3"]},
+    }
+    build = {"engine": "fixture"}
+    output = tmp_path / "converted"
+    write_conversion(output, lock, build)
+    file = output / ARTIFACT
+    info = file.stat()
+    file.write_bytes(b"!" * len(PAYLOAD))
+    os.utime(file, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    monkeypatch.setattr(
+        "model_artifacts.sha256", lambda *_: pytest.fail("Start rehashed the draft")
+    )
+
+    with pytest.raises(ValueError, match=r"draft.*changed"):
+        check_conversion(tmp_path, lock, build)

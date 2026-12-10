@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -50,11 +51,14 @@ def write_json(path: Path, value: Any) -> None:  # noqa: ANN401 - JSON document
     temporary.replace(path)
 
 
-def _fetch_missing(destination: Path, spec: dict[str, Any], missing: list[str]) -> None:
+def _fetch_missing(
+    destination: Path, spec: dict[str, Any], missing: list[str]
+) -> dict[str, dict[str, int]]:
     from huggingface_hub import hf_hub_download  # pyright: ignore[reportMissingImports]
 
     records = locked_files(spec)
     create_managed_directory(destination)
+    published = {}
     with tempfile.TemporaryDirectory(prefix=".exl3-download-", dir=destination.parent) as temporary:
         stage = Path(temporary)
         for name in missing:
@@ -63,16 +67,39 @@ def _fetch_missing(destination: Path, spec: dict[str, Any], missing: list[str]) 
             )
             if file != artifact_path(stage, name):
                 raise ValueError(f"Hub download escaped staging: {file}")
-            check_locked_file(file, records[name], verify=True)
+        checked = []
+        for name in missing:
+            file = artifact_path(stage, name)
+            original = file.stat()
+            identity = check_locked_file(file, records[name], verify=True)
+            checked.append((name, file, original, identity))
         descriptor = os.open(destination.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            for name in missing:
-                artifact_path(destination, name)
+            for name, file, original, identity in checked:
+                final = artifact_path(destination, name)
+                before = artifact_path(stage, name).stat()
+                if (
+                    not os.path.samestat(original, before)
+                    or before.st_ctime_ns != identity["ctime_ns"]
+                    or check_locked_file(file, records[name], verify=False) != identity
+                ):
+                    raise ValueError(f"Verified staged file changed before publication: {file}")
                 rename_without_replacement(
                     descriptor, f"{stage.name}/{name}", f"{destination.name}/{name}"
                 )
+                after = final.stat()
+                observed = check_locked_file(final, records[name], verify=False)
+                # Rename changes ctime, but must preserve the inode, size and mtime.
+                if (
+                    not os.path.samestat(before, after)
+                    or after.st_ctime_ns != observed["ctime_ns"]
+                    or observed["mtime_ns"] != identity["mtime_ns"]
+                ):
+                    raise ValueError(f"Verified staged file changed during publication: {final}")
+                published[name] = observed
         finally:
             os.close(descriptor)
+    return published
 
 
 def prepare_downloads(
@@ -82,7 +109,7 @@ def prepare_downloads(
     build: dict[str, Any],
     *,
     use_draft: bool = True,
-    approved: Collection[str] | None = None,
+    approved: Collection[str],
 ) -> None:
     """Verify restored files before fetching only missing, approved source artifacts."""
     specs = [lock["target"]]
@@ -92,19 +119,14 @@ def prepare_downloads(
     for spec in specs:
         folder = source_path(root, spec)
         identities, missing = inspect_source(folder, spec, verify=True, allow_missing=True)
-        if approved is not None and any(
-            f"{folder.name}/{name}" not in approved for name in missing
-        ):
+        if any(f"{folder.name}/{name}" not in approved for name in missing):
             raise ValueError(f"EXL3 source plan changed; unapproved missing files in {folder}")
         plans.append((spec, folder, identities, missing))
     for spec, folder, verified, missing in plans:
-        identities = verified
-        if missing:
-            _fetch_missing(folder, spec, missing)
-            current, _ = inspect_source(folder, spec, verify=False)
-            if any(current[name] != identity for name, identity in identities.items()):
-                raise ValueError(f"EXL3 source changed during download: {folder}")
-            identities = current
+        identities = {**verified, **(_fetch_missing(folder, spec, missing) if missing else {})}
+        current, _ = inspect_source(folder, spec, verify=False)
+        if current != identities:
+            raise ValueError(f"EXL3 source changed during preparation: {folder}")
         record_source_preparation(prepared, spec, identities)
         print(f"Verified locked EXL3 source: {folder}", flush=True)
 
@@ -309,11 +331,23 @@ def model_root(recipe: Path, models: Path) -> Path:
     return models / "recipes" / recipe.name
 
 
+def _read_approved_model_lock(recipe: Path, expected_sha256: str | None) -> dict[str, Any]:
+    path = artifact_path(recipe, "config/models.lock.json")
+    contents = path.read_bytes()
+    if hashlib.sha256(contents).hexdigest() != expected_sha256:
+        raise ValueError(f"EXL3 model lock changed after approval: {path}")
+    lock = json.loads(contents)
+    if not isinstance(lock, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    return lock
+
+
 def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
     sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
     from launcher import gpu_groups
     from paths import data_home
     from preparation_commands import PreparationTarget, exl3_command
+    from preparation_jobs import snapshot_source_input
     from writer_intents import run_direct_writer
 
     models = (args.models or data_home()).expanduser().resolve()
@@ -323,10 +357,17 @@ def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
         args.action == "upgrade-local" and not args.no_draft
     )
     target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
+    lock_sha256 = None
+    if args.action == "download":
+        lock_sha256 = snapshot_source_input(recipe / "config/models.lock.json").sha256
 
     def command(operation: str) -> list[str]:
         recipe_data = model_root(recipe, models).relative_to(models)
-        create_writable_paths(models, recipe_data, write_sources=args.action == "download")
+        create_writable_paths(
+            models,
+            recipe_data,
+            write_sources=args.action == "download" and bool(args.approved_files),
+        )
         return exl3_command(
             target,
             args.action,
@@ -338,6 +379,8 @@ def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
             allow_copy=args.allow_copy,
             verify=args.verify,
             operation_id=operation,
+            approved_files=None if args.approved_files is None else tuple(args.approved_files),
+            model_lock_sha256=lock_sha256,
         )
 
     return run_direct_writer(models, recipe.name, command)
@@ -353,13 +396,28 @@ def cli() -> None:
     parser.add_argument("--allow-copy", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--no-draft", action="store_true")
-    parser.add_argument("--approved-files", nargs="*", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--approved-files",
+        nargs="*",
+        help="Required for download: approved bundle-id/filename paths; leave empty to verify only",
+    )
+    parser.add_argument("--model-lock-sha256", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.no_draft and args.action == "quantize-draft":
         parser.error("--no-draft cannot be used with quantize-draft")
     recipe = args.recipe.resolve()
     try:
         pins = exl3_layout.selection(recipe)
+        if args.action == "download" and args.approved_files is None:
+            parser.error("download requires --approved-files; use Prepare to preview missing files")
+        if args.action != "download" and (
+            args.approved_files is not None or args.model_lock_sha256
+        ):
+            parser.error("--approved-files and --model-lock-sha256 require download")
+        if args.host and args.model_lock_sha256 is not None:
+            parser.error("--model-lock-sha256 is supplied by the host")
+        if args.action == "download" and not args.host and args.model_lock_sha256 is None:
+            parser.error("download requires an approved model-lock checksum")
         if args.host:
             parser.exit(_prepare_on_host(args, recipe, pins))
         args.models = (args.models or Path("/models")).resolve()
@@ -371,7 +429,11 @@ def cli() -> None:
         recipe_lock = exl3_layout.read_object(RUNTIME / pins / "container/versions.lock.json")
         if image_lock != recipe_lock:
             raise ValueError("Image build pins differ from the selected runtime")
-        lock = exl3_layout.read_object(recipe / "config/models.lock.json")
+        lock = (
+            _read_approved_model_lock(recipe, args.model_lock_sha256)
+            if args.action == "download"
+            else exl3_layout.read_object(recipe / "config/models.lock.json")
+        )
         prepared = prepared_root(recipe_data, pins.name or "base")
         create_managed_directory(prepared.parent)
         with preparation_lock(prepared.parent):
@@ -382,7 +444,7 @@ def cli() -> None:
                     lock,
                     image_lock,
                     use_draft=not args.no_draft,
-                    approved=args.approved_files,
+                    approved=tuple(args.approved_files or ()),
                 )
             elif args.action == "quantize-draft":
                 quantize(args.models, prepared, lock, image_lock)

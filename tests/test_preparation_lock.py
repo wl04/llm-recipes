@@ -79,8 +79,16 @@ def test_prepare_wrapper_targets_serving_model_root_for_shipped_recipe(
         "LLM_RECIPES_PYTHON": sys.executable,
     }
 
+    arguments = ["--approved-files", "bundle/model.safetensors"] if action == "download" else []
     result = subprocess.run(
-        ["bash", RECIPE_SCRIPTS / "prepare-models.sh", recipe, action, tmp_path / "models"],
+        [
+            "bash",
+            RECIPE_SCRIPTS / "prepare-models.sh",
+            recipe,
+            action,
+            tmp_path / "models",
+            *arguments,
+        ],
         check=False,
         text=True,
         capture_output=True,
@@ -95,7 +103,11 @@ def test_prepare_wrapper_targets_serving_model_root_for_shipped_recipe(
     else:
         assert "--group-add" not in arguments
     container_recipe = Path(arguments[arguments.index("--recipe") + 1])
-    assert arguments[-1] == action
+    if action == "download":
+        assert arguments[-2:] == ["--approved-files", "bundle/model.safetensors"]
+        assert "--model-lock-sha256" in arguments
+    else:
+        assert arguments[-1] == action
     assert f"type=bind,src={recipe},dst={container_recipe},readonly" in arguments
     models = tmp_path / "models"
     assert f"type=bind,src={models},dst=/models,readonly" in arguments

@@ -17,7 +17,15 @@ def target(tmp_path: Path) -> PreparationTarget:
 
 
 def test_exl3_command_preserves_selection_without_mutating_files(target: PreparationTarget) -> None:
-    command = exl3_command(target, "download", uid=1000, gid=1001, use_draft=False)
+    command = exl3_command(
+        target,
+        "download",
+        uid=1000,
+        gid=1001,
+        use_draft=False,
+        approved_files=("bundle/model.safetensors",),
+        model_lock_sha256="a" * 64,
+    )
 
     assert command[:4] == ["sudo", "docker", "run", "--rm"]
     assert f"type=bind,src={target.recipe},dst=/recipes/example,readonly" in command
@@ -26,7 +34,8 @@ def test_exl3_command_preserves_selection_without_mutating_files(target: Prepara
     assert f"type=bind,src={target.models},dst=/models,readonly" in command
     assert f"type=bind,src={target.models / 'models'},dst=/models/models" in command
     assert target.image in command
-    assert command[-2:] == ["download", "--no-draft"]
+    assert command[-3:] == ["--approved-files", "bundle/model.safetensors", "--no-draft"]
+    assert command[command.index("--model-lock-sha256") + 1] == "a" * 64
     assert not any(argument.startswith("--device") for argument in command)
     assert not target.models.exists()
 
@@ -37,6 +46,8 @@ def test_exl3_command_grants_gpu_access_only_for_required_conversion(
     command = exl3_command(target, "quantize-draft", uid=1000, gid=1000, groups=[44, 109])
 
     assert "--device=/dev/kfd" in command
+    assert "--network=none" in command
+    assert "HF_HUB_OFFLINE=1" in command
     assert "--device=/dev/dri" in command
     assert "44" in command
     assert "109" in command
@@ -211,7 +222,7 @@ def test_prepare_direct_uses_shared_planner_when_data_root_is_available(
         str(models),
     ]
     if adapter == "tabbyapi":
-        command += ["--host", "download", "--no-draft"]
+        command += ["--host", "download", "--no-draft", "--approved-files"]
     else:
         command += ["--runtime-image", image]
 
@@ -310,9 +321,16 @@ def test_upgrade_preparation_forwards_private_interpreter_and_immutable_image(
 def test_exl3_command_keeps_restored_bundle_verification_offline_and_read_only(
     target: PreparationTarget,
 ) -> None:
-    command = exl3_command(target, "download", uid=1000, gid=1001, approved_files=())
+    command = exl3_command(
+        target, "download", uid=1000, gid=1001, approved_files=(), model_lock_sha256="a" * 64
+    )
 
-    assert command[-2:] == ["download", "--approved-files"]
+    assert command[-1] == "--approved-files"
     assert "--network=none" in command
     assert f"type=bind,src={target.models},dst=/models,readonly" in command
     assert not any("dst=/models/models" in item for item in command)
+
+
+def test_exl3_command_refuses_download_without_explicit_approval(target: PreparationTarget) -> None:
+    with pytest.raises(ValueError, match="requires approved files"):
+        exl3_command(target, "download", uid=1000, gid=1001)

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -273,8 +274,12 @@ def test_strata_recipes_share_image_pins_and_resume_offline(
     assert not (checkout.parent / "weights").exists()
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
 def test_exllama_trial_checks_image_and_only_adopts_on_request(
-    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    interrupted: bool,
 ) -> None:
     recipe = checkout / "recipes" / "tabbyapi-qwen3.8-27b-exl3"
     model_lock_path = recipe / "config/models.lock.json"
@@ -361,6 +366,34 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     prepared = weights / "prepared" / file.stem
     identities, _ = inspect_source(target, model_lock["target"], verify=True)
     record_source_preparation(prepared, model_lock["target"], identities)
+    if interrupted:
+        predecessor = weights / "prepared" / selected.runtime_directory.name / "predecessor"
+        predecessor.parent.mkdir(parents=True)
+        predecessor.write_text("retained")
+        stage = prepared / f".{model_lock['conversion']['directory']}.partial"
+        marker = stage / "preparing.json"
+        owner = {"models": model_lock, "image": lock, "operation": "exl3-draft"}
+        trials.save(marker, {**owner, "models": {}})
+        (stage / "conversion").mkdir()
+        with pytest.raises(SystemExit):
+            upgrade.main([recipe.name, "--delete", file.stem])
+        assert stage.exists()
+        assert file.exists()
+        trials.save(marker, owner)
+        with monkeypatch.context() as mounted:
+            mounts = Mock(return_value=[SimpleNamespace(container="fixture", source=stage)])
+            mounted.setattr(trials, "inspect_recorded_bindings", mounts)
+            with pytest.raises(SystemExit):
+                upgrade.main([recipe.name, "--delete", file.stem])
+        assert prepared in mounts.call_args.args[0]
+        assert stage.exists()
+
+        assert upgrade.main([recipe.name, "--delete", file.stem]) == 0
+
+        assert not prepared.exists()
+        assert predecessor.read_text() == "retained"
+        assert (target / ARTIFACT).read_bytes() == PAYLOAD
+        return
     write_conversion(prepared / model_lock["conversion"]["directory"], model_lock, lock)
     assert upgrade.main([recipe.name, "--resume", file.stem]) == 0
     smoke.assert_called_once()
@@ -487,3 +520,30 @@ def test_runtime_upgrade_builds_once_and_resumes_saved_installed_recipes(
     assert f"--delete {record.stem}" in captured.err
     assert "Model did not generate" in captured.err
     assert "model_smoke" not in json.loads(record.read_text())
+
+
+def test_select_recipes_skips_unprepared_sibling_sharing_verified_source(checkout: Path) -> None:
+    recipes = discover_recipes(checkout / "recipes", local=False)
+    first = next(recipe for recipe in recipes.values() if recipe.adapter == "tabbyapi")
+    sibling = checkout / "recipes/sibling"
+    shutil.copytree(first.directory, sibling)
+    spec = locked_source("shared-target")
+    for recipe in (first.directory, sibling):
+        trials.save(recipe / "config/models.lock.json", {"target": spec})
+    catalog = discover_recipes(checkout / "recipes", local=False)
+    selected = discover_recipes(runtime_prefix() / "app/recipes", local=False)[first.name]
+    trials.save(selected.directory / "config/models.lock.json", {"target": spec})
+    models = checkout.parent / "weights"
+    folder = restore_source(models, "shared-target")
+    prepared = models / first.data_subpath / "prepared" / first.runtime_directory.name
+    identities, _ = inspect_source(folder, spec, verify=True)
+    record_source_preparation(prepared, spec, identities)
+    (models / "recipes/sibling/prepared").mkdir(parents=True)
+
+    automatic = upgrade.select_recipes(
+        first.runtime_source.name, first.runtime_source.name, catalog, models
+    )
+    explicit = upgrade.select_recipes(first.runtime_source.name, "sibling", catalog, models)
+
+    assert [recipe.name for recipe in automatic] == [first.name]
+    assert [recipe.name for recipe in explicit] == ["sibling"]

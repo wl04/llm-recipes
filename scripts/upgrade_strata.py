@@ -26,6 +26,7 @@ from command_hints import command_hint, link_hint
 from docker_bindings import inspect_recorded_bindings
 from docker_endpoint import DockerEngine
 from doctor import check_prepared, read_json, strata_weight_path
+from exl3_artifacts import conversion_path
 from launcher import (
     Recipe,
     comfyui_data_guard,
@@ -36,7 +37,7 @@ from launcher import (
     write_json_atomic,
 )
 from lifecycle_locks import data_guard, file_guard, trial_guard
-from model_artifacts import artifact_path, source_bundle
+from model_artifacts import artifact_path, file_info, source_bundle
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
 from trial_process import retain_trial_guards, run_trial_process
@@ -687,6 +688,29 @@ def _directory_exists(path: Path) -> bool:
     return True
 
 
+def _check_exl3_rollback(
+    prepared: Path, model_lock: dict[str, Any], build: dict[str, Any], *, pinned: bool
+) -> None:
+    draft = conversion_path(prepared, model_lock)
+    partial = draft.with_name(f".{draft.name}.partial")
+    entries = tuple(prepared.iterdir())
+    if not entries:
+        return
+    if pinned and entries == (partial,) and _directory_exists(partial):
+        marker = artifact_path(partial, "preparing.json")
+        file_info(marker)
+        owner = {"image": build, "models": model_lock}
+        if read_json(marker) not in (owner, {**owner, "operation": "exl3-draft"}):
+            raise ValueError(f"Unexpected partial preparation at {partial}")
+        return
+    allowed = {draft.name, model_lock["conversion"]["work_directory"]}
+    if any(path.is_symlink() or path.name not in allowed for path in entries):
+        raise ValueError(f"Unexpected converted draft directory: {prepared}")
+    receipt = read_json(artifact_path(draft, "prepared.json"))
+    if receipt.get("build") != build:
+        raise ValueError(f"Unexpected preparation at {prepared}")
+
+
 def manage_trial(
     key: str,
     delete: bool,
@@ -856,10 +880,12 @@ def manage_trial(
     directories: list[Path] = []
     for name in [] if runtime == "comfyui" else names:
         root = models / manifest_path(name).parents[1]
-        if _directory_exists(root):
-            guard = guards.enter_context((root / ".prepare.lock").open("a"))
-            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            guards.enter_context(retain_trial_guards(guard.fileno()))
+        guard_roots = (root, root / "prepared") if runtime == "exllamav3-tabbyapi" else (root,)
+        for guard_root in guard_roots:
+            if _directory_exists(guard_root):
+                guard = guards.enter_context(artifact_path(guard_root, ".prepare.lock").open("a"))
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                guards.enter_context(retain_trial_guards(guard.fileno()))
         prepared = root / "prepared" / key
         partial = prepared.with_name("." + key + ".partial")
         if any(path.resolve() != path for path in [prepared, partial]):
@@ -872,22 +898,14 @@ def manage_trial(
         ):
             raise ValueError(f"Unexpected partial preparation at {partial}")
         if _directory_exists(prepared):
+            build = files[str(pins / "container/versions.lock.json")]
             if runtime == "exllamav3-tabbyapi":
-                model_lock = json.loads(
-                    (ROOT / manifest_path(name).parent / "models.lock.json").read_text()
-                )
-                draft = prepared / model_lock["conversion"]["directory"]
-                allowed = {draft.name, model_lock["conversion"]["work_directory"]}
-                if draft.parent != prepared or any(
-                    p.is_symlink() or p.name not in allowed for p in prepared.iterdir()
-                ):
-                    raise ValueError(f"Unexpected converted draft directory: {prepared}")
-                receipt = json.loads((draft / "prepared.json").read_text())
-                owner = receipt.get("build")
-            else:
-                receipt = json.loads((prepared / "prepared.json").read_text())
-                owner = receipt.get("image")
-            if owner != files[str(pins / "container/versions.lock.json")]:
+                model_lock = state.get("model_locks", {}).get(name)
+                pinned = model_lock is not None
+                if model_lock is None:
+                    model_lock = read_json(ROOT / manifest_path(name).parent / "models.lock.json")
+                _check_exl3_rollback(prepared, model_lock, build, pinned=pinned)
+            elif read_json(prepared / "prepared.json").get("image") != build:
                 raise ValueError(f"Unexpected preparation at {prepared}")
         directories.extend((prepared, partial))
     if image_id and runtime == "comfyui":

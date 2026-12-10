@@ -250,3 +250,7 @@ def check_conversion(
         raise ValueError(f"Incomplete converted draft inventory: {folder}")
     check_exl3_inventory(folder, set(inventory))
     verify_inventory(folder, inventory, verify=verify, sizes_only=not verify)
+    if not verify:
+        for name, record in inventory.items():
+            if artifact_path(folder, name).stat().st_mtime_ns != record.get("mtime_ns"):
+                raise ValueError(f"Converted draft file changed: {folder / name}")

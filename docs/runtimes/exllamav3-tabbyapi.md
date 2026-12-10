@@ -17,13 +17,15 @@ For a separate image, pass `--tag candidate` to the builder. Use `--runtime-imag
 
 ## Preparation
 
-The recipe's setup guide supplies the `prepare-models.sh` commands for `download` and `quantize-draft`. Its model lock defines downloads, directory names, and conversion arguments.
+Use `llm-recipes prepare <recipe> --dry-run` to preview missing files and conversion. Run Prepare without `--dry-run` to approve the displayed work. The recipe model lock defines downloads, directory names, and conversion arguments.
+
+For low-level preparation, `prepare-models.sh` requires `download --approved-files` followed by the reviewed `bundle-id/filename` paths. Pass `--approved-files` with no paths for offline verification only. Use `--no-draft` before `--approved-files` for target-only verification. `quantize-draft` is offline and cannot download source files.
 
 The host wrapper uses the installed or checkout `.venv` interpreter when available, with `python3` as a fallback. `LLM_RECIPES_PYTHON` explicitly selects the host interpreter; the upgrader passes its own interpreter through this variable. The container uses the selected image's `python3`.
 
 An optional third argument selects the data root (`~/llm-recipes` by default, overridable with `LLM_RECIPES_HOME`), the same directory `--models` uses. The lock's target and original draft `directory` fields identify shared bundles under `<data-root>/models/<model-id>/`. For the shipped Qwen3.8 recipe, restore the target to `<data-root>/models/qwen3.8-27b-exl3-3bpw/` and the original draft, if needed, to `<data-root>/models/qwen3.8-27b-dflash2-source/`. See the [exact file list and verification commands](../../recipes/tabbyapi-qwen3.8-27b-exl3/setup.md#restore-a-backed-up-model-bundle).
 
-Preparation coordinates writers at the data root. `download` first verifies present files against the lock's revision-pinned sizes and Git blob or LFS digests, then fetches only approved missing files to staging. It publishes verified files without replacing existing files. A complete restored bundle does not require a Hub request or a marker inside the source directory. `download --no-draft` verifies only the target; a verified converted draft also makes the original draft unnecessary. Verification evidence is stored under `<data-root>/recipes/<recipe-id>/prepared/exl3-source/` and bound to the lock and current filesystem metadata.
+Preparation coordinates writers at the data root. Download approval binds the exact model lock as well as the missing paths. `download` first verifies present files against the lock's revision-pinned sizes and Git blob or LFS digests, then fetches only approved missing files to staging. It publishes verified files without replacing existing files. A complete restored bundle does not require a Hub request or a marker inside the source directory. `download --no-draft` verifies only the target; a verified converted draft also makes the original draft unnecessary. Verification evidence is stored under `<data-root>/recipes/<recipe-id>/prepared/exl3-source/` and bound to the lock and current filesystem metadata.
 
 Quantization and offline trials mount the shared sources read-only. Conversion uses owned `.<converted-directory>.partial` staging beside its destination. A retry restarts matching owned staging; unowned partials and incompatible existing output or work directories are preserved and rejected. Only validated output is published, and successful publication removes converter intermediates. Converted drafts record their target and source locks, build pins, conversion arguments, and file inventory. The result lives under `<data-root>/recipes/<recipe-id>/prepared/<release-key>/<converted-directory>/` (`base` for the unversioned runtime); the original draft stays in its source bundle.
 
@@ -33,7 +35,7 @@ The upgrader loads each candidate with the recipe defaults and checks short text
 
 ## Serving
 
-The [launcher](../launcher.md#shared-runtimes) mounts shared sources and derived outputs read-only and invokes the serving helper. Source receipts must match the locked bundle and its file sizes and timestamps; startup does not rehash unchanged weights.
+The [launcher](../launcher.md#shared-runtimes) mounts shared sources and derived outputs read-only and invokes the serving helper. Source receipts must match the locked bundle and its file sizes and timestamps; startup does not rehash weights. For converted drafts, startup rejects size or modification-time changes; an explicit trial `--verify` rehashes files even when timestamps match.
 
 The helper validates `config/tabby.yml` against the pinned TabbyAPI schema, verifies model preparation metadata and image pins, selects the GPU before HIP initialization, and starts TabbyAPI in a temporary writable directory. That directory's `logs` entry points to `/logs`. TabbyAPI rotates file logs at 20 MB, compresses them, and retains them for one week by default; native logging settings control retention.
 

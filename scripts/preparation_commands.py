@@ -85,6 +85,7 @@ def exl3_command(
     operation_id: str | None = None,
     noninteractive: bool = False,
     approved_files: tuple[str, ...] | None = None,
+    model_lock_sha256: str | None = None,
 ) -> list[str]:
     """Plan target downloads, draft conversion, or an offline local upgrade."""
     if action not in {"download", "quantize-draft", "upgrade-local"}:
@@ -93,15 +94,19 @@ def exl3_command(
         raise ValueError("Draft conversion cannot be disabled for quantize-draft")
     if action != "upgrade-local" and (donor != "base" or allow_copy or verify):
         raise ValueError("Donor, copy and verification options require upgrade-local")
-    if action != "download" and approved_files is not None:
-        raise ValueError("Approved files require download preparation")
-    write_sources = action == "download" and approved_files != ()
+    if action == "download" and approved_files is None:
+        raise ValueError("EXL3 download requires approved files")
+    if action == "download" and not re.fullmatch(r"[0-9a-f]{64}", model_lock_sha256 or ""):
+        raise ValueError("EXL3 download requires an approved model-lock checksum")
+    if action != "download" and (approved_files is not None or model_lock_sha256 is not None):
+        raise ValueError("Approved files and model-lock checksum require download preparation")
+    write_sources = action == "download" and bool(approved_files)
     mounts = _mounts(target, readonly=True)
     recipe_data = Path("recipes") / instance_name(target.recipe.name)
     for path in exl3_writable_paths(recipe_data, write_sources=write_sources):
         mounts += mount(target.models / path, f"/models/{path}")
     local = action == "upgrade-local"
-    offline = local or (action == "download" and not write_sources)
+    offline = not write_sources
     command = _container(
         target,
         uid=uid,
@@ -129,8 +134,8 @@ def exl3_command(
         f"/recipes/{target.recipe.name}",
         action,
     ]
-    if approved_files is not None:
-        command += ["--approved-files", *approved_files]
+    if approved_files is not None and model_lock_sha256 is not None:
+        command += ["--model-lock-sha256", model_lock_sha256, "--approved-files", *approved_files]
     if local:
         command += ["--donor", _donor(donor)]
     if allow_copy:

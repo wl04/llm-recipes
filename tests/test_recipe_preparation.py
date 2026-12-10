@@ -123,6 +123,7 @@ def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
     adapter: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import hashlib
     import sys
     from dataclasses import replace
 
@@ -186,6 +187,8 @@ def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
             approved = kwargs["approved_files"]
             assert isinstance(approved, tuple)
             assert set(approved) == {f"target/{name}" for name in SOURCE_FILES}
+            lock_content = (recipe.directory / "config/models.lock.json").read_bytes()
+            assert kwargs["model_lock_sha256"] == hashlib.sha256(lock_content).hexdigest()
             fixture = (
                 "sys.path.insert(0, sys.argv[5]); "
                 "from exl3_artifacts import inspect_source, record_source_preparation; "
@@ -496,3 +499,50 @@ def test_prepare_records_interrupted_publication_after_successful_build(
 
         assert job.record.state == ("cancelled" if cancel else "needs-recovery")
         assert not job.record.stages[0].verified
+
+
+def test_prepare_recipe_passes_approved_model_lock_checksum_after_same_path_change(
+    recipe: Recipe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    from unittest.mock import Mock
+
+    import recipe_preparation
+    from recipe_preparation import prepare_recipe
+
+    lock_path = recipe.directory / "config/models.lock.json"
+    original = lock_path.read_bytes()
+    changed_lock = json.loads(original)
+    changed_lock["target"]["revision"] = "b" * 40
+    models = tmp_path / "data"
+
+    def inspect(selected: Recipe, root: Path) -> ReadinessReport:
+        return ReadinessReport(
+            selected.name,
+            str(root),
+            selected.runtime,
+            selected.image,
+            selected.context,
+            selected.draft,
+            selected.vision,
+            "now",
+            "now",
+            (
+                ReadinessFinding("image", "ready", "sha256:" + "a" * 64),
+                ReadinessFinding("models", "needs-preparation", "Missing"),
+            ),
+        )
+
+    def recheck_image(_tag: str, _image: str) -> None:
+        lock_path.write_text(json.dumps(changed_lock))
+
+    command = Mock(side_effect=ValueError("Stop before running Docker"))
+    monkeypatch.setattr(recipe_preparation, "inspect_recipe", inspect)
+    monkeypatch.setattr(recipe_preparation, "_require_image_id", recheck_image)
+    monkeypatch.setattr(recipe_preparation, "exl3_command", command)
+    plan = plan_recipe_preparation(recipe, models)
+
+    with pytest.raises(ValueError, match="Stop before running Docker"):
+        prepare_recipe(plan, prefix=tmp_path / "prefix")
+
+    assert command.call_args.kwargs["model_lock_sha256"] == hashlib.sha256(original).hexdigest()
