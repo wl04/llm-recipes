@@ -143,21 +143,22 @@ def test_skip_deps_installs_both_commands_with_existing_interpreter(roots: dict[
         assert "usage:" in result.stdout
 
 
+@pytest.mark.parametrize("stale_prefix", [False, True])
 def test_installed_shims_bind_their_prefix_without_changing_the_data_root(
-    roots: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    roots: dict[str, Path], monkeypatch: pytest.MonkeyPatch, stale_prefix: bool
 ) -> None:
-    prefix = roots["tmp"] / "custom prefix 'quoted'"
+    prefix = roots["tmp"] / "custom prefix 'quoted' "
     data = roots["tmp"] / "custom data"
     scripts = prefix / "app/scripts"
     scripts.mkdir(parents=True)
+    shutil.copyfile(REPO / "scripts/paths.py", scripts / "paths.py")
     payload = (
-        "import os\n"
-        "print(os.environ['LLM_RECIPES_RUNTIME'])\n"
-        "print(os.environ['LLM_RECIPES_HOME'])\n"
+        "from paths import runtime_prefix, data_home\nprint(runtime_prefix())\nprint(data_home())\n"
     )
     for script in install_module.COMMANDS.values():
         (scripts / script).write_text(payload)
-    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(roots["runtime"]))
+    if stale_prefix:
+        monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(roots["runtime"]))
     monkeypatch.setenv("LLM_RECIPES_HOME", str(data))
     install_module.write_shims(prefix, Path(sys.executable))
 

@@ -185,7 +185,9 @@ def write_shims(prefix: Path, runtime_python: Path) -> None:
     validate_shims(prefix)
     bin_dir = prefix / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    environment = f"export {paths.RUNTIME_PREFIX_ENV}={shlex.quote(str(prefix))}"
+    # The suffix preserves trailing whitespace when parsing the environment value.
+    quoted_prefix = shlex.quote(f"{prefix}/.")
+    environment = f"export {paths.RUNTIME_PREFIX_ENV}={quoted_prefix}"
     for shim, script in COMMANDS.items():
         path = bin_dir / shim
         command = shlex.join([str(runtime_python), str(prefix / "app/scripts" / script)])
