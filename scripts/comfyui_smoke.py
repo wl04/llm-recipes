@@ -40,7 +40,7 @@ from launcher import (
 )
 from model_artifacts import artifact_path
 from preparation_commands import PreparationTarget, comfyui_command
-from prepare_comfyui_models import verify_checkpoint
+from prepare_comfyui_models import verify_checkpoint_for_use
 
 STARTUP_TIMEOUT = 180.0
 GENERATION_TIMEOUT = 300.0
@@ -52,7 +52,7 @@ def checked_checkpoint(recipe: Recipe, models: Path) -> Path:
     checkpoint = load_checkpoint(recipe)
     try:
         target = checkpoint.path(models)
-        verify_checkpoint(checkpoint, target)
+        verify_checkpoint_for_use(checkpoint, target)
     except (OSError, ValueError) as error:
         preparation = PreparationTarget(
             recipe.directory,
@@ -141,11 +141,12 @@ def running(recipe: Recipe, image_id: str, models: Path, data: Path, logs: Path)
         port=port,
         detached=True,
     )
+    options = replace(options, comfyui_trial_data=data)
     selected = select_image(recipe, image_id)
     lock = read_object(recipe.runtime_directory / "container/versions.lock.json")
     control = ContainerControl(
         selected,
-        replace(options, comfyui_trial_data=data),
+        options,
         repo_scripts=recipe.runtime_source.parents[1] / "scripts",
         gpu_vram_gib=lambda: gpu_vram_gib(lock["gpu_arch"]),
         record_facts=lambda info, engine: record_start_facts(

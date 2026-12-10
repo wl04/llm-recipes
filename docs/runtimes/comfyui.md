@@ -15,7 +15,7 @@ The [image lock](../../runtimes/comfyui/container/versions.lock.json) pins the s
 
 ## Persistent storage
 
-Source files are stored at `<data-root>/models/<model_id>/<filename>` using the values in the recipe locks. Start verifies the size and SHA-256 of each available locked file and mounts it read-only in the corresponding ComfyUI category. Missing files are not mounted and do not prevent starting the browser service. Recipe removal does not delete the source files. See [restore instructions](../../recipes/comfyui/setup.md#restore-locked-assets).
+Source files are stored at `<data-root>/models/<model_id>/<filename>` using the values in the recipe locks. Preparation records verified file identities in the private runtime prefix. Start mounts only verified files, read-only, in their ComfyUI categories. It reuses those records for unchanged files and hashes files without matching evidence. Missing files are omitted; invalid files are omitted with a warning. Neither blocks the browser service. Smoke tests require their own verified checkpoint. Recipe removal does not delete the source files. See [restore instructions](../../recipes/comfyui/setup.md#restore-locked-assets).
 
 Writable storage under `~/llm-recipes/recipes/comfyui/` by default:
 

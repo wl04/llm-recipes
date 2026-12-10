@@ -893,3 +893,60 @@ def test_execute_removal_keeps_exl3_source_and_surviving_recipe_receipt(tmp_path
     assert (bundle / ARTIFACT).read_bytes() == PAYLOAD
     assert surviving.read_bytes() == before
     assert check_prepared(recipes["beta"], models).status == "PASS"
+
+
+def test_reserve_output_rejects_shared_bundle_of_another_known_data_root(tmp_path: Path) -> None:
+    prefix, _, primary = _roots(tmp_path)
+    secondary = tmp_path / "other-data"
+    reserve_output(prefix, secondary, "beta", secondary / "logs/beta", "logs")
+
+    with pytest.raises(ValueError, match="shared model"):
+        reserve_output(prefix, primary, "alpha", secondary / "models/source-id", "logs")
+
+
+def test_execute_removal_revalidates_registered_output_when_another_root_gains_a_source(
+    tmp_path: Path, no_containers: None
+) -> None:
+    from lifecycle_locks import data_guard
+
+    prefix, checkout, primary = _roots(tmp_path)
+    secondary = tmp_path / "other-data"
+    bundle = secondary / "models/source-id"
+    reserve_output(prefix, primary, "alpha", bundle, "logs")
+    previous = plan_removal(prefix, primary, "alpha")
+    with data_guard(secondary, exclusive=False):
+        source = bundle / "restored.safetensors"
+        source.write_bytes(_PAYLOAD)
+
+    with pytest.raises(ValueError, match="Removal scope changed"):
+        execute_removal(
+            previous,
+            checkout=checkout,
+            trial_registries=(),
+            confirm=True,
+            engine=DockerEngine("unix:///test.sock", interactive=False),
+        )
+
+    assert source.read_bytes() == _PAYLOAD
+    assert any(
+        "shared model" in blocker for blocker in plan_removal(prefix, primary, "alpha").blockers
+    )
+
+
+def test_plan_removal_blocks_external_output_containing_a_managed_data_root(tmp_path: Path) -> None:
+    from lifecycle_locks import data_guard
+
+    prefix, _, primary = _roots(tmp_path)
+    output = tmp_path / "registered-output"
+    reserve_output(prefix, primary, "alpha", output, "logs")
+    secondary = output / "other-data"
+    with data_guard(secondary, exclusive=False):
+        bundle = secondary / "models/source-id"
+        bundle.mkdir(parents=True)
+        (bundle / "source.safetensors").write_bytes(_PAYLOAD)
+
+    plan = plan_removal(prefix, primary, "alpha")
+
+    assert any(
+        str(bundle.parent) in blocker and "shared model" in blocker for blocker in plan.blockers
+    )

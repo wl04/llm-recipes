@@ -27,7 +27,9 @@ def test_preparation_screen_waits_for_approval_and_cancellation(
         scripts=root / "scripts",
         inputs=(recipe.directory / "config/models.lock.json",),
     )
-    plan = RecipePreparationPlan(recipe, selection, None, None, (PreparationStep("assets"),), ())
+    reviewed = "models/source-id/smoke.safetensors"
+    step = PreparationStep("assets", files=(reviewed,))
+    plan = RecipePreparationPlan(recipe, selection, None, None, (step,), ())
     submitted = threading.Event()
     cancelled = threading.Event()
     directory = tmp_path / "job"
@@ -60,6 +62,7 @@ def test_preparation_screen_waits_for_approval_and_cancellation(
             await pilot.click("#prep-preview")
             await asyncio.wait_for(app.workers.wait_for_complete(), 5)
             assert not submitted.is_set()
+            assert reviewed in str(app.screen.query_one("#prep-plan", Static).content)
             assert not app.screen.query_one("#prep-confirm", Button).disabled
 
             await pilot.click("#prep-confirm")

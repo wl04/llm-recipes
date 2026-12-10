@@ -24,7 +24,7 @@ The data root defaults to `~/llm-recipes`. Use the same `--models` value or `LLM
 
 For example, restore the smoke checkpoint to `<data-root>/models/sd-v1-5/v1-5-pruned-emaonly.safetensors`, without inserting a `checkpoints/` folder. ComfyUI sees that file in its `checkpoints` category.
 
-Run the smoke preparation above or the optional preparation command in the use-case guide to verify the restored bytes. Preparation checks size and SHA-256, fetches only missing locked files, and can resume interrupted downloads. Start verifies and mounts the available locked files read-only. If you prepare or restore files after opening ComfyUI, stop and start the instance to make them available.
+Run the smoke preparation above or the optional preparation command in the use-case guide to verify the restored bytes. Preparation checks size and SHA-256, fetches only missing locked files, and can resume interrupted downloads. Start mounts available verified files read-only; absent or invalid optional files are omitted. If you prepare or restore files after opening ComfyUI, stop and start the instance to make them available.
 
 ## Launch
 

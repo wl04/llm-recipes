@@ -8,12 +8,13 @@ import os
 import re
 import stat
 import tempfile
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
 from lifecycle_locks import file_guard
-from paths import create_managed_directory
+from paths import create_managed_directory, data_home
 
 OutputKind = Literal["logs", "baselines"]
 
@@ -88,6 +89,49 @@ def _validate_output_scope(
     reserved = ("models", "recipes", "projectors", "baselines", "logs", "comfyui-backups", ".cache")
     if any(_overlaps(path, models / name) for name in reserved):
         raise ValueError(f"Output overlaps managed data: {path}")
+
+
+def _known_data_roots(models: Path, owners: Iterable[OutputOwner]) -> set[Path]:
+    return {models, data_home().expanduser().resolve(), *(Path(owner.models) for owner in owners)}
+
+
+def _require_no_shared_source_scope(path: Path, roots: set[Path], *, nested: bool = False) -> None:
+    for root in roots:
+        if _overlaps(path, root / "models"):
+            raise ValueError(f"Output overlaps shared model storage: {path} ({root / 'models'})")
+    for ancestor in (path, *path.parents):
+        if ancestor.name == "models" and (ancestor.parent / ".lifecycle.lock").is_file():
+            raise ValueError(f"Output overlaps shared model storage: {path} ({ancestor})")
+    if nested and not path.is_symlink() and path.is_dir():
+        for directory, children, names in os.walk(path, onerror=_raise_walk_error):
+            if "models" in children and ".lifecycle.lock" in names:
+                raise ValueError(
+                    f"Output contains shared model storage: {Path(directory) / 'models'}"
+                )
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def require_no_shared_source_scope(prefix: Path, models: Path, *scopes: Path) -> None:
+    """Guard original and quarantined scopes, including resumed output deletion."""
+    data_scopes = tuple(path for path in scopes if not path.is_relative_to(prefix))
+    if not data_scopes:
+        return
+    roots = _known_data_roots(models, (owner for _, owner, _ in _read_owners(prefix)))
+    for path in data_scopes:
+        _require_no_shared_source_scope(path, roots, nested=True)
+
+
+def _shared_source_blockers(artifacts: Iterable[LocalArtifact], roots: set[Path]) -> list[str]:
+    blockers = []
+    for item in artifacts:
+        try:
+            _require_no_shared_source_scope(item.path, roots, nested=item.ownership is not None)
+        except (OSError, ValueError) as error:
+            blockers.append(str(error))
+    return blockers
 
 
 def _records(prefix: Path) -> Path:
@@ -200,7 +244,10 @@ def reserve_output(
     with file_guard(prefix / "locks/output-ownership.lock", exclusive=True):
         shared_logs = models / "logs"
         ambiguous = path == shared_logs
-        for _, owner, _ in _read_owners(prefix):
+        owners = _read_owners(prefix)
+        roots = _known_data_roots(models, (owner for _, owner, _ in owners))
+        _require_no_shared_source_scope(path, roots, nested=allow_legacy)
+        for _, owner, _ in owners:
             existing = Path(owner.path)
             if not _overlaps(path, existing):
                 continue
@@ -298,6 +345,8 @@ def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInvento
                     blockers.append(f"Preparation job {job.identifier} requires reconciliation")
                 else:
                     add(directory, "jobs")
+        roots = _known_data_roots(models, (owner for _, owner, _ in owners))
+        blockers.extend(_shared_source_blockers(artifacts, roots))
         for _, owner, _ in owners:
             path = Path(owner.path)
             if (owner.models != str(models) or owner.recipe != recipe) and any(

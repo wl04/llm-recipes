@@ -3,20 +3,24 @@
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
 import stat
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from http.client import HTTPException
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 import paths
 from lifecycle_locks import data_guard
-from model_artifacts import artifact_path, file_info, sha256, source_bundle
+from model_artifacts import artifact_path, source_bundle
+from private_records import read_private_record, replace_private_record
 
 RECIPE = Path(__file__).resolve().parents[1] / "recipes/comfyui"
 LOCKS = RECIPE / "config/workflows"
@@ -102,11 +106,100 @@ def serving_checkpoints(recipe: Path, *, smoke_only: bool) -> dict[str, Checkpoi
     return _model_projection(checkpoints)
 
 
-def verify_checkpoint(checkpoint: Checkpoint, path: Path, *, checksum: bool = True) -> None:
-    if file_info(path).st_size != checkpoint.size_bytes:
-        raise ValueError(f"Checkpoint size differs from the lock: {path}")
-    if checksum and sha256(path) != checkpoint.sha256:
+type CheckpointIdentity = tuple[int, int, int, int, int]
+
+
+def _identity(info: os.stat_result) -> CheckpointIdentity:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _checkpoint_identity(checkpoint: Checkpoint, path: Path) -> CheckpointIdentity:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size != checkpoint.size_bytes:
+        raise ValueError(f"Checkpoint type or size differs from the lock: {path}")
+    return _identity(info)
+
+
+def _checkpoint_digest(path: Path, identity: CheckpointIdentity) -> str:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as source:
+        if _identity(os.fstat(descriptor)) != identity:
+            raise ValueError(f"Checkpoint changed during verification: {path}")
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if _identity(os.fstat(descriptor)) != identity or _identity(path.lstat()) != identity:
+            raise ValueError(f"Checkpoint changed during verification: {path}")
+    return digest
+
+
+_cached_checkpoint_digest = lru_cache(maxsize=64)(_checkpoint_digest)
+
+
+def _require_checksum(checkpoint: Checkpoint, path: Path, digest: str) -> None:
+    if digest != checkpoint.sha256:
         raise ValueError(f"Checkpoint checksum differs from the lock: {path}")
+
+
+def verify_checkpoint(checkpoint: Checkpoint, path: Path, *, checksum: bool = True) -> None:
+    identity = _checkpoint_identity(checkpoint, path)
+    if checksum:
+        _require_checksum(checkpoint, path, _checkpoint_digest(path, identity))
+
+
+@contextmanager
+def _verification_records(*, create: bool) -> Iterator[int]:
+    prefix = paths.runtime_prefix().expanduser().resolve()
+    directory = artifact_path(prefix, "comfyui-verification")
+    if create:
+        paths.create_managed_directory(prefix)
+        directory.mkdir(mode=0o700, exist_ok=True)
+    descriptor = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(descriptor)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError(f"Not a private ComfyUI verification directory: {directory}")
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _verification_record(
+    checkpoint: Checkpoint, path: Path, identity: CheckpointIdentity
+) -> tuple[str, bytes]:
+    key = hashlib.sha256(os.fsencode(path)).hexdigest()
+    return f"{key}.json", json.dumps([1, str(path), checkpoint.sha256, identity]).encode()
+
+
+def _has_verification(checkpoint: Checkpoint, path: Path, identity: CheckpointIdentity) -> bool:
+    name, expected = _verification_record(checkpoint, path, identity)
+    try:
+        with _verification_records(create=False) as directory:
+            return read_private_record(directory, name, max_bytes=4096) == expected
+    except OSError, ValueError:
+        # Missing or invalid evidence never substitutes for hashing the asset.
+        return False
+
+
+def verify_checkpoint_for_use(checkpoint: Checkpoint, path: Path) -> None:
+    """Use private preparation evidence only for the same locked bytes and unchanged inode."""
+    identity = _checkpoint_identity(checkpoint, path)
+    if not _has_verification(checkpoint, path, identity):
+        _require_checksum(checkpoint, path, _cached_checkpoint_digest(path, identity))
+    if _checkpoint_identity(checkpoint, path) != identity:
+        raise ValueError(f"Checkpoint changed during verification: {path}")
+
+
+def _remember_verified_checkpoint(checkpoint: Checkpoint, path: Path) -> None:
+    identity = _checkpoint_identity(checkpoint, path)
+    _require_checksum(checkpoint, path, _checkpoint_digest(path, identity))
+    name, expected = _verification_record(checkpoint, path, identity)
+    try:
+        with _verification_records(create=True) as directory:
+            replace_private_record(directory, name, expected)
+    except (OSError, ValueError) as error:
+        print(
+            f"Cannot record verification for {path}; launch will recheck it: {error}",
+            file=sys.stderr,
+        )
 
 
 def download_remaining(checkpoint: Checkpoint, stage: Path, offset: int) -> None:
@@ -131,17 +224,31 @@ def download_remaining(checkpoint: Checkpoint, stage: Path, offset: int) -> None
                 raise ValueError(f"Incomplete download, rerun to resume: {checkpoint.filename}")
 
 
-def prepare_checkpoint(checkpoint: Checkpoint, data_root: Path) -> None:
+def prepare_checkpoint(
+    checkpoint: Checkpoint, data_root: Path, *, allow_download: bool = True
+) -> None:
     """Resume a partial file and publish verified bytes without replacing existing models."""
     path = checkpoint.path(data_root)
-    paths.create_managed_directory(path.parent)
+    if allow_download:
+        paths.create_managed_directory(path.parent)
     bundle = source_bundle(data_root, checkpoint.model_id)
-    directory = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError as error:
+        if allow_download:
+            raise
+        raise ValueError(f"Unapproved missing asset: {path}; preview preparation again") from error
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)
         path = checkpoint.path(data_root)
-        if path.exists():
-            verify_checkpoint(checkpoint, path)
+        try:
+            _remember_verified_checkpoint(checkpoint, path)
+        except FileNotFoundError as error:
+            if not allow_download:
+                raise ValueError(
+                    f"Unapproved missing asset: {path}; preview preparation again"
+                ) from error
+        else:
             return
         stage = artifact_path(path.parent, f".{path.name}.{checkpoint.sha256}.part")
         try:
@@ -164,6 +271,7 @@ def prepare_checkpoint(checkpoint: Checkpoint, data_root: Path) -> None:
         except FileExistsError:
             verify_checkpoint(checkpoint, path)
         stage.unlink()
+        _remember_verified_checkpoint(checkpoint, path)
     finally:
         os.close(directory)
 
@@ -177,7 +285,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--recipe", type=Path, help="Explicit selected recipe directory")
     parser.add_argument("--models", type=Path, default=paths.data_home(), help="Host data root")
     parser.add_argument("--data-guard-fd", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--approved-files", nargs="*", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.data_guard_fd is not None and args.approved_files is None:
+        parser.error("Managed asset preparation requires approved files")
     if (args.workflow is None) == (not args.smoke):
         parser.error("Select either a workflow or --smoke")
     recipe = args.recipe.expanduser().resolve() if args.recipe else RECIPE
@@ -193,6 +304,12 @@ def main(argv: list[str] | None = None) -> int:
             pins = [load_smoke_checkpoint(recipe)]
         else:
             pins = load_workflow(locks / f"{args.workflow}.lock.json")
+        approved = set(args.approved_files) if args.approved_files is not None else None
+        locked = {pin.path(models).relative_to(models).as_posix() for pin in pins}
+        if approved is not None and approved - locked:
+            raise ValueError(
+                f"Approved files are not in the selected lock: {sorted(approved - locked)}"
+            )
         inherited = args.data_guard_fd
         with data_guard(models, exclusive=inherited is not None, inherited=inherited):
             if inherited is None:
@@ -204,7 +321,12 @@ def main(argv: list[str] | None = None) -> int:
                     f"[{index}/{len(pins)}] {action} {target} ({pin.size_bytes:,} bytes)",
                     flush=True,
                 )
-                prepare_checkpoint(pin, models)
+                prepare_checkpoint(
+                    pin,
+                    models,
+                    allow_download=approved is None
+                    or target.relative_to(models).as_posix() in approved,
+                )
     except (OSError, HTTPException, ValueError, TypeError) as error:
         print(f"Model preparation failed: {error}", file=sys.stderr)
         return 1

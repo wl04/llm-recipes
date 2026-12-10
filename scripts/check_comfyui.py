@@ -24,7 +24,7 @@ from prepare_comfyui_models import (
     Checkpoint,
     load_smoke_checkpoint,
     prepare_checkpoint,
-    verify_checkpoint,
+    verify_checkpoint_for_use,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -211,7 +211,7 @@ def check_generation(
     target = checkpoint.path(models)
     if not target.is_file():
         raise ValueError(f"Checkpoint missing: {target}; run with --prepare first")
-    verify_checkpoint(checkpoint, target)
+    verify_checkpoint_for_use(checkpoint, target)
     graph = read_object(recipe.runtime_source / "workflows/smoke.json")
     size = graph["4"]["inputs"]
     if (size["width"], size["height"]) != (512, 512):

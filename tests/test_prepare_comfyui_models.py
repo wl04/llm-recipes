@@ -215,3 +215,80 @@ def test_load_workflow_rejects_two_source_bundles_in_the_same_comfyui_slot(tmp_p
         ValueError, match=r"Conflicting ComfyUI model pins for vae/file\.safetensors"
     ):
         prepare.load_workflow(lock)
+
+
+def test_main_refuses_unapproved_file_lost_after_download_begins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from lifecycle_locks import data_guard
+
+    recipe = tmp_path / "recipe"
+    lock = recipe / "config/workflows/workflow.lock.json"
+    lock.parent.mkdir(parents=True)
+    pin = {
+        "model_id": "source",
+        "repository": "test/repo",
+        "revision": "a" * 40,
+        "size_bytes": 5,
+        "sha256": hashlib.sha256(b"asset").hexdigest(),
+    }
+    lock.write_text(
+        json.dumps(
+            [
+                {**pin, "filename": "missing.safetensors"},
+                {**pin, "filename": "restored.safetensors"},
+            ]
+        )
+    )
+    data_root = tmp_path / "data"
+    restored = data_root / "models/source/restored.safetensors"
+    restored.parent.mkdir(parents=True)
+    restored.write_bytes(b"asset")
+
+    def fetch(request: Request, *, timeout: int) -> Response:
+        assert request.full_url.endswith("/missing.safetensors")
+        restored.unlink()
+        return Response(b"asset", 200)
+
+    monkeypatch.setattr(prepare, "urlopen", fetch)
+    with data_guard(data_root, exclusive=True) as guard:
+        result = prepare.main(
+            [
+                "workflow",
+                "--recipe",
+                str(recipe),
+                "--models",
+                str(data_root),
+                "--data-guard-fd",
+                str(guard),
+                "--approved-files",
+                "models/source/missing.safetensors",
+            ]
+        )
+
+    assert result == 1
+    assert "preview preparation again" in capsys.readouterr().err
+    assert restored.with_name("missing.safetensors").read_bytes() == b"asset"
+    assert not restored.exists()
+
+
+def test_verify_checkpoint_for_use_reuses_prepared_identity_and_rechecks_modified_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin = prepare.Checkpoint(
+        "test/repo", "a" * 40, "file.safetensors", 5, hashlib.sha256(b"asset").hexdigest(), "source"
+    )
+    path = pin.path(tmp_path / "data")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"asset")
+    prepare.prepare_checkpoint(pin, tmp_path / "data")
+    previous = path.stat()
+    with monkeypatch.context() as no_hash:
+        no_hash.setattr(hashlib, "file_digest", lambda *_: pytest.fail("Rehashed verified bytes"))
+
+        prepare.verify_checkpoint_for_use(pin, path)
+
+    path.write_bytes(b"wrong")
+    os.utime(path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    with pytest.raises(ValueError, match="checksum"):
+        prepare.verify_checkpoint_for_use(pin, path)

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import cast
 
 from docker_endpoint import DockerEngine
-from local_artifacts import recipe_output_records
+from local_artifacts import recipe_output_records, require_no_shared_source_scope
 from removal_entries import RemovalEntry, pin_removal_entry
 from removal_journal import (
     DeletionJournal,
@@ -205,6 +205,7 @@ def _check_mounts(prefix: Path, models: Path, scopes: tuple[Path, ...]) -> None:
 def _mount_checker(prefix: Path, models: Path) -> Callable[[RemovalEntry], None]:
     def check(entry: RemovalEntry) -> None:
         _check_mounts(prefix, models, (entry.path, entry.quarantine))
+        require_no_shared_source_scope(prefix, models, entry.path, entry.quarantine)
 
     return check
 

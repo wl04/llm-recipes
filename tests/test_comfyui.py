@@ -179,7 +179,7 @@ def test_start_uses_loopback_and_persistent_mounts_without_checkpoint(tmp_path: 
 
 @pytest.mark.parametrize("corrupt", [False, True])
 def test_start_command_projects_only_verified_optional_files_into_comfyui_categories(
-    tmp_path: Path, corrupt: bool
+    tmp_path: Path, corrupt: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recipe = discover_recipes(ROOT / "recipes")["comfyui"]
     recipe_config = tmp_path / "copied/config"
@@ -214,13 +214,16 @@ def test_start_command_projects_only_verified_optional_files_into_comfyui_catego
     unrelated.parent.mkdir(parents=True)
     unrelated.write_bytes(b"test")
 
-    if corrupt:
-        with pytest.raises(ValueError, match="checksum"):
-            start_command(recipe, options, groups=[], uid=1000, gid=1000)
-    else:
-        command = start_command(recipe, options, groups=[], uid=1000, gid=1000)
+    command = start_command(recipe, options, groups=[], uid=1000, gid=1000)
 
-        assert [arg for arg in command if "dst=/opt/src/ComfyUI/models/" in arg] == [
+    mounts = [arg for arg in command if "dst=/opt/src/ComfyUI/models/" in arg]
+    if corrupt:
+        assert mounts == []
+        warning = capsys.readouterr().err
+        assert str(restored) in warning
+        assert "prepare" in warning.lower()
+    else:
+        assert mounts == [
             f"type=bind,src={restored},dst=/opt/src/ComfyUI/models/vae/shape.safetensors,readonly"
         ]
 

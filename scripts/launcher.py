@@ -20,7 +20,7 @@ from docker_endpoint import DockerEngine
 from lifecycle_locks import OperationBusy, data_guard, file_guard
 from local_artifacts import reserve_output
 from model_artifacts import artifact_path
-from prepare_comfyui_models import serving_checkpoints, verify_checkpoint
+from prepare_comfyui_models import serving_checkpoints, verify_checkpoint_for_use
 from serving_start import create_serving_container
 
 
@@ -345,8 +345,9 @@ def start_command(
     uid: int,
     gid: int,
     repo_scripts: Path | None = None,
+    warn: Callable[[str], None] | None = None,
 ) -> list[str]:
-    """Validate options and build Docker argv without side effects."""
+    """Build Docker argv without changing files; report optional assets omitted for safety."""
     validate_options(options, recipe.adapter)
     models, logs = options.models, options.logs
     port, detached = options.port, options.detached
@@ -400,7 +401,7 @@ def start_command(
     command += mount(
         repo_scripts or Path(__file__).resolve().parent, "/repo-scripts", readonly=True
     )
-    writable_root = options.comfyui_trial_data or models
+    writable_root = _writable_root(options)
     if recipe.adapter != "comfyui":
         command += mount(models, "/models", readonly=True)
     cache = (
@@ -414,12 +415,24 @@ def start_command(
         for name, checkpoint in serving_checkpoints(
             recipe.directory, smoke_only=smoke_only
         ).items():
-            source = checkpoint.path(models)
             try:
-                verify_checkpoint(checkpoint, source)
+                source = checkpoint.path(models)
+                verify_checkpoint_for_use(checkpoint, source)
             except FileNotFoundError:
                 if smoke_only:
                     raise
+                continue
+            except (OSError, ValueError) as error:
+                if smoke_only:
+                    raise
+                warning = (
+                    f"Skipping optional ComfyUI model {name}: {error}. "
+                    "Restore the locked file or move it aside and prepare it again."
+                )
+                if warn is None:
+                    print(f"warning: {warning}", file=sys.stderr)
+                else:
+                    warn(warning)
                 continue
             command += mount(source, f"{COMFYUI_MODELS}/{name}", readonly=True)
         for name, source in comfyui_storage(recipe, writable_root).items():
@@ -444,6 +457,10 @@ def gpu_groups() -> list[int]:
     return [node.stat().st_gid for node in [kfd, *renders]]
 
 
+def _writable_root(options: LaunchOptions) -> Path:
+    return options.comfyui_trial_data or options.models
+
+
 def comfyui_storage(recipe: Recipe, data_root: Path) -> dict[str, Path]:
     """Writable ComfyUI bind sources, separate from the read-only model mount."""
     return {
@@ -455,7 +472,7 @@ def comfyui_storage(recipe: Recipe, data_root: Path) -> dict[str, Path]:
 def prepare_start(recipe: Recipe, options: LaunchOptions) -> None:
     """Validate writable mount inputs and create runtime directories on the host."""
     validate_options(options, recipe.adapter)
-    writable_root = options.comfyui_trial_data or options.models
+    writable_root = _writable_root(options)
     if recipe.adapter == "comfyui":
         cache = artifact_path(writable_root, ".cache")
         for source in (*comfyui_storage(recipe, writable_root).values(), cache):
@@ -639,6 +656,7 @@ def start_facts(
                 runtime_inputs[key] = json.loads(contents)
             except json.JSONDecodeError as error:
                 raise ValueError(f"Invalid runtime metadata {path}: {error}") from error
+    writable_root = _writable_root(options)
     return {
         "started_at": started_at,
         "instance": options.name,
@@ -661,10 +679,10 @@ def start_facts(
             "recipe": str(recipe.directory),
             "runtime": str(recipe.runtime_source),
             "models": str(options.models),
-            "cache": str(options.models / ".cache"),
+            "cache": str(writable_root / ".cache"),
             "logs": str(options.logs),
             **(
-                {name: str(path) for name, path in comfyui_storage(recipe, options.models).items()}
+                {name: str(path) for name, path in comfyui_storage(recipe, writable_root).items()}
                 if recipe.adapter == "comfyui"
                 else {}
             ),

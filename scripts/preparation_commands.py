@@ -209,6 +209,7 @@ def comfyui_command(
     smoke: bool = False,
     interpreter: str | None = None,
     data_descriptor: int | None = None,
+    approved_files: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Plan only explicitly selected assets, using the host's private interpreter."""
     if (workflow is None) == (not smoke):
@@ -224,4 +225,5 @@ def comfyui_command(
         str(target.models),
         *(["--data-guard-fd", str(data_descriptor)] if data_descriptor is not None else ()),
         *selection,
+        *(["--approved-files", *approved_files] if approved_files is not None else ()),
     ]

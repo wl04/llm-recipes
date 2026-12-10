@@ -198,6 +198,7 @@ class LogStreamScreen(ModalScreen[None]):
 
 def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
     """Start a detached instance and return any launch metadata warning."""
+    warnings: list[str] = []
     require_ready(recipe, options)
     with serving_guard(recipe, options.models):
         selected = load_recipes().get(recipe.name)
@@ -208,13 +209,20 @@ def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
             )
         require_ready(selected, options)
         command = start_command(
-            selected, options, groups=gpu_groups(), uid=os.getuid(), gid=os.getgid()
+            selected,
+            options,
+            groups=gpu_groups(),
+            uid=os.getuid(),
+            gid=os.getgid(),
+            warn=warnings.append,
         )
         prepare_start(selected, options)
         status, warning = start_with_facts(selected, options, command, execute, interactive=False)
     if status:
         raise RuntimeError(warning or f"Docker start exited with {status}")
-    return warning
+    if warning:
+        warnings.append(warning)
+    return "\n".join(warnings) or None
 
 
 class ContextField(Vertical):

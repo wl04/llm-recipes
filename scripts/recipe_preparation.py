@@ -47,6 +47,7 @@ from prepare_comfyui_models import (
     load_smoke_checkpoint,
     load_workflow,
     verify_checkpoint,
+    verify_checkpoint_for_use,
 )
 from readiness import inspect_recipe
 
@@ -71,7 +72,6 @@ class RecipePreparationPlan:
     stages: tuple[PreparationStep, ...]
     blockers: tuple[str, ...]
     warnings: tuple[str, ...] = ()
-    missing_assets: tuple[Path, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -183,7 +183,6 @@ def plan_recipe_preparation(
     findings = inspect_recipe(recipe, models).findings if asset is None else ()
     blockers: list[str] = []
     warnings: list[str] = []
-    missing_assets: list[Path] = []
     stages: list[PreparationStep] = []
     build = None
     image_id = None
@@ -210,9 +209,10 @@ def plan_recipe_preparation(
         elif finding.id == "models" and finding.status == "needs-preparation":
             if recipe.adapter == "strata":
                 model_lock = doctor.read_json(recipe.directory / "config/models.lock.json")
+                missing_sources: list[str] = []
                 try:
-                    missing_assets.extend(
-                        path
+                    missing_sources.extend(
+                        path.relative_to(models).as_posix()
                         for path, _ in strata_weight_sources(
                             models / recipe.data_subpath,
                             model_lock,
@@ -225,10 +225,14 @@ def plan_recipe_preparation(
                         mtp = model_lock["mtp"]
                         cache = strata_mtp_cache(models, mtp["repository"], mtp["revision"])
                         if not cache.exists():
-                            missing_assets.append(cache)
+                            missing_sources.append(cache.relative_to(models).as_posix())
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     blockers.append(str(error))
-                stages.append(PreparationStep("models", network=bool(missing_assets)))
+                stages.append(
+                    PreparationStep(
+                        "models", network=bool(missing_sources), files=tuple(missing_sources)
+                    )
+                )
             elif recipe.adapter == "tabbyapi":
                 try:
                     stages.extend(_exl3_steps(recipe, models))
@@ -238,18 +242,23 @@ def plan_recipe_preparation(
         lock, checkpoints = _checkpoints(recipe, asset)
         inputs.add(lock)
         missing_bytes = 0
+        missing_files: list[str] = []
         for checkpoint in checkpoints:
             try:
                 path = checkpoint.path(models)
                 try:
                     verify_checkpoint(checkpoint, path)
                 except FileNotFoundError:
-                    missing_assets.append(path)
+                    missing_files.append(path.relative_to(models).as_posix())
                     missing_bytes += checkpoint.size_bytes
             except (OSError, ValueError) as error:
                 blockers.append(str(error))
         if missing_bytes:
-            stages.append(PreparationStep("assets", network=True, peak_bytes=missing_bytes))
+            stages.append(
+                PreparationStep(
+                    "assets", network=True, peak_bytes=missing_bytes, files=tuple(missing_files)
+                )
+            )
     selection = capture_selection(
         recipe,
         models,
@@ -265,7 +274,6 @@ def plan_recipe_preparation(
         tuple(stages),
         tuple(blockers),
         tuple(warnings),
-        tuple(missing_assets),
     )
 
 
@@ -393,7 +401,7 @@ def _prepare_artifacts(
 
         def verify_assets() -> None:
             for checkpoint in checkpoints:
-                verify_checkpoint(checkpoint, checkpoint.path(models))
+                verify_checkpoint_for_use(checkpoint, checkpoint.path(models))
 
         verify = verify_assets
         command = comfyui_command(
@@ -401,6 +409,7 @@ def _prepare_artifacts(
             smoke=asset == "smoke",
             workflow=None if asset == "smoke" else asset.removeprefix("workflow:"),
             data_descriptor=guards[1],
+            approved_files=step.files,
         )
         container = None
     elif step.name == "models":
@@ -414,9 +423,7 @@ def _prepare_artifacts(
             noninteractive=True,
             use_draft=recipe.draft == "on",
             use_vision=recipe.vision != "off",
-            approved_downloads=tuple(
-                path.relative_to(models).as_posix() for path in plan.missing_assets
-            ),
+            approved_downloads=step.files,
         )
     else:
         use_draft = any(item.name == "convert" for item in plan.stages)

@@ -70,6 +70,10 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "repo"
     for subdir in ("runtimes", "recipes", "scripts"):
         shutil.copytree(trials.ROOT / subdir, root / subdir)
+    smoke_lock = root / "recipes/comfyui/config/models.lock.json"
+    pin = json.loads(smoke_lock.read_text())
+    pin.update(size_bytes=len(b"checkpoint"), sha256=hashlib.sha256(b"checkpoint").hexdigest())
+    smoke_lock.write_text(json.dumps(pin))
     prefix = tmp_path / "prefix"
     shutil.copytree(root, prefix / "app")
     trials.save(prefix / "app/VERSION", {"version": "2", "comfyui_data_guard": True})
@@ -165,7 +169,7 @@ def test_upgrade_requires_native_smoke_and_preserves_live_data_on_rollback(
     user.write_text("workflow")
     models_lock_path = checkout / "recipes/comfyui/config/models.lock.json"
     pin = json.loads(models_lock_path.read_text())
-    model = live / "models/checkpoints" / pin["filename"]
+    model = models / "models" / pin["model_id"] / pin["filename"]
     model.parent.mkdir(parents=True)
     model.write_text("checkpoint")
     image_id = "sha256:" + "a" * 64
@@ -188,7 +192,6 @@ def test_upgrade_requires_native_smoke_and_preserves_live_data_on_rollback(
     smoke = Mock(side_effect=accept)
 
     monkeypatch.setattr(comfyui_smoke, "run", smoke)
-    monkeypatch.setattr(comfyui_smoke, "verify_checkpoint", lambda *a: None)
     monkeypatch.setattr(comfyui_smoke, "check_gpu_idle", lambda *a: None, raising=False)
     monkeypatch.setattr(trials, "verify_comfyui_image_lock", lambda *a, **kw: None)
 

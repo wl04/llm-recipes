@@ -134,6 +134,14 @@ def test_comfyui_command_uses_explicit_recipe_and_private_interpreter(
     assert not target.models.exists()
 
 
+def test_comfyui_command_passes_only_approved_download_paths(target: PreparationTarget) -> None:
+    reviewed = "models/source-id/model.safetensors"
+
+    command = comfyui_command(target, smoke=True, data_descriptor=31, approved_files=(reviewed,))
+
+    assert command[-5:] == ["--data-guard-fd", "31", "--smoke", "--approved-files", reviewed]
+
+
 def test_comfyui_command_requires_explicit_asset_selection(target: PreparationTarget) -> None:
     with pytest.raises(ValueError, match="Select"):
         comfyui_command(target)

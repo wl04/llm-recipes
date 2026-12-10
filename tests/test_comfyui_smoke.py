@@ -3,6 +3,7 @@ import json
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from urllib.request import Request
 import comfyui_smoke as smoke
 import pytest
 from check_comfyui import Generation
-from launcher import Recipe, discover_recipes, file_sha256, start_command
+from launcher import Recipe, discover_recipes, file_sha256, resolve_launch_options, start_command
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "sha256:" + "a" * 64
@@ -191,3 +192,44 @@ def test_running_stops_owned_container_when_it_reports_the_wrong_image(
     destination = f"/opt/src/ComfyUI/models/checkpoints/{source.name}"
     assert f"type=bind,src={source},dst={destination},readonly" in command
     assert f"type=bind,src={tmp_path}/trial/recipes/comfyui/user,dst=/comfy-data/user" in command
+
+
+def test_start_facts_reports_isolated_writable_mounts_for_comfyui_trial(
+    recipe: Recipe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import launcher
+
+    live = tmp_path / "live"
+    trial = tmp_path / "trial"
+    logs = trial / "logs"
+    lifecycle = Mock()
+    lifecycle.start.return_value.meta = {"image_id": IMAGE}
+    control = Mock(return_value=lifecycle)
+    monkeypatch.setattr(smoke, "ContainerControl", control)
+    facts = Mock(
+        side_effect=lambda recipe, options, **_: launcher.start_facts(
+            recipe, options, host={}, image={}, started_at="now"
+        )
+    )
+    monkeypatch.setattr(smoke, "record_start_facts", facts)
+    with smoke.running(recipe, IMAGE, live, trial, logs):
+        configure = control.call_args.kwargs
+        result = configure["record_facts"](Mock(container_id="container", image_id=IMAGE), Mock())
+
+    assert facts.call_args.args[1] == control.call_args.args[1]
+    assert result["mounts"]["models"] == str(live)
+    assert result["mounts"]["cache"] == str(trial / ".cache")
+    assert result["mounts"]["user"] == str(trial / "recipes/comfyui/user")
+
+
+def test_start_command_refuses_damaged_optional_checkpoint_for_trial(
+    recipe: Recipe, tmp_path: Path
+) -> None:
+    live = tmp_path / "live"
+    checkpoint = smoke.checked_checkpoint(recipe, live)
+    checkpoint.write_bytes(b"wrongcheck")
+    options = resolve_launch_options(recipe, name="smoke", models=live, logs=tmp_path / "logs")
+    options = replace(options, comfyui_trial_data=tmp_path / "trial")
+
+    with pytest.raises(ValueError, match="checksum"):
+        start_command(recipe, options, groups=[], uid=1000, gid=1000)

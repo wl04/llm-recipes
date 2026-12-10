@@ -308,6 +308,10 @@ def test_prepare_cli_accepts_tracked_comfyui_workflow_without_docker(
     plan = json.loads(capsys.readouterr().out)
     assert plan["selection"]["assets"] == ["workflow:trellis2"]
     assert plan["stages"][0]["name"] == "assets"
+    assert (
+        "models/comfy-org-trellis2-int8-convrot/diffusion_models/trellis_2_int8_convrot.safetensors"
+        in (plan["stages"][0]["files"])
+    )
     assert not models.exists()
 
 
