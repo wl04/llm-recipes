@@ -5,7 +5,7 @@
 Build the pinned image and check GPU access from the repository root.
 
 ```bash
-python3 scripts/build_runtime.py exllamav3-tabbyapi --recipe qwen3.8-27b-exl3 --check
+python3 scripts/build_runtime.py exllamav3-tabbyapi --recipe tabbyapi-qwen3.8-27b-exl3 --check
 ```
 
 ## Prepare models
@@ -13,7 +13,7 @@ python3 scripts/build_runtime.py exllamav3-tabbyapi --recipe qwen3.8-27b-exl3 --
 Allow approximately 16 GiB for the target and draft downloads, plus space for the image, build cache and draft conversion. Download both models and convert the DFlash2 draft to 3 bpw using the locked `mul1` codebook and output scales.
 
 ```bash
-recipe=recipes/qwen3.8-27b-exl3
+recipe=recipes/tabbyapi-qwen3.8-27b-exl3
 bash runtimes/exllamav3-tabbyapi/scripts/prepare-models.sh "$recipe" download
 bash runtimes/exllamav3-tabbyapi/scripts/prepare-models.sh "$recipe" quantize-draft
 ```
@@ -23,7 +23,7 @@ bash runtimes/exllamav3-tabbyapi/scripts/prepare-models.sh "$recipe" quantize-dr
 ## Launch
 
 ```bash
-llm-recipes start qwen3.8-27b-exl3 --detach
+llm-recipes start tabbyapi-qwen3.8-27b-exl3 --detach
 ```
 
 API `http://127.0.0.1:5000/v1` · [Model status](http://127.0.0.1:5000/ui/status) · [Chat](http://127.0.0.1:5000/ui/)
@@ -33,7 +33,7 @@ API `http://127.0.0.1:5000/v1` · [Model status](http://127.0.0.1:5000/ui/status
 ## Baseline
 
 ```bash
-llm-recipes-baseline run qwen3.8-27b-exl3
+llm-recipes-baseline run tabbyapi-qwen3.8-27b-exl3
 ```
 
 [Baseline prerequisites and results](../../docs/baseline.md#run-a-baseline)
@@ -45,7 +45,7 @@ Select `tabby-local` / `qwen3.8-27b-exl3-3bpw` in Pi. Thinking is enabled by def
 ## Test a runtime upgrade
 
 ```bash
-python3 scripts/upgrade_runtime.py qwen3.8-27b-exl3
+python3 scripts/upgrade_runtime.py tabbyapi-qwen3.8-27b-exl3
 ```
 
 [Runtime upgrade procedure](../../docs/launcher.md#upgrade-a-container-runtime)

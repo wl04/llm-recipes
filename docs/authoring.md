@@ -1,6 +1,6 @@
 # Adding recipes and results
 
-Create `recipes/<model-format>/` and copy `recipe.md` and the `NNN-YYYY-MM-DD-description/` folder from `templates/recipe/`. The importer uses the shared baseline and session summary templates directly. Choose a descriptive lowercase folder name, such as `qwen3.8-27b-exl3`.
+Create `recipes/<service>-<model-variant>/` for a model-serving recipe (for example, `recipes/tabbyapi-qwen3.8-27b-exl3/`). Copy `recipe.md` and the `NNN-YYYY-MM-DD-description/` folder from `templates/recipe/`. The importer uses the shared baseline and session summary templates directly.
 
 ```text
 recipes/<model-format>/
@@ -181,7 +181,7 @@ The generator writes the configuration footer. Baseline imports and session crea
 
 Use `Model / Format` for `id`, for example `Qwen3.8-27B / EXL3`. Qualify independently maintained quantizations in the format, such as `GGUF Unsloth UD-IQ3_XXS`. Lowercase the parts, replace runs of characters other than letters, digits, periods and hyphens with a hyphen, trim outer hyphens, and join the parts with a hyphen: `qwen3.8-27b-exl3`.
 
-Keep the same folder and numbering when the GPU or its capacity changes. Record the observed GPU and memory in each experiment's `hardware` section; leave unknowns null. The folder is also the launcher ID and model-data path. Historical four-part profiles remain readable, but do not supply measured hardware. See [local Qwen folder migration](launcher.md#migrate-local-qwen-folders) for hardware-suffixed paths.
+Keep the same folder and numbering when the GPU or its capacity changes. Record the observed GPU and memory in each experiment's `hardware` section; leave unknowns null. The folder is also the launcher ID and model-data path. Historical four-part profiles remain readable, but do not supply measured hardware. See [recipe identifiers](launcher.md#recipe-identifiers) for supported historical operands.
 
 Report measured capacities in GiB or MiB, matching the profile's `_gib` fields and the units in `results.json`. Use GB for a vendor's advertised capacity. Derive disk requirements in GiB from `config/models.lock.json` or the prepare script's output.
 

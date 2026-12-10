@@ -271,7 +271,7 @@ def test_session_create_verifies_original_recipe_and_publishes_in_canonical_dire
 ) -> None:
     root = runfixtures._make_repo(tmp_path)
     source = tmp_path / "original"
-    old = f"{runfixtures.RECIPE}-rx-9070-xt-16-gb-vram"
+    old = "qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram"
     shutil.copytree(root / "recipes" / runfixtures.RECIPE, source / "recipes" / old)
     logs = tmp_path / "data/logs" / old
     logs.mkdir(parents=True)
@@ -284,7 +284,9 @@ def test_session_create_verifies_original_recipe_and_publishes_in_canonical_dire
 
     folder = root / "recipes" / runfixtures.RECIPE / "001-2026-11-15-coding"
     assert (folder / "session-results.json").is_file()
-    assert "recipe_folder" not in yaml.safe_load((folder / "profile.yaml").read_text())
+    profile = yaml.safe_load((folder / "profile.yaml").read_text())
+    assert profile["recipe_folder"] == runfixtures.RECIPE
+    assert profile["id"] == "Qwen3.8-27B / EXL3"
 
 
 @pytest.mark.parametrize("instance", [runfixtures.RECIPE, "coding"])

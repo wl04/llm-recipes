@@ -19,8 +19,8 @@ from launcher import (
 def test_start_resolves_old_recipe_to_single_canonical_entry(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    canonical = "qwen3.8-27b-exl3"
-    old = f"{canonical}-rx-9070-xt-16-gb-vram"
+    canonical = "tabbyapi-qwen3.8-27b-exl3"
+    old = "qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram"
 
     assert launch.main(["list"]) == 0
     catalog = capsys.readouterr().out

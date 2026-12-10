@@ -13,7 +13,7 @@ import yaml
 from baseline import importer
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = "qwen3.8-27b-exl3"
+RECIPE = "tabbyapi-qwen3.8-27b-exl3"
 POLICY = {
     "temperature": 1.0,
     "top_k": 20,
@@ -283,7 +283,7 @@ def test_import_verifies_archived_config_in_source_checkout_before_publishing(
 ) -> None:
 
     root = _make_repo(tmp_path)
-    old = f"{RECIPE}-rx-9070-xt-16-gb-vram"
+    old = "qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram"
     source = tmp_path / "original"
     shutil.copytree(root, source)
     old_dir = (source / "recipes" / RECIPE).rename(source / "recipes" / old)
@@ -310,7 +310,7 @@ def test_import_verifies_archived_config_in_source_checkout_before_publishing(
 
 def test_import_rejects_malformed_hash_record_before_publishing(tmp_path: Path) -> None:
     root = _make_repo(tmp_path)
-    old = f"{RECIPE}-rx-9070-xt-16-gb-vram"
+    old = "qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram"
     source = tmp_path / "original"
     shutil.copytree(root / "recipes" / RECIPE, source / "recipes" / old)
     facts = {**FACTS, "recipe": old, "config_sha256": ["truncated"]}
@@ -696,14 +696,14 @@ def test_model_block_uses_updated_label_for_matching_archived_weights(tmp_path: 
 @pytest.mark.parametrize(
     ("folder", "model_id", "checkpoint"),
     [
-        ("qwen3.8-27b-exl3", "qwen3.8-27b-exl3-3bpw", "Qwen3.8-27B-exl3-SC_3.00bpw_H4"),
+        ("tabbyapi-qwen3.8-27b-exl3", "qwen3.8-27b-exl3-3bpw", "Qwen3.8-27B-exl3-SC_3.00bpw_H4"),
         (
-            "qwen3.8-flash-next-gguf-ista-iq3-xxs",
+            "strata-qwen3.8-flash-next-ista-iq3-xxs",
             "qwen3.8-flash-next-iq3_xxs",
             "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS",
         ),
         (
-            "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs",
+            "strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs",
             "qwen3.8-flash-next-ud-iq3_xxs",
             "Qwen3.8-Flash-Next-UD-IQ3_XXS",
         ),

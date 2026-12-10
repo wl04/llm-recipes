@@ -14,10 +14,10 @@ from unittest.mock import Mock
 
 import pytest
 
-RECIPE = Path(__file__).resolve().parents[1] / "recipes" / "qwen3.8-flash-next-gguf-ista-iq3-xxs"
+RECIPE = Path(__file__).resolve().parents[1] / "recipes" / "strata-qwen3.8-flash-next-ista-iq3-xxs"
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtimes/strata"
-UNSLOTH = RECIPE.with_name("qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs")
+UNSLOTH = RECIPE.with_name("strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs")
 
 
 def load_module(name: str, path: Path) -> ModuleType:

@@ -256,7 +256,8 @@ def rows(
 
 def model_format_slug(recipe_name: str) -> str:
     """Return the model-format portion of a neutral or hardware-suffixed recipe path."""
-    return re.sub(r"-(?:rx|rtx|gtx|arc|mi)-.+-\d+-gb-vram$", "", recipe_name)
+    name = re.sub(r"-(?:rx|rtx|gtx|arc|mi)-.+-\d+-gb-vram$", "", recipe_name)
+    return re.sub(r"^(?:tabbyapi|strata)-", "", name)
 
 
 def profile_identity(data: Mapping[str, object]) -> tuple[str, str]:
@@ -268,7 +269,12 @@ def profile_identity(data: Mapping[str, object]) -> tuple[str, str]:
         raise ValueError("Profile id must be Model / Format or a four-part hardware-specific id")
     slug = "-".join(re.sub(r"[^a-z0-9.-]+", "-", part.lower()).strip("-") for part in parts)
     folder = data.get("recipe_folder", slug)
-    if not isinstance(folder, str) or (folder != slug and not folder.startswith(f"{slug}-")):
+    if not isinstance(folder, str) or (
+        folder != canonical_recipe_id(slug)
+        and folder != slug
+        and not folder.startswith(f"{slug}-")
+        and not any(folder == f"{service}-{slug}" for service in ("tabbyapi", "strata"))
+    ):
         raise ValueError(f"Recipe folder must match the model and format: {slug}")
     return " / ".join(parts[:2]), folder
 

@@ -270,7 +270,7 @@ def test_strata_recipes_share_image_pins_and_resume_offline(
 def test_exllama_trial_checks_image_and_only_adopts_on_request(
     checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    recipe = checkout / "recipes" / "qwen3.8-27b-exl3"
+    recipe = checkout / "recipes" / "tabbyapi-qwen3.8-27b-exl3"
     reference = (recipe / "config/launch.json").read_bytes()
     selected = discover_recipes(checkout / "recipes", local=False)[recipe.name]
     source_lock = json.loads(

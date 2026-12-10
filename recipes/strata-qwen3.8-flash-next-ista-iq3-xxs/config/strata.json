@@ -2,11 +2,11 @@
   "exe": "/opt/strata/bin/strata",
   "args": [
     "--pack",
-    "/models/recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/packs/iq3_xxs",
+    "/models/recipes/strata-qwen3.8-flash-next-ista-iq3-xxs/packs/iq3_xxs",
     "--native",
-    "/models/recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/models/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf",
+    "/models/recipes/strata-qwen3.8-flash-next-ista-iq3-xxs/models/IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
     "--ple-gguf",
-    "/models/recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/models/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00004-of-00004.gguf",
+    "/models/recipes/strata-qwen3.8-flash-next-ista-iq3-xxs/models/IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
     "--expert-profile",
     "/opt/src/strata/data/expert-profile.bin",
     "--expert-cache",
@@ -18,7 +18,7 @@
     "--spec-min-p",
     "0.5",
     "--mtp",
-    "/models/recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/mtp/rt",
+    "/models/recipes/strata-qwen3.8-flash-next-ista-iq3-xxs/mtp/rt",
     "--max-context",
     "131072",
     "--kv",
@@ -27,15 +27,15 @@
     "--vision"
   ],
   "cwd": "/opt/src/strata",
-  "tokenizer": "/models/recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/packs/iq3_xxs/tokenizer",
-  "model_name": "qwen3.8-flash-next-ud-iq3_xxs",
+  "tokenizer": "/models/recipes/strata-qwen3.8-flash-next-ista-iq3-xxs/packs/iq3_xxs/tokenizer",
+  "model_name": "qwen3.8-flash-next-iq3_xxs",
   "log": "/logs/engine.log",
   "port": 8080,
   "backend": "hip",
   "vision": {
     "exe": "/opt/strata/bin/strata-vision",
     "mmproj": "/models/projectors/mmproj-Qwen3.8-Flash-Next-Q8_0.gguf",
-    "model": "/models/recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/models/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf",
+    "model": "/models/recipes/strata-qwen3.8-flash-next-ista-iq3-xxs/models/IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
     "gpu": false,
     "min_tokens": 1024,
     "max_tokens": 1024
@@ -47,8 +47,5 @@
     "min_p": 0,
     "repetition_penalty": 1,
     "presence_penalty": 0
-  },
-  "env": {
-    "STRATA_ROUTE_TAIL_SKIP": "0"
   }
 }

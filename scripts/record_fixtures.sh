@@ -9,8 +9,8 @@
 #   scripts/record_fixtures.sh <server> <base-url>   # custom port
 #
 # Container recipes (run from a terminal; Strata loads for 1-3 minutes):
-#   sudo python3 scripts/launch.py start qwen3.8-27b-exl3
-#   sudo python3 scripts/launch.py start qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs
+#   sudo python3 scripts/launch.py start tabbyapi-qwen3.8-27b-exl3
+#   sudo python3 scripts/launch.py start strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs
 #   python3 scripts/launch.py ps                      # instance names
 #   sudo python3 scripts/launch.py stop <instance>    # free the GPU before the next server
 #

@@ -7,7 +7,7 @@
 A recipe defines a prepared model/server setup. An instance is one launch of that recipe. The API-server adapter controls startup; the inference engine performs inference. Supported combinations are `tabbyapi` / `exllamav3`, `strata` / `strata`, and `comfyui` / `comfyui`.
 
 ```bash
-recipe=qwen3.8-27b-exl3
+recipe=tabbyapi-qwen3.8-27b-exl3
 llm-recipes list
 llm-recipes start "$recipe" --detach
 llm-recipes ps
@@ -27,29 +27,9 @@ A successful query with no matching container returns `"status": "not-found"`; b
 exit with code 0. Docker or authentication failures return `"status": "error"` with an
 `error` message and exit code 1. Invalid command arguments exit with code 2.
 
-## Migrate local Qwen folders
+## Recipe identifiers
 
-The [catalog](../README.md#recipes) uses hardware-independent recipe IDs. The suffix `-rx-9070-xt-16-gb-vram` is accepted on **recipe operands** for `qwen3.8-27b-exl3`, `qwen3.8-flash-next-gguf-ista-iq3-xxs`, and `qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs`. `list` and the dashboard show only canonical names. A new default instance takes the canonical name. Explicit `--name`, `status`, `logs`, `stop`, and `session` still use the exact instance name, including for historical logs.
-
-On Linux, run the preview from your development checkout as your normal user. It uses `LLM_RECIPES_HOME` (default `~/llm-recipes`) and `LLM_RECIPES_RUNTIME` (default `~/.llm-recipes`). If you serve from a custom `--models` root, set `LLM_RECIPES_HOME` to that absolute path. Run separately for each data root.
-
-```bash
-python3 scripts/migrate_recipe_ids.py
-```
-
-Review the source and destination paths. Stop servers, desktop apps using these files, baselines, model preparation, upgrades and other writers. Finish or discard affected upgrade trials using their originating checkout; do not rename selection files. Keep these processes stopped until the migration and install finish. Apply checks the launcher's Docker daemon with `sudo -n`; the preview does not. Do not run the script itself with `sudo`.
-
-```bash
-sudo -v
-python3 scripts/migrate_recipe_ids.py --apply
-python3 scripts/install.py install
-llm-recipes list
-llm-recipes doctor qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs
-```
-
-Choose a prepared recipe for `doctor`. The script only renames existing `recipes/<id>` and `baselines/<id>` directories. It skips missing sources, refuses to merge directories, and leaves caches, projectors, ComfyUI, receipts and `logs/<instance>` alone. There are no filesystem aliases: update custom scripts or bookmarks that use literal paths.
-
-If interrupted, rerun `--apply` to finish, or stop users of the data and run `python3 scripts/migrate_recipe_ids.py --rollback` to restore the journaled directory names. Keep `<data root>/.recipe-id-migration-v1.json`: it identifies the original directories by device and inode. Rollback moves whole directories, including any files subsequently added to them; it does not revert file contents or the installed launcher. If you return to the old names after installing, reinstall from the matching old checkout before serving again. For a collision or identity mismatch, inspect both paths and the journal rather than deleting either copy.
+The [catalog](../README.md#recipes) lists service-first recipe IDs. Former catalog IDs and supported hardware-suffixed IDs are accepted as recipe operands. Catalog entries and default instance names use the canonical ID; explicit instance names, `status`, `logs`, `stop`, and `session` use the exact instance name. The launcher does not rename local files.
 
 ## Runtime build provenance
 
@@ -94,7 +74,7 @@ Use `--delete <key>` to discard an unpublished trial or roll back the local sele
 ## Diagnose a recipe
 
 ```bash
-llm-recipes doctor qwen3.8-27b-exl3
+llm-recipes doctor tabbyapi-qwen3.8-27b-exl3
 ```
 
 `doctor` reads the recipe defaults and reports `PASS`, `WARN`, `FAIL`, or `SKIP` for:
@@ -112,8 +92,8 @@ The command creates no directories, downloads nothing, and starts no containers.
 ## Check readiness before starting
 
 ```bash
-llm-recipes readiness qwen3.8-27b-exl3
-llm-recipes readiness qwen3.8-27b-exl3 --draft off --vision off --json
+llm-recipes readiness tabbyapi-qwen3.8-27b-exl3
+llm-recipes readiness tabbyapi-qwen3.8-27b-exl3 --draft off --vision off --json
 ```
 
 `readiness` inspects the selected runtime, local image, host prerequisites, configuration, and prepared artifacts. It accepts `--models`, `--runtime-image`, `--context`, `--draft`, and `--vision`; explicit options describe the intended launch rather than changing recipe defaults. ComfyUI rejects text-generation overrides.
@@ -151,8 +131,8 @@ Readiness is not a guarantee that the model fits memory or serves requests. Chec
 ## Prepare without starting
 
 ```bash
-llm-recipes prepare qwen3.8-27b-exl3 --dry-run
-llm-recipes prepare qwen3.8-27b-exl3 --yes
+llm-recipes prepare tabbyapi-qwen3.8-27b-exl3 --dry-run
+llm-recipes prepare tabbyapi-qwen3.8-27b-exl3 --yes
 llm-recipes prepare comfyui --workflow trellis2 --dry-run
 llm-recipes prepare comfyui --smoke --yes
 llm-recipes jobs

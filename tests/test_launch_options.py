@@ -5,7 +5,7 @@ from pathlib import Path
 from launcher import discover_recipes, resolve_launch_options
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = discover_recipes(ROOT / "recipes")["qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs"]
+RECIPE = discover_recipes(ROOT / "recipes")["strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs"]
 
 
 def test_resolve_launch_options_uses_recipe_defaults_for_unset_values(tmp_path: Path) -> None:

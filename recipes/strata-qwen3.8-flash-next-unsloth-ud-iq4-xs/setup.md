@@ -5,7 +5,7 @@
 Build the pinned image and check GPU access from the repository root.
 
 ```bash
-python3 scripts/build_runtime.py strata --recipe qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs --check
+python3 scripts/build_runtime.py strata --recipe strata-qwen3.8-flash-next-unsloth-ud-iq4-xs --check
 ```
 
 ## Prepare models
@@ -13,7 +13,7 @@ python3 scripts/build_runtime.py strata --recipe qwen3.8-flash-next-gguf-unsloth
 The four target GGUF shards occupy **87.24 GiB on disk**. Budget about **120 GiB total** for a fresh model preparation, including the shards, model pack, tokenizer, Q8_0 CPU projector and files used to build the Q2_0 MTP draft.
 
 ```bash
-python3 runtimes/strata/scripts/prepare_models.py --recipe recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs
+python3 runtimes/strata/scripts/prepare_models.py --recipe recipes/strata-qwen3.8-flash-next-unsloth-ud-iq4-xs
 ```
 
 [Model lock](config/models.lock.json) · [Preparation and file layout](../../docs/runtimes/strata.md#preparation)
@@ -21,7 +21,7 @@ python3 runtimes/strata/scripts/prepare_models.py --recipe recipes/qwen3.8-flash
 ## Launch
 
 ```bash
-llm-recipes start qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs --detach
+llm-recipes start strata-qwen3.8-flash-next-unsloth-ud-iq4-xs --detach
 ```
 
 API `http://127.0.0.1:8080/v1` · [Readiness](http://127.0.0.1:8080/health)
@@ -31,7 +31,7 @@ API `http://127.0.0.1:8080/v1` · [Readiness](http://127.0.0.1:8080/health)
 ## Baseline
 
 ```bash
-llm-recipes-baseline run qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs
+llm-recipes-baseline run strata-qwen3.8-flash-next-unsloth-ud-iq4-xs
 ```
 
 [Baseline prerequisites and results](../../docs/baseline.md#run-a-baseline)
@@ -43,7 +43,7 @@ Select `strata-unsloth-iq4` / `qwen3.8-flash-next-ud-iq4_xs` in Pi. [Pi setup](.
 ## Test a runtime upgrade
 
 ```bash
-python3 scripts/upgrade_runtime.py qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs
+python3 scripts/upgrade_runtime.py strata-qwen3.8-flash-next-unsloth-ud-iq4-xs
 ```
 
 [Runtime upgrade procedure](../../docs/launcher.md#upgrade-a-container-runtime)

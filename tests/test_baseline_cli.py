@@ -21,7 +21,7 @@ from test_baseline_runner import SUITE, FakeControl
 from test_baseline_sources import make_cgroup
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs"
+RECIPE = "strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs"
 
 
 class Managed:
@@ -298,7 +298,9 @@ def test_default_output_is_resolved_from_the_models_directory_and_time() -> None
     assert path == Path("/data/models/baselines/my-recipe/2026-11-14-1351")
 
 
-@pytest.mark.parametrize("operand", [RECIPE, f"{RECIPE}-rx-9070-xt-16-gb-vram"])
+@pytest.mark.parametrize(
+    "operand", [RECIPE, "qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram"]
+)
 def test_run_without_output_writes_under_the_data_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operand: str
 ) -> None:

@@ -14,7 +14,7 @@ from doctor import Finding
 from launcher import LaunchOptions, discover_recipes
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = discover_recipes(ROOT / "recipes")["qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs"]
+RECIPE = discover_recipes(ROOT / "recipes")["strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs"]
 CONTAINER_ID = "abc123" + "0" * 58
 
 

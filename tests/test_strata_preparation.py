@@ -317,7 +317,7 @@ def test_prepare_weights_reuses_only_verified_sibling_shards(tmp_path: Path, mat
 def test_iq4_recipe_uses_its_own_pack_directory() -> None:
     import json
 
-    recipe = UNSLOTH.with_name("qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs")
+    recipe = UNSLOTH.with_name("strata-qwen3.8-flash-next-unsloth-ud-iq4-xs")
     lock = json.loads((recipe / "config/models.lock.json").read_text())
     args = prepare.pack_arguments(lock, Path("/models/new"))
     assert args[3] == "/models/new/packs/iq4_xs"

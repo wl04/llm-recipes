@@ -5,7 +5,7 @@
 Use a recipe ID from `llm-recipes list`. For example, to measure the ExLlamaV3 recipe:
 
 ```bash
-llm-recipes-baseline run qwen3.8-27b-exl3
+llm-recipes-baseline run tabbyapi-qwen3.8-27b-exl3
 ```
 
 Stop other launcher instances and free the GPU first. The runner starts the selected recipe’s server and stops it after the run.
@@ -19,7 +19,7 @@ Results go to `~/llm-recipes/baselines/<recipe>/<date-time>/` by default. Ctrl+C
 To test a candidate worktree, run its script from the worktree root. For all checkout commands below, use Python 3.14 or later with the project dependencies available to `python3`. If you installed them in the repository virtual environment, activate it once with `source .venv/bin/activate`. [Development environment](project-instructions.md#development-dependencies-and-checks)
 
 ```bash
-python3 scripts/run_baseline.py run qwen3.8-27b-exl3
+python3 scripts/run_baseline.py run tabbyapi-qwen3.8-27b-exl3
 ```
 
 ## What a run measures
@@ -57,10 +57,10 @@ The importer checks recorded configuration hashes against those original files, 
 
 The instance name locates logs. The `recipe` in the instance’s `facts.json` selects the recipe directory for `--create`.
 
-For an ExLlamaV3 instance launched with its default name, run `python3 scripts/run_baseline.py session qwen3.8-27b-exl3`. To save a coding session as a recipe experiment, run these commands from the repository root and choose a slug for the workload.
+For an ExLlamaV3 instance launched with its default name, run `python3 scripts/run_baseline.py session tabbyapi-qwen3.8-27b-exl3`. To save a coding session as a recipe experiment, run these commands from the repository root and choose a slug for the workload.
 
 ```bash
-python3 scripts/run_baseline.py session qwen3.8-27b-exl3 --create coding-session
+python3 scripts/run_baseline.py session tabbyapi-qwen3.8-27b-exl3 --create coding-session
 python3 scripts/generate_configurations.py
 ```
 

@@ -17,7 +17,7 @@ Recipes and experiment results for model services managed by the launcher on my 
 
 Container serving needs Docker, Python 3.14 or later, and `sudo` for container access. The AMD container builds target `gfx1201`; see each runtime guide for its device checks. Each experiment records the GPU it actually ran on.
 
-Already have Qwen model or baseline folders ending in `-rx-9070-xt-16-gb-vram`? [Preview and migrate the local folders](docs/launcher.md#migrate-local-qwen-folders) **before refreshing the installed launcher**. You do not need to download or convert weights again.
+The launcher uses [service-first recipe identifiers](docs/launcher.md#recipe-identifiers). It does not rename existing model or baseline folders.
 
 1. Install the `llm-recipes` command from a checkout using the command below. This project does not ship a Python distribution; `pip install .` is not supported. The installer copies a runtime snapshot to `~/.llm-recipes` and symlinks shims into `~/.local/bin`; keep that directory on `PATH`. The installer requests sudo credentials to check for running containers; file installation runs as your regular user. Re-run the same command after updating the repository.
 
@@ -33,7 +33,7 @@ Already have Qwen model or baseline folders ending in `-rx-9070-xt-16-gb-vram`? 
 3. Serve the prepared model on localhost. This example uses the ExLlamaV3 recipe.
 
    ```bash
-   recipe=qwen3.8-27b-exl3
+   recipe=tabbyapi-qwen3.8-27b-exl3
    sudo -v
    llm-recipes doctor "$recipe"
    llm-recipes start "$recipe" --detach
@@ -44,7 +44,7 @@ Already have Qwen model or baseline folders ending in `-rx-9070-xt-16-gb-vram`? 
    The text-generation API is OpenAI-compatible at `http://127.0.0.1:<port>/v1` (port per recipe: 8080 Strata, 5000 TabbyAPI). Connect [Pi](docs/clients/pi.md) from the recipe's `config/pi.models.json` or any OpenAI client.
    [ComfyUI](recipes/comfyui/setup.md) instead serves its browser app at <http://127.0.0.1:8188/> and has a separate image-generation check.
 
-4. For an ExLlamaV3 baseline, run `llm-recipes-baseline run qwen3.8-27b-exl3`. Published measurements live in each recipe's dated experiment folders.
+4. For an ExLlamaV3 baseline, run `llm-recipes-baseline run tabbyapi-qwen3.8-27b-exl3`. Published measurements live in each recipe's dated experiment folders.
 
 More detail: [launcher guide](docs/launcher.md) · [machine roots](docs/project-instructions.md#machine-roots) · [baseline contract](docs/baseline.md)
 
@@ -58,13 +58,13 @@ Run `llm-recipes tui` to configure launches, manage instances, and follow logs. 
 
 | Model | Software | Recipe |
 |---|---|---|
-| Qwen3.8-27B · 3 bpw EXL3 | TabbyAPI · ExLlamaV3 · ROCm | [Open recipe](recipes/qwen3.8-27b-exl3/recipe.md) |
-| Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-ista-iq3-xxs/recipe.md) |
-| Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/recipe.md) |
-| Qwen3.8-Flash-Next · Unsloth UD-IQ4_XS GGUF | Strata · ROCm | [Open recipe](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs/recipe.md) |
+| Qwen3.8-27B · 3 bpw EXL3 | TabbyAPI · ExLlamaV3 · ROCm | [Open recipe](recipes/tabbyapi-qwen3.8-27b-exl3/recipe.md) |
+| Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/strata-qwen3.8-flash-next-ista-iq3-xxs/recipe.md) |
+| Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/recipe.md) |
+| Qwen3.8-Flash-Next · Unsloth UD-IQ4_XS GGUF | Strata · ROCm | [Open recipe](recipes/strata-qwen3.8-flash-next-unsloth-ud-iq4-xs/recipe.md) |
 | Stable Diffusion v1.5 (smoke workflow) | ComfyUI · ROCm | [Open recipe](recipes/comfyui/recipe.md) |
 
-For example, the same Unsloth recipe has baselines on the [RX 9070 XT (006)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/006-2026-11-29-baseline/summary.md) and the [Radeon AI PRO R9700 (007)](recipes/qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs/007-2026-12-07-baseline/summary.md).
+For example, the same Unsloth recipe has baselines on the [RX 9070 XT (006)](recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/006-2026-11-29-baseline/summary.md) and the [Radeon AI PRO R9700 (007)](recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/007-2026-12-07-baseline/summary.md).
 
 ## Structure
 
