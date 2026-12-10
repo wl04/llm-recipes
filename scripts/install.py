@@ -185,10 +185,11 @@ def write_shims(prefix: Path, runtime_python: Path) -> None:
     validate_shims(prefix)
     bin_dir = prefix / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
+    environment = f"export {paths.RUNTIME_PREFIX_ENV}={shlex.quote(str(prefix))}"
     for shim, script in COMMANDS.items():
         path = bin_dir / shim
         command = shlex.join([str(runtime_python), str(prefix / "app/scripts" / script)])
-        path.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+        path.write_text(f'#!/bin/sh\n{environment}\nexec {command} "$@"\n')
         path.chmod(0o755)
     user_bin = Path.home() / ".local/bin"
     user_bin.mkdir(parents=True, exist_ok=True)

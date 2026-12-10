@@ -143,6 +143,29 @@ def test_skip_deps_installs_both_commands_with_existing_interpreter(roots: dict[
         assert "usage:" in result.stdout
 
 
+def test_installed_shims_bind_their_prefix_without_changing_the_data_root(
+    roots: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix = roots["tmp"] / "custom prefix 'quoted'"
+    data = roots["tmp"] / "custom data"
+    scripts = prefix / "app/scripts"
+    scripts.mkdir(parents=True)
+    payload = (
+        "import os\n"
+        "print(os.environ['LLM_RECIPES_RUNTIME'])\n"
+        "print(os.environ['LLM_RECIPES_HOME'])\n"
+    )
+    for script in install_module.COMMANDS.values():
+        (scripts / script).write_text(payload)
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(roots["runtime"]))
+    monkeypatch.setenv("LLM_RECIPES_HOME", str(data))
+    install_module.write_shims(prefix, Path(sys.executable))
+
+    for name in install_module.COMMANDS:
+        observed = subprocess.check_output([roots["home"] / ".local/bin" / name], text=True)
+        assert observed.splitlines() == [str(prefix), str(data)]
+
+
 def test_skip_deps_preserves_active_install_when_interpreter_lacks_dependencies(
     roots: dict[str, Path],
     tmp_path: Path,
