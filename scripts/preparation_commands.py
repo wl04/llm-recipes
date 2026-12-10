@@ -18,6 +18,7 @@ class PreparationTarget:
     models: Path
     scripts: Path
     image: str
+    runtime_pin: str | None = None
 
 
 def _mounts(target: PreparationTarget, *, readonly: bool = False) -> list[str]:
@@ -132,6 +133,7 @@ def exl3_command(
         "/runtime/scripts/prepare_models.py",
         "--recipe",
         f"/recipes/{target.recipe.name}",
+        *(["--runtime-pin", target.runtime_pin] if target.runtime_pin is not None else []),
         action,
     ]
     if approved_files is not None and model_lock_sha256 is not None:
@@ -191,6 +193,7 @@ def strata_command(
         "/runtime/scripts/prepare_models.py",
         "--recipe",
         f"/recipes/{target.recipe.name}",
+        *(["--runtime-pin", target.runtime_pin] if target.runtime_pin is not None else []),
         "--inside-container",
     ]
     if model_lock_sha256 is not None:

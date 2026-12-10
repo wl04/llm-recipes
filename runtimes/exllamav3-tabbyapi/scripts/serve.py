@@ -100,6 +100,7 @@ def yaml_dump(config: dict[str, Any]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, required=True)
+    parser.add_argument("--runtime-pin", help=argparse.SUPPRESS)
     parser.add_argument("--draft", choices=("on", "off"), default="on")
     parser.add_argument("--vision", choices=("on", "off"), default="off")
     parser.add_argument("--context", type=int, default=4096)
@@ -109,7 +110,7 @@ def main() -> None:
         parser.error("context must be at least 1024 and a multiple of 256")
     recipe = args.recipe.resolve()
     try:
-        pins = exl3_layout.selection(recipe)
+        pins = exl3_layout.selection(recipe, runtime_pin=args.runtime_pin)
     except ValueError as error:
         parser.error(str(error))
     yaml = YAML(typ="safe")

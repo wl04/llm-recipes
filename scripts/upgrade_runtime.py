@@ -376,18 +376,16 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
         if subject in catalog and subject not in trials.trial_names(files):
             raise ValueError(f"{subject} is not part of trial {key}")
         if args.adopt:
-            if runtime != "comfyui":
-                image = files[str(pins / key / "runtime.json")]["image"]
-                check_adoption(subject, key, state, image)
             trials.manage(
                 key,
                 False,
                 runtime,
                 verify_adoption=lambda current, image: check_adoption(subject, key, current, image),
+                recipe_name=subject if subject in catalog else None,
             )
             return
         if args.delete:
-            trials.manage(key, True, runtime)
+            trials.manage(key, True, runtime, recipe_name=subject if subject in catalog else None)
             return
         stage_trial(
             subject,
@@ -844,8 +842,16 @@ def main(argv: list[str] | None = None) -> int:
     modes.add_argument(
         "--resume", metavar="KEY", help="Reuse a trial's saved pins without resolving versions"
     )
-    modes.add_argument("--adopt", metavar="KEY", help="Adopt the prepared recipes in a trial")
-    modes.add_argument("--delete", metavar="KEY", help="Discard a trial or roll it back")
+    modes.add_argument(
+        "--adopt",
+        metavar="KEY",
+        help="Select the verified trial runtime for the requested recipe or runtime group",
+    )
+    modes.add_argument(
+        "--delete",
+        metavar="KEY",
+        help="Roll back a recipe or discard a trial with runtime-family scope",
+    )
     stages = parser.add_mutually_exclusive_group()
     stages.add_argument(
         "--prepare-only",

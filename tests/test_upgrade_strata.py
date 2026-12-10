@@ -12,6 +12,24 @@ from docker_endpoint import DockerEngine
 from launcher import local_selections
 from paths import data_home, runtime_prefix
 
+_BASE_IMAGE = "sha256:" + "a" * 64
+_TRIAL_IMAGE = "sha256:" + "b" * 64
+
+
+def _record_smoke(key: str) -> None:
+    record = upgrade.trial_record(key)
+    state = json.loads(record.read_text())
+    state["image_id"] = _TRIAL_IMAGE
+    state["model_smoke"] = {
+        "image_id": _TRIAL_IMAGE,
+        "recipes": dict.fromkeys(upgrade.trial_names(state["files"]), "b" * 64),
+    }
+    upgrade.save(record, state)
+
+
+def _verified(*_args: object) -> None:
+    pass
+
 
 @pytest.mark.parametrize(
     "remote",
@@ -139,7 +157,10 @@ def trial_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             shard.write_bytes(b"x")
     shutil.rmtree(root / upgrade.RUNTIME / "releases", ignore_errors=True)
     shutil.copytree(root, app)
-    upgrade.save(app / "VERSION", {"version": "2"})
+    upgrade.save(
+        app / "VERSION",
+        {"version": "2", "runtime_selection": 1, "trial_registry": str(root / ".git")},
+    )
     subprocess.run(["git", "init", "-qb", "main"], cwd=root, check=True)
     for key, value in (("user.email", "test@example.org"), ("user.name", "Test")):
         subprocess.run(["git", "config", key, value], cwd=root, check=True)
@@ -150,24 +171,29 @@ def trial_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def test_adoption_preserves_selections_when_a_predecessor_manifest_is_missing(
+def test_adoption_refuses_to_replace_a_tampered_predecessor(
     trial_reference: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     options = upgrade.settings(trial_reference / upgrade.RUNTIME / "upgrade.json")
-    monkeypatch.setattr(upgrade, "check_ready_recipe", lambda recipe, models: None)
+    monkeypatch.setattr(upgrade, "check_ready_recipe", lambda *_: None)
+    monkeypatch.setattr(upgrade, "_image_id", lambda *_: _BASE_IMAGE)
     first, second = "v0.2.18", "v0.2.19"
     upgrade.upgrade(first, options, prepare_only=True)
-    upgrade.manage(first, delete=False)
+    _record_smoke(first)
+    upgrade.manage(first, delete=False, verify_adoption=_verified)
     upgrade.upgrade(second, options, prepare_only=True)
+    _record_smoke(second)
     first_checkout = Path(local_selections("second-model")[-1])
-    (first_checkout / upgrade.manifest_path("second-model")).unlink()
+    lock = first_checkout / upgrade.RUNTIME / "releases" / first / "container/versions.lock.json"
+    lock.write_text("{}")
+    receipts = {
+        path: path.read_bytes() for path in (runtime_prefix() / "selections").glob("*.json")
+    }
 
-    with pytest.raises(ValueError, match=r"second-model.*restore .* or roll back"):
-        upgrade.manage(second, delete=False)
+    with pytest.raises(ValueError, match="verified runtime inputs changed"):
+        upgrade.manage(second, delete=False, verify_adoption=_verified)
 
-    for name in ("first-model", "second-model"):
-        assert local_selections(name) == [str(first_checkout)]
-    assert "previous" not in json.loads(upgrade.trial_record(second).read_text())
+    assert {path: path.read_bytes() for path in receipts} == receipts
 
 
 def test_adoption_refuses_to_publish_while_data_root_is_excluded(
@@ -185,7 +211,7 @@ def test_adoption_refuses_to_publish_while_data_root_is_excluded(
         data_guard(data_home(), exclusive=True),
         pytest.raises(ValueError, match="Operation is busy"),
     ):
-        upgrade.manage(key, delete=False)
+        upgrade.manage(key, delete=False, verify_adoption=_verified)
 
     assert not local_selections("first-model")
     assert "previous" not in json.loads(upgrade.trial_record(key).read_text())
@@ -210,7 +236,7 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
         upgrade.upgrade(tag, options, False)
     shard.write_bytes(b"x")
     query = upgrade.output
-    probe = Mock(return_value="image-id")
+    probe = Mock(return_value=_TRIAL_IMAGE)
     run = subprocess.run
     prepared_recipes: list[str] = []
 
@@ -225,11 +251,12 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
         staging.setattr(
             upgrade,
             "output",
-            lambda *args, **kw: "image-id" if args[0] == "sudo" else query(*args, **kw),
+            lambda *args, **kw: _TRIAL_IMAGE if args[0] == "sudo" else query(*args, **kw),
         )
         staging.setattr(subprocess, "run", prepare_or_run)
         upgrade.upgrade(tag, options, False)
     probe.assert_called_once()
+    _record_smoke(tag)
     assert prepared_recipes == ["recipes/first-model", "recipes/second-model"]
     summary = capsys.readouterr().out.split("Strata v0.2.18 preparation complete\n")[1]
     for index, name in enumerate(installed_names, 1):
@@ -267,8 +294,12 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
 
     def fake_output(*args: str, cwd: Path | None = None) -> str:
         if args[:3] == ("sudo", "docker", "run"):
-            recipe = trial if trial.image in args else old[installed_names[0]]
+            recipe = trial if _TRIAL_IMAGE in args else old[installed_names[0]]
             return (recipe.runtime_directory / "container/versions.lock.json").read_text()
+        if args[:4] == ("sudo", "docker", "image", "inspect"):
+            return _TRIAL_IMAGE if args[-1] in (trial.image, _TRIAL_IMAGE) else _BASE_IMAGE
+        if args[:4] == ("sudo", "docker", "image", "ls"):
+            return _TRIAL_IMAGE if "--all" in args else ""
         if args[:2] == ("sudo", "docker"):
             return ""
         return query(*args, cwd=cwd)
@@ -305,7 +336,7 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
         check=True,
     )
     capsys.readouterr()
-    upgrade.manage(tag, False)
+    upgrade.manage(tag, False, verify_adoption=_verified)
     actions = capsys.readouterr().out
     branch = f"strata-{tag}"
     assert f"https://github.com/example/recipes/pull/new/{branch}" in actions
@@ -314,17 +345,18 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     assert f"python3 {root}/scripts/install.py install" in actions
     assert f"git -C {root} worktree remove {candidate}" in actions
     assert f"git -C {root} branch -d {branch}" in actions
-    assert "using installed configuration (adopted build matches)" in actions
+    assert "verified runtime source promoted to the installed snapshot" in actions
     assert "Keep the image and prepared model files" in actions
     assert actions.index("pull --ff-only") < actions.index("worktree remove")
     revision = query("git", "rev-parse", "HEAD", cwd=candidate)
-    upgrade.manage(tag, False)
+    upgrade.manage(tag, False, verify_adoption=_verified)
     assert query("git", "rev-parse", "HEAD", cwd=candidate) == revision
     assert query("git", "status", "--porcelain", cwd=candidate) == ""
     selected = discover_recipes(app / "recipes")
     for name in installed_names:
-        assert selected[name] == trials[name]
-        assert trials[name].image == trial.image
+        assert selected[name].directory == old[name].directory
+        assert selected[name].runtime_directory == trials[name].runtime_directory
+        assert selected[name].image == _TRIAL_IMAGE
     assert selected["catalog-only"] == old["catalog-only"]
     assert not (models / "recipes/catalog-only").exists()
 
@@ -345,6 +377,15 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     assert (data_dir / "prepared/base/prepared.json").is_file()
 
     mounted = False
+    first_model, second_model = installed_names
+    upgrade.manage(tag, True, recipe_name=first_model)
+    retained = discover_recipes(app / "recipes")
+    assert retained[first_model] == old[first_model]
+    assert retained[second_model] == selected[second_model]
+    assert candidate.is_dir()
+    assert (data_dir / "prepared" / tag).exists()
+    with pytest.raises(ValueError, match="Use the runtime family"):
+        upgrade.manage(tag, True, recipe_name=first_model)
     upgrade.manage(tag, True)
     upgrade.manage(tag, True)
     assert discover_recipes(app / "recipes") == old
@@ -421,3 +462,109 @@ def test_candidate_preserves_relative_data_home(
     monkeypatch.setenv("LLM_RECIPES_HOME", "my models")
     models = data_home().resolve()
     assert upgrade.candidate_model_args(tmp_path / "trial", models) == ["--models", str(models)]
+
+
+def test_discover_recipes_refuses_unverified_adoption_in_installed_snapshot(
+    trial_reference: Path,
+) -> None:
+    from launcher import discover_recipes
+
+    prefix = runtime_prefix()
+    installed = prefix / "app/recipes"
+    upgrade.save(prefix / "selections/first-model.json", [str(trial_reference)])
+
+    with pytest.raises(ValueError, match="Unverified local runtime selection"):
+        discover_recipes(installed, name="first-model")
+
+    assert discover_recipes(installed, name="second-model")["second-model"].runtime == "strata"
+
+
+def test_manage_preserves_canonical_recipe_across_verified_adoption_promotion_and_rollback(
+    trial_reference: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    from install import install
+    from launcher import discover_recipes
+    from test_docker_bindings import FakeMountObserver
+
+    key = "v0.2.18"
+    options = upgrade.settings(trial_reference / upgrade.RUNTIME / "upgrade.json")
+    upgrade.upgrade(key, options, prepare_only=True)
+    _record_smoke(key)
+    prefix = runtime_prefix()
+    app = prefix / "app"
+    installed = app / "recipes"
+    first, second = "first-model", "second-model"
+    original = discover_recipes(installed)
+    record = upgrade.trial_record(key)
+    candidate = Path(json.loads(record.read_text())["candidate"])
+    canonical_manifest = installed / first / "config/launch.json"
+    contents = canonical_manifest.read_bytes()
+    changed = json.loads(contents)
+    changed["port"] += 1
+    upgrade.save(canonical_manifest, changed)
+    monkeypatch.setattr(upgrade, "check_ready_recipe", lambda *_, **__: None)
+    query = upgrade.output
+    trial_image = discover_recipes(candidate / "recipes", local=False)[first].image
+
+    def fake_output(*args: str, cwd: Path | None = None) -> str:
+        if args[:2] != ("sudo", "docker"):
+            return query(*args, cwd=cwd)
+        if args[2:4] == ("image", "inspect"):
+            if args[-1] in (trial_image, _TRIAL_IMAGE):
+                return _TRIAL_IMAGE
+            return _BASE_IMAGE
+        return ""
+
+    monkeypatch.setattr(upgrade, "output", fake_output)
+    monkeypatch.setattr(
+        DockerEngine,
+        "current",
+        lambda **_: FakeMountObserver(lambda *a: fake_output("sudo", "docker", *a)),
+    )
+    monkeypatch.setenv("HOME", str(trial_reference.parent / "local-home"))
+
+    with pytest.raises(ValueError, match="Verify and adopt"):
+        upgrade.manage(key, delete=False)
+    with pytest.raises(ValueError, match="canonical recipe inputs"):
+        upgrade.manage(key, delete=False, verify_adoption=_verified, recipe_name=first)
+    assert not (prefix / "selections").exists()
+    canonical_manifest.write_bytes(contents)
+
+    upgrade.manage(key, delete=False, verify_adoption=_verified, recipe_name=first)
+    chosen = discover_recipes(installed)
+    selected = chosen[first]
+    assert selected.directory == original[first].directory
+    assert selected.port == original[first].port
+    assert selected.image == _TRIAL_IMAGE
+    assert chosen[second] == original[second]
+
+    pin = upgrade.RUNTIME / "releases" / key
+    shutil.copytree(candidate / pin, trial_reference / pin)
+    shutil.copyfile(
+        candidate / upgrade.manifest_path(first), trial_reference / upgrade.manifest_path(first)
+    )
+    assert install(trial_reference, prefix, force=True, with_dependencies=False) == 0
+    query("git", "worktree", "remove", str(candidate))
+    promoted = discover_recipes(installed)[first]
+    assert promoted.runtime_directory == app / pin
+    assert promoted.image == selected.image
+
+    base_lock = app / upgrade.LOCK
+    original_lock = base_lock.read_bytes()
+    base_lock.write_text("{}")
+    with pytest.raises(ValueError, match="verified runtime inputs changed"):
+        upgrade.manage(key, delete=True)
+    assert discover_recipes(installed)[first] == promoted
+    base_lock.write_bytes(original_lock)
+
+    upgrade.manage(key, delete=True)
+
+    rolled_back = discover_recipes(installed)
+    assert rolled_back[first].image == _BASE_IMAGE
+    assert rolled_back[first].runtime == original[first].runtime
+    assert rolled_back[first].directory == original[first].directory
+    assert rolled_back[second] == original[second]
+    assert (app / pin / "runtime.json").is_file()

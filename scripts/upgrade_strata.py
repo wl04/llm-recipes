@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -29,17 +30,29 @@ from doctor import check_prepared, read_json, strata_weight_path
 from exl3_artifacts import conversion_path
 from launcher import (
     Recipe,
+    apply_runtime_pin,
     comfyui_data_guard,
     comfyui_storage,
     discover_recipes,
     gpu_groups,
-    local_selections,
+    validate_selection,
     write_json_atomic,
 )
 from lifecycle_locks import data_guard, file_guard, trial_guard
 from model_artifacts import artifact_path, file_info, source_bundle
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
+from runtime_selection import (
+    Adoption,
+    RuntimePin,
+    SelectionStack,
+    immutable_image,
+    installed_registry,
+    read_selection,
+    recipe_inputs,
+    runtime_inputs,
+    selection_path,
+)
 from trial_process import retain_trial_guards, run_trial_process
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -556,18 +569,28 @@ def check_ready_recipe(
         raise ValueError(f"Image lock mismatch: {recipe.image}")
 
 
-def selection_identity(recipe: Recipe) -> list[str]:
-    return [
+def _pin(recipe: Recipe, source: str, image: str) -> RuntimePin:
+    return RuntimePin(
         recipe.runtime,
-        recipe.image,
-        *[
-            hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in (
-                recipe.runtime_directory / "container/versions.lock.json",
-                recipe.directory / "config/models.lock.json",
-            )
-        ],
-    ]
+        source,
+        immutable_image(image),
+        runtime_inputs(recipe.runtime_directory, recipe.runtime_source),
+    )
+
+
+def _image_id(image: str, docker: Callable[..., str] = docker_query) -> str:
+    return immutable_image(docker("image", "inspect", "--format", "{{.Id}}", image))
+
+
+def _accepted_smoke(state: dict[str, Any], name: str, image: str) -> str:
+    smoke = state.get("model_smoke")
+    if isinstance(smoke, dict) and smoke.get("image_id") == image:
+        recipes = smoke.get("recipes")
+        if isinstance(recipes, dict):
+            receipt = recipes.get(name)
+            if isinstance(receipt, str) and re.fullmatch(r"[a-f0-9]{64}", receipt):
+                return receipt
+    raise ValueError(f"{name}: missing verified model smoke receipt")
 
 
 def github_pull_request_url(remote: str, branch: str) -> str | None:
@@ -595,7 +618,9 @@ def print_adoption_hints(candidate: Path, branch: str) -> None:
     candidate_git = ["git", "-C", str(candidate)]
     remote = run_command([*candidate_git, "remote", "get-url", "--push", "origin"])
     refresh = ["python3", str(ROOT / "scripts/install.py"), "install"]
-    print("The installed recipes still use this trial worktree until you reinstall from the merge.")
+    print(
+        "The verified release uses this worktree until a matching installed snapshot promotes it."
+    )
     if remote.returncode == 0 and (origin := remote.stdout.strip()):
         print(
             command_hint(
@@ -622,7 +647,10 @@ def print_adoption_hints(candidate: Path, branch: str) -> None:
                 stream=sys.stdout,
             )
         )
-    print('\nWait for "using installed configuration (adopted build matches)" for each recipe.')
+    print(
+        '\nWait for "verified runtime source promoted to the installed snapshot" for every '
+        "recipe using this worktree; keep it if any verified selection still needs it."
+    )
     print(
         command_hint(
             "Remove the trial worktree and its folder",
@@ -669,13 +697,16 @@ def manage(
     runtime: str = "strata",
     *,
     verify_adoption: Callable[[dict[str, Any], str], None] | None = None,
+    recipe_name: str | None = None,
 ) -> None:
     with (
         trial_guard(runtime_prefix(), exclusive=False) as trial,
         retain_trial_guards(trial),
         ExitStack() as guards,
     ):
-        manage_trial(key, delete, guards, runtime, verify_adoption=verify_adoption)
+        manage_trial(
+            key, delete, guards, runtime, verify_adoption=verify_adoption, recipe_name=recipe_name
+        )
 
 
 def _directory_exists(path: Path) -> bool:
@@ -718,10 +749,13 @@ def manage_trial(
     runtime: str,
     *,
     verify_adoption: Callable[[dict[str, Any], str], None] | None = None,
+    recipe_name: str | None = None,
 ) -> None:
     record = trial_record(key, runtime)
     candidate = ROOT.with_name(f"{ROOT.name}-{runtime}-{key}")
     try:
+        if record.resolve() != record:
+            raise ValueError(f"Redirected trial record: {record}")
         state = json.loads(record.read_text())
     except FileNotFoundError as error:
         if delete and not _directory_exists(candidate):
@@ -770,111 +804,94 @@ def manage_trial(
             ):
                 continue
             raise ValueError(f"Modified trial file: {path}")
-    previous_ids: dict[str, list[str]] = state.get("previous", {})
-    if isinstance(previous_ids, list) and len(names) == 1:
-        previous_ids = {names[0]: previous_ids}
-    app = runtime_prefix() / "app"
-    overlays = runtime_prefix() / "selections"
-    if not delete:
-        candidates = discover_recipes(candidate / "recipes", local=False)
-        for name in names:
-            check_ready_recipe(candidates[name], models)
-        stamp = app / "VERSION"
-        needs_artifact_helpers = (
-            state.get("model_locks") and not (app / "scripts/model_artifacts.py").is_file()
-        )
-        if not stamp.exists() or read_json(stamp).get("version") != "2" or needs_artifact_helpers:
-            if app.exists():
-                installed = discover_recipes(app / "recipes", local=False)
-                reference = discover_recipes(ROOT / "recipes", local=False)
-                if any(
-                    name not in reference
-                    or selection_identity(recipe) != selection_identity(reference[name])
-                    for name, recipe in installed.items()
-                ):
-                    raise ValueError(
-                        "Installed runtime pins differ; review before refreshing the launcher"
-                    )
-            run_trial_process([sys.executable, str(ROOT / "scripts/install.py"), "install"])
-    # Serialize selection changes with snapshot installation, after any installer subprocess.
-    installation = guards.enter_context(
-        file_guard(runtime_prefix().expanduser().resolve() / ".install.lock", exclusive=True)
-    )
-    if runtime == "comfyui" and not delete:
-        stamp = app / "VERSION"
-        if not stamp.is_file() or read_json(stamp).get("comfyui_data_guard") is not True:
-            raise ValueError(
-                command_hint(
-                    "Refresh the installed launcher before adopting ComfyUI",
-                    [sys.executable, str(ROOT / "scripts/install.py"), "install"],
-                    stream=sys.stderr,
-                )
+    prefix = runtime_prefix().expanduser().resolve()
+    app = prefix / "app"
+    if not delete and verify_adoption is None:
+        raise ValueError(
+            command_hint(
+                "Verify and adopt the trial through upgrade_runtime.py",
+                [sys.executable, str(ROOT / "scripts/upgrade_runtime.py"), runtime, "--adopt", key],
+                stream=sys.stderr,
             )
-        if verify_adoption is None:
-            raise ValueError("ComfyUI adoption requires a verified acceptance receipt")
+        )
+    installation = guards.enter_context(file_guard(prefix / ".install.lock", exclusive=True))
     if runtime == "comfyui":
         comfyui = guards.enter_context(comfyui_data_guard(models, exclusive=True))
         guards.enter_context(retain_trial_guards(comfyui))
     data = guards.enter_context(data_guard(models, exclusive=True))
     guards.enter_context(retain_trial_guards(installation, data))
     require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
+    consumers = [recipe_name] if recipe_name is not None else names
+    if not set(consumers) <= set(names):
+        raise ValueError("Requested recipe is not part of this trial")
+    selections = {name: read_selection(prefix, name) for name in consumers}
+    active: dict[str, SelectionStack] = {}
+    for name, stack in selections.items():
+        if stack and any(entry.trial == str(candidate) for entry in stack.entries):
+            if stack.entries[-1].trial != str(candidate):
+                raise ValueError("A newer trial is active; roll it back first")
+            if (stack.registry, stack.models) != (str(record.parents[1]), str(models)):
+                raise ValueError(f"{name}: selection belongs to another registry or data root")
+            active[name] = stack
     if not delete:
-        if verify_adoption is not None:
-            verify_adoption(state, image)
-        if runtime != "comfyui":
-            candidates = discover_recipes(candidate / "recipes", local=False)
-            for name in names:
-                check_ready_recipe(candidates[name], models)
-    selections = {name: local_selections(name) for name in names}
-    for stack in selections.values():
-        if str(candidate) in stack and stack[-1] != str(candidate):
-            raise ValueError("A newer trial is active; roll it back first")
-    active = {name for name, stack in selections.items() if str(candidate) in stack}
-    if not delete:
-        installed = discover_recipes(app / "recipes")
-        for name in names:
-            if name in active:
-                continue
-            if stack := selections[name]:
-                predecessor = Path(stack[-1]) / manifest_path(name)
-                if installed[name].directory != predecessor.parents[1].resolve():
-                    raise ValueError(
-                        f"Cannot adopt {name}: restore {predecessor} or roll back the prior trial"
-                    )
-            identity = selection_identity(installed[name])
-            if name in previous_ids and previous_ids[name] != identity:
-                raise ValueError(f"The prior selection for {name} changed; review before adoption")
-            previous_ids[name] = identity
-        if runtime == "comfyui" and (inactive := sorted(set(names) - active)):
-            snapshot_comfyui_users(models, key, installed, inactive)
-        state["previous"] = previous_ids
-        save(record, state)
-        run_trial_process(["git", "add", "--", *files], cwd=candidate)
-        if output("git", "diff", "--cached", "--name-only", cwd=candidate):
-            run_trial_process(
-                ["git", "commit", "-m", f"Select {runtime} {key} for {len(names)} local recipes"],
-                cwd=candidate,
-            )
-        for name in names:
-            if name not in active:
-                save(overlays / (name + ".json"), [*selections[name], str(candidate)])
-        print(f"Adopted {key} for {', '.join(names)}.")
-        print_adoption_hints(candidate, branch)
+        assert verify_adoption is not None
+        _publish_adoptions(
+            prefix,
+            candidate,
+            record,
+            state,
+            files,
+            image,
+            runtime,
+            key,
+            models,
+            selections,
+            active,
+            verify_adoption,
+        )
         return
 
-    # A published or installed default still owns its versioned preparation.
-    for checkout in (ROOT, app):
-        for path in (checkout / "recipes").glob("*/config/launch.json"):
-            if json.loads(path.read_text()).get("runtime") == f"{runtime}/releases/{key}":
-                raise ValueError(
-                    f"{path} still selects {key}; revert the published selection first"
-                )
+    scoped_group = recipe_name is not None and len(names) > 1
+    if scoped_group and not active:
+        raise ValueError(
+            command_hint(
+                "Use the runtime family to discard a multi-recipe trial",
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/upgrade_runtime.py"),
+                    runtime,
+                    "--delete",
+                    key,
+                ],
+                stream=sys.stderr,
+            )
+        )
+
+    # A published default still owns the image, release source and versioned preparation.
+    published = [
+        path
+        for checkout in (ROOT, app)
+        for path in (checkout / "recipes").glob("*/config/launch.json")
+        if json.loads(path.read_text()).get("runtime") == f"{runtime}/releases/{key}"
+    ]
+    if published and not active:
+        raise ValueError(
+            f"{published[0]} still selects {key}; revert the published selection first"
+        )
     engine = DockerEngine.current(interactive=True)
     daemon = engine.identity()
     docker = engine.observe
+    if published or scoped_group:
+        rollbacks = _rollback_selections(app, active, models, docker)
+        if engine.identity() != daemon:
+            raise ValueError("Docker daemon changed during rollback inspection")
+        _save_rollbacks(prefix, rollbacks)
+        print(f"Rolled back {key} for {', '.join(active)}; retaining shared trial artifacts.")
+        return
     image_query = ("image", "ls", "--no-trunc", "-q", image)
-    image_id = docker(*image_query)
-    for ancestor in {image_id, state.get("image_id")} - {None, ""}:
+    tagged_id = docker(*image_query)
+    image_id = state.get("image_id") or tagged_id
+    for ancestor in {image_id, tagged_id} - {None, ""}:
         if docker("container", "ls", "-aq", "--filter", f"ancestor={ancestor}"):
             raise ValueError(f"A container still uses {image}")
     directories: list[Path] = []
@@ -908,10 +925,13 @@ def manage_trial(
             elif read_json(prepared / "prepared.json").get("image") != build:
                 raise ValueError(f"Unexpected preparation at {prepared}")
         directories.extend((prepared, partial))
-    if image_id and runtime == "comfyui":
+    image_present = bool(
+        image_id and (image_id == tagged_id or docker(*image_query[:-1], image_id))
+    )
+    if image_present and runtime == "comfyui":
         lock = json.dumps(files[str(pins / "container/versions.lock.json")], indent=2) + "\n"
         verify_comfyui_image_lock(image_id, lock.encode("utf-8"), docker=docker)
-    elif image_id:
+    elif image_present:
         embedded = docker(
             "run",
             "--pull=never",
@@ -924,17 +944,7 @@ def manage_trial(
         )
         if json.loads(embedded) != files[str(pins / "container/versions.lock.json")]:
             raise ValueError(f"Image tag belongs to another build: {image}")
-    for name in sorted(active):
-        stack = selections[name]
-        previous_root = Path(stack[-2]) if len(stack) > 1 else app
-        previous = discover_recipes(previous_root / "recipes", local=False)[name]
-        if selection_identity(previous) != previous_ids.get(name):
-            raise ValueError(f"The rollback target for {name} differs from the adopted predecessor")
-        if previous.adapter == "comfyui":
-            lock_path = previous.runtime_directory / "container/versions.lock.json"
-            verify_comfyui_image_lock(previous.image, lock_path.read_bytes(), docker=docker)
-        else:
-            check_ready_recipe(previous, models, docker=docker)
+    rollbacks = _rollback_selections(app, active, models, docker)
     scopes = tuple(path for path in (candidate, *directories) if _directory_exists(path))
     if bindings := inspect_recorded_bindings(
         scopes, prefix=runtime_prefix().expanduser().resolve(), current=engine
@@ -943,10 +953,9 @@ def manage_trial(
         raise ValueError(
             f"A container still mounts trial artifacts: {binding.container} ({binding.source})"
         )
-    if engine.identity() != daemon or docker(*image_query) != image_id:
+    if engine.identity() != daemon or docker(*image_query) != tagged_id:
         raise ValueError("Docker daemon or trial image changed during rollback inspection")
-    for name in sorted(active):
-        save(overlays / (name + ".json"), selections[name][:-1])
+    _save_rollbacks(prefix, rollbacks)
     if _directory_exists(candidate):
         for name in files:
             tracked = output("git", "ls-files", "--", name, cwd=candidate)
@@ -955,8 +964,8 @@ def manage_trial(
             else:
                 (candidate / name).unlink(missing_ok=True)
         run_trial_process(["git", "worktree", "remove", str(candidate)], cwd=ROOT)
-    if image_id:
-        if engine.identity() != daemon or docker(*image_query) != image_id:
+    if image_id and image_id == tagged_id:
+        if engine.identity() != daemon or docker(*image_query) != tagged_id:
             raise ValueError("Docker daemon or trial image changed before image removal")
         run_trial_process(engine.argv("image", "rm", image))
     for directory in directories:
@@ -968,13 +977,135 @@ def manage_trial(
     print(f"Removed trial {key}. Any unmerged adoption commit remains on {branch}.")
 
 
+def _save_rollbacks(prefix: Path, rollbacks: dict[str, SelectionStack | None]) -> None:
+    for name, replacement in rollbacks.items():
+        save(selection_path(prefix, name), replacement.record() if replacement else [])
+
+
+def _publish_adoptions(
+    prefix: Path,
+    candidate: Path,
+    record: Path,
+    state: dict[str, Any],
+    files: dict[str, Any],
+    image: str,
+    runtime: str,
+    key: str,
+    models: Path,
+    selections: dict[str, SelectionStack | None],
+    active: dict[str, SelectionStack],
+    verify_adoption: Callable[[dict[str, Any], str], None],
+) -> None:
+    app = prefix / "app"
+    stamp = read_json(app / "VERSION")
+    if stamp.get("runtime_selection") != 1 or (
+        runtime == "comfyui" and stamp.get("comfyui_data_guard") is not True
+    ):
+        raise ValueError(
+            command_hint(
+                "Refresh the installed launcher before adopting",
+                [sys.executable, str(ROOT / "scripts/install.py"), "install"],
+                stream=sys.stderr,
+            )
+        )
+    registry = installed_registry(app)
+    if registry != str(record.parents[1]):
+        raise ValueError("Installed snapshot belongs to another trial registry")
+    verify_adoption(state, image)
+    image_id = immutable_image(state.get("image_id"))
+    installed: dict[str, Recipe] = {}
+    updates: dict[str, SelectionStack] = {}
+    for name, previous in selections.items():
+        receipt = _accepted_smoke(state, name, image_id)
+        canonical = discover_recipes(app / "recipes", name=name, local=False)[name]
+        installed[name] = canonical
+        trial = discover_recipes(candidate / "recipes", name=name, local=False)[name]
+        inputs = recipe_inputs(canonical.directory)
+        if inputs != recipe_inputs(trial.directory):
+            raise ValueError(f"{name}: trial settings differ from the canonical recipe inputs")
+        pin = _pin(trial, str(candidate), image_id)
+        selected = apply_runtime_pin(canonical, app, pin)
+        stack = previous
+        if stack is not None:
+            validate_selection(canonical, app, stack)
+            if stack.models != str(models):
+                raise ValueError(f"{name}: predecessor was verified for another data root")
+            predecessor = apply_runtime_pin(canonical, app, stack.active)
+            if _image_id(predecessor.image) != predecessor.image:
+                raise ValueError(f"{name}: predecessor image differs from its verified identity")
+        else:
+            baseline = _pin(canonical, "installed", _image_id(canonical.image))
+            apply_runtime_pin(canonical, app, baseline)
+            stack = SelectionStack(name, registry, str(models), inputs, baseline, ())
+        if runtime != "comfyui":
+            check_ready_recipe(selected, models)
+        if name not in active:
+            updates[name] = replace(
+                stack, entries=(*stack.entries, Adoption(str(candidate), receipt, pin))
+            )
+        elif stack.active.image != pin.image or stack.active.inputs != pin.inputs:
+            raise ValueError(f"{name}: active adoption already pins different verified inputs")
+    if runtime == "comfyui" and updates:
+        snapshot_comfyui_users(models, key, installed, sorted(updates))
+    run_trial_process(["git", "add", "--", *files], cwd=candidate)
+    branch = f"{runtime}-{key}"
+    if output("git", "diff", "--cached", "--name-only", cwd=candidate):
+        run_trial_process(
+            ["git", "commit", "-m", f"Select {runtime} {key} for {len(selections)} local recipes"],
+            cwd=candidate,
+        )
+    for name, stack in updates.items():
+        save(selection_path(prefix, name), stack.record())
+    print(f"Adopted {key} for {', '.join(selections)}.")
+    print_adoption_hints(candidate, branch)
+
+
+def _rollback_selections(
+    app: Path,
+    active: dict[str, SelectionStack],
+    models: Path,
+    docker: Callable[..., str],
+) -> dict[str, SelectionStack | None]:
+    updates: dict[str, SelectionStack | None] = {}
+    for name, stack in active.items():
+        canonical = discover_recipes(app / "recipes", name=name, local=False)[name]
+        validate_selection(canonical, app, stack)
+        apply_runtime_pin(canonical, app, stack.active)
+        previous = replace(stack, entries=stack.entries[:-1])
+        predecessor = apply_runtime_pin(canonical, app, previous.active)
+        if _image_id(predecessor.image, docker) != predecessor.image:
+            raise ValueError(
+                f"{name}: rollback image identity differs from the recorded predecessor"
+            )
+        if predecessor.adapter == "comfyui":
+            lock = predecessor.runtime_directory / "container/versions.lock.json"
+            verify_comfyui_image_lock(predecessor.image, lock.read_bytes(), docker=docker)
+        else:
+            check_ready_recipe(predecessor, models, docker=docker)
+        if previous.entries:
+            updates[name] = previous
+            continue
+        # Once published, the manifest may point at the release being rolled back.
+        # Keep the verified predecessor selected whenever ordinary discovery cannot restore it.
+        try:
+            published_image = _image_id(canonical.image, docker)
+        except ValueError, subprocess.SubprocessError:
+            published_image = None
+        updates[name] = (
+            None
+            if canonical.runtime == predecessor.runtime and published_image == predecessor.image
+            else replace(previous, restore_baseline=True)
+        )
+    return updates
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag", help="Upstream release tag, for example v0.2.18")
     parser.add_argument("--config", type=Path, default=ROOT / RUNTIME / "upgrade.json")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
-        "--adopt", action="store_true", help="Commit the pins and select this trial locally"
+        "--adopt", action="store_true", help="Use upgrade_runtime.py to verify and adopt this trial"
     )
     modes.add_argument(
         "--delete",

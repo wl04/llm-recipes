@@ -4,7 +4,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from launcher import discover_recipes
+from launcher import discover_recipes, require_selected_root
 from model_artifacts import FileClaim
 from removal_safety import RemovalPlan
 from retained_artifacts import Transfer, pin_transfer_inventory, verify_transfer_inventory
@@ -82,9 +82,14 @@ def _bind_transfer(
         )
     )
     variants = (
-        discover_recipes(directory.parent, local=False, name=recipe)[recipe]
-        for directory in directories
+        *selections.selected,
+        *(
+            discover_recipes(directory.parent, local=False, name=recipe)[recipe]
+            for directory in directories
+        ),
     )
+    for variant in variants:
+        require_selected_root(variant, models)
     sources = (
         claims
         for variant in variants

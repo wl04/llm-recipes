@@ -120,6 +120,7 @@ def probe_device() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, required=True)
+    parser.add_argument("--runtime-pin", help=argparse.SUPPRESS)
     parser.add_argument("--context", type=int, default=131072)
     parser.add_argument("--draft", choices=("on", "off"), default="on")
     parser.add_argument("--vision", choices=("cpu", "off"), default="cpu")
@@ -127,9 +128,9 @@ def main() -> int:
     options = parser.parse_args()
     recipe = options.recipe.resolve()
     try:
-        config_dir, folder = recipe_paths(recipe)
+        config_dir, folder = recipe_paths(recipe, options.runtime_pin)
         built = json.loads(Path("/opt/build/versions.lock.json").read_text())
-        key = release_key(config_dir)
+        key = release_key(config_dir, options.runtime_pin)
         pins = RUNTIME / "releases" / key if key else RUNTIME
         expected = json.loads((pins / "container/versions.lock.json").read_text())
         if built != expected:

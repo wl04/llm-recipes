@@ -1,8 +1,10 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 from retained_selections import capture_retained_selections
+from runtime_selection_fixtures import selection_record
 
 
 def _selection(checkout: Path, runtime: str = "comfyui") -> Path:
@@ -12,7 +14,12 @@ def _selection(checkout: Path, runtime: str = "comfyui") -> Path:
     (config / "models.lock.json").write_text("{}")
     release = checkout / "runtimes" / runtime
     (release / "container").mkdir(parents=True)
-    (release / "runtime.json").write_text("{}")
+    (release / "runtime.json").write_text(
+        '{"adapter":"comfyui", "engine":"comfyui", "image":"recipes/comfyui:test"}'
+    )
+    scripts = checkout / "runtimes/comfyui/scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "serve.py").touch()
     (release / "container/versions.lock.json").write_text("{}")
     return config.parent
 
@@ -21,7 +28,8 @@ def _adopt(prefix: Path, *checkouts: Path) -> Path:
     registry = prefix / "selections"
     registry.mkdir(parents=True, exist_ok=True)
     stack = registry / "retained.json"
-    stack.write_text(json.dumps([str(path) for path in checkouts]))
+    saved = selection_record(prefix, "retained", prefix / "models", *checkouts)
+    stack.write_text(json.dumps(saved.record()))
     return stack
 
 
@@ -34,14 +42,20 @@ def test_capture_retained_selections_keeps_installed_base_and_rollback_choices(
         _selection(checkout),
         _selection(prefix / "app"),
         _selection(prefix / "app.prev"),
-        _selection(older, "comfyui/releases/v1"),
-        _selection(newer, "comfyui/releases/v2"),
     )
+    _selection(older, "comfyui/releases/v1")
+    _selection(newer, "comfyui/releases/v2")
     stack = _adopt(prefix, older, newer)
 
     selection = capture_retained_selections(prefix, checkout, "retained")
 
     assert selection.directories == expected
+    assert [recipe.runtime for recipe in selection.selected] == [
+        "comfyui",
+        "comfyui/releases/v1",
+        "comfyui/releases/v2",
+    ]
+    assert {recipe.directory for recipe in selection.selected} == {prefix / "app/recipes/retained"}
     assert str(stack) in {pin.path for pin in selection.inputs}
     assert all(
         str(directory / "config/models.lock.json") in {pin.path for pin in selection.inputs}
@@ -55,6 +69,7 @@ def test_capture_retained_selections_detects_changes_to_the_pinned_inputs(
 ) -> None:
     checkout, prefix = tmp_path / "checkout", tmp_path / "prefix"
     base = _selection(checkout)
+    _selection(prefix / "app")
     older, newer = tmp_path / "older", tmp_path / "newer"
     _selection(older, "comfyui/releases/v1")
     _selection(newer, "comfyui/releases/v2")
@@ -70,6 +85,9 @@ def test_capture_retained_selections_detects_changes_to_the_pinned_inputs(
     else:
         path = newer / "runtimes/comfyui/releases/v2/container/versions.lock.json"
         path.write_text('{"changed": true}')
+        with pytest.raises(ValueError, match="verified runtime inputs changed"):
+            capture_retained_selections(prefix, checkout, "retained")
+        return
     current = capture_retained_selections(prefix, checkout, "retained")
 
     assert current != original
@@ -83,9 +101,12 @@ def test_capture_retained_selections_refuses_missing_adopted_choice_despite_inst
     _selection(prefix / "app")
     newer = tmp_path / "newer"
     _selection(newer, "comfyui/releases/v2")
-    _adopt(prefix, tmp_path / "missing-older", newer)
+    older = tmp_path / "older"
+    _selection(older, "comfyui/releases/v1")
+    _adopt(prefix, older, newer)
+    shutil.rmtree(older)
 
-    with pytest.raises(ValueError, match="Missing adopted checkout"):
+    with pytest.raises((OSError, ValueError), match="older"):
         capture_retained_selections(prefix, checkout, "retained")
 
 

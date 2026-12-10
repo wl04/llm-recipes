@@ -12,6 +12,7 @@ import paths
 import pytest
 from install import install
 from launcher import LaunchOptions, discover_recipes, start_command
+from runtime_selection_fixtures import selection_record
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -357,31 +358,54 @@ def test_install_refuses_a_redirected_installation_guard(
     assert not (prefix / "app.new").exists()
 
 
-@pytest.mark.parametrize("drift", [None, "runtime.json", "versions.lock.json", "requirements.lock"])
-def test_install_reconciles_comfyui_only_when_publication_matches(
+@pytest.mark.parametrize(
+    "drift", [None, "runtime.json", "versions.lock.json", "requirements.lock", "serve.py"]
+)
+def test_selection_promotions_preserve_image_and_history_only_when_inputs_match(
     tmp_path: Path, drift: str | None
 ) -> None:
     staging = tmp_path / "staging"
     adopted = tmp_path / "adopted"
     prefix = tmp_path / "prefix"
-    for checkout in (staging, adopted):
+    app = prefix / "app"
+    for checkout in (app, staging, adopted):
         shutil.copytree(REPO / "recipes/comfyui", checkout / "recipes/comfyui")
         shutil.copytree(REPO / "runtimes/comfyui", checkout / "runtimes/comfyui")
         recipe = discover_recipes(checkout / "recipes", local=False)["comfyui"]
         target = recipe.runtime_directory / "container/requirements.lock"
         shutil.copyfile(recipe.runtime_source / "container/requirements.lock", target)
+    manifest_path = app / "recipes/comfyui/config/launch.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["runtime"] = "comfyui"
+    manifest_path.write_text(json.dumps(manifest))
+    stack = selection_record(prefix, "comfyui", tmp_path / "models", adopted)
+    shutil.copyfile(app / "VERSION", staging / "VERSION")
     overlay = prefix / "selections/comfyui.json"
-    overlay.parent.mkdir(parents=True)
-    overlay.write_text(json.dumps([str(adopted)]))
+    overlay.parent.mkdir()
+    overlay.write_text(json.dumps(stack.record()))
     recipe = discover_recipes(staging / "recipes", local=False)["comfyui"]
+    if drift == "serve.py":
+        # Both prior and adopted releases use the same installed serving code.
+        (recipe.runtime_source / "scripts/serve.py").write_text("changed")
+        with pytest.raises(ValueError, match="Cannot preserve verified selection"):
+            install_module.selection_promotions(staging, prefix)
+        return
     if drift:
         folder = recipe.runtime_directory
         path = folder / drift if drift == "runtime.json" else folder / "container" / drift
         path.write_bytes(path.read_bytes() + b"\n")
 
-    matches = install_module.published_selections(staging, prefix)
+    matches = install_module.selection_promotions(staging, prefix)
 
-    assert matches == ([] if drift else [overlay])
+    if drift:
+        assert matches == {}
+    else:
+        promoted = matches[overlay]
+        assert promoted.active.source == "installed"
+        assert promoted.active.image == stack.active.image
+        assert promoted.baseline == stack.baseline
+        assert promoted.entries[0].smoke == stack.entries[0].smoke
+    assert json.loads(overlay.read_text()) == json.loads(json.dumps(stack.record()))
 
 
 def test_install_runs_venv_entrypoint_after_snapshot_swap(
@@ -558,62 +582,28 @@ def test_running_instances_reports_missing_docker(monkeypatch: pytest.MonkeyPatc
         install_module.running_instances()
 
 
-def test_reinstall_selects_published_build_per_recipe(
-    roots: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_install_refuses_unverified_legacy_paths_without_replacing_snapshot(
+    roots: dict[str, Path],
+    tmp_path: Path,
 ) -> None:
-    checkout, trial = tmp_path / "main", tmp_path / "trial"
     prefix = roots["runtime"]
-    selections = prefix / "selections"
-    selections.mkdir(parents=True)
-    release = "strata/releases/v0.2.18"
-    for root in (checkout, trial):
-        make_checkout(root)
-        scripts = root / "runtimes/strata/scripts"
-        scripts.mkdir(parents=True)
-        (scripts / "serve.py").touch()
-        for name in ("published", "different-release", "different-lock"):
-            pin = release
-            if name == "different-release" and root == checkout:
-                pin = "strata/releases/v0.2.13"
-            if name == "different-lock":
-                pin += "-variant"
-            runtime = root / "runtimes" / pin
-            (runtime / "container").mkdir(parents=True, exist_ok=True)
-            (runtime / "runtime.json").write_text(
-                json.dumps({"adapter": "strata", "engine": "strata", "image": "strata:trial"})
-            )
-            lock = {"revision": "old" if name == "different-lock" and root == checkout else "new"}
-            (runtime / "container/versions.lock.json").write_text(json.dumps(lock))
-            config = root / "recipes" / name / "config"
-            config.mkdir(parents=True)
-            (config / "launch.json").write_text(
-                json.dumps(
-                    {"runtime": pin, "port": 8080, "context": 4096, "draft": "on", "vision": "cpu"}
-                )
-            )
-            (config / "strata.json").write_text(
-                '{"env":{}}' if root == trial else '{"env":{"STRATA_ROUTE_TAIL_SKIP":"7"}}'
-            )
-            (selections / f"{name}.json").write_text(json.dumps([str(checkout), str(trial)]))
-    for _ in range(2):
-        assert install(checkout, prefix, force=True, with_dependencies=False) == 0
-        recipes = discover_recipes(prefix / "app/recipes")
-        assert recipes["published"].directory == prefix / "app/recipes/published"
-        for name in ("different-release", "different-lock"):
-            assert recipes[name].directory == trial / "recipes" / name
-    assert capsys.readouterr().out.count("published: using installed") == 1
+    checkout = tmp_path / "main"
+    make_checkout(checkout)
+    install(checkout, prefix, force=True, with_dependencies=False)
+    directory = prefix / "selections"
+    directory.mkdir()
+    record = directory / "unverified.json"
+    record.write_text('["/old-trial"]')
+    (checkout / "scripts/launch.py").write_text("updated")
 
-    (trial / "recipes/different-release/config/launch.json").unlink()
-    assert install(checkout, prefix, force=True, with_dependencies=False) == 0
-    recipes = discover_recipes(prefix / "app/recipes")
-    assert recipes["different-release"].directory == prefix / "app/recipes/different-release"
-    assert recipes["different-lock"].directory == trial / "recipes/different-lock"
-    messages = capsys.readouterr()
-    assert "launcher will use installed configuration" in messages.out
-    assert "using installed recipe" in messages.err
+    with pytest.raises(ValueError, match="Unverified local runtime selection"):
+        install(checkout, prefix, force=True, with_dependencies=False)
+
+    assert record.read_text() == '["/old-trial"]'
+    assert (prefix / "app/scripts/launch.py").read_text() == "print('launch')\n"
 
 
-def test_failed_selection_switch_restores_snapshot_and_selections(
+def test_activate_snapshot_restores_snapshot_and_receipts_when_publication_fails(
     roots: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     prefix = roots["runtime"]
@@ -622,20 +612,30 @@ def test_failed_selection_switch_restores_snapshot_and_selections(
     install(checkout, prefix, force=True, with_dependencies=False)
     (checkout / "scripts/launch.py").write_text("updated")
     install_module.build_snapshot(checkout, prefix / "app.new")
+    app = prefix / "app"
+    for name in ("first", "second"):
+        shutil.copytree(REPO / "recipes/comfyui", app / "recipes" / name)
+    shutil.copytree(REPO / "runtimes/comfyui", app / "runtimes/comfyui")
     directory = prefix / "selections"
     directory.mkdir()
     first, second = directory / "first.json", directory / "second.json"
-    first.write_text('["/trial"]')
-    second.write_text('["/trial"]')
-    rename = Path.rename
+    first.write_text("original first")
+    second.write_text("original second")
+    changes = {
+        path: selection_record(prefix, path.stem, tmp_path / "models", app)
+        for path in (first, second)
+    }
+    from launcher import write_json_atomic
 
-    def fail_second(path: Path, target: Path) -> Path:
+    def fail_second(path: Path, value: object) -> None:
         if path == second:
-            raise OSError("cannot move selection")
-        return rename(path, target)
+            raise OSError("cannot publish second selection")
+        write_json_atomic(path, value)
 
-    monkeypatch.setattr(Path, "rename", fail_second)
-    with pytest.raises(OSError, match="cannot move selection"):
-        install_module.activate_snapshot(prefix, [first, second], Path(sys.executable))
-    assert first.read_text() == second.read_text() == '["/trial"]'
-    assert (prefix / "app/scripts/launch.py").read_text() == "print('launch')\n"
+    monkeypatch.setattr(install_module, "write_json_atomic", fail_second)
+    with pytest.raises(OSError, match="cannot publish second selection"):
+        install_module.activate_snapshot(prefix, changes, Path(sys.executable))
+
+    assert first.read_text() == "original first"
+    assert second.read_text() == "original second"
+    assert (app / "scripts/launch.py").read_text() == "print('launch')\n"

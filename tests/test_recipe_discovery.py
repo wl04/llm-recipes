@@ -14,6 +14,7 @@ from launcher import (
     run_command,
     start_command,
 )
+from runtime_selection_fixtures import selection_record
 
 
 def test_start_resolves_old_recipe_to_single_canonical_entry(
@@ -77,36 +78,50 @@ def adopted_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[P
     monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(prefix))
     write_recipe(installed, "model")
     write_recipe(trial / "recipes", "model")
+    for root in (installed.parent, trial):
+        runtime = root / "runtimes/exllamav3-tabbyapi"
+        for name in ("serve.py", "prepare_models.py"):
+            (runtime / "scripts" / name).write_text("# --runtime-pin")
+        pins = runtime if root == installed.parent else runtime / "releases/v1.1.0"
+        (pins / "container").mkdir(parents=True)
+        (pins / "container/versions.lock.json").write_text("{}")
+        if root == trial:
+            descriptor = json.loads((runtime / "runtime.json").read_text())
+            descriptor.update(
+                engine_version="1.0.2", engine_source_version="v1.1.0", image="recipes/model:trial"
+            )
+            (pins / "runtime.json").write_text(json.dumps(descriptor))
+            manifest = trial / "recipes/model/config/launch.json"
+            launch = json.loads(manifest.read_text())
+            launch["runtime"] = "exllamav3-tabbyapi/releases/v1.1.0"
+            manifest.write_text(json.dumps(launch))
     selections = prefix / "selections"
     selections.mkdir()
-    (selections / "model.json").write_text(json.dumps([str(trial)]))
+    (selections / "model.json").write_text(
+        json.dumps(selection_record(prefix, "model", tmp_path / "models", trial).record())
+    )
     return installed, trial
 
 
-def test_list_shows_adopted_release_and_exact_image(
+def test_list_shows_adopted_release_and_immutable_image(
     adopted_checkout: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    installed, trial = adopted_checkout
-    descriptor = trial / "runtimes/exllamav3-tabbyapi/runtime.json"
-    settings = json.loads(descriptor.read_text())
-    settings.update(
-        engine_version="1.0.2", engine_source_version="v1.1.0", image="recipes/model:trial"
-    )
-    descriptor.write_text(json.dumps(settings))
+    installed, _ = adopted_checkout
     monkeypatch.setattr(launch, "ROOT", installed.parent)
+    monkeypatch.setenv("COLUMNS", "180")
 
     assert launch.main(["list"]) == 0
     row = capsys.readouterr().out.splitlines()[1]
     assert "exllamav3 v1.1.0" in row
-    assert "recipes/model:trial" in row
+    assert "sha256:" + "b" * 64 in row
 
     assert launch.main(["list", "--json"]) == 0
     (record,) = json.loads(capsys.readouterr().out)
     assert record["engine_source_version"] == "v1.1.0"
     assert record["engine_version"] == "1.0.2"
-    assert record["image"] == "recipes/model:trial"
+    assert record["image"] == "sha256:" + "b" * 64
 
 
 @pytest.mark.parametrize("columns", [80, 160])
@@ -142,37 +157,47 @@ def test_list_aligns_fields_and_preserves_long_identifiers(
         assert all(name in lines for name in names)
 
 
-def test_discover_uses_installed_recipe_when_adopted_manifest_disappears_at_read(
-    adopted_checkout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+def test_discover_applies_only_the_runtime_when_trial_configuration_disappears(
+    adopted_checkout: tuple[Path, Path],
 ) -> None:
     installed, trial = adopted_checkout
-    manifest = trial / "recipes/model/config/launch.json"
-    read_text = Path.read_text
-
-    def read_after_removal(path: Path) -> str:
-        if path == manifest:
-            manifest.unlink()
-        return read_text(path)
-
-    monkeypatch.setattr(Path, "read_text", read_after_removal)
+    (trial / "recipes/model/config/launch.json").unlink()
 
     recipe = discover_recipes(installed)["model"]
 
     assert recipe.directory == installed / "model"
-    assert recipe.runtime_directory == installed.parent / "runtimes/exllamav3-tabbyapi"
+    assert recipe.runtime_directory == trial / "runtimes/exllamav3-tabbyapi/releases/v1.1.0"
+    assert (recipe.port, recipe.context, recipe.draft, recipe.vision) == (5000, 4096, "on", "off")
 
 
-def test_discover_reports_missing_adopted_runtime_when_manifest_is_present(
+@pytest.mark.parametrize(
+    "change", ["unknown version", "receipt", "runtime", "redirect", "registry"]
+)
+def test_discover_refuses_unverifiable_runtime_selection_without_fallback(
     adopted_checkout: tuple[Path, Path],
+    change: str,
 ) -> None:
     installed, trial = adopted_checkout
-    descriptor = trial / "runtimes/exllamav3-tabbyapi/runtime.json"
-    descriptor.unlink()
+    prefix = installed.parents[1]
+    receipt = prefix / "selections/model.json"
+    if change in ("unknown version", "receipt"):
+        record = json.loads(receipt.read_text())
+        if change == "unknown version":
+            record["version"] += 1
+        else:
+            record["contents"]["entries"][0]["pin"]["image"] = "sha256:" + "c" * 64
+        receipt.write_text(json.dumps(record))
+    elif change == "runtime":
+        (trial / "runtimes/exllamav3-tabbyapi/releases/v1.1.0/runtime.json").unlink()
+    elif change == "redirect":
+        moved = receipt.with_suffix(".bak")
+        receipt.rename(moved)
+        receipt.symlink_to(moved)
+    else:
+        (installed.parent / "VERSION").write_text('{"trial_registry":"/another/registry"}')
 
-    with pytest.raises(ValueError, match=r"runtime\.json") as failure:
+    with pytest.raises(ValueError, match=r"selection|runtime.json"):
         discover_recipes(installed)
-
-    assert str(descriptor) in str(failure.value)
 
 
 def test_discover_rejects_unknown_adapter(tmp_path: Path) -> None:
@@ -326,7 +351,7 @@ def test_discover_resolves_two_models_to_one_runtime(tmp_path: Path) -> None:
     )
     assert f"type=bind,src={runtime},dst=/runtime,readonly" in command
     assert "/runtime/scripts/serve.py" in command
-    assert command[-2:] == ["--recipe", "/recipes/unsloth"]
+    assert command[-4:] == ["--recipe", "/recipes/unsloth", "--runtime-pin", "strata"]
     assert f"type=bind,src={recipes['unsloth'].directory},dst=/recipes/unsloth,readonly" in command
 
 

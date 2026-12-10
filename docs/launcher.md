@@ -16,7 +16,7 @@ llm-recipes logs "$recipe" --follow
 llm-recipes stop "$recipe"
 ```
 
-`list` shows the selected engine release and exact Docker image for each recipe, including locally adopted upgrades. The columns align on wide terminals. Smaller terminals show one block per recipe with the full image tag. The list reads the recipe selections without querying Docker.
+`list` shows the selected engine release and exact Docker image for each recipe, including locally adopted upgrades. The columns align on wide terminals. Smaller terminals show one block per recipe with the full image reference. The list reads the recipe selections without querying Docker.
 
 Set `recipe` to the identifier of your prepared model from `llm-recipes list`. Without `--name`, the recipe identifier becomes the instance name. Names contain up to 160 lowercase letters, digits, dots, dashes, or underscores and start with a letter or digit. Distinct instances require distinct names and available host ports. Docker reports name or port conflicts.
 
@@ -79,9 +79,13 @@ Once every recipe passes, the upgrader prints separate commands to adopt or disc
 
 For Strata and ExLlamaV3, the optional baseline command for each recipe uses the verified candidate image. Run baselines separately when you want to compare performance, drafting, vision, or long-context behavior. They are not required for adoption.
 
-After local adoption, the recipes still use the trial worktree. The adoption output gives the push command and, for a GitHub origin, a pull request link. Once the branch is merged, stop running recipes and refresh the installed launcher from the updated main checkout. Wait for `using installed configuration (adopted build matches)` for every adopted recipe before running the printed `git worktree remove` command. That removes the checkout folder; keep the image and versioned preparation files that the installed recipes use.
+Adoption changes only the installed recipe’s runtime. The installed manifest, native settings, model and workflow locks, port, and feature defaults still apply. Pass a recipe ID to adopt for that recipe only, or a runtime family to adopt for the recipe group in the trial. Readiness, Prepare, and Start use the verified release and immutable image ID at the data root used for the trial. A changed or missing receipt, source, or image blocks the operation; a tag cannot replace a verified image. Preview preparation again after changing the selection.
 
-Use `--delete <key>` to discard an unpublished trial or roll back the local selection; stop its containers first. Neither adoption nor deletion removes published weights or another preparation's hard-linked payloads.
+The verified runtime initially uses code in the trial worktree. After merging the adoption branch, stop running recipes and reinstall from the updated main checkout. Remove the trial worktree only after installation reports `verified runtime source promoted to the installed snapshot` for every recipe using it. Promotion keeps the image ID and rollback history; keep the image and versioned preparation files. If the snapshot cannot retain the recorded inputs, the installer refuses to activate it.
+
+Use `--delete <key>` to restore the recorded predecessor. For a multi-recipe trial, a recipe ID rolls back only that recipe and keeps the trial files. Use the runtime family to discard the whole trial; stop its containers before discarding. Rollback validates the predecessor without resolving upstream or rebuilding. If a published manifest still selects the trial release, rollback retains that release’s artifacts. Neither adoption nor deletion removes published weights or another preparation’s hard-linked payloads.
+
+Path-only local selections cannot be verified. Preserve the selection file from `<runtime prefix>/selections/` outside that directory before explicitly returning to the published pin; rerun model smoke verification to adopt again. Use `upgrade_runtime.py` to verify and adopt Strata trials.
 
 ## Diagnose a recipe
 
@@ -257,7 +261,7 @@ The launcher discovers `recipes/*/config/launch.json`. The recipe directory supp
 | `draft` | Default `on` or `off` |
 | `vision` | TabbyAPI: `on/off`; Strata: `cpu/off` |
 
-Container recipes can select `<runtime>/releases/<build-key>` to use release-specific pins with the shared serving scripts. Installed commands honor the recipe’s [locally adopted release](#upgrade-a-container-runtime). The selected runtime's `runtime.json` defines `adapter`, `engine`, and `image`. Set `engine_version` to the engine’s reported version. Use `engine_source_version` when the source tag or distance from that tag adds detail, such as `v0.2.13 + 95 commits`. `start`, `doctor`, and `readiness` accept `--runtime-image` for a candidate image with the selected runtime lock. The launcher validates the runtime identifier and serving entry point before constructing a command. The recipe's data folder is `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name and not configurable. Native server settings remain recipe-local. Keep the native server port equal to the manifest port; `--port` changes only the host mapping. The [container recipe template](../templates/container/config/launch.json) selects the shared ExLlamaV3/TabbyAPI runtime.
+Container recipes can select `<runtime>/releases/<build-key>` to use release-specific pins with the shared serving scripts. Installed commands honor the recipe’s [locally adopted release](#upgrade-a-container-runtime). The selected runtime's `runtime.json` defines `adapter`, `engine`, and `image`. Set `engine_version` to the engine’s reported version. Use `engine_source_version` when the source tag or distance from that tag adds detail, such as `v0.2.13 + 95 commits`. `start`, `doctor`, and `readiness` accept `--runtime-image` for a candidate image with the selected runtime lock when using an unadopted recipe. The launcher validates the runtime identifier and serving entry point before constructing a command. The recipe's data folder is `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name and not configurable. Native server settings remain recipe-local. Keep the native server port equal to the manifest port; `--port` changes only the host mapping. The [container recipe template](../templates/container/config/launch.json) selects the shared ExLlamaV3/TabbyAPI runtime.
 
 ## Shared runtimes
 

@@ -21,6 +21,17 @@ from lifecycle_locks import OperationBusy, data_guard, file_guard
 from local_artifacts import reserve_output
 from model_artifacts import artifact_path
 from prepare_comfyui_models import serving_checkpoints, verify_checkpoint_for_use
+from runtime_selection import (
+    RuntimePin,
+    SelectionStack,
+    installed_registry,
+    read_selection,
+    recipe_inputs,
+    runtime_inputs,
+)
+from runtime_selection import (
+    runtime_identifier as runtime_identifier,
+)
 from serving_start import create_serving_container
 
 
@@ -41,10 +52,15 @@ class Recipe:
     vision: str
     engine_version: str | None = None
     engine_source_version: str | None = None
+    selection: SelectionStack | None = None
 
     @property
     def runtime_source(self) -> Path:
         return self.runtime_directory.parents[1] if "/" in self.runtime else self.runtime_directory
+
+    @property
+    def container_scripts(self) -> Path:
+        return self.runtime_source.parents[1] / "scripts"
 
     @property
     def data_subpath(self) -> Path:
@@ -172,41 +188,96 @@ def image_reference(value: str) -> str:
 
 def select_image(recipe: Recipe, override: str | None) -> Recipe:
     """Select an image for this invocation without editing the runtime descriptor."""
-    return recipe if override is None else replace(recipe, image=image_reference(override))
+    if override is None:
+        return recipe
+    if recipe.selection is not None and override != recipe.image:
+        raise ValueError(f"{recipe.name}: image override disagrees with verified runtime")
+    return replace(recipe, image=image_reference(override))
 
 
 def local_selections(recipe: str, *, prefix: Path | None = None) -> list[str]:
-    """Return locally adopted checkout paths, oldest first."""
-    path = (prefix or paths.runtime_prefix()) / "selections" / (recipe + ".json")
-    if not path.exists():
-        return []
-    try:
-        values = json.loads(path.read_text())
-    except json.JSONDecodeError as error:
-        raise ValueError(f"Invalid local recipe selection: {path}: {error}") from error
-    if not isinstance(values, list) or not all(
-        isinstance(x, str) and Path(x).is_absolute() for x in values
-    ):
-        raise ValueError(f"Invalid local recipe selection: {path}")
-    return values
+    stack = read_selection((prefix or paths.runtime_prefix()).resolve(), recipe)
+    return [entry.trial for entry in stack.entries] if stack else []
 
 
-def runtime_identifier(value: object) -> str:
-    """Validate a runtime name or release path relative to the runtimes directory."""
-    if not isinstance(value, str) or not re.fullmatch(
-        r"(?:[a-z0-9][a-z0-9-]*|"
-        r"(?:strata|exllamav3-tabbyapi|comfyui)/releases/v[0-9][A-Za-z0-9.-]*)",
-        value,
-    ):
-        raise ValueError("invalid runtime identifier")
-    return value
+def runtime_settings(runtime: Path) -> dict[str, str]:
+    settings = json.loads((runtime / "runtime.json").read_text())
+    required = {"adapter", "engine", "image"}
+    optional = {"engine_version", "engine_source_version"}
+    if not isinstance(settings, dict) or set(settings) - optional != required:
+        raise ValueError("runtime must define adapter, engine, and image")
+    if any(not isinstance(value, str) or not value.strip() for value in settings.values()):
+        raise ValueError("runtime fields must be nonempty strings")
+    if (settings["adapter"], settings["engine"]) not in {
+        ("tabbyapi", "exllamav3"),
+        ("strata", "strata"),
+        ("comfyui", "comfyui"),
+    }:
+        raise ValueError("Unsupported adapter/engine combination")
+    image_reference(settings["image"])
+    return settings
+
+
+def apply_runtime_pin(canonical: Recipe, snapshot: Path, pin: RuntimePin) -> Recipe:
+    """Apply only a verified runtime closure to the canonical recipe."""
+    runtime = pin.directory(snapshot)
+    source = runtime.parents[1] if "/" in pin.runtime else runtime
+    if pin.runtime.split("/")[0] != canonical.runtime.split("/")[0]:
+        raise ValueError(f"{canonical.name}: selected runtime belongs to another family")
+    if runtime_inputs(runtime, source) != pin.inputs:
+        raise ValueError(f"{canonical.name}: verified runtime inputs changed at {runtime}")
+    settings = runtime_settings(runtime)
+    if (settings["adapter"], settings["engine"]) != (canonical.adapter, canonical.engine):
+        raise ValueError(f"{canonical.name}: selected runtime has an incompatible adapter")
+    if canonical.adapter != "comfyui":
+        for entry in ("serve.py", "prepare_models.py"):
+            if "--runtime-pin" not in (source / "scripts" / entry).read_text():
+                raise ValueError(f"{source}: runtime cannot accept the launcher runtime pin")
+    return replace(
+        canonical,
+        runtime=pin.runtime,
+        runtime_directory=runtime,
+        image=pin.image,
+        engine_version=settings.get("engine_version"),
+        engine_source_version=settings.get("engine_source_version"),
+    )
+
+
+def validate_selection(canonical: Recipe, snapshot: Path, stack: SelectionStack) -> None:
+    if stack.recipe != canonical.name or installed_registry(snapshot) != stack.registry:
+        raise ValueError(f"{canonical.name}: selection belongs to another registry or recipe")
+    if recipe_inputs(canonical.directory) != stack.recipe_inputs:
+        raise ValueError(f"{canonical.name}: canonical recipe inputs differ from verified inputs")
+
+
+def require_selected_root(recipe: Recipe, models: Path) -> None:
+    if (selection := recipe.selection) and str(models.expanduser().resolve()) != selection.models:
+        raise ValueError(
+            f"{recipe.name}: selected runtime was verified only for {selection.models}"
+        )
+
+
+def refresh_selected_recipe(recipe: Recipe, prefix: Path) -> Recipe:
+    """Re-read a managed selection before using an in-memory approval."""
+    directory = prefix / "app/recipes"
+    if recipe.directory.parent != directory:
+        if recipe.selection is not None:
+            raise ValueError("Verified selection belongs to another runtime prefix")
+        return recipe
+    return discover_recipes(directory, name=recipe.name, prefix=prefix)[recipe.name]
 
 
 def discover_recipes(
-    directory: Path, *, local: bool = True, name: str | None = None
+    directory: Path, *, local: bool = True, name: str | None = None, prefix: Path | None = None
 ) -> dict[str, Recipe]:
     """Read recipe-local manifests; reject malformed or unsupported definitions."""
     recipes = {}
+    prefix = (prefix or paths.runtime_prefix()).expanduser().resolve()
+    snapshot = prefix / "app"
+    installed_recipes = snapshot / "recipes"
+    installed = local and (
+        directory.absolute() == installed_recipes or directory.resolve() == installed_recipes
+    )
     common_fields = {"runtime", "port"}
     llm_fields = {"context", "draft", "vision"}
     manifests = (
@@ -214,25 +285,11 @@ def discover_recipes(
         if name is None
         else [directory / instance_name(name) / "config/launch.json"]
     )
-    for default_manifest in manifests:
-        manifest = default_manifest
+    for manifest in manifests:
         try:
-            if local and directory.resolve() == (paths.runtime_prefix() / "app/recipes").resolve():
-                selected = local_selections(manifest.parents[1].name)
-                if selected:
-                    manifest = Path(selected[-1]) / default_manifest.relative_to(directory.parent)
-            try:
-                contents = manifest.read_text()
-            except FileNotFoundError:
-                if manifest == default_manifest:
-                    raise
-                print(
-                    f"Missing {manifest}; using installed recipe {default_manifest}",
-                    file=sys.stderr,
-                )
-                manifest = default_manifest
-                contents = manifest.read_text()
-            data = json.loads(contents)
+            if installed and manifest.resolve() != manifest:
+                raise ValueError("redirected canonical recipe manifest")
+            data = json.loads(manifest.read_text())
             if not isinstance(data, dict) or not common_fields <= data.keys():
                 raise ValueError("expected fields: runtime and port plus adapter defaults")
             for key in {"runtime", "draft", "vision"} & data.keys():
@@ -242,20 +299,11 @@ def discover_recipes(
                 if type(data[key]) is not int:
                     raise ValueError(f"{key} must be an integer")
             identifier = runtime_identifier(data["runtime"])
-            runtime = (manifest.parents[3] / "runtimes" / identifier).resolve()
-            settings = json.loads((runtime / "runtime.json").read_text())
-            required = {"adapter", "engine", "image"}
-            optional = {"engine_version", "engine_source_version"}
-            if not isinstance(settings, dict) or set(settings) - optional != required:
-                raise ValueError("runtime must define adapter, engine, and image")
-            if any(not isinstance(value, str) or not value.strip() for value in settings.values()):
-                raise ValueError("runtime fields must be nonempty strings")
-            if (settings["adapter"], settings["engine"]) not in {
-                ("tabbyapi", "exllamav3"),
-                ("strata", "strata"),
-                ("comfyui", "comfyui"),
-            }:
-                raise ValueError("Unsupported adapter/engine combination")
+            runtime = manifest.parents[3] / "runtimes" / identifier
+            if installed and (runtime / "runtime.json").resolve() != runtime / "runtime.json":
+                raise ValueError("redirected canonical runtime descriptor")
+            runtime = runtime.resolve()
+            settings = runtime_settings(runtime)
             capabilities = ADAPTER_CAPABILITIES[settings["adapter"]]
             fields = common_fields | llm_fields if capabilities.llm_options else common_fields
             if set(data) != fields:
@@ -271,8 +319,16 @@ def discover_recipes(
                 folder.name,
                 folder,
                 runtime_directory=runtime,
-                **data,
-                **settings,
+                runtime=identifier,
+                port=data["port"],
+                context=data["context"],
+                draft=data["draft"],
+                vision=data["vision"],
+                adapter=settings["adapter"],
+                engine=settings["engine"],
+                image=settings["image"],
+                engine_version=settings.get("engine_version"),
+                engine_source_version=settings.get("engine_source_version"),
             )
             validate_options(
                 LaunchOptions(
@@ -286,6 +342,9 @@ def discover_recipes(
                 ),
                 recipe.adapter,
             )
+            if installed and (stack := read_selection(prefix, manifest.parents[1].name)):
+                validate_selection(recipe, snapshot, stack)
+                recipe = replace(apply_runtime_pin(recipe, snapshot, stack.active), selection=stack)
             recipes[recipe.name] = recipe
         except (OSError, ValueError, TypeError) as error:
             raise ValueError(f"{manifest}: {error}") from error
@@ -333,6 +392,8 @@ def engine_command(recipe: Recipe, options: LaunchOptions) -> list[str]:
         str(options.context),
         "--recipe",
         f"/recipes/{recipe.name}",
+        "--runtime-pin",
+        recipe.runtime,
         *(["--api-monitor"] if options.api_monitor else []),
     ]
 
@@ -349,6 +410,7 @@ def start_command(
 ) -> list[str]:
     """Build Docker argv without changing files; report optional assets omitted for safety."""
     validate_options(options, recipe.adapter)
+    require_selected_root(recipe, options.models)
     models, logs = options.models, options.logs
     port, detached = options.port, options.detached
     command = [
@@ -399,7 +461,11 @@ def start_command(
     command += mount(recipe.directory, f"/recipes/{recipe.name}", readonly=True)
     command += mount(recipe.runtime_source, "/runtime", readonly=True)
     command += mount(
-        repo_scripts or Path(__file__).resolve().parent, "/repo-scripts", readonly=True
+        recipe.container_scripts
+        if recipe.selection is not None
+        else repo_scripts or Path(__file__).resolve().parent,
+        "/repo-scripts",
+        readonly=True,
     )
     writable_root = _writable_root(options)
     if recipe.adapter != "comfyui":

@@ -373,3 +373,30 @@ def test_configure_preserves_user_args_without_requiring_a_recipe_kv_window(
     assert config["drafting"] == "off"
     assert "--kv-resident" not in config["args"]
     assert config["user_args"] == source["user_args"]
+
+
+def test_serve_uses_explicit_runtime_pin_for_lock_and_prepared_artifacts(
+    strata_startup: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image, base = strata_startup
+    pin = tmp_path / "runtime/releases/v99.0.0/container/versions.lock.json"
+    pin.parent.mkdir(parents=True)
+    versions = {"image": "candidate"}
+    pin.write_text(json.dumps(versions))
+    image.write_text(json.dumps(versions))
+    saved = json.loads(base.read_text())
+    base.write_text(json.dumps({**saved, "image": versions}))
+    prepared = base.parent.rename(base.parent.with_name("v99.0.0"))
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--runtime-pin", "strata/releases/v99.0.0"])
+    monkeypatch.setattr(serve, "probe_device", lambda: "0")
+
+    def launch(command: list[str], _log: Path, _environment: dict[str, str]) -> int:
+        config = json.loads(Path(command[command.index("--config") + 1]).read_text())
+        assert config["tokenizer"] == str(prepared)
+        return 7
+
+    monkeypatch.setattr(serve, "run_logged", launch)
+
+    assert serve.main() == 7

@@ -261,6 +261,7 @@ def prepare(
     recipe: Path,
     root: Path,
     *,
+    runtime_pin: str | None = None,
     donor: str | None = None,
     allow_copy: bool = False,
     verify_local: bool = False,
@@ -274,11 +275,11 @@ def prepare(
         raise ValueError("Local upgrade preparation requires the full artifact set")
     from model_artifacts import artifact_path, staged_preparation, strata_pack_path
 
-    config, _ = recipe_paths(recipe)
+    config, _ = recipe_paths(recipe, runtime_pin)
     lock = read_metadata(config / "models.lock.json", expected_sha256=model_lock_sha256)
     # The projector has its own checksum and is independent of the pack and MTP receipt.
     projector = lock.pop("projector", None)
-    key = release_key(config)
+    key = release_key(config, runtime_pin)
     pins = RUNTIME / "releases" / key if key else RUNTIME
     versions = read_metadata(pins / "container/versions.lock.json")
     if read_metadata(Path("/opt/build/versions.lock.json")) != versions:
@@ -422,6 +423,7 @@ def main() -> int:
         default=Path(os.environ.get("LLM_RECIPES_HOME", "").strip() or Path.home() / "llm-recipes"),
     )
     parser.add_argument("--recipe", type=Path, required=True, help="recipe directory")
+    parser.add_argument("--runtime-pin", help=argparse.SUPPRESS)
     parser.add_argument("--inside-container", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--local-only", action="store_true", help="Prepare without networking")
     parser.add_argument("--donor", default="base", help=argparse.SUPPRESS)
@@ -442,7 +444,7 @@ def main() -> int:
         parser.error("--local-only cannot be combined with --allow-download")
     recipe = args.recipe.expanduser().resolve()
     try:
-        config, folder = recipe_paths(recipe)
+        config, folder = recipe_paths(recipe, args.runtime_pin)
         if args.inside_container:
             if args.allow_download and not args.model_lock_sha256:
                 raise ValueError("Missing approved model lock digest")
@@ -450,6 +452,7 @@ def main() -> int:
             prepare(
                 recipe,
                 Path("/models") / folder,
+                runtime_pin=args.runtime_pin,
                 donor=args.donor if args.local_only else None,
                 allow_copy=args.allow_copy,
                 verify_local=args.verify,
@@ -466,11 +469,13 @@ def main() -> int:
         from writer_intents import run_direct_writer
 
         models = args.models.expanduser().resolve()
-        key = release_key(config)
+        key = release_key(config, args.runtime_pin)
         pins = RUNTIME / "releases" / key if key else RUNTIME
         manifest = json.loads((pins / "runtime.json").read_text())
         image = manifest["image"] if args.runtime_image is None else args.runtime_image
-        target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
+        target = PreparationTarget(
+            recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image, args.runtime_pin
+        )
         lock_sha256 = hashlib.sha256((config / "models.lock.json").read_bytes()).hexdigest()
 
         def command(operation: str) -> list[str]:

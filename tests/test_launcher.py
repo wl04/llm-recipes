@@ -77,7 +77,7 @@ def test_start_preserves_mount_boundaries_with_spaces(recipe: launcher.Recipe) -
     assert "type=bind,src=/models with spaces,dst=/models,readonly" in command
     assert "type=bind,src=/logs,dst=/logs" in command
     assert "127.0.0.1:5001:5000" in command
-    assert command[-8:] == [
+    assert command[-10:] == [
         "--draft",
         "on",
         "--vision",
@@ -86,6 +86,8 @@ def test_start_preserves_mount_boundaries_with_spaces(recipe: launcher.Recipe) -
         "131072",
         "--recipe",
         f"/recipes/{recipe.name}",
+        "--runtime-pin",
+        recipe.runtime,
     ]
 
 

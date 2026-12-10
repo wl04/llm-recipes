@@ -1,10 +1,12 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 from removal_safety import plan_removal
 from retained_artifacts import materialize
 from retained_verification import bind_retained_transfers
+from runtime_selection_fixtures import selection_record
 
 pytestmark = pytest.mark.usefixtures("owner_only_umask")
 
@@ -30,11 +32,19 @@ def _checkout(root: Path, runtime: str, model_lock: dict[str, object]) -> None:
     (directory / "container").mkdir(parents=True)
     scripts = root / "runtimes" / base / "scripts"
     scripts.mkdir()
-    (scripts / "serve.py").touch()
+    for entry in ("serve.py", "prepare_models.py"):
+        (scripts / entry).write_text("# --runtime-pin")
     (directory / "runtime.json").write_text(
         json.dumps({"adapter": adapter, "engine": engine, "image": "recipes/test:v1"})
     )
     (directory / "container/versions.lock.json").write_text('{"architecture": "test"}')
+
+
+def _verified_adoption(prefix: Path, checkout: Path, models: Path, adopted: Path) -> None:
+    shutil.copytree(checkout, prefix / "app")
+    stack = selection_record(prefix, "beta", models, adopted)
+    (prefix / "selections").mkdir()
+    (prefix / "selections/beta.json").write_text(json.dumps(stack.record()))
 
 
 def _comfyui_lock(digest: str = _DIGEST) -> dict[str, object]:
@@ -131,8 +141,7 @@ def test_bind_retained_transfers_selects_versioned_exl3_draft_without_unrelated_
     }
     _checkout(checkout, "exllamav3-tabbyapi", lock)
     _checkout(adopted, "exllamav3-tabbyapi/releases/v1", lock)
-    (prefix / "selections").mkdir(parents=True)
-    (prefix / "selections/beta.json").write_text(json.dumps([str(adopted)]))
+    _verified_adoption(prefix, checkout, models, adopted)
     link = _dependency(models, "recipes/beta/prepared/v1/draft/model.safetensors")
     (link.parent / "prepared.json").write_text(
         json.dumps(
@@ -172,8 +181,7 @@ def test_bind_retained_transfers_rejects_conflicting_target_inventory_from_adopt
     }
     _checkout(checkout, "exllamav3-tabbyapi", lock)
     _checkout(adopted, "exllamav3-tabbyapi/releases/v1", lock)
-    (prefix / "selections").mkdir(parents=True)
-    (prefix / "selections/beta.json").write_text(json.dumps([str(adopted)]))
+    _verified_adoption(prefix, checkout, models, adopted)
     link = _dependency(models, "recipes/beta/target/model.safetensors")
     hashes = {"config.json": "0" * 64, "model.safetensors": _DIGEST}
     (link.parent / "prepared.json").write_text(json.dumps({"source": target, "sha256": hashes}))
@@ -202,7 +210,7 @@ def test_bind_retained_transfers_rejects_conflicting_target_inventory_from_adopt
     assert link.is_symlink()
 
 
-def test_bind_retained_transfers_refuses_conflicting_adopted_recipe(tmp_path: Path) -> None:
+def test_bind_retained_transfers_refuses_unverified_adopted_recipe(tmp_path: Path) -> None:
     prefix, checkout, models = (tmp_path / name for name in ("prefix", "checkout", "models"))
     adopted = tmp_path / "candidate"
     _checkout(checkout, "comfyui", _comfyui_lock())
@@ -212,7 +220,7 @@ def test_bind_retained_transfers_refuses_conflicting_adopted_recipe(tmp_path: Pa
     link = _dependency(models, "recipes/beta/models/checkpoints/model.safetensors")
     plan = plan_removal(prefix, models, "alpha")
 
-    with pytest.raises(ValueError, match="Conflicting retained claims"):
+    with pytest.raises(ValueError, match="Unverified local runtime selection"):
         bind_retained_transfers(plan, checkout, trial_registries=())
 
     assert link.is_symlink()

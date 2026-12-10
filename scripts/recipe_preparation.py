@@ -20,7 +20,14 @@ from exl3_artifacts import (
     prepared_root,
     source_path,
 )
-from launcher import Recipe, gpu_groups, instance_name, resolve_launch_options
+from launcher import (
+    Recipe,
+    gpu_groups,
+    instance_name,
+    refresh_selected_recipe,
+    require_selected_root,
+    resolve_launch_options,
+)
 from lifecycle_locks import data_guard, file_guard
 from model_artifacts import artifact_path, strata_mtp_cache, strata_weight_sources
 from paths import create_managed_directory, runtime_prefix
@@ -52,6 +59,7 @@ from prepare_comfyui_models import (
     verify_checkpoint_for_use,
 )
 from readiness import inspect_recipe
+from runtime_selection import runtime_input_files, selection_path
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -163,7 +171,7 @@ def _selected_model_lock_sha256(selection: PreparationSelection) -> str:
 
 
 def _pinned_inputs(recipe: Recipe) -> set[Path]:
-    return {
+    inputs = {
         *SCRIPTS.glob("*.py"),
         recipe.runtime_directory / "runtime.json",
         recipe.runtime_directory / "container/versions.lock.json",
@@ -178,6 +186,11 @@ def _pinned_inputs(recipe: Recipe) -> set[Path]:
             if "__pycache__" not in path.parts and (path.is_file() or path.is_symlink())
         ),
     }
+    if recipe.selection is not None:
+        app = recipe.directory.parents[1]
+        inputs.update(runtime_input_files(recipe.runtime_directory, recipe.runtime_source))
+        inputs.update((app / "VERSION", selection_path(app.parent, recipe.name)))
+    return inputs
 
 
 def plan_recipe_preparation(
@@ -191,6 +204,7 @@ def plan_recipe_preparation(
 ) -> RecipePreparationPlan:
     """Observe the pinned work without creating directories, downloading, or running containers."""
     models = models.expanduser().resolve()
+    require_selected_root(recipe, models)
     options = resolve_launch_options(
         recipe,
         models=models,
@@ -329,7 +343,12 @@ def _check_provenance(
         )
         return
     try:
-        pinned = plan_build(recipe.runtime_source, recipe.runtime_directory, image=recipe.image)
+        build_image = (
+            doctor.read_json(recipe.runtime_directory / "runtime.json")["image"]
+            if recipe.selection is not None
+            else recipe.image
+        )
+        pinned = plan_build(recipe.runtime_source, recipe.runtime_directory, image=build_image)
     except (OSError, ValueError) as error:
         blockers.append(f"Cannot validate managed image provenance: {error}")
         return
@@ -422,7 +441,16 @@ def _prepare_artifacts(
 ) -> None:
     recipe, selection = plan.recipe, plan.selection
     models = Path(selection.models)
-    target = PreparationTarget(recipe.directory, recipe.runtime_source, models, SCRIPTS, image)
+    target = PreparationTarget(
+        recipe.directory,
+        recipe.runtime_source,
+        models,
+        recipe.container_scripts
+        if recipe.selection is not None and recipe.adapter != "comfyui"
+        else SCRIPTS,
+        image,
+        recipe.runtime,
+    )
     name = container_name(job.record.identifier, step.name)
     operation = f"{job.record.identifier}-{step.name}"
     verify: Callable[[], None] = partial(_model_check, recipe, models)
@@ -513,8 +541,17 @@ def prepare_recipe(
         data_guard(models, exclusive=True) as data,
     ):
         require_no_interrupted_jobs(prefix, models)
+        selected = refresh_selected_recipe(plan.recipe, prefix)
+        if selected.selection != plan.recipe.selection:
+            raise ValueError("Runtime selection changed; preview preparation again")
+        llm = selected.adapter != "comfyui"
         current = plan_recipe_preparation(
-            plan.recipe, models, asset=next(iter(plan.selection.assets), None)
+            selected,
+            models,
+            asset=next(iter(plan.selection.assets), None),
+            context=plan.recipe.context if llm else None,
+            draft=plan.recipe.draft if llm else None,
+            vision=plan.recipe.vision if llm else None,
         )
         if current != plan:
             raise ValueError("Preparation plan changed; preview it again")

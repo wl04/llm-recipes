@@ -17,8 +17,7 @@ def read_object(path: Path) -> dict[str, Any]:
     return value
 
 
-def selection(recipe: Path) -> Path:
-    """Return the pin directory relative to the runtime's build context."""
+def _manifest_runtime(recipe: Path) -> str:
     path = recipe / "config/launch.json"
     try:
         data = json.loads(path.read_text())
@@ -33,10 +32,17 @@ def selection(recipe: Path) -> Path:
     runtime = data.get("runtime")
     if not isinstance(runtime, str):
         raise ValueError(f'{path}: recipe launch settings have no "runtime" field')
+    return runtime
+
+
+def selection(recipe: Path, runtime_pin: str | None = None) -> Path:
+    """Return the pin directory relative to the runtime's build context."""
+    runtime = _manifest_runtime(recipe) if runtime_pin is None else runtime_pin
     if runtime == "exllamav3-tabbyapi":
         return Path(".")
     if not re.fullmatch(r"exllamav3-tabbyapi/releases/v[0-9][A-Za-z0-9.-]*", runtime):
-        raise ValueError(f"{path}: expected an exllamav3-tabbyapi recipe")
+        subject = "recipe" if runtime_pin is None else "runtime pin"
+        raise ValueError(f"{recipe}: expected an exllamav3-tabbyapi {subject}")
     return Path(runtime).relative_to("exllamav3-tabbyapi")
 
 

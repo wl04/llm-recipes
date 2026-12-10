@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock
 
+import exl3_artifacts
 import pytest
 from exl3_artifacts import inspect_source, receipt_path, record_source_preparation
 from exl3_fixtures import locked_source, restore_source, write_conversion
@@ -245,3 +246,47 @@ def test_check_conversion_refuses_same_size_edited_draft_without_rehash(
 
     with pytest.raises(ValueError, match=r"draft.*changed"):
         check_conversion(tmp_path, lock, build)
+
+
+def test_main_uses_explicit_runtime_pin_for_image_lock_and_draft_path(
+    tabby_startup: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    image, _ = tabby_startup
+    pin = tmp_path / "runtime/releases/v99.0.0/container/versions.lock.json"
+    pin.parent.mkdir(parents=True)
+    candidate_lock = {"version": "candidate"}
+    pin.write_text(json.dumps(candidate_lock))
+    image.write_text(json.dumps(candidate_lock))
+    config_root = tmp_path / "recipe/config"
+    config = config_root / "tabby.yml"
+    native = json.loads(config.read_text())
+    native["draft_model"] = {"draft_model_name": "draft"}
+    config.write_text(json.dumps(native))
+    models = config_root / "models.lock.json"
+    lock = json.loads(models.read_text())
+    lock["conversion"] = {"directory": "draft"}
+    models.write_text(json.dumps(lock))
+    prepared = tmp_path / "data/recipes/recipe/prepared/v99.0.0"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [*sys.argv, "--draft", "on", "--runtime-pin", "exllamav3-tabbyapi/releases/v99.0.0"],
+    )
+
+    def observe_conversion(directory: Path, _lock: object, versions: object) -> None:
+        assert directory == prepared
+        assert versions == candidate_lock
+
+    conversion = Mock(side_effect=observe_conversion)
+    monkeypatch.setattr(exl3_artifacts, "check_conversion", conversion)
+    monkeypatch.setattr(subprocess, "check_output", Mock(side_effect=RuntimeError("Stop at GPU")))
+
+    with pytest.raises(RuntimeError, match="Stop at GPU"):
+        serve.main()
+
+    conversion.assert_called_once()
+    observed = YAML(typ="safe").load(capsys.readouterr().out)
+    assert observed["draft_model"]["draft_model_dir"] == str(prepared)

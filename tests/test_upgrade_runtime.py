@@ -77,7 +77,15 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     smoke_lock.write_text(json.dumps(pin))
     prefix = tmp_path / "prefix"
     shutil.copytree(root, prefix / "app")
-    trials.save(prefix / "app/VERSION", {"version": "2", "comfyui_data_guard": True})
+    trials.save(
+        prefix / "app/VERSION",
+        {
+            "version": "2",
+            "comfyui_data_guard": True,
+            "runtime_selection": 1,
+            "trial_registry": str(root / ".git"),
+        },
+    )
     monkeypatch.setattr(trials, "ROOT", root)
     engine = Mock(spec=DockerEngine, endpoint="unix:///fixture.sock")
     engine.identity.return_value = "engine"
@@ -235,10 +243,11 @@ def test_upgrade_requires_native_smoke_and_preserves_live_data_on_rollback(
         upgrade.main(["comfyui", "--adopt", key])
     receipt.write_bytes(original_receipt)
     version = checkout.parent / "prefix/app/VERSION"
+    original_version = version.read_text()
     version.write_text('{"version": "2"}\n')
     with pytest.raises(SystemExit):
         upgrade.main(["comfyui", "--adopt", key])
-    version.write_text('{"version": "2", "comfyui_data_guard": true}\n')
+    version.write_text(original_version)
     assert upgrade.main(["comfyui", "--adopt", key]) == 0
     assert len(local_selections("comfyui")) == 1
     if not checkpoint_available_on_rollback:

@@ -14,6 +14,7 @@ from baseline.lifecycle import ContainerControl, LifecycleError, maintain_sudo_t
 from doctor import read_json
 from exl3_artifacts import check_source_preparation, conversion_path, prepared_root, receipt_path
 from launcher import Recipe, file_sha256, recipe_config_files, resolve_launch_options, select_image
+from runtime_selection import recipe_inputs, runtime_inputs
 
 STARTUP_TIMEOUT_S = 180.0
 REQUEST_TIMEOUT_S = 30.0
@@ -43,7 +44,12 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
         recipe.runtime_source / "scripts/serve.py",
         *receipts,
     )
-    hashes = [str(models), *(file_sha256(path) for path in inputs)]
+    hashes = [
+        str(models),
+        recipe_inputs(recipe.directory),
+        runtime_inputs(recipe.runtime_directory, recipe.runtime_source),
+        *(file_sha256(path) for path in inputs),
+    ]
     return hashlib.sha256(json.dumps(hashes).encode()).hexdigest()
 
 

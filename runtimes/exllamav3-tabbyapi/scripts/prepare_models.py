@@ -356,7 +356,9 @@ def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
     needs_gpu = args.action == "quantize-draft" or (
         args.action == "upgrade-local" and not args.no_draft
     )
-    target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
+    target = PreparationTarget(
+        recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image, args.runtime_pin
+    )
     lock_sha256 = None
     if args.action == "download":
         lock_sha256 = snapshot_source_input(recipe / "config/models.lock.json").sha256
@@ -389,6 +391,7 @@ def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
 def cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, required=True)
+    parser.add_argument("--runtime-pin", help=argparse.SUPPRESS)
     parser.add_argument("action", choices=("download", "quantize-draft", "upgrade-local"))
     parser.add_argument("--models", type=Path)
     parser.add_argument("--host", action="store_true", help=argparse.SUPPRESS)
@@ -407,7 +410,7 @@ def cli() -> None:
         parser.error("--no-draft cannot be used with quantize-draft")
     recipe = args.recipe.resolve()
     try:
-        pins = exl3_layout.selection(recipe)
+        pins = exl3_layout.selection(recipe, args.runtime_pin)
         if args.action == "download" and args.approved_files is None:
             parser.error("download requires --approved-files; use Prepare to preview missing files")
         if args.action != "download" and (

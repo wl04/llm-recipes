@@ -5,20 +5,20 @@ import re
 from pathlib import Path
 
 
-def recipe_paths(recipe: Path) -> tuple[Path, Path]:
+def recipe_paths(recipe: Path, runtime_pin: str | None = None) -> tuple[Path, Path]:
     """Validate the runtime selection and return configuration and data subpath.
 
     The data subpath mirrors the repository tree: ``recipes/<recipe-id>``,
     relative to the models root (host) or the ``/models`` mount (container).
     """
     config = recipe / "config"
-    release_key(config)
+    release_key(config, runtime_pin)
     if not recipe.name or recipe.name != recipe.name.strip("/"):
         raise ValueError("recipe folder name must match the recipe identifier")
     return config, Path("recipes") / recipe.name
 
 
-def release_key(config: Path) -> str:
+def _manifest_runtime(config: Path) -> object:
     manifest_path = config / "launch.json"
     try:
         manifest = json.loads(manifest_path.read_text())
@@ -28,7 +28,11 @@ def release_key(config: Path) -> str:
         ) from error
     if not isinstance(manifest, dict):
         raise ValueError(f"{manifest_path} must contain a JSON object")
-    runtime = manifest.get("runtime")
+    return manifest.get("runtime")
+
+
+def release_key(config: Path, runtime_pin: str | None = None) -> str:
+    runtime = _manifest_runtime(config) if runtime_pin is None else runtime_pin
     if runtime == "strata":
         return ""
     if not isinstance(runtime, str) or not re.fullmatch(

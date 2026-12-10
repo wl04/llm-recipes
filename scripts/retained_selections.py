@@ -1,17 +1,24 @@
 """Pin installed, checkout, and explicitly adopted authorities for retained recipes."""
 
-import json
 import os
 import stat
 import subprocess
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from doctor import read_json
-from launcher import instance_name, runtime_identifier
+from launcher import (
+    Recipe,
+    apply_runtime_pin,
+    discover_recipes,
+    instance_name,
+    runtime_identifier,
+    validate_selection,
+)
 from preparation_jobs import SourceInput, snapshot_source_input
+from runtime_selection import read_selection, selection_path
 from upgrade_strata import (
     expected_trial_files,
     manifest_path,
@@ -24,6 +31,7 @@ from upgrade_strata import (
 @dataclass(frozen=True)
 class RetainedSelections:
     directories: tuple[Path, ...]
+    selected: tuple[Recipe, ...]
     inputs: tuple[SourceInput, ...]
 
 
@@ -38,22 +46,34 @@ def capture_retained_selections(
     instance_name(recipe)
     if not _directory(checkout):
         raise ValueError(f"Missing retained checkout: {checkout}")
-    adopted, stack = _adopted_checkouts(prefix, recipe)
-    inputs = [stack] if stack else []
+    _directory(prefix)
+    _directory(prefix / "selections")
+    record = selection_path(prefix, recipe)
+    inputs = [snapshot_source_input(record)] if _regular_file(record) else []
+    stack = read_selection(prefix, recipe)
+    app = prefix / "app"
     directories: list[Path] = []
-    for source in dict.fromkeys((checkout, prefix / "app", prefix / "app.prev", *adopted)):
-        selected = _recipe_config(source, recipe)
-        if selected is None:
-            if source in adopted:
-                raise ValueError(f"Missing adopted recipe {recipe}: {source}")
-            continue
-        directories.append(selected.parent)
-        inputs.extend(_selection_inputs(source, selected))
+    for source in dict.fromkeys((checkout, app, prefix / "app.prev")):
+        config = _recipe_config(source, recipe)
+        if config is not None:
+            directories.append(config.parent)
+            inputs.extend(_selection_inputs(source, config))
+    selected = []
+    if stack is not None:
+        canonical = discover_recipes(app / "recipes", local=False, name=recipe)[recipe]
+        validate_selection(canonical, app, stack)
+        inputs.append(_pin_required(app / "VERSION"))
+        for pin in (stack.baseline, *(entry.pin for entry in stack.entries)):
+            variant = apply_runtime_pin(canonical, app, pin)
+            inputs.extend(_pin_runtime(variant.runtime_directory))
+            selected.append(replace(variant, selection=stack))
     if not directories and not allow_no_definition:
         raise ValueError(f"No retained recipe definition for {recipe}")
     if any(snapshot_source_input(Path(pin.path)) != pin for pin in inputs):
         raise ValueError(f"Retained selection changed while reading: {recipe}")
-    return RetainedSelections(tuple(directories), tuple(sorted(inputs, key=lambda pin: pin.path)))
+    return RetainedSelections(
+        tuple(directories), tuple(selected), tuple(sorted(set(inputs), key=lambda pin: pin.path))
+    )
 
 
 @dataclass(frozen=True)
@@ -212,29 +232,6 @@ def _trial_recipe_inputs(
             raise ValueError(f"Retained trial model lock differs from its record: {lock}")
 
 
-def _adopted_checkouts(prefix: Path, recipe: str) -> tuple[tuple[Path, ...], SourceInput | None]:
-    registry = prefix / "selections"
-    if not _directory(prefix) or not _directory(registry):
-        return (), None
-    path = registry / f"{recipe}.json"
-    if not _regular_file(path):
-        return (), None
-    pin = snapshot_source_input(path)
-    try:
-        entries = json.loads(path.read_text())
-    except (OSError, ValueError) as error:
-        raise ValueError(f"Invalid retained selection stack: {path}: {error}") from error
-    if not isinstance(entries, list) or any(not isinstance(value, str) for value in entries):
-        raise ValueError(f"Invalid retained selection stack: {path}")
-    checkouts: list[Path] = []
-    for value in entries:
-        checkout = Path(value)
-        if checkout.as_posix() != value or not _directory(checkout):
-            raise ValueError(f"Missing adopted checkout for {recipe}: {checkout}")
-        checkouts.append(checkout)
-    return tuple(checkouts), pin
-
-
 def _recipe_config(checkout: Path, recipe: str) -> Path | None:
     path = checkout
     for name in ("recipes", recipe, "config"):
@@ -254,16 +251,20 @@ def _selection_inputs(checkout: Path, config: Path) -> Iterator[SourceInput]:
         selected /= segment
         if not _directory(selected):
             raise ValueError(f"Missing retained runtime directory: {selected}")
-    yield _pin_required(selected / "runtime.json")
-    container = selected / "container"
-    if not _directory(container):
-        raise ValueError(f"Missing retained runtime directory: {container}")
-    yield _pin_required(container / "versions.lock.json")
+    yield from _pin_runtime(selected)
     workflows = config / "workflows"
     if _directory(workflows):
         for lock in sorted(workflows.iterdir()):
             if lock.name.endswith(".lock.json"):
                 yield _pin_required(lock)
+
+
+def _pin_runtime(selected: Path) -> Iterator[SourceInput]:
+    yield _pin_required(selected / "runtime.json")
+    container = selected / "container"
+    if not _directory(container):
+        raise ValueError(f"Missing retained runtime directory: {container}")
+    yield _pin_required(container / "versions.lock.json")
 
 
 def _pin_required(path: Path) -> SourceInput:

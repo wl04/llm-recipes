@@ -12,13 +12,23 @@ import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import paths
 from command_hints import command_hint
-from launcher import discover_recipes, file_sha256, local_selections, refresh_sudo_ticket
+from launcher import (
+    Recipe,
+    apply_runtime_pin,
+    discover_recipes,
+    refresh_sudo_ticket,
+    validate_selection,
+    write_json_atomic,
+)
 from lifecycle_locks import OperationBusy, file_guard
+from runtime_selection import RuntimePin, SelectionStack, read_selection
 from trial_registry import git_common_directory
 
 RUNTIME_INCLUDES = ("scripts", "recipes", "runtimes", "assets", "templates")
@@ -93,6 +103,7 @@ def build_snapshot(root: Path, destination: Path) -> None:
         "trial_registry": trial_registry,
         "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "version": "2",
+        "runtime_selection": 1,
         "comfyui_data_guard": True,
     }
     (destination / "VERSION").write_text(json.dumps(stamp, indent=2) + "\n")
@@ -188,57 +199,56 @@ def write_shims(prefix: Path, runtime_python: Path) -> None:
         link.symlink_to(bin_dir / shim)
 
 
-def matching_comfyui_release(adopted: Path, published: Path, digest: str) -> bool:
-    lock = Path("container/versions.lock.json")
-    if (adopted / lock).read_bytes() != (published / lock).read_bytes():
-        return False
-    if (adopted / "runtime.json").read_bytes() != (published / "runtime.json").read_bytes():
-        return False
-    return all(
-        file_sha256(path / "container/requirements.lock") == digest for path in (adopted, published)
-    )
+def _promote_pin(
+    pin: RuntimePin, *, canonical: Recipe, incoming: Recipe, app: Path, staging: Path
+) -> RuntimePin:
+    apply_runtime_pin(canonical, app, pin)
+    installed = replace(pin, source="installed")
+    try:
+        apply_runtime_pin(incoming, staging, installed)
+    except OSError, ValueError:
+        if pin.source == "installed":
+            raise
+        return pin
+    return installed
 
 
-def published_selections(staging: Path, prefix: Path) -> list[Path]:
-    """Find active runtime trials whose release and build lock the snapshot now ships."""
-    matches: list[Path] = []
-    selections = sorted((prefix / "selections").glob("*.json"))
-    if not selections:
-        return matches
-    recipes = discover_recipes(staging / "recipes", local=False)
-    for selection in selections:
-        recipe = recipes.get(selection.stem)
-        if not recipe or "/releases/" not in recipe.runtime:
+def selection_promotions(staging: Path, prefix: Path) -> dict[Path, SelectionStack]:
+    """Rebase verified matching releases onto the new snapshot, retaining history and image IDs."""
+    registry = prefix / "selections"
+    if registry.is_symlink() or (registry.exists() and not registry.is_dir()):
+        raise ValueError(f"Invalid runtime selection directory: {registry}")
+    app = prefix / "app"
+    updates: dict[Path, SelectionStack] = {}
+    for path in sorted(registry.glob("*.json")):
+        stack = read_selection(prefix, path.stem)
+        if stack is None:
             continue
-        stack = local_selections(recipe.name, prefix=prefix)
-        if not stack:
-            continue
-        checkout = Path(stack[-1])
-        manifest = checkout / recipe.data_subpath / "config/launch.json"
-        lock = Path("container/versions.lock.json")
+        name = stack.recipe
         try:
-            try:
-                contents = manifest.read_text()
-            except FileNotFoundError:
-                log(f"{recipe.name}: missing {manifest}; launcher will use installed configuration")
-                continue
-            if json.loads(contents)["runtime"] != recipe.runtime:
-                continue
-            release = checkout / "runtimes" / recipe.runtime
-            trial = json.loads((release / lock).read_text())
-            incoming = json.loads((recipe.runtime_directory / lock).read_text())
-            if isinstance(incoming, dict) and incoming and incoming == trial:
-                if recipe.adapter == "comfyui" and not matching_comfyui_release(
-                    release, recipe.runtime_directory, incoming["requirements_sha256"]
-                ):
-                    continue
-                matches.append(selection)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            log(f"{recipe.name}: keeping adopted selection; cannot verify build: {error}")
-    return matches
+            canonical = discover_recipes(app / "recipes", local=False, name=name)[name]
+            incoming = discover_recipes(staging / "recipes", local=False, name=name)[name]
+            validate_selection(canonical, app, stack)
+            validate_selection(incoming, staging, stack)
+
+            promote = partial(
+                _promote_pin, canonical=canonical, incoming=incoming, app=app, staging=staging
+            )
+            replacement = replace(
+                stack,
+                baseline=promote(stack.baseline),
+                entries=tuple(replace(entry, pin=promote(entry.pin)) for entry in stack.entries),
+            )
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Cannot preserve verified selection for {name}: {error}") from error
+        if replacement != stack:
+            updates[path] = replacement
+    return updates
 
 
-def activate_snapshot(prefix: Path, selections: list[Path], runtime_python: Path) -> None:
+def activate_snapshot(
+    prefix: Path, selections: dict[Path, SelectionStack], runtime_python: Path
+) -> None:
     """Publish staged code and shims, restoring the active installation on failure."""
     app, previous = prefix / "app", prefix / "app.prev"
     bin_dir = prefix / "bin"
@@ -251,6 +261,8 @@ def activate_snapshot(prefix: Path, selections: list[Path], runtime_python: Path
         backup = Path(temporary) / "bin"
         if bin_dir.exists():
             shutil.copytree(bin_dir, backup, symlinks=True)
+        for selection in selections:
+            shutil.copyfile(selection, Path(temporary) / selection.name)
         had_app = app.exists()
         if had_app:
             if previous.exists():
@@ -259,8 +271,8 @@ def activate_snapshot(prefix: Path, selections: list[Path], runtime_python: Path
         try:
             (prefix / "app.new").rename(app)
             write_shims(prefix, runtime_python)
-            for selection in selections:
-                selection.rename(Path(temporary) / selection.name)
+            for selection, stack in selections.items():
+                write_json_atomic(selection, stack.record())
         except BaseException:  # Roll back interruptions as well as errors, then re-raise.
             for selection in selections:
                 saved = Path(temporary) / selection.name
@@ -329,13 +341,13 @@ def install(root: Path, prefix: Path, *, force: bool, with_dependencies: bool) -
                     runtime_environment(prefix), target_is_directory=True
                 )
             stamp = json.loads((staging / "VERSION").read_text())
-            selections = published_selections(staging, prefix)
+            selections = selection_promotions(staging, prefix)
             activate_snapshot(prefix, selections, runtime_python)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
         for selection in selections:
-            log(f"{selection.stem}: using installed configuration (adopted build matches)")
+            log(f"{selection.stem}: verified runtime source promoted to the installed snapshot")
         revision = stamp["repo_commit"] or "unknown commit"
         log(f"installed snapshot of {revision} into {prefix / 'app'}")
         return 0

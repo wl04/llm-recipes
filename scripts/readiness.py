@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Literal
 
 import doctor
-from launcher import LaunchOptions, Recipe, resolve_launch_options, validate_options
+from launcher import (
+    LaunchOptions,
+    Recipe,
+    require_selected_root,
+    resolve_launch_options,
+    validate_options,
+)
 
 Status = Literal["ready", "needs-preparation", "blocked", "unknown", "warning", "skipped"]
 
@@ -151,6 +157,21 @@ def inspect_recipe(
     )
     validate_options(options, recipe.adapter)
     effective = replace(recipe, draft=options.draft, vision=options.vision)
+    try:
+        require_selected_root(recipe, models)
+    except ValueError as error:
+        return ReadinessReport(
+            recipe.name,
+            str(models),
+            recipe.runtime,
+            recipe.image,
+            options.context,
+            options.draft,
+            options.vision,
+            datetime.now(UTC).isoformat(),
+            "",
+            (ReadinessFinding("selection", "blocked", str(error)),),
+        )
     host = host or inspect_host()
     findings = [
         _finding(
@@ -169,16 +190,26 @@ def inspect_recipe(
             ["image", "inspect", recipe.image, "--format", "{{.Id}}"],
             "Use explicit preparation if the selected image is missing.",
         )
-        if image.status == "PASS" and not image.detail:
+        if image.status == "PASS" and (
+            not image.detail or (recipe.selection is not None and image.detail != recipe.image)
+        ):
             image = doctor.Finding(
-                "Image", "FAIL", "Docker returned no image identity.", code="unavailable"
+                "Image",
+                "FAIL",
+                "Docker did not confirm the selected image identity.",
+                code="unavailable",
             )
+        pinned_missing = recipe.selection is not None and image.code == "missing"
         findings.append(
             _finding(
                 "image",
                 image,
-                failure="needs-preparation" if image.code == "missing" else "unknown",
-                actions=("prepare",) if image.code == "missing" else ("refresh", "authenticate"),
+                failure="blocked"
+                if pinned_missing
+                else ("needs-preparation" if image.code == "missing" else "unknown"),
+                actions=("refresh",)
+                if pinned_missing
+                else (("prepare",) if image.code == "missing" else ("refresh", "authenticate")),
             )
         )
     else:

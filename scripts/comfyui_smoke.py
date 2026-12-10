@@ -41,6 +41,7 @@ from launcher import (
 from model_artifacts import artifact_path
 from preparation_commands import PreparationTarget, comfyui_command
 from prepare_comfyui_models import verify_checkpoint_for_use
+from runtime_selection import recipe_inputs, runtime_inputs
 
 STARTUP_TIMEOUT = 180.0
 GENERATION_TIMEOUT = 300.0
@@ -103,7 +104,13 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
         Path(__file__).with_name("prepare_comfyui_models.py"),
     )
     inputs += tuple(path for path in helpers if path.is_file())
-    facts = [str(checkpoint), pin.sha256, *(file_sha256(path) for path in inputs)]
+    facts = [
+        str(checkpoint),
+        pin.sha256,
+        recipe_inputs(recipe.directory),
+        runtime_inputs(recipe.runtime_directory, recipe.runtime_source),
+        *(file_sha256(path) for path in inputs),
+    ]
     return hashlib.sha256(json.dumps(facts).encode()).hexdigest()
 
 
