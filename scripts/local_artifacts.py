@@ -323,7 +323,9 @@ def reserve_output(
         )
 
 
-def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInventory:
+def inventory_removal(
+    prefix: Path, models: Path, recipe: str, *, deletion_categories: tuple[str, ...] | None = None
+) -> RemovalInventory:
     """Read managed locations and register ambiguity as a blocker, without mutating them."""
     from preparation_recovery import UNRESOLVED, iter_jobs
 
@@ -377,7 +379,12 @@ def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInvento
                 else:
                     add(directory, "jobs")
         roots = _known_data_roots(models, (owner for _, owner, _ in owners))
-        blockers.extend(_shared_source_blockers(artifacts, roots))
+        scoped = (
+            item
+            for item in artifacts
+            if deletion_categories is None or item.kind in deletion_categories
+        )
+        blockers.extend(_shared_source_blockers(scoped, roots))
         for _, owner, _ in owners:
             path = Path(owner.path)
             if (owner.models != str(models) or owner.recipe != recipe) and any(

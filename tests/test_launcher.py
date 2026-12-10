@@ -89,6 +89,21 @@ def test_start_preserves_mount_boundaries_with_spaces(recipe: launcher.Recipe) -
     ]
 
 
+@pytest.mark.parametrize("adapter", ["strata", "tabbyapi"])
+def test_start_refuses_cache_redirect_into_shared_sources(tmp_path: Path, adapter: str) -> None:
+    recipe = recipe_for(adapter)
+    models = tmp_path / "data"
+    sources = models / "models"
+    sources.mkdir(parents=True)
+    (models / ".cache").symlink_to(sources, target_is_directory=True)
+    options = launcher.LaunchOptions("coding", models, tmp_path / "logs", 8192, "off", "off", 5001)
+
+    with pytest.raises(ValueError, match="Redirected preparation artifact"):
+        launcher.start_command(recipe, options, groups=[109], uid=1000, gid=1000)
+    with pytest.raises(ValueError, match="Redirected preparation artifact"):
+        launcher.prepare_start(recipe, options)
+
+
 def test_start_rejects_invalid_context_before_execution(recipe: launcher.Recipe) -> None:
     result = subprocess.run(
         [

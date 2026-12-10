@@ -997,6 +997,29 @@ def test_plan_removal_blocks_implicit_baseline_containing_markerless_source(tmp_
     assert source.read_bytes() == _PAYLOAD
 
 
+@pytest.mark.usefixtures("no_containers")
+def test_clean_removes_logs_with_markerless_source_in_excluded_baseline(tmp_path: Path) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    source = models / "baselines/alpha/other-data/models/shared-model/source.safetensors"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_PAYLOAD)
+    logs = models / "logs/alpha"
+    reserve_output(prefix, models, "alpha", logs, "logs")
+    (logs / "output.log").write_text("fixture")
+
+    plan = plan_removal(prefix, models, "alpha", categories=("logs",))
+    execute_removal(
+        plan,
+        checkout=checkout,
+        trial_registries=(),
+        confirm=True,
+        engine=DockerEngine("unix:///test.sock", interactive=False),
+    )
+
+    assert not logs.exists()
+    assert source.read_bytes() == _PAYLOAD
+
+
 def test_plan_removal_blocks_external_output_containing_a_managed_data_root(tmp_path: Path) -> None:
     from lifecycle_locks import data_guard
 

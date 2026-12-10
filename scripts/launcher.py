@@ -404,9 +404,7 @@ def start_command(
     writable_root = _writable_root(options)
     if recipe.adapter != "comfyui":
         command += mount(models, "/models", readonly=True)
-    cache = (
-        artifact_path(writable_root, ".cache") if recipe.adapter == "comfyui" else models / ".cache"
-    )
+    cache = artifact_path(writable_root, ".cache")
     command += mount(cache, "/cache")
     command += mount(logs, "/logs")
     if recipe.adapter == "comfyui":
@@ -482,7 +480,7 @@ def prepare_start(recipe: Recipe, options: LaunchOptions) -> None:
     if not (recipe.runtime_source / "scripts/serve.py").is_file():
         raise ValueError(f"Missing serving entry point in {recipe.directory}")
     if recipe.adapter != "comfyui":
-        (options.models / ".cache").mkdir(exist_ok=True)
+        paths.create_managed_directory(artifact_path(writable_root, ".cache"))
     reserve_output(
         paths.runtime_prefix(),
         writable_root,

@@ -47,7 +47,7 @@ def plan_removal(
     prefix: Path, models: Path, recipe: str, *, categories: tuple[str, ...] | None = None
 ) -> RemovalPlan:
     """Collect ownership and dependent links without modifying either root."""
-    inventory = inventory_removal(prefix, models, recipe)
+    inventory = inventory_removal(prefix, models, recipe, deletion_categories=categories)
     departing = tuple(item.path for item in inventory.artifacts)
     excluded: tuple[LocalArtifact, ...] = ()
     if categories is not None:
