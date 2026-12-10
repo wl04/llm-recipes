@@ -114,6 +114,17 @@ def source_bundle(data_root: Path, model_id: object) -> Path:
     return data_root / "models" / model_id
 
 
+def strata_mtp_cache(data_root: Path, repository: str, revision: str) -> Path:
+    """Locate the verified tensor ranges for one pinned MTP source."""
+    if (
+        not re.fullmatch(r"[\w.-]+/[\w.-]+", repository)
+        or any(part in (".", "..") for part in repository.split("/"))
+        or not re.fullmatch("[a-f0-9]{40}", revision)
+    ):
+        raise ValueError("Expected a Hugging Face repository and a pinned MTP commit")
+    return artifact_path(data_root, f".cache/strata/mtp/{repository}/{revision}")
+
+
 def strata_weight_sources(
     root: Path, lock: dict[str, Any], projector: dict[str, Any] | None, *, use_vision: bool
 ) -> Iterator[tuple[Path, dict[str, Any]]]:

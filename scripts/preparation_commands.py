@@ -160,20 +160,23 @@ def strata_command(
     """Plan Strata's CPU-side artifact preparation without probing Docker or devices."""
     if local_only and not (use_draft and use_vision):
         raise ValueError("Local upgrade preparation requires the full artifact set")
-    mounts = _mounts(target, readonly=local_only)
+    offline = local_only or approved_downloads == ()
+    mounts = _mounts(target, readonly=offline)
     command = _container(
         target,
         uid=uid,
         gid=gid,
         operation_id=operation_id,
         noninteractive=noninteractive,
-        offline=local_only,
+        offline=offline,
     )
     command += ["--env", "HOME=/tmp", "--env", "XDG_CACHE_HOME=/cache", *mounts]
-    if local_only:
+    if offline:
         recipe_data = Path("recipes") / target.recipe.name
         command += mount(target.models / recipe_data, f"/models/{recipe_data.as_posix()}")
     command += mount(target.models / ".cache", "/cache")
+    if offline:
+        command += mount(target.models / ".cache", "/models/.cache")
     command += [
         target.image,
         "python3",

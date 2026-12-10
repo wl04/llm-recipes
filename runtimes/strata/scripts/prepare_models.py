@@ -206,14 +206,33 @@ def prepare_weights(
 
 
 def _prepare_mtp(
-    mtp: Path, root: Path, lock: dict[str, Any], tools: Path, run: Callable[..., None]
+    mtp: Path,
+    root: Path,
+    lock: dict[str, Any],
+    tools: Path,
+    run: Callable[..., None],
+    *,
+    approved_downloads: frozenset[str] | None,
 ) -> None:
+    from model_artifacts import strata_mtp_cache
+
+    data_root = root.parents[1]
+    cache = strata_mtp_cache(data_root, lock["repository"], lock["revision"])
+
+    def fetch(partial: Path) -> None:
+        if (
+            approved_downloads is not None
+            and cache.relative_to(data_root).as_posix() not in approved_downloads
+        ):
+            raise ValueError(f"Unapproved MTP tensor download {cache}; preview again")
+        run("mtp_fetch.py", "fetch", "--out", str(partial))
+
     source = shared_source(
         root.parents[1],
         lock["repository"],
         lock["revision"],
         tensor_hashes(tools / "mtp_fetch.py"),
-        lambda partial: run("mtp_fetch.py", "fetch", "--out", str(partial)),
+        fetch,
     )
     mtp.mkdir(exist_ok=True)
     intermediate = mtp / "mtp-q2_0.gguf"
@@ -315,7 +334,14 @@ def prepare(
             if use_draft and not mtp.exists():
                 owner = {"models": lock, "image": versions, "stage": "mtp"}
                 with staged_preparation(mtp, owner) as partial:
-                    _prepare_mtp(partial, root, lock["mtp"], tools, run)
+                    _prepare_mtp(
+                        partial,
+                        root,
+                        lock["mtp"],
+                        tools,
+                        run,
+                        approved_downloads=approved_downloads,
+                    )
                     _validate_files(_mtp_outputs(partial))
             validate_outputs(final, pack, use_draft=use_draft)
             if projector and use_vision:
@@ -333,7 +359,14 @@ def prepare(
             )
             run("iq_pack.py", *pack_arguments(lock, root, output))
             if use_draft:
-                _prepare_mtp(output / "mtp", root, lock["mtp"], tools, run)
+                _prepare_mtp(
+                    output / "mtp",
+                    root,
+                    lock["mtp"],
+                    tools,
+                    run,
+                    approved_downloads=approved_downloads,
+                )
             validate_outputs(output, pack, use_draft=use_draft)
             if projector and use_vision:
                 prepare_projector(projector, root)

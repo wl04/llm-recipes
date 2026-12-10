@@ -20,8 +20,8 @@ from exl3_artifacts import (
 )
 from launcher import Recipe, gpu_groups, instance_name, resolve_launch_options
 from lifecycle_locks import data_guard, file_guard
-from model_artifacts import artifact_path, strata_weight_sources
-from paths import runtime_prefix
+from model_artifacts import artifact_path, strata_mtp_cache, strata_weight_sources
+from paths import create_managed_directory, runtime_prefix
 from preparation_commands import (
     PreparationTarget,
     comfyui_command,
@@ -221,11 +221,14 @@ def plan_recipe_preparation(
                         )
                         if not path.exists()
                     )
+                    if recipe.draft == "on":
+                        mtp = model_lock["mtp"]
+                        cache = strata_mtp_cache(models, mtp["repository"], mtp["revision"])
+                        if not cache.exists():
+                            missing_assets.append(cache)
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     blockers.append(str(error))
-                stages.append(
-                    PreparationStep("models", network=bool(missing_assets or recipe.draft == "on"))
-                )
+                stages.append(PreparationStep("models", network=bool(missing_assets)))
             elif recipe.adapter == "tabbyapi":
                 try:
                     stages.extend(_exl3_steps(recipe, models))
@@ -401,7 +404,8 @@ def _prepare_artifacts(
         )
         container = None
     elif step.name == "models":
-        artifact_path(models, ".cache").mkdir(exist_ok=True)
+        create_managed_directory(artifact_path(models, ".cache"))
+        create_managed_directory(artifact_path(models, recipe.data_subpath.as_posix()))
         command = strata_command(
             target,
             uid=os.getuid(),

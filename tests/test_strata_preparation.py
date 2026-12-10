@@ -361,6 +361,28 @@ def test_prepare_weights_refuses_to_fetch_file_absent_after_preview(tmp_path: Pa
     assert not (tmp_path / "models/test-model/new.gguf").exists()
 
 
+def test_prepare_mtp_refuses_network_when_cached_source_disappears_after_preview(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "recipes/test"
+    lock = {"repository": "org/weights", "revision": "a" * 40}
+    with (
+        patch.object(prepare, "tensor_hashes", return_value={"mtp.weight": "0" * 64}),
+        patch.object(prepare, "subprocess") as engine,
+        pytest.raises(ValueError, match="preview again"),
+    ):
+        prepare._prepare_mtp(
+            root / "prepared/base/mtp",
+            root,
+            lock,
+            tmp_path,
+            engine.run,
+            approved_downloads=frozenset(),
+        )
+
+    engine.run.assert_not_called()
+
+
 def test_prepare_weights_ignores_other_bundles_when_locked_source_is_missing(
     tmp_path: Path,
 ) -> None:

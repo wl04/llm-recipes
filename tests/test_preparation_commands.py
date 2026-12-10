@@ -84,15 +84,19 @@ def test_strata_command_identifies_owned_noninteractive_execution(
     assert not target.models.exists()
 
 
+@pytest.mark.parametrize("local_only", [True, False])
 def test_strata_command_mounts_only_selected_outputs_writable_for_offline_preparation(
-    target: PreparationTarget,
+    target: PreparationTarget, local_only: bool
 ) -> None:
-    command = strata_command(target, uid=1000, gid=1000, local_only=True)
+    command = strata_command(
+        target, uid=1000, gid=1000, local_only=local_only, approved_downloads=()
+    )
 
     assert "--network=none" in command
     assert f"type=bind,src={target.models},dst=/models,readonly" in command
     assert f"type=bind,src={target.models}/recipes/example,dst=/models/recipes/example" in command
     assert f"type=bind,src={target.models}/.cache,dst=/cache" in command
+    assert f"type=bind,src={target.models}/.cache,dst=/models/.cache" in command
     assert not target.models.exists()
 
 
