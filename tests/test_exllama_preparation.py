@@ -791,3 +791,44 @@ def test_cli_download_rejects_same_path_model_lock_drift_before_hub_call(
     assert result.value.code == 1
     assert "EXL3 model lock changed after approval" in capsys.readouterr().err
     assert not models.exists()
+
+
+def test_prepare_downloads_refuses_same_inode_edit_at_rename_boundary(
+    tmp_path: Path, preparation: ModuleType, hub: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    spec = locked_source("target")
+    present = {name: blob for name, blob in SOURCE_FILES.items() if name != ARTIFACT}
+    bundle = restore_source(tmp_path, "target", present)
+    prepared = tmp_path / "recipes/example/prepared/base"
+    final = bundle / ARTIFACT
+    rename = preparation.rename_without_replacement
+
+    def fetch(_repo: str, filename: str, *, revision: str, local_dir: Path) -> str:
+        assert revision == spec["revision"]
+        staged = local_dir / filename
+        staged.write_bytes(PAYLOAD)
+        return str(staged)
+
+    def rename_and_edit(directory: int, source: str, destination: str) -> None:
+        rename(directory, source, destination)
+        info = final.stat()
+        final.write_bytes(b"!" * len(PAYLOAD))
+        os.utime(final, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+    hub.__dict__["hf_hub_download"] = fetch
+    monkeypatch.setattr(preparation, "rename_without_replacement", rename_and_edit)
+
+    with pytest.raises(ValueError, match=r"Checksum mismatch.*model\.safetensors"):
+        preparation.prepare_downloads(
+            tmp_path,
+            prepared,
+            {"target": spec},
+            {},
+            use_draft=False,
+            approved=(f"target/{ARTIFACT}",),
+        )
+
+    assert not (prepared.parent / "exl3-source/target.json").exists()
+    assert final.read_bytes() == b"!" * len(PAYLOAD)

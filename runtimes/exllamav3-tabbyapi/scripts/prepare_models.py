@@ -88,7 +88,7 @@ def _fetch_missing(
                     descriptor, f"{stage.name}/{name}", f"{destination.name}/{name}"
                 )
                 after = final.stat()
-                observed = check_locked_file(final, records[name], verify=False)
+                observed = check_locked_file(final, records[name], verify=True)
                 # Rename changes ctime, but must preserve the inode, size and mtime.
                 if (
                     not os.path.samestat(before, after)

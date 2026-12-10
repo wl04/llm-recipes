@@ -6,7 +6,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from atomic_rename import rename_without_replacement
 from model_artifacts import (
@@ -80,14 +80,19 @@ def locked_files(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return records
 
 
-def digest(path: Path, algorithm: str = "sha256", *, git_blob: bool = False) -> str:
+def _digest_stream(stream: BinaryIO, algorithm: str, *, git_blob_size: int | None = None) -> str:
     result = hashlib.new(algorithm)
-    if git_blob:
-        result.update(f"blob {path.stat().st_size}\0".encode())
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            result.update(chunk)
+    if git_blob_size is not None:
+        result.update(f"blob {git_blob_size}\0".encode())
+    for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+        result.update(chunk)
     return result.hexdigest()
+
+
+def digest(path: Path, algorithm: str = "sha256", *, git_blob: bool = False) -> str:
+    with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size if git_blob else None
+        return _digest_stream(stream, algorithm, git_blob_size=size)
 
 
 def _identity(info: os.stat_result) -> dict[str, int]:
@@ -98,6 +103,32 @@ def _identity(info: os.stat_result) -> dict[str, int]:
     }
 
 
+def _same_file(before: os.stat_result, after: os.stat_result) -> bool:
+    return (
+        os.path.samestat(before, after)
+        and before.st_nlink == after.st_nlink
+        and _identity(before) == _identity(after)
+    )
+
+
+def _verified_digest(path: Path, info: os.stat_result, *, git_blob: bool) -> str:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not _same_file(info, opened):
+            raise ValueError(f"Source changed before verification: {path}")
+        actual = _digest_stream(
+            stream,
+            "sha1" if git_blob else "sha256",
+            git_blob_size=opened.st_size if git_blob else None,
+        )
+        if not _same_file(opened, os.fstat(stream.fileno())) or not _same_file(
+            opened, path.lstat()
+        ):
+            raise ValueError(f"Source changed while verifying: {path}")
+    return actual
+
+
 def check_locked_file(path: Path, record: dict[str, Any], *, verify: bool) -> dict[str, int]:
     info = file_info(path)
     if info.st_nlink != 1:
@@ -106,14 +137,10 @@ def check_locked_file(path: Path, record: dict[str, Any], *, verify: bool) -> di
     if identity["size_bytes"] != record["size_bytes"]:
         raise ValueError(f"Size mismatch: {path}")
     if verify:
-        if "sha256" in record:
-            actual, expected = digest(path), record["sha256"]
-        else:
-            actual, expected = digest(path, "sha1", git_blob=True), record["git_blob_sha1"]
-        if actual != expected:
+        git_blob = "git_blob_sha1" in record
+        expected = record["git_blob_sha1" if git_blob else "sha256"]
+        if _verified_digest(path, info, git_blob=git_blob) != expected:
             raise ValueError(f"Checksum mismatch: {path}")
-        if identity != _identity(file_info(path)):
-            raise ValueError(f"Source changed while verifying: {path}")
     return identity
 
 
