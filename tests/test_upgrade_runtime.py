@@ -15,7 +15,10 @@ import pytest
 import upgrade_runtime as upgrade
 import upgrade_strata as trials
 from docker_endpoint import DockerEngine
+from exl3_artifacts import inspect_source, record_source_preparation
+from exl3_fixtures import ARTIFACT, PAYLOAD, locked_source, restore_source, write_conversion
 from launcher import discover_recipes, local_selections
+from paths import runtime_prefix
 
 
 def image(tag: str, arch: str = "amd64") -> dict[str, Any]:
@@ -271,6 +274,15 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recipe = checkout / "recipes" / "tabbyapi-qwen3.8-27b-exl3"
+    model_lock_path = recipe / "config/models.lock.json"
+    model_lock = json.loads(model_lock_path.read_text())
+    target_id = model_lock["target"]["directory"]
+    model_lock["target"] = locked_source(target_id)
+    model_lock["draft"] = locked_source(model_lock["draft"]["directory"])
+    trials.save(model_lock_path, model_lock)
+    trials.save(runtime_prefix() / "app" / model_lock_path.relative_to(checkout), model_lock)
+    subprocess.run(["git", "add", str(model_lock_path)], cwd=checkout, check=True)
+    subprocess.run(["git", "commit", "-qm", "pinned EXL3 fixture"], cwd=checkout, check=True)
     reference = (recipe / "config/launch.json").read_bytes()
     selected = discover_recipes(checkout / "recipes", local=False)[recipe.name]
     source_lock = json.loads(
@@ -340,12 +352,13 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     monkeypatch.setattr(model_smoke, "run", smoke)
     candidate = Path(state["candidate"])
     config = candidate / "recipes" / recipe.name / "config"
-    model_lock = json.loads((config / "models.lock.json").read_text())
-    weights = Path(state["models"]) / selected.data_subpath
-    target = weights / model_lock["target"]["directory"]
-    draft = weights / "prepared" / file.stem / model_lock["conversion"]["directory"]
-    trials.save(target / "prepared.json", {"fixture": "target"})
-    trials.save(draft / "prepared.json", {"build": lock})
+    data = Path(state["models"])
+    weights = data / selected.data_subpath
+    target = restore_source(data, target_id)
+    prepared = weights / "prepared" / file.stem
+    identities, _ = inspect_source(target, model_lock["target"], verify=True)
+    record_source_preparation(prepared, model_lock["target"], identities)
+    write_conversion(prepared / model_lock["conversion"]["directory"], model_lock, lock)
     assert upgrade.main([recipe.name, "--resume", file.stem]) == 0
     smoke.assert_called_once()
     assert "--adopt" in capsys.readouterr().out
@@ -367,6 +380,8 @@ def test_exllama_trial_checks_image_and_only_adopts_on_request(
     assert "worktree remove" in actions
     assert upgrade.main([recipe.name, "--delete", file.stem]) == 0
     assert not local_selections(recipe.name)
+    assert not prepared.exists()
+    assert (target / ARTIFACT).read_bytes() == PAYLOAD
     assert not file.exists()
     assert upgrade.main([recipe.name, "--delete", file.stem]) == 0
 

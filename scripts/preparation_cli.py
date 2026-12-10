@@ -37,6 +37,8 @@ def print_plan(plan: RecipePreparationPlan) -> None:
                 f"GPU: {'yes' if step.gpu else 'no'}; peak extra disk: {space}",
             )
         )
+        for file in step.files:
+            print(f"  {file}")
     for warning in plan.warnings:
         print(status_line("warning", "Preparation", warning))
     for blocker in plan.blockers:

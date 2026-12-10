@@ -10,11 +10,24 @@ from pathlib import Path
 
 import doctor
 from build_runtime import BuildPlan, execute_build, plan_build, run_guarded_build
+from exl3_artifacts import (
+    check_source_preparation,
+    conversion_path,
+    create_writable_paths,
+    inspect_source,
+    prepared_root,
+    source_path,
+)
 from launcher import Recipe, gpu_groups, instance_name, resolve_launch_options
 from lifecycle_locks import data_guard, file_guard
-from model_artifacts import artifact_path, sha256, strata_weight_sources
+from model_artifacts import artifact_path, strata_weight_sources
 from paths import runtime_prefix
-from preparation_commands import PreparationTarget, comfyui_command, exl3_command, strata_command
+from preparation_commands import (
+    PreparationTarget,
+    comfyui_command,
+    exl3_command,
+    strata_command,
+)
 from preparation_jobs import (
     JobRecord,
     PreparationJournal,
@@ -46,6 +59,7 @@ class PreparationStep:
     network: bool = False
     gpu: bool = False
     peak_bytes: int | None = None
+    files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -88,31 +102,41 @@ def _model_check(recipe: Recipe, models: Path) -> None:
         raise ValueError(finding.detail)
 
 
-def _download_check(recipe: Recipe, models: Path, *, source: bool) -> None:
-    _model_check(replace(recipe, draft="off"), models)
-    if source:
-        lock = doctor.read_json(recipe.directory / "config/models.lock.json")
-        draft = lock["draft"]
-        directory = artifact_path(models / recipe.data_subpath, draft["directory"])
-        receipt = doctor.read_json(artifact_path(directory, "prepared.json"))
-        checksums = receipt.get("sha256", {})
-        if receipt.get("source") != draft or set(checksums) != set(draft["files"]):
-            raise ValueError(f"Source draft receipt differs from the lock: {directory}")
-        for file in draft["files"]:
-            doctor.require_file(artifact_path(directory, file))
+def _exl3_prepared(recipe: Recipe, models: Path) -> Path:
+    key = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
+    return prepared_root(models / recipe.data_subpath, key)
 
 
 def _verify_downloads(recipe: Recipe, models: Path, *, source: bool) -> None:
-    _download_check(recipe, models, source=source)
     lock = doctor.read_json(recipe.directory / "config/models.lock.json")
-    root = models / recipe.data_subpath
+    prepared = _exl3_prepared(recipe, models)
     for spec in (lock["target"], lock["draft"]) if source else (lock["target"],):
-        folder = artifact_path(root, spec["directory"])
-        receipt = doctor.read_json(artifact_path(folder, "prepared.json"))
-        for file in spec["files"]:
-            path = artifact_path(folder, file)
-            if sha256(path) != receipt["sha256"].get(file):
-                raise ValueError(f"Model checksum differs from the preparation receipt: {path}")
+        check_source_preparation(models, prepared, spec)
+
+
+def _exl3_steps(recipe: Recipe, models: Path) -> list[PreparationStep]:
+    lock = doctor.read_json(recipe.directory / "config/models.lock.json")
+    prepared = _exl3_prepared(recipe, models)
+    convert = False
+    if recipe.draft == "on":
+        draft = doctor.check_exl3_draft(recipe, models)
+        if draft.status != "PASS":
+            if conversion_path(prepared, lock).exists():
+                raise ValueError(draft.detail)
+            convert = True
+    specs = (lock["target"], lock["draft"]) if convert else (lock["target"],)
+    missing: list[str] = []
+    for spec in specs:
+        folder = source_path(models, spec)
+        _, absent = inspect_source(folder, spec, verify=False, allow_missing=True)
+        missing.extend(f"{folder.name}/{name}" for name in absent)
+    stages = []
+    target = doctor.check_prepared(replace(recipe, draft="off"), models)
+    if missing or target.status != "PASS":
+        stages.append(PreparationStep("download", network=bool(missing), files=tuple(missing)))
+    if convert:
+        stages.append(PreparationStep("convert", gpu=True))
+    return stages
 
 
 def _pinned_inputs(recipe: Recipe) -> set[Path]:
@@ -203,16 +227,10 @@ def plan_recipe_preparation(
                     PreparationStep("models", network=bool(missing_assets or recipe.draft == "on"))
                 )
             elif recipe.adapter == "tabbyapi":
-                source = (
-                    recipe.draft == "on"
-                    and doctor.check_exl3_draft(recipe, models).status != "PASS"
-                )
                 try:
-                    _download_check(recipe, models, source=source)
-                except OSError, ValueError, KeyError, TypeError:
-                    stages.append(PreparationStep("download", network=True))
-                if source:
-                    stages.append(PreparationStep("convert", gpu=True))
+                    stages.extend(_exl3_steps(recipe, models))
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    blockers.append(str(error))
     if asset is not None:
         lock, checkpoints = _checkpoints(recipe, asset)
         inputs.add(lock)
@@ -398,8 +416,7 @@ def _prepare_artifacts(
         )
     else:
         use_draft = any(item.name == "convert" for item in plan.stages)
-        if step.gpu and not any(item.name == "download" for item in plan.stages):
-            _verify_downloads(recipe, models, source=False)
+        create_writable_paths(models, recipe.data_subpath, write_sources=step.network)
         command = exl3_command(
             target,
             "quantize-draft" if step.gpu else "download",
@@ -409,6 +426,7 @@ def _prepare_artifacts(
             use_draft=use_draft,
             operation_id=operation,
             noninteractive=True,
+            approved_files=None if step.gpu else step.files,
         )
         if not step.gpu:
             verify = partial(_verify_downloads, recipe, models, source=use_draft)

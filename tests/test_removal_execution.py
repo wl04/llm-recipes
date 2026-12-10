@@ -843,3 +843,53 @@ def test_recover_removal_resumes_a_category_scoped_journal(
     assert not list((prefix / "ownership/outputs").glob("*.json"))
     assert removal_operations(prefix) == ()
     require_no_removal_operations(prefix)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_execute_removal_keeps_exl3_source_and_surviving_recipe_receipt(tmp_path: Path) -> None:
+    from doctor import check_prepared
+    from exl3_artifacts import inspect_source, record_source_preparation
+    from exl3_fixtures import ARTIFACT, PAYLOAD, locked_source, restore_source, write_conversion
+    from launcher import discover_recipes
+
+    prefix, checkout, models = (tmp_path / name for name in ("prefix", "checkout", "data"))
+    runtime = checkout / "runtimes/exllamav3-tabbyapi"
+    trials_build = {"engine": "fixture"}
+    (runtime / "container").mkdir(parents=True)
+    (runtime / "scripts").mkdir()
+    (runtime / "scripts/serve.py").touch()
+    (runtime / "runtime.json").write_text(
+        '{"adapter":"tabbyapi","engine":"exllamav3","image":"fixture:locked"}'
+    )
+    (runtime / "container/versions.lock.json").write_text(json.dumps(trials_build))
+    lock = {
+        "target": locked_source("shared-target"),
+        "draft": locked_source("draft"),
+        "conversion": {"directory": "converted", "arguments": ["-b", "3"]},
+    }
+    bundle = restore_source(models, "shared-target")
+    evidence, _ = inspect_source(bundle, lock["target"], verify=True)
+    for name in ("alpha", "beta"):
+        config = checkout / "recipes" / name / "config"
+        config.mkdir(parents=True)
+        (config / "launch.json").write_text(
+            '{"runtime":"exllamav3-tabbyapi","port":5000,"context":4096,"draft":"on","vision":"off"}'
+        )
+        (config / "models.lock.json").write_text(json.dumps(lock))
+        prepared = models / "recipes" / name / "prepared/base"
+        record_source_preparation(prepared, lock["target"], evidence)
+        write_conversion(prepared / "converted", lock, trials_build)
+    recipes = discover_recipes(checkout / "recipes", local=False)
+    surviving = models / "recipes/beta/prepared/base/converted/prepared.json"
+    before = surviving.read_bytes()
+    assert all(check_prepared(recipe, models).status == "PASS" for recipe in recipes.values())
+    plan = plan_removal(prefix, models, "alpha")
+
+    execute_removal(
+        plan, checkout=checkout, trial_registries=(), confirm=True, engine=Mock(spec=DockerEngine)
+    )
+
+    assert not (models / "recipes/alpha").exists()
+    assert (bundle / ARTIFACT).read_bytes() == PAYLOAD
+    assert surviving.read_bytes() == before
+    assert check_prepared(recipes["beta"], models).status == "PASS"

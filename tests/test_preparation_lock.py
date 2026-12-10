@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 RECIPE_SCRIPTS = Path(__file__).resolve().parents[1] / "runtimes" / "exllamav3-tabbyapi" / "scripts"
 sys.path.insert(0, str(RECIPE_SCRIPTS))
@@ -98,9 +97,12 @@ def test_prepare_wrapper_targets_serving_model_root_for_shipped_recipe(
     container_recipe = Path(arguments[arguments.index("--recipe") + 1])
     assert arguments[-1] == action
     assert f"type=bind,src={recipe},dst={container_recipe},readonly" in arguments
-    mounted_recipe = tmp_path / container_recipe.name
-    mounted_recipe.symlink_to(recipe, target_is_directory=True)
-    prepared = prepare_models.model_root(mounted_recipe, Path("/models"))
-    tabby = yaml.safe_load((recipe / "config/tabby.yml").read_text())
-    assert prepared == Path(tabby["model"]["model_dir"])
-    assert prepared == Path(tabby["draft_model"]["draft_model_dir"])
+    models = tmp_path / "models"
+    assert f"type=bind,src={models},dst=/models,readonly" in arguments
+    prepared = models / "recipes" / container_recipe.name / "prepared"
+    assert (
+        f"type=bind,src={prepared},dst=/models/recipes/{container_recipe.name}/prepared"
+        in arguments
+    )
+    write_sources = f"type=bind,src={models / 'models'},dst=/models/models"
+    assert (write_sources in arguments) == (action == "download")

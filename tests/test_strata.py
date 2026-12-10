@@ -328,7 +328,9 @@ def test_validate_model_files_loads_helpers_without_host_python_path(tmp_path: P
         f"validate_model_files(Path({str(recipe_data)!r}), {lock!r})\n"
     )
 
-    result = subprocess.run([sys.executable, "-I", "-c", program], check=False, capture_output=True, text=True)
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", program], check=False, capture_output=True, text=True
+    )
 
     assert result.returncode == 0, result.stderr
 

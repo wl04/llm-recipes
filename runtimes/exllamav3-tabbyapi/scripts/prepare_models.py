@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 import re
 import shutil
 import sys
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,20 +19,29 @@ from typing import TYPE_CHECKING, Any
 import exl3_layout
 import gpu
 
+RUNTIME = Path(__file__).resolve().parents[1]
+sys.path.extend(("/repo-scripts", str(RUNTIME.parent.parent / "scripts")))
+
+from atomic_rename import rename_without_replacement  # noqa: E402
+from exl3_artifacts import (  # noqa: E402 - shared scripts bind
+    check_conversion,
+    check_locked_file,
+    check_source_preparation,
+    conversion_matches,
+    conversion_path,
+    create_writable_paths,
+    digest,
+    inspect_source,
+    locked_files,
+    prepared_root,
+    record_source_preparation,
+    source_path,
+)
+from model_artifacts import artifact_path, stage_files, staged_preparation  # noqa: E402
+from paths import create_managed_directory  # noqa: E402
+
 if TYPE_CHECKING:
     from model_artifacts import FileRecord
-
-RUNTIME = Path(__file__).resolve().parents[1]
-
-
-def digest(path: Path, algorithm: str = "sha256", git_blob: bool = False) -> str:
-    result = hashlib.new(algorithm)
-    if git_blob:
-        result.update(f"blob {path.stat().st_size}\0".encode())
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            result.update(chunk)
-    return result.hexdigest()
 
 
 def write_json(path: Path, value: Any) -> None:  # noqa: ANN401 - JSON document
@@ -41,71 +50,29 @@ def write_json(path: Path, value: Any) -> None:  # noqa: ANN401 - JSON document
     temporary.replace(path)
 
 
-def verify(root: Path, spec: dict[str, Any]) -> None:
-    manifest = exl3_layout.read_object(root / "prepared.json")
-    if manifest["source"] != spec:
-        raise RuntimeError(f"Source lock mismatch: {root}")
-    if set(manifest["sha256"]) != set(spec["files"]):
-        raise RuntimeError(f"Incomplete manifest: {root}")
-    for filename, expected in manifest["sha256"].items():
-        if digest(root / filename) != expected:
-            raise RuntimeError(f"Checksum mismatch: {root / filename}")
+def _fetch_missing(destination: Path, spec: dict[str, Any], missing: list[str]) -> None:
+    from huggingface_hub import hf_hub_download  # pyright: ignore[reportMissingImports]
 
-
-def download(root: Path, spec: dict[str, Any], data_root: Path | None = None) -> None:
-    from huggingface_hub import HfApi, hf_hub_download  # pyright: ignore[reportMissingImports]
-    from model_artifacts import reuse_download
-
-    destination = root / spec["directory"]
-    marker = destination / "source.json"
-    if destination.exists():
-        if not marker.exists() or exl3_layout.read_object(marker) != spec:
-            raise RuntimeError(f"Refusing to reuse an unrelated directory: {destination}")
-    else:
-        destination.mkdir()
-        write_json(marker, spec)
-    if (destination / "prepared.json").exists():
-        verify(destination, spec)
-        print(f"Verified existing download: {destination}", flush=True)
-        return
-    info = HfApi().model_info(spec["repo_id"], revision=spec["revision"], files_metadata=True)
-    if info.sha != spec["revision"]:
-        raise RuntimeError("Hub returned a different model revision")
-    metadata = {item.rfilename: item for item in info.siblings}
-    hashes = {}
-    for filename in spec["files"]:
-        item = metadata[filename]
-        path = destination / filename
-        if (
-            item.lfs
-            and data_root is not None
-            and (
-                (
-                    path.is_file()
-                    and path.stat().st_size == item.size
-                    and digest(path) == item.lfs.sha256
+    records = locked_files(spec)
+    create_managed_directory(destination)
+    with tempfile.TemporaryDirectory(prefix=".exl3-download-", dir=destination.parent) as temporary:
+        stage = Path(temporary)
+        for name in missing:
+            file = Path(
+                hf_hub_download(spec["repo_id"], name, revision=spec["revision"], local_dir=stage)
+            )
+            if file != artifact_path(stage, name):
+                raise ValueError(f"Hub download escaped staging: {file}")
+            check_locked_file(file, records[name], verify=True)
+        descriptor = os.open(destination.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for name in missing:
+                artifact_path(destination, name)
+                rename_without_replacement(
+                    descriptor, f"{stage.name}/{name}", f"{destination.name}/{name}"
                 )
-                or reuse_download(data_root, path, item.size, item.lfs.sha256)
-            )
-        ):
-            hashes[filename] = item.lfs.sha256
-            continue
-        path = Path(
-            hf_hub_download(
-                spec["repo_id"], filename, revision=spec["revision"], local_dir=destination
-            )
-        )
-        if path.stat().st_size != item.size:
-            raise RuntimeError(f"Size mismatch: {filename}")
-        sha256 = digest(path)
-        if item.lfs:
-            if sha256 != item.lfs.sha256:
-                raise RuntimeError(f"LFS checksum mismatch: {filename}")
-        elif digest(path, "sha1", git_blob=True) != item.blob_id:
-            raise RuntimeError(f"Git blob checksum mismatch: {filename}")
-        hashes[filename] = sha256
-    write_json(destination / "prepared.json", {"source": spec, "sha256": hashes})
-    print(f"Prepared: {destination}", flush=True)
+        finally:
+            os.close(descriptor)
 
 
 def prepare_downloads(
@@ -115,38 +82,66 @@ def prepare_downloads(
     build: dict[str, Any],
     *,
     use_draft: bool = True,
+    approved: Collection[str] | None = None,
 ) -> None:
-    """Prepare target weights and only the original draft needed for a missing conversion."""
-    need_source = use_draft and not conversion_is_prepared(prepared, lock, build)
-    download(root, lock["target"], root.parents[1])
-    if need_source:
-        download(root, lock["draft"], root.parents[1])
+    """Verify restored files before fetching only missing, approved source artifacts."""
+    specs = [lock["target"]]
+    if use_draft and not conversion_is_prepared(prepared, lock, build):
+        specs.append(lock["draft"])
+    plans = []
+    for spec in specs:
+        folder = source_path(root, spec)
+        identities, missing = inspect_source(folder, spec, verify=True, allow_missing=True)
+        if approved is not None and any(
+            f"{folder.name}/{name}" not in approved for name in missing
+        ):
+            raise ValueError(f"EXL3 source plan changed; unapproved missing files in {folder}")
+        plans.append((spec, folder, identities, missing))
+    for spec, folder, verified, missing in plans:
+        identities = verified
+        if missing:
+            _fetch_missing(folder, spec, missing)
+            current, _ = inspect_source(folder, spec, verify=False)
+            if any(current[name] != identity for name, identity in identities.items()):
+                raise ValueError(f"EXL3 source changed during download: {folder}")
+            identities = current
+        record_source_preparation(prepared, spec, identities)
+        print(f"Verified locked EXL3 source: {folder}", flush=True)
 
 
 def conversion_is_prepared(prepared: Path, lock: dict[str, Any], build: dict[str, Any]) -> bool:
     """Rehash a compatible converted draft; missing output is false, invalid output raises."""
-    from model_artifacts import artifact_path
-
-    output = artifact_path(prepared, lock["conversion"]["directory"])
+    output = conversion_path(prepared, lock)
     try:
         output.stat()
     except FileNotFoundError:
         return False
-    receipt = exl3_layout.read_object(artifact_path(output, "prepared.json"))
-    if receipt.get("build") != build or not conversion_matches(receipt, lock):
-        raise ValueError(f"Conflicting EXL3 draft preparation: {output}")
-    checked_records(output, receipt, verify=True)
+    check_conversion(prepared, lock, build, verify=True)
     return True
+
+
+def prepare_target(
+    root: Path, prepared: Path, spec: dict[str, Any], *, verify: bool = False
+) -> None:
+    if not verify:
+        try:
+            check_source_preparation(root, prepared, spec)
+        except FileNotFoundError, ValueError:
+            pass
+        else:
+            return
+    target = source_path(root, spec)
+    identities, _ = inspect_source(target, spec, verify=True)
+    record_source_preparation(prepared, spec, identities)
 
 
 def quantize(root: Path, prepared: Path, lock: dict[str, Any], build: dict[str, Any]) -> None:
     """Reuse a verified draft or publish a conversion from owned, restartable staging."""
-    from model_artifacts import artifact_path, staged_preparation
-
+    prepare_target(root, prepared, lock["target"])
     if conversion_is_prepared(prepared, lock, build):
         print(f"Verified existing converted draft: {prepared}", flush=True)
         return
-    output = artifact_path(prepared, lock["conversion"]["directory"])
+    output = conversion_path(prepared, lock)
     legacy_work = artifact_path(prepared, lock["conversion"]["work_directory"])
     try:
         legacy_work.stat()
@@ -178,13 +173,13 @@ def quantize(root: Path, prepared: Path, lock: dict[str, Any], build: dict[str, 
 
 
 def _convert(root: Path, prepared: Path, lock: dict[str, Any], build: dict[str, Any]) -> None:
-    source = root / lock["draft"]["directory"]
-    output = prepared / lock["conversion"]["directory"]
-    work = prepared / lock["conversion"]["work_directory"]
+    source = source_path(root, lock["draft"])
+    output = conversion_path(prepared, lock)
+    work = artifact_path(prepared, lock["conversion"]["work_directory"])
     for path in (output, work):
         if path.exists():
             raise RuntimeError(f"Refusing to overwrite {path}")
-    verify(source, lock["draft"])
+    inspect_source(source, lock["draft"], verify=True)
     prepared.mkdir(parents=True, exist_ok=True)
 
     from exllamav3.conversion.convert_model import main, parser, prepare  # pyright: ignore[reportMissingImports]
@@ -248,18 +243,6 @@ def checked_records(
     return recorded
 
 
-def conversion_matches(manifest: dict[str, Any], lock: dict[str, Any]) -> bool:
-    arguments = lock["conversion"]["arguments"]
-    recorded = manifest.get("arguments")
-    return (
-        manifest.get("source") == lock["draft"]
-        and manifest.get("target", lock["target"]) == lock["target"]
-        and isinstance(recorded, list)
-        and bool(arguments)
-        and recorded[-len(arguments) :] == arguments
-    )
-
-
 def prepare_local(
     root: Path,
     prepared: Path,
@@ -271,79 +254,42 @@ def prepare_local(
     allow_copy: bool = False,
     verify_local: bool = False,
 ) -> None:
-    """Publish a candidate draft from a verified local donor or verified original weights."""
-    from model_artifacts import artifact_path, stage_files, staged_preparation
-
-    if prepared == root or not (
-        donor_key == "base" or re.fullmatch(r"v[0-9][A-Za-z0-9.-]{0,126}", donor_key)
-    ):
-        raise ValueError("Local preparation needs a versioned candidate and a valid donor key")
-    target_spec = lock["target"]
-    target_folder = artifact_path(root, target_spec["directory"])
-    target_manifest = exl3_layout.read_object(artifact_path(target_folder, "prepared.json"))
-    if target_manifest.get("source") != target_spec or set(target_manifest["sha256"]) != set(
-        target_spec["files"]
-    ):
-        raise ValueError(f"Locked EXL3 target differs from {target_folder / 'prepared.json'}")
-    directory = lock["conversion"]["directory"]
-    donor_root = root if donor_key == "base" else root / "prepared" / donor_key
-    source = artifact_path(donor_root, directory)
-    output = artifact_path(prepared, directory)
-    if use_draft and prepared.exists():
-        existing = exl3_layout.read_object(artifact_path(output, "prepared.json"))
-        if existing.get("build") != build or not conversion_matches(existing, lock):
-            raise ValueError(f"Conflicting EXL3 draft preparation: {output}")
-        target_manifest["inventory"] = existing.get("target_inventory")
-        checked_records(target_folder, target_manifest, verify=verify_local)
-        checked_records(output, existing, verify=verify_local)
-        print(f"{root.name}: reusing locked EXL3 target and candidate draft", flush=True)
+    """Use the locked shared target and a verified same-recipe draft or source conversion."""
+    recipe_data = prepared.parents[1]
+    donor = prepared_root(recipe_data, donor_key)
+    if prepared.name == "base" or donor == prepared:
+        raise ValueError("Local preparation needs a versioned candidate and a different donor")
+    target = lock["target"]
+    prepare_target(root, prepared, target, verify=verify_local)
+    if not use_draft or conversion_is_prepared(prepared, lock, build):
         return
-    previous = {}
-    if use_draft and (source / "prepared.json").is_file():
-        previous = exl3_layout.read_object(artifact_path(source, "prepared.json"))
-        if previous.get("target") == target_spec and previous.get("target_inventory"):
-            target_manifest["inventory"] = previous["target_inventory"]
-    target_inventory = checked_records(target_folder, target_manifest, verify=verify_local)
-    print(f"{root.name}: reusing locked EXL3 target", flush=True)
-    if not use_draft:
+    source = conversion_path(donor, lock)
+    receipt_path = artifact_path(source, "prepared.json")
+    previous = exl3_layout.read_object(receipt_path) if receipt_path.is_file() else {}
+    if not conversion_matches(previous, lock):
+        print(f"{recipe_data.name}: rebuilding draft (no compatible conversion)", flush=True)
+        quantize(root, prepared, lock, build)
         return
-    with staged_preparation(prepared, {"image": build, "models": lock}) as stage:
-        draft = stage / directory
-        if conversion_matches(previous, lock):
-            records = checked_records(source, previous, verify=verify_local)
-            files = stage_files(source, draft, records, allow_copy=allow_copy)
-            manifest = previous
-            producer = manifest.get("producer", manifest["build"])
-            print(f"{root.name}: reused converted draft from {source}", flush=True)
-        else:
-            print(f"{root.name}: rebuilding draft (no compatible conversion)", flush=True)
-            quantize(root, stage, lock, build)
-            manifest = exl3_layout.read_object(draft / "prepared.json")
-            files = checked_records(draft, manifest, verify=False)
-            producer = build
-            work = artifact_path(stage, lock["conversion"]["work_directory"])
-            if work.exists():
-                try:
-                    shutil.rmtree(work)
-                except OSError as error:
-                    raise ValueError(f"Cannot remove converter work at {work}: {error}") from error
+    records = checked_records(source, previous, verify=verify_local)
+    output = conversion_path(prepared, lock)
+    with staged_preparation(output, {"image": build, "models": lock}) as stage:
+        files = stage_files(source, stage, records, allow_copy=allow_copy)
         write_json(
-            draft / "prepared.json",
+            stage / "prepared.json",
             {
-                **manifest,
+                **previous,
                 "build": build,
-                "producer": producer,
-                "target": target_spec,
+                "producer": previous.get("producer", previous["build"]),
                 "inventory": files,
-                "target_inventory": target_inventory,
             },
         )
+    print(f"{recipe_data.name}: reused converted draft from {source}", flush=True)
 
 
 @contextmanager
 def preparation_lock(models: Path) -> Iterator[None]:
     """Hold the preparation lock; refuse to start when another process holds it."""
-    guard = (models / ".prepare.lock").open("a")
+    guard = artifact_path(models, ".prepare.lock").open("a")
     try:
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -379,6 +325,8 @@ def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
     target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
 
     def command(operation: str) -> list[str]:
+        recipe_data = model_root(recipe, models).relative_to(models)
+        create_writable_paths(models, recipe_data, write_sources=args.action == "download")
         return exl3_command(
             target,
             args.action,
@@ -405,6 +353,7 @@ def cli() -> None:
     parser.add_argument("--allow-copy", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--no-draft", action="store_true")
+    parser.add_argument("--approved-files", nargs="*", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.no_draft and args.action == "quantize-draft":
         parser.error("--no-draft cannot be used with quantize-draft")
@@ -413,22 +362,27 @@ def cli() -> None:
         pins = exl3_layout.selection(recipe)
         if args.host:
             parser.exit(_prepare_on_host(args, recipe, pins))
-        args.models = model_root(recipe, args.models or Path("/models"))
+        args.models = (args.models or Path("/models")).resolve()
+        recipe_data = model_root(recipe, args.models)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    sys.path.append("/repo-scripts")
     try:
         image_lock = exl3_layout.read_object(Path("/opt/build/versions.lock.json"))
         recipe_lock = exl3_layout.read_object(RUNTIME / pins / "container/versions.lock.json")
         if image_lock != recipe_lock:
             raise ValueError("Image build pins differ from the selected runtime")
         lock = exl3_layout.read_object(recipe / "config/models.lock.json")
-        prepared = exl3_layout.prepared_root(args.models, pins)
-        args.models.mkdir(parents=True, exist_ok=True)
-        with preparation_lock(args.models):
+        prepared = prepared_root(recipe_data, pins.name or "base")
+        create_managed_directory(prepared.parent)
+        with preparation_lock(prepared.parent):
             if args.action == "download":
                 prepare_downloads(
-                    args.models, prepared, lock, image_lock, use_draft=not args.no_draft
+                    args.models,
+                    prepared,
+                    lock,
+                    image_lock,
+                    use_draft=not args.no_draft,
+                    approved=args.approved_files,
                 )
             elif args.action == "quantize-draft":
                 quantize(args.models, prepared, lock, image_lock)

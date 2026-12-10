@@ -2,7 +2,6 @@
 """Validate native TabbyAPI settings and launch on the discrete GPU."""
 
 import argparse
-import json
 import os
 import sys
 import tempfile
@@ -48,92 +47,38 @@ def validate_sections(config: dict[str, Any]) -> None:
     TabbyConfigModel.model_validate(config)
 
 
-def check_manifest_file(path: Path, required: tuple[str, ...]) -> dict[str, Any]:
-    """Load a prepared.json file, reporting missing or malformed fields."""
-    try:
-        manifest = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"{path}: prepared.json is not valid JSON") from exc
-    if not isinstance(manifest, dict):
-        raise RuntimeError(f"{path}: prepared.json is not a JSON object")
-    missing = [key for key in required if key not in manifest]
-    if missing:
-        raise RuntimeError(f"{path}: prepared.json missing field: {', '.join(missing)}")
-    return manifest
-
-
-def verify_prepared_manifest(manifest: object, expected_spec: dict[str, Any], path: Path) -> None:
-    """Compare completion metadata against the locked model spec, without re-hashing weights."""
-    if not isinstance(manifest, dict):
-        raise RuntimeError(f"{path}: prepared.json is not a JSON object")
-    if manifest.get("source") != expected_spec:
-        raise RuntimeError(f"{path}: prepared model does not match the locked spec")
-    checksums = manifest.get("sha256")
-    if not isinstance(checksums, dict) or not checksums:
-        raise RuntimeError(f"{path}: prepared.json has no file checksums")
-    missing = set(expected_spec["files"]) - set(checksums)
-    if missing:
-        raise RuntimeError(f"{path}: prepared model is incomplete, missing {sorted(missing)}")
-
-
-def verify_draft_manifest(
-    manifest: dict[str, Any],
-    draft_spec: dict[str, Any],
-    conversion: dict[str, Any],
-    recipe_lock: dict[str, Any],
-    path: Path,
+def configure_models(
+    config: dict[str, Any], recipe: Path, pins: Path, draft_on: bool, *, check_config: bool = False
 ) -> None:
-    """Verify the converted draft against the locked spec, build pins, and settings."""
-    verify_prepared_manifest(manifest, draft_spec, path)
-    if manifest.get("build") != recipe_lock:
-        raise RuntimeError(f"{path}: draft was converted with different build pins; rerun it")
-    arguments = manifest.get("arguments")
-    expected = list(conversion["arguments"])
-    if not isinstance(arguments, list) or arguments[-len(expected) :] != expected:
-        raise RuntimeError(
-            f"{path}: draft was converted with different conversion settings; rerun it"
-        )
+    """Resolve model paths and check the verified source and recipe's converted draft."""
+    from exl3_artifacts import (
+        check_conversion,
+        check_source_preparation,
+        conversion_path,
+        prepared_root,
+        source_path,
+    )
 
-
-def verify_preparation(config: dict[str, Any], draft_on: bool, recipe: Path, pins: Path) -> None:
-    """Verify the mounted prepared models match the locked revisions and conversion settings."""
-    sys.path.append("/repo-scripts")
-    from model_artifacts import verify_inventory
-
-    models_lock = exl3_layout.read_object(recipe / "config/models.lock.json")
-    recipe_lock = exl3_layout.read_object(RUNTIME / pins / "container/versions.lock.json")
-    image_lock = exl3_layout.read_object(Path("/opt/build/versions.lock.json"))
-    if image_lock != recipe_lock:
-        raise RuntimeError("Image pins differ from checkout; rebuild the recipe image")
-    folders = [("model", models_lock["target"], "")]
+    data_root = Path("/models")
+    lock = exl3_layout.read_object(recipe / "config/models.lock.json")
+    target = source_path(data_root, lock["target"])
+    prepared = prepared_root(data_root / "recipes" / recipe.name, pins.name or "base")
+    if config["model"]["model_name"] != target.name:
+        raise ValueError("TabbyAPI model name differs from the locked target ID")
+    config["model"]["model_dir"] = str(target.parent)
     if draft_on:
-        folders.append(("draft_model", models_lock["draft"], "draft_"))
-    for section, spec, prefix in folders:
-        folder = (
-            Path(config[section][prefix + "model_dir"]) / config[section][prefix + "model_name"]
-        )
-        for filename in ("config.json", "prepared.json"):
-            if not (folder / filename).is_file():
-                raise RuntimeError(f"Missing prepared model file: {folder / filename}")
-        manifest = check_manifest_file(folder / "prepared.json", ("source", "sha256"))
-        manifest_path = folder / "prepared.json"
-        if section == "draft_model":
-            verify_draft_manifest(
-                manifest, spec, models_lock["conversion"], recipe_lock, manifest_path
-            )
-        else:
-            verify_prepared_manifest(manifest, spec, manifest_path)
-
-        exl3_layout.check_inventory(folder, set(manifest["sha256"]))
-        if section == "draft_model" and "target" in manifest:
-            if manifest["target"] != models_lock["target"]:
-                raise ValueError(f"Converted draft target differs from the model lock: {folder}")
-
-            if set(manifest["inventory"]) != set(manifest["sha256"]):
-                raise ValueError(f"Incomplete converted draft inventory: {folder}")
-            verify_inventory(folder, manifest["inventory"], sizes_only=True)
-            target = Path(config["model"]["model_dir"]) / config["model"]["model_name"]
-            verify_inventory(target, manifest["target_inventory"], sizes_only=True)
+        draft = conversion_path(prepared, lock)
+        if config["draft_model"]["draft_model_name"] != draft.name:
+            raise ValueError("TabbyAPI draft name differs from the locked output name")
+        config["draft_model"]["draft_model_dir"] = str(draft.parent)
+    if check_config:
+        return
+    versions = exl3_layout.read_object(RUNTIME / pins / "container/versions.lock.json")
+    if exl3_layout.read_object(Path("/opt/build/versions.lock.json")) != versions:
+        raise RuntimeError("Image pins differ from checkout; rebuild the recipe image")
+    check_source_preparation(data_root, prepared, lock["target"])
+    if draft_on:
+        check_conversion(prepared, lock, versions)
 
 
 def prepare_runtime(source: Path) -> Path:
@@ -172,16 +117,12 @@ def main() -> None:
     if not isinstance(config, dict):
         raise RuntimeError(f"{recipe / 'config/tabby.yml'}: expected a YAML mapping")
     apply_overrides(config, args.context, args.vision == "on", args.draft == "on")
-    if pins.name and args.draft == "on":
-        draft = config["draft_model"]
-        draft["draft_model_dir"] = str(
-            exl3_layout.prepared_root(Path(draft["draft_model_dir"]), pins)
-        )
+    sys.path.append("/repo-scripts")
+    configure_models(config, recipe, pins, args.draft == "on", check_config=args.check_config)
     validate_sections(config)
     print(yaml_dump(config), flush=True)
     if args.check_config:
         return
-    verify_preparation(config, args.draft == "on", recipe, pins)
     device, name = gpu.selected_device()
     os.environ["HIP_VISIBLE_DEVICES"] = str(device)
     print(f"Selected {name} (original HIP index {device})", flush=True)

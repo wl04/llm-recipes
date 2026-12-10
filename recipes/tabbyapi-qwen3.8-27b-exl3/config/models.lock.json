@@ -3,17 +3,120 @@
     "repo_id": "turboderp/Qwen3.8-27B-exl3",
     "revision": "86b95530f9d365d90dd24d01a997a8de0cdf6c55",
     "directory": "qwen3.8-27b-exl3-3bpw",
-    "files": ["LICENSE", "README.md", "chat_template.jinja", "config.json", "generation_config.json", "merges.txt", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "quantization_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"]
+    "files": [
+      "LICENSE",
+      "README.md",
+      "chat_template.jinja",
+      "config.json",
+      "generation_config.json",
+      "merges.txt",
+      "model-00001-of-00002.safetensors",
+      "model-00002-of-00002.safetensors",
+      "model.safetensors.index.json",
+      "preprocessor_config.json",
+      "quantization_config.json",
+      "tokenizer.json",
+      "tokenizer_config.json",
+      "video_preprocessor_config.json",
+      "vocab.json"
+    ],
+    "inventory": {
+      "LICENSE": {
+        "size_bytes": 11544,
+        "git_blob_sha1": "f938136e3adacfd92be087f6e113b5d6d97f678f"
+      },
+      "README.md": {
+        "size_bytes": 65012,
+        "git_blob_sha1": "bc8aa0e396cd029c21cd773cca21830d0ded28ec"
+      },
+      "chat_template.jinja": {
+        "size_bytes": 8952,
+        "git_blob_sha1": "c0c686f9c38d70d179fb7b5f5aa7530bc913dda3"
+      },
+      "config.json": {
+        "size_bytes": 4621,
+        "git_blob_sha1": "6a3529a7622d9d2e6e763473f83fd5b115015461"
+      },
+      "generation_config.json": {
+        "size_bytes": 202,
+        "git_blob_sha1": "023756cfadf88e5bf69eefeee3e172f38c448d64"
+      },
+      "merges.txt": {
+        "size_bytes": 3353259,
+        "git_blob_sha1": "a494e019ca1502219fd0128658b979e5f05ae8e8"
+      },
+      "model-00001-of-00002.safetensors": {
+        "size_bytes": 8583387025,
+        "sha256": "904c0498d25d8ed5833ac7b706a8d6a8f3de5fa9521a126008e073cdd05aab3c"
+      },
+      "model-00002-of-00002.safetensors": {
+        "size_bytes": 4864963106,
+        "sha256": "afc0542979688c6cbc01787d13458203799f15ad298e1529d20a8bae328fc306"
+      },
+      "model.safetensors.index.json": {
+        "size_bytes": 238664,
+        "git_blob_sha1": "2882e4b5a74c525ba047cf9c57fbf9d488595efd"
+      },
+      "preprocessor_config.json": {
+        "size_bytes": 390,
+        "git_blob_sha1": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"
+      },
+      "quantization_config.json": {
+        "size_bytes": 629042,
+        "git_blob_sha1": "b8007f13bdb524f849cc870ce90d375a304a9980"
+      },
+      "tokenizer.json": {
+        "size_bytes": 12809320,
+        "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+      },
+      "tokenizer_config.json": {
+        "size_bytes": 17928,
+        "git_blob_sha1": "5de744b3fca2129d7186979ae47c06be33903243"
+      },
+      "video_preprocessor_config.json": {
+        "size_bytes": 385,
+        "git_blob_sha1": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe"
+      },
+      "vocab.json": {
+        "size_bytes": 6722759,
+        "git_blob_sha1": "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176"
+      }
+    }
   },
   "draft": {
     "repo_id": "z-lab/Qwen3.8-27B-DFlash2",
     "revision": "50307d4c4cde6860d4eee73e2547cd786fe8e8a4",
     "directory": "qwen3.8-27b-dflash2-source",
-    "files": ["README.md", "config.json", "model.safetensors"]
+    "files": [
+      "README.md",
+      "config.json",
+      "model.safetensors"
+    ],
+    "inventory": {
+      "README.md": {
+        "size_bytes": 5397,
+        "git_blob_sha1": "1ee0eb2b2f81767f40521b61245211e5400b81bc"
+      },
+      "config.json": {
+        "size_bytes": 1239,
+        "git_blob_sha1": "79279cc5665bced6f3cdaa2095a2ffe819497b2e"
+      },
+      "model.safetensors": {
+        "size_bytes": 3848817896,
+        "sha256": "67fc76d68dc5a9415511a4f394ef744d67510cd20e93b37cc2cc7d28e4bab65c"
+      }
+    }
   },
   "conversion": {
     "directory": "qwen3.8-27b-dflash2-exl3-3bpw",
     "work_directory": "draft-conversion-work",
-    "arguments": ["-b", "3.0", "--out_scales", "always", "-cb", "mul1"]
+    "arguments": [
+      "-b",
+      "3.0",
+      "--out_scales",
+      "always",
+      "-cb",
+      "mul1"
+    ]
   }
 }

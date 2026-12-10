@@ -69,12 +69,8 @@ def test_recipe_matches_preparation_and_client_with_native_configuration(name: s
         native = yaml.safe_load((config / "tabby.yml").read_text())
         port, model = native["network"]["port"], native["model"]["model_name"]
         assert native["model"]["max_seq_len"] == recipe.context
-        assert Path(native["model"]["model_dir"]) / model == root / lock["target"]["directory"]
-        draft = native["draft_model"]
-        assert (
-            Path(draft["draft_model_dir"]) / draft["draft_model_name"]
-            == root / lock["conversion"]["directory"]
-        )
+        assert model == lock["target"]["directory"]
+        assert native["draft_model"]["draft_model_name"] == lock["conversion"]["directory"]
     assert port == recipe.port
     providers = json.loads((config / "pi.models.json").read_text())["providers"]
     assert any(

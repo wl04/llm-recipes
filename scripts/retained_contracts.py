@@ -56,7 +56,9 @@ def _exl3_transfer_claims(
     recipe: Recipe, root: Path, scope: Path
 ) -> Iterator[dict[str, FileClaim]]:
     lock = _read_metadata(recipe.directory / "config/models.lock.json", "EXL3 model lock")
-    components: tuple[_Exl3Component, ...] = ("target", "draft", "converted")
+    components: tuple[_Exl3Component, ...] = (
+        ("converted",) if "inventory" in lock["target"] else ("target", "draft", "converted")
+    )
     for component in components:
         if component == "draft" and "draft" not in lock:
             continue
@@ -176,7 +178,12 @@ def _exl3_component_path(recipe: Recipe, lock: dict[str, Any], component: _Exl3C
     if not isinstance(entry, dict) or not _flat_name(entry.get("directory")):
         raise ValueError(f"Invalid EXL3 {component} directory")
     folder = Path(entry["directory"])
-    return _prepared(recipe) / folder if component == "converted" else folder
+    if component != "converted":
+        return folder
+    prepared = _prepared(recipe)
+    if "inventory" in lock["target"] and "/" not in recipe.runtime:
+        prepared = Path("prepared/base")
+    return prepared / folder
 
 
 def _exl3_source(lock: dict[str, Any], component: str) -> dict[str, Any]:
@@ -207,10 +214,11 @@ def _require_exl3_conversion(
     target = _exl3_source(lock, "target")
     arguments = lock["conversion"].get("arguments")
     recorded = receipt.get("arguments")
+    valid_target = receipt.get("target") if "inventory" in target else receipt.get("target", target)
     if (
         not build
         or receipt.get("build") != build
-        or receipt.get("target", target) != target
+        or valid_target != target
         or not isinstance(arguments, list)
         or not arguments
         or not isinstance(recorded, list)

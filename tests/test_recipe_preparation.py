@@ -1,6 +1,9 @@
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
+from exl3_fixtures import ARTIFACT, SOURCE_FILES, locked_source, restore_source
 from launcher import Recipe
 from readiness import ReadinessFinding, ReadinessReport
 from recipe_preparation import plan_recipe_preparation
@@ -31,7 +34,7 @@ def recipe(tmp_path: Path) -> Recipe:
     for path, content in (
         (
             recipe.directory / "config/models.lock.json",
-            '{"target": {"directory": "target", "files": ["config.json"]}, "draft": {}}',
+            json.dumps({"target": locked_source("target"), "draft": locked_source("draft")}),
         ),
         (recipe.runtime_directory / "runtime.json", '{"image": "test/exl3:v1"}'),
         (recipe.runtime_directory / "container/versions.lock.json", "{}"),
@@ -76,6 +79,7 @@ def test_plan_recipe_preparation_uses_effective_options_without_writing_models(
     assert plan.image_id == "sha256:" + "a" * 64
     assert [stage.name for stage in plan.stages] == ["download"]
     assert not plan.stages[0].gpu
+    assert set(plan.stages[0].files) == {f"target/{name}" for name in SOURCE_FILES}
     assert not models.exists()
 
 
@@ -119,8 +123,6 @@ def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
     adapter: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import hashlib
-    import json
     import sys
     from dataclasses import replace
 
@@ -132,17 +134,20 @@ def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
     recipe = replace(recipe, adapter=adapter)
 
     models = tmp_path / "models"
-    output = models / recipe.data_subpath / "target/config.json"
-    target_spec = {"directory": "target", "files": ["config.json"]}
-    digest = hashlib.sha256(b"fixture").hexdigest()
+    output = models / "models/target/config.json"
     if adapter == "strata":
         output = models / "models/test-model/new.gguf"
         lock = {
             "model_id": "test-model",
-            "files": [{"path": "new.gguf", "size_bytes": 7, "sha256": digest}],
+            "files": [
+                {
+                    "path": "new.gguf",
+                    "size_bytes": 7,
+                    "sha256": hashlib.sha256(b"fixture").hexdigest(),
+                }
+            ],
         }
         (recipe.directory / "config/models.lock.json").write_text(json.dumps(lock))
-    receipt = json.dumps({"source": target_spec, "sha256": {"config.json": digest}})
     image = "sha256:" + "a" * 64
     calls: list[str] = []
 
@@ -176,14 +181,31 @@ def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
             assert kwargs["approved_downloads"] == ("models/test-model/new.gguf",)
             assert (target.models / ".cache").is_dir()
         calls.append(action)
+        fixture = ""
+        if adapter == "tabbyapi":
+            approved = kwargs["approved_files"]
+            assert isinstance(approved, tuple)
+            assert set(approved) == {f"target/{name}" for name in SOURCE_FILES}
+            fixture = (
+                "sys.path.insert(0, sys.argv[5]); "
+                "from exl3_artifacts import inspect_source, record_source_preparation; "
+                "spec = json.loads(sys.argv[2]); "
+                "files = json.loads(sys.argv[3]); "
+                "[(path.parent / name).write_text(content) for name, content in files.items()]; "
+                "records, _ = inspect_source(path.parent, spec, verify=True); "
+                "record_source_preparation(Path(sys.argv[4]), spec, records)"
+            )
         return [
             sys.executable,
             "-c",
-            "from pathlib import Path; import sys; path = Path(sys.argv[1]); "
-            "path.parent.mkdir(parents=True); path.write_bytes(b'fixture'); "
-            "path.with_name('prepared.json').write_text(sys.argv[2])",
+            "from pathlib import Path; import sys, json; path = Path(sys.argv[1]); "
+            "path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b'fixture'); "
+            + fixture,
             str(output),
-            receipt,
+            json.dumps(locked_source("target")),
+            json.dumps({name: blob.decode() for name, blob in SOURCE_FILES.items()}),
+            str(models / recipe.data_subpath / "prepared/base"),
+            str(recipe_preparation.SCRIPTS),
         ]
 
     monkeypatch.setattr(recipe_preparation, "inspect_recipe", inspect)
@@ -191,15 +213,16 @@ def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
     monkeypatch.setattr(recipe_preparation, "confirm_container_stopped", lambda recipe, name: None)
     monkeypatch.setattr(recipe_preparation, "exl3_command", fake_download)
     monkeypatch.setattr(recipe_preparation, "strata_command", fake_download)
-    monkeypatch.setattr(
-        doctor,
-        "check_prepared",
-        lambda recipe, models: doctor.Finding(
-            "Prepared models",
-            "PASS" if output.is_file() else "FAIL",
-            "target",
-        ),
-    )
+    if adapter == "strata":
+        monkeypatch.setattr(
+            doctor,
+            "check_prepared",
+            lambda recipe, models: doctor.Finding(
+                "Prepared models",
+                "PASS" if output.is_file() else "FAIL",
+                "target",
+            ),
+        )
     plan = plan_recipe_preparation(recipe, models)
 
     job, state = prepare_recipe(plan, prefix=tmp_path / "prefix")
@@ -291,7 +314,6 @@ def test_prepare_cli_accepts_tracked_comfyui_workflow_without_docker(
 def test_prepare_recipe_requires_new_approval_when_equal_size_missing_assets_change(
     tmp_path: Path,
 ) -> None:
-    import hashlib
     import json
 
     from recipe_preparation import prepare_recipe
@@ -342,23 +364,52 @@ def test_prepare_recipe_requires_new_approval_when_equal_size_missing_assets_cha
     assert second.read_bytes() == b"asset"
 
 
-def test_verify_downloads_rejects_nonempty_file_with_wrong_checksum(
-    tmp_path: Path,
-    recipe: Recipe,
+def test_plan_recipe_preparation_verifies_restored_bundle_without_network(
+    tmp_path: Path, recipe: Recipe, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import json
+    import recipe_preparation
 
+    monkeypatch.setattr(
+        recipe_preparation,
+        "inspect_recipe",
+        lambda selected, root: ReadinessReport(
+            selected.name,
+            str(root),
+            selected.runtime,
+            selected.image,
+            selected.context,
+            selected.draft,
+            selected.vision,
+            "now",
+            "now",
+            (ReadinessFinding("models", "needs-preparation", "Unverified"),),
+        ),
+    )
+    restore_source(tmp_path, "target")
+
+    plan = plan_recipe_preparation(recipe, tmp_path)
+
+    assert not plan.blockers
+    [stage] = plan.stages
+    assert stage.name == "download"
+    assert not stage.network
+    assert not stage.files
+    assert not (tmp_path / recipe.data_subpath / "prepared").exists()
+
+
+def test_verify_downloads_rejects_changed_source_after_preparation(
+    tmp_path: Path, recipe: Recipe
+) -> None:
+    from exl3_artifacts import inspect_source, record_source_preparation
     from recipe_preparation import _verify_downloads
 
-    output = tmp_path / recipe.data_subpath / "target"
-    output.mkdir(parents=True)
-    (output / "config.json").write_text("truncated")
-    spec = {"directory": "target", "files": ["config.json"]}
-    (output / "prepared.json").write_text(
-        json.dumps({"source": spec, "sha256": {"config.json": "0" * 64}})
-    )
+    spec = locked_source("target")
+    folder = restore_source(tmp_path, "target")
+    identities, _ = inspect_source(folder, spec, verify=True)
+    record_source_preparation(tmp_path / recipe.data_subpath / "prepared/base", spec, identities)
+    (folder / ARTIFACT).write_bytes(b"!" * len(SOURCE_FILES[ARTIFACT]))
 
-    with pytest.raises(ValueError, match="checksum differs"):
+    with pytest.raises(ValueError, match="Stale EXL3 source verification"):
         _verify_downloads(recipe, tmp_path, source=False)
 
 

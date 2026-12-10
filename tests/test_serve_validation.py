@@ -5,10 +5,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from exl3_artifacts import inspect_source, receipt_path, record_source_preparation
+from exl3_fixtures import locked_source, restore_source, write_conversion
 from ruamel.yaml import YAML
 
 RECIPE_SCRIPTS = Path(__file__).resolve().parents[1] / "runtimes" / "exllamav3-tabbyapi" / "scripts"
@@ -22,19 +23,16 @@ def tabby_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     recipe = tmp_path / "recipe"
     config = recipe / "config"
     config.mkdir(parents=True)
-    weights = tmp_path / "weights"
-    model = weights / "target"
-    model.mkdir(parents=True)
-    (model / "config.json").write_text("{}")
-    (model / "model.safetensors").write_bytes(b"weights")
-    spec = {"files": ["config.json", "model.safetensors"]}
-    write_manifest(model, {"source": spec, "sha256": dict.fromkeys(spec["files"], "fixture")})
+    data = tmp_path / "data"
+    model = restore_source(data, "target")
+    spec = locked_source("target")
+    prepared = data / "recipes/recipe/prepared/base"
+    identities, _ = inspect_source(model, spec, verify=True)
+    record_source_preparation(prepared, spec, identities)
     (config / "launch.json").write_text('{"runtime":"exllamav3-tabbyapi"}')
     (config / "models.lock.json").write_text(json.dumps({"target": spec}))
     (config / "tabby.yml").write_text(
-        json.dumps(
-            {"model": {"model_dir": str(weights), "model_name": "target"}, "draft_model": {}}
-        )
+        json.dumps({"model": {"model_name": "target"}, "draft_model": {}})
     )
     runtime = tmp_path / "runtime"
     (runtime / "container").mkdir(parents=True)
@@ -45,7 +43,9 @@ def tabby_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     monkeypatch.setattr(
         serve,
         "Path",
-        lambda path: image_lock if path == "/opt/build/versions.lock.json" else Path(path),
+        lambda path: {"/opt/build/versions.lock.json": image_lock, "/models": data}.get(
+            path, Path(path)
+        ),
     )
     monkeypatch.setattr(serve, "RUNTIME", runtime)
     # The upstream TabbyAPI schema is only installed in the image.
@@ -53,7 +53,7 @@ def tabby_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     monkeypatch.setattr(
         sys, "argv", ["serve.py", "--recipe", str(recipe), "--draft", "off", "--context", "8192"]
     )
-    return image_lock, model / "prepared.json"
+    return image_lock, receipt_path(prepared, spec)
 
 
 def test_main_passes_validated_settings_to_tabby_when_preparation_matches(
@@ -79,148 +79,41 @@ def test_main_passes_validated_settings_to_tabby_when_preparation_matches(
     config = YAML(typ="safe").load(config_path)
     assert config["model"]["max_seq_len"] == config["model"]["cache_size"] == 8192
     assert config["draft_model"]["draft_mode"] == "disabled"
+    assert config["model"]["model_name"] == "target"
+    assert config["model"]["model_dir"] == str(tmp_path / "data/models")
     assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
 
 
 @pytest.mark.parametrize(
     ("mismatch", "message"),
-    [("image", "Image pins differ"), ("receipt", "prepared model does not match the locked spec")],
+    [
+        ("image", "Image pins differ"),
+        ("receipt", "Stale EXL3 source verification"),
+        ("changed", "Stale EXL3 source verification"),
+    ],
 )
 def test_main_refuses_tabby_startup_when_preparation_is_stale(
-    tabby_startup: tuple[Path, Path], mismatch: str, message: str, monkeypatch: pytest.MonkeyPatch
+    tabby_startup: tuple[Path, Path],
+    mismatch: str,
+    message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     image_lock, receipt = tabby_startup
-    (image_lock if mismatch == "image" else receipt).write_text('{"source":{},"sha256":{}}')
+    if mismatch == "changed":
+        (tmp_path / "data/models/target/config.json").write_bytes(b"!!")
+    else:
+        (image_lock if mismatch == "image" else receipt).write_text('{"source":{},"sha256":{}}')
     probe = Mock(side_effect=AssertionError("Unexpected GPU probe"))
     execv = Mock(side_effect=AssertionError("Unexpected engine launch"))
     monkeypatch.setattr(subprocess, "check_output", probe)
     monkeypatch.setattr(os, "execv", execv)
 
-    with pytest.raises(RuntimeError, match=message):
+    with pytest.raises((RuntimeError, ValueError), match=message):
         serve.main()
 
     probe.assert_not_called()
     execv.assert_not_called()
-
-
-def write_manifest(directory: Path, manifest: Any) -> Path:
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / "prepared.json"
-    path.write_text(json.dumps(manifest))
-    return path
-
-
-def test_verify_prepared_manifest_passes_when_metadata_matches_spec() -> None:
-    spec = {
-        "repo_id": "repo",
-        "revision": "abc",
-        "directory": "model",
-        "files": ["config.json", "weights.safetensors"],
-    }
-    manifest = {"source": spec, "sha256": {"config.json": "a", "weights.safetensors": "b"}}
-
-    serve.verify_prepared_manifest(manifest, spec, Path("/models/model"))
-
-
-def test_verify_prepared_manifest_fails_when_source_spec_mismatches() -> None:
-    spec = {"repo_id": "repo", "revision": "abc", "directory": "model", "files": ["config.json"]}
-    wrong_revision = dict(spec, revision="def")
-    manifest = {"source": wrong_revision, "sha256": {"config.json": "a"}}
-
-    with pytest.raises(RuntimeError, match="does not match the locked spec"):
-        serve.verify_prepared_manifest(manifest, spec, Path("/models/model"))
-
-
-def test_verify_prepared_manifest_accepts_extra_files_in_converted_output() -> None:
-    spec = {"repo_id": "repo", "revision": "abc", "directory": "model", "files": ["config.json"]}
-    manifest = {
-        "source": spec,
-        "sha256": {"config.json": "a", "quantization_config.json": "b", "source.json": "c"},
-    }
-
-    serve.verify_prepared_manifest(manifest, spec, Path("/models/model"))
-
-
-def test_verify_prepared_manifest_fails_when_locked_file_is_missing() -> None:
-    spec = {
-        "repo_id": "repo",
-        "revision": "abc",
-        "directory": "model",
-        "files": ["config.json", "weights.safetensors"],
-    }
-    manifest = {"source": spec, "sha256": {"config.json": "a"}}
-
-    with pytest.raises(RuntimeError, match="incomplete"):
-        serve.verify_prepared_manifest(manifest, spec, Path("/models/model"))
-
-
-def test_verify_prepared_manifest_fails_when_checksums_are_empty() -> None:
-    spec = {"repo_id": "repo", "revision": "abc", "directory": "model", "files": []}
-    manifest = {"source": spec, "sha256": {}}
-
-    with pytest.raises(RuntimeError, match="no file checksums"):
-        serve.verify_prepared_manifest(manifest, spec, Path("/models/model"))
-
-
-def test_verify_prepared_manifest_fails_when_manifest_is_not_an_object() -> None:
-    spec = {"repo_id": "repo", "revision": "abc", "directory": "model", "files": []}
-
-    with pytest.raises(RuntimeError, match="not a JSON object"):
-        serve.verify_prepared_manifest(["unrelated"], spec, Path("/models/model"))
-
-
-def test_verify_draft_manifest_fails_when_build_pins_differ() -> None:
-    spec = {"repo_id": "repo", "revision": "abc", "directory": "draft", "files": ["config.json"]}
-    conversion = {"arguments": ["-b", "3.0"]}
-    recipe_lock = {"torch_version": "2.14.0"}
-    manifest = {
-        "source": spec,
-        "sha256": {"config.json": "a"},
-        "build": {"torch_version": "2.13.0"},
-        "arguments": ["-i", "/in", "-o", "/out", "-d", "0", "-b", "3.0"],
-    }
-
-    with pytest.raises(RuntimeError, match="different build pins"):
-        serve.verify_draft_manifest(manifest, spec, conversion, recipe_lock, Path("/models/draft"))
-
-
-def test_verify_draft_manifest_fails_when_conversion_arguments_differ() -> None:
-    spec = {"repo_id": "repo", "revision": "abc", "directory": "draft", "files": ["config.json"]}
-    conversion = {"arguments": ["-b", "3.0", "-cb", "mul1"]}
-    recipe_lock = {"torch_version": "2.14.0"}
-    manifest = {
-        "source": spec,
-        "sha256": {"config.json": "a"},
-        "build": recipe_lock,
-        "arguments": ["-i", "/in", "-o", "/out", "-d", "0", "-b", "2.0"],
-    }
-
-    with pytest.raises(RuntimeError, match="different conversion settings"):
-        serve.verify_draft_manifest(manifest, spec, conversion, recipe_lock, Path("/models/draft"))
-
-
-def test_verify_draft_manifest_passes_when_metadata_matches_lock() -> None:
-    spec = {"repo_id": "repo", "revision": "abc", "directory": "draft", "files": ["config.json"]}
-    conversion = {"arguments": ["-b", "3.0", "-cb", "mul1"]}
-    recipe_lock = {"torch_version": "2.14.0"}
-    manifest = {
-        "source": spec,
-        "sha256": {"config.json": "a"},
-        "build": recipe_lock,
-        "arguments": ["-i", "/in", "-o", "/out", "-d", "0", "-b", "3.0", "-cb", "mul1"],
-    }
-
-    serve.verify_draft_manifest(manifest, spec, conversion, recipe_lock, Path("/models/draft"))
-
-
-def test_load_json_object_reports_missing_and_malformed_fields(tmp_path: Path) -> None:
-    path = write_manifest(tmp_path, {"source": "unrelated"})
-
-    with pytest.raises(RuntimeError, match="missing field: sha256"):
-        serve.check_manifest_file(path, ("source", "sha256"))
-    path.write_text("{ not json")
-    with pytest.raises(RuntimeError, match="not valid JSON"):
-        serve.check_manifest_file(path, ("source", "sha256"))
 
 
 @pytest.mark.parametrize("contents", [None, "{ not json"], ids=["missing", "malformed"])
@@ -289,15 +182,18 @@ def test_main_selects_draft_and_build_from_recipe_release(
     image_lock, _ = tabby_startup
     config = tmp_path / "recipe/config"
     key = "v1.6.6-rocm10.2"
-    spec = {"files": ["config.json", "model.safetensors"]}
+    spec = locked_source("target")
     (config / "launch.json").write_text(
         json.dumps({"runtime": f"exllamav3-tabbyapi/releases/{key}"})
     )
-    models = {"target": spec, "draft": spec, "conversion": {"arguments": ["-b", "3"]}}
+    models = {
+        "target": spec,
+        "draft": locked_source("original"),
+        "conversion": {"arguments": ["-b", "3"], "directory": "draft"},
+    }
     (config / "models.lock.json").write_text(json.dumps(models))
     native = json.loads((config / "tabby.yml").read_text())
     native["draft_model"] = {
-        "draft_model_dir": str(tmp_path / "weights"),
         "draft_model_name": "draft",
     }
     (config / "tabby.yml").write_text(json.dumps(native))
@@ -305,19 +201,8 @@ def test_main_selects_draft_and_build_from_recipe_release(
     pins.mkdir(parents=True)
     image_lock.write_text('{"version":"candidate"}')
     (pins / "versions.lock.json").write_text(image_lock.read_text())
-    draft = tmp_path / "weights/prepared" / key / "draft"
-    draft.mkdir(parents=True)
-    (draft / "config.json").write_text("{}")
-    (draft / "model.safetensors").write_bytes(b"weights")
-    write_manifest(
-        draft,
-        {
-            "source": spec,
-            "build": {"version": "candidate"},
-            "arguments": ["-b", "3"],
-            "sha256": dict.fromkeys(spec["files"], "fixture"),
-        },
-    )
+    draft = tmp_path / "data/recipes/recipe/prepared" / key / "draft"
+    write_conversion(draft, models, {"version": "candidate"})
     instance = tmp_path / "server"
     instance.mkdir()
     monkeypatch.chdir(tmp_path)
@@ -330,5 +215,5 @@ def test_main_selects_draft_and_build_from_recipe_release(
     serve.main()
 
     served = YAML(typ="safe").load(instance / "config.yml")
-    assert served["model"]["model_dir"] == str(tmp_path / "weights")
+    assert served["model"]["model_dir"] == str(tmp_path / "data/models")
     assert served["draft_model"]["draft_model_dir"] == str(draft.parent)

@@ -25,6 +25,8 @@ from build_runtime import comfyui_build_fingerprint
 from check_comfyui import load_checkpoint
 from command_hints import command_hint
 from doctor import check_configuration, check_prepared, read_json
+from exl3_artifacts import locked_files as locked_exl3_files
+from exl3_artifacts import source_path as exl3_source_path
 from launcher import Recipe, discover_recipes
 from lifecycle_locks import data_guard, trial_guard
 from model_artifacts import artifact_path, source_bundle
@@ -302,22 +304,16 @@ def select_recipes(
                 selected.append(recipe)
             continue
         lock = read_json(recipe.directory / "config/models.lock.json")
-        if recipe.adapter == "strata":
+        if recipe.adapter == "tabbyapi":
+            present = exl3_source_path(models, lock["target"]).is_dir()
+        else:
             bundle = source_bundle(models, lock["model_id"])
             candidates = (artifact_path(bundle, file["path"]) for file in lock["files"])
-            if any(path.is_file() for path in candidates) or (root / "prepared").is_dir():
-                selected.append(recipe)
-            continue
-        markers = (
-            lock["target"]["directory"],
-            lock["draft"]["directory"],
-            lock["conversion"]["directory"],
-            "prepared",
-        )
-        if any((root / path).exists() for path in markers):
+            present = any(path.is_file() for path in candidates) or (root / "prepared").is_dir()
+        if present:
             selected.append(recipe)
     if not selected:
-        raise ValueError(f"No local {runtime} model installations under {models / 'recipes'}")
+        raise ValueError(f"No local {runtime} model installations under {models}")
     return selected
 
 
@@ -471,15 +467,7 @@ def validate_exl3_lock(lock: dict[str, Any]) -> None:
     dirs = []
     for spec in (lock["target"], lock["draft"]):
         dirs.append(local_name(spec["directory"], flat=True))
-        if not re.fullmatch(r"[a-f0-9]{40}", spec["revision"]):
-            raise ValueError(f"Expected a pinned revision for {spec['directory']}")
-        files = [local_name(name, flat=True) for name in spec["files"]]
-        if (
-            len(files) != len(set(files))
-            or "config.json" not in files
-            or not any(name.endswith(".safetensors") for name in files)
-        ):
-            raise ValueError(f"Incomplete or duplicate artifact paths for {spec['directory']}")
+        locked_exl3_files(spec)
     conversion = lock["conversion"]
     dirs.extend(
         local_name(conversion[field], flat=True) for field in ("directory", "work_directory")

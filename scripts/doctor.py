@@ -11,15 +11,14 @@ from urllib.parse import urlsplit
 
 from check_comfyui import load_checkpoint, read_object
 from command_hints import command_hint
+from exl3_artifacts import check_conversion, check_source_preparation, locked_files, prepared_root
 from launcher import Recipe
 from model_artifacts import (
     artifact_path,
-    check_exl3_inventory,
     sha256,
     source_bundle,
     strata_pack_path,
     strata_requires_hadamard,
-    verify_inventory,
     verify_output_receipt,
 )
 from prepare_comfyui_models import verify_checkpoint
@@ -136,7 +135,10 @@ def check_prepared(recipe: Recipe, models: Path, *, verify: bool = False) -> Fin
         if recipe.adapter == "strata":
             _check_strata_preparation(lock, versions, root, recipe, verify=verify)
         else:
-            _check_exl3_preparation(lock, versions, root, recipe, verify=verify)
+            prepared = _exl3_prepared(recipe, models)
+            check_source_preparation(models, prepared, lock["target"], verify=verify)
+            if recipe.draft == "on":
+                check_conversion(prepared, lock, versions, verify=verify)
         return Finding("Prepared models", "PASS", f"Metadata and required artifacts: {root}")
     except (OSError, ValueError, KeyError, TypeError) as error:
         code = failure_code(error)
@@ -204,55 +206,9 @@ def _check_strata_preparation(
         require_file(prepared / filename)
 
 
-def _check_exl3_preparation(
-    lock: dict[str, Any],
-    versions: dict[str, Any],
-    root: Path,
-    recipe: Recipe,
-    *,
-    include_target: bool = True,
-    verify: bool = False,
-) -> None:
-    """Verify the preparation receipt and the artifacts of the target and converted draft."""
-    entries = [(lock["target"]["directory"], lock["target"], False)] if include_target else []
-    if recipe.draft == "on":
-        entries.append((lock["conversion"]["directory"], lock["draft"], True))
-    for directory, spec, converted in entries:
-        parent = (
-            root / "prepared" / recipe.runtime_directory.name
-            if converted and "/" in recipe.runtime
-            else root
-        )
-        folder = parent / directory
-        if verify:
-            artifact_path(folder, "prepared.json")
-        receipt = read_json(folder / "prepared.json")
-        if receipt.get("source") != spec:
-            raise ValueError(f"Model lock differs from preparation receipt: {folder}")
-        checksums = receipt.get("sha256")
-        if not isinstance(checksums, dict) or not checksums:
-            raise ValueError(f"Missing artifact checksums: {folder}")
-        if verify:
-            check_exl3_inventory(folder, set(checksums))
-        if converted:
-            _check_conversion_receipt(receipt, lock, versions, checksums, folder)
-            if receipt.get("target", lock["target"]) != lock["target"]:
-                raise ValueError(f"Draft was prepared for a different target: {folder}")
-            if include_target and "target_inventory" in receipt:
-                verify_inventory(
-                    root / lock["target"]["directory"], receipt["target_inventory"], sizes_only=True
-                )
-            if "inventory" in receipt:
-                if set(receipt["inventory"]) != set(checksums):
-                    raise ValueError(f"Incomplete converted draft inventory: {folder}")
-                verify_inventory(folder, receipt["inventory"], sizes_only=True)
-        elif not set(spec["files"]).issubset(checksums):
-            raise ValueError(f"Incomplete target manifest: {folder}")
-        require_file(folder / "config.json")
-        for filename in checksums:
-            require_file(folder / filename)
-            if verify and sha256(artifact_path(folder, filename)) != checksums[filename]:
-                raise ValueError(f"Model checksum differs from the receipt: {folder / filename}")
+def _exl3_prepared(recipe: Recipe, models: Path) -> Path:
+    key = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
+    return prepared_root(models / recipe.data_subpath, key)
 
 
 def check_exl3_draft(recipe: Recipe, models: Path) -> Finding:
@@ -260,30 +216,10 @@ def check_exl3_draft(recipe: Recipe, models: Path) -> Finding:
     try:
         lock = read_json(recipe.directory / "config/models.lock.json")
         versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
-        _check_exl3_preparation(
-            lock, versions, models / recipe.data_subpath, recipe, include_target=False
-        )
+        check_conversion(_exl3_prepared(recipe, models), lock, versions)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return Finding("Converted draft", "FAIL", str(error), code=failure_code(error))
     return Finding("Converted draft", "PASS", "Conversion metadata and files are present")
-
-
-def _check_conversion_receipt(
-    receipt: dict[str, Any],
-    lock: dict[str, Any],
-    versions: dict[str, Any],
-    checksums: dict[str, Any],
-    folder: Path,
-) -> None:
-    """Verify a converted draft folder against the conversion lock."""
-    arguments = lock["conversion"]["arguments"]
-    if (
-        receipt.get("build") != versions
-        or receipt.get("arguments", [])[-len(arguments) :] != arguments
-    ):
-        raise ValueError(f"Draft conversion lock differs: {folder}")
-    if not any(name.endswith(".safetensors") for name in checksums):
-        raise ValueError(f"Missing converted weights: {folder}")
 
 
 def check_configuration(recipe: Recipe) -> Finding:
@@ -311,7 +247,7 @@ def check_configuration(recipe: Recipe) -> Finding:
                     "(see development setup).",
                     code="unavailable",
                 )
-            port, model = _tabby_endpoints(folder, lock, root, recipe, yaml)
+            port, model = _tabby_endpoints(folder, lock, recipe, yaml)
         if port != recipe.port:
             raise ValueError("Native port differs from launch.json; align the container ports")
         if not (folder / "pi.models.json").exists():
@@ -361,7 +297,7 @@ def _strata_endpoints(
 
 
 def _tabby_endpoints(
-    folder: Path, lock: dict[str, Any], root: Path, recipe: Recipe, yaml: ModuleType
+    folder: Path, lock: dict[str, Any], recipe: Recipe, yaml: ModuleType
 ) -> tuple[int, str]:
     """Port and model ID TabbyAPI is configured with, checked against the locked directories."""
     try:
@@ -369,15 +305,15 @@ def _tabby_endpoints(
     except yaml.YAMLError as error:
         raise ValueError(f"Invalid tabby.yml: {error}") from error
     port, model = native["network"]["port"], native["model"]["model_name"]
-    if Path(native["model"]["model_dir"]) / model != root / lock["target"]["directory"]:
-        raise ValueError("Target path differs from the preparation directory")
-    if recipe.draft == "on":
-        draft = native["draft_model"]
-        if (
-            Path(draft["draft_model_dir"]) / draft["draft_model_name"]
-            != root / lock["conversion"]["directory"]
-        ):
-            raise ValueError("Draft path differs from the preparation directory")
+    locked_files(lock["target"])
+    locked_files(lock["draft"])
+    if model != lock["target"]["directory"]:
+        raise ValueError("TabbyAPI model name differs from the locked target ID")
+    if (
+        recipe.draft == "on"
+        and native["draft_model"]["draft_model_name"] != lock["conversion"]["directory"]
+    ):
+        raise ValueError("TabbyAPI draft name differs from the locked output name")
     return port, model
 
 

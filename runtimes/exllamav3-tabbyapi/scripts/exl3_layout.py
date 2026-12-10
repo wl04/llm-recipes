@@ -40,10 +40,6 @@ def selection(recipe: Path) -> Path:
     return Path(runtime).relative_to("exllamav3-tabbyapi")
 
 
-def prepared_root(root: Path, pins: Path) -> Path:
-    return root / "prepared" / pins.name if pins.name else root
-
-
 def check_inventory(folder: Path, names: set[str]) -> None:
     """Verify the published EXL3 file list and any referenced weight shards."""
     from model_artifacts import check_exl3_inventory

@@ -12,6 +12,7 @@ import yaml
 from baseline import api, workloads
 from baseline.lifecycle import ContainerControl, LifecycleError, maintain_sudo_ticket
 from doctor import read_json
+from exl3_artifacts import check_source_preparation, conversion_path, prepared_root, receipt_path
 from launcher import Recipe, file_sha256, recipe_config_files, resolve_launch_options, select_image
 
 STARTUP_TIMEOUT_S = 180.0
@@ -29,9 +30,12 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
             receipts.append(inventory)
     else:
         lock = read_json(recipe.directory / "config/models.lock.json")
-        receipts = [root / lock["target"]["directory"] / "prepared.json"]
+        release = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
+        prepared = prepared_root(root, release)
+        check_source_preparation(models, prepared, lock["target"])
+        receipts = [receipt_path(prepared, lock["target"])]
         if recipe.draft == "on":
-            receipts.append(prepared / lock["conversion"]["directory"] / "prepared.json")
+            receipts.append(conversion_path(prepared, lock) / "prepared.json")
     inputs = (
         *recipe_config_files(recipe),
         recipe.runtime_directory / "runtime.json",

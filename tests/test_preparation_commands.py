@@ -23,7 +23,8 @@ def test_exl3_command_preserves_selection_without_mutating_files(target: Prepara
     assert f"type=bind,src={target.recipe},dst=/recipes/example,readonly" in command
     assert f"type=bind,src={target.runtime},dst=/runtime,readonly" in command
     assert f"type=bind,src={target.scripts},dst=/repo-scripts,readonly" in command
-    assert f"type=bind,src={target.models},dst=/models" in command
+    assert f"type=bind,src={target.models},dst=/models,readonly" in command
+    assert f"type=bind,src={target.models / 'models'},dst=/models/models" in command
     assert target.image in command
     assert command[-2:] == ["download", "--no-draft"]
     assert not any(argument.startswith("--device") for argument in command)
@@ -40,6 +41,8 @@ def test_exl3_command_grants_gpu_access_only_for_required_conversion(
     assert "44" in command
     assert "109" in command
     assert command[-1] == "quantize-draft"
+    assert f"type=bind,src={target.models},dst=/models,readonly" in command
+    assert not any("dst=/models/models" in item for item in command)
 
 
 def test_exl3_command_keeps_target_only_upgrade_offline_without_gpu(
@@ -208,7 +211,8 @@ def test_prepare_direct_uses_shared_planner_when_data_root_is_available(
 
     assert result.returncode == 0, result.stderr
     assert image in result.stderr.splitlines()
-    assert f"type=bind,src={models},dst=/models" in result.stderr.splitlines()
+    suffix = ",readonly" if adapter == "tabbyapi" else ""
+    assert f"type=bind,src={models},dst=/models{suffix}" in result.stderr.splitlines()
     assert models.is_dir()
 
 
@@ -277,3 +281,14 @@ def test_upgrade_preparation_forwards_private_interpreter_and_immutable_image(
         "upgrade-local",
     ]
     assert commands[0][-1] == "--no-draft"
+
+
+def test_exl3_command_keeps_restored_bundle_verification_offline_and_read_only(
+    target: PreparationTarget,
+) -> None:
+    command = exl3_command(target, "download", uid=1000, gid=1001, approved_files=())
+
+    assert command[-2:] == ["download", "--approved-files"]
+    assert "--network=none" in command
+    assert f"type=bind,src={target.models},dst=/models,readonly" in command
+    assert not any("dst=/models/models" in item for item in command)

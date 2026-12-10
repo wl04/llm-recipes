@@ -180,6 +180,8 @@ class PreparationScreen(ModalScreen[str]):
                 f"GPU {'yes' if step.gpu else 'no'}, extra disk {space}\n",
                 style="cyan",
             )
+            for file in step.files:
+                text.append(f"  {file}\n")
         for warning in plan.warnings:
             text.append(f"Warning: {warning}\n", style="yellow")
         for blocker in plan.blockers:

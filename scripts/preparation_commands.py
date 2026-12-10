@@ -5,6 +5,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from exl3_artifacts import writable_paths as exl3_writable_paths
 from launcher import gpu_access_args, image_reference, instance_name, mount
 
 
@@ -19,17 +20,17 @@ class PreparationTarget:
     image: str
 
 
-def _mounts(target: PreparationTarget, *, data_readonly: bool = False) -> list[str]:
+def _mounts(target: PreparationTarget, *, readonly: bool = False) -> list[str]:
     arguments: list[str] = []
-    for source, destination, readonly in (
+    for source, destination, read_only in (
         (target.recipe, f"/recipes/{target.recipe.name}", True),
         (target.runtime, "/runtime", True),
-        (target.models, "/models", data_readonly),
+        (target.models, "/models", readonly),
         (target.scripts, "/repo-scripts", True),
     ):
         if not source.is_absolute():
             raise ValueError(f"Preparation paths must be absolute: {source}")
-        arguments += mount(source, destination, readonly=readonly)
+        arguments += mount(source, destination, readonly=read_only)
     instance_name(target.recipe.name)
     return arguments
 
@@ -83,6 +84,7 @@ def exl3_command(
     verify: bool = False,
     operation_id: str | None = None,
     noninteractive: bool = False,
+    approved_files: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Plan target downloads, draft conversion, or an offline local upgrade."""
     if action not in {"download", "quantize-draft", "upgrade-local"}:
@@ -91,15 +93,22 @@ def exl3_command(
         raise ValueError("Draft conversion cannot be disabled for quantize-draft")
     if action != "upgrade-local" and (donor != "base" or allow_copy or verify):
         raise ValueError("Donor, copy and verification options require upgrade-local")
-    mounts = _mounts(target)
+    if action != "download" and approved_files is not None:
+        raise ValueError("Approved files require download preparation")
+    write_sources = action == "download" and approved_files != ()
+    mounts = _mounts(target, readonly=True)
+    recipe_data = Path("recipes") / instance_name(target.recipe.name)
+    for path in exl3_writable_paths(recipe_data, write_sources=write_sources):
+        mounts += mount(target.models / path, f"/models/{path}")
     local = action == "upgrade-local"
+    offline = local or (action == "download" and not write_sources)
     command = _container(
         target,
         uid=uid,
         gid=gid,
         operation_id=operation_id,
         noninteractive=noninteractive,
-        offline=local,
+        offline=offline,
     )
     if action == "quantize-draft" or (local and use_draft):
         command += gpu_access_args(groups or [])
@@ -109,7 +118,7 @@ def exl3_command(
         "TRITON_CACHE_DIR=/models/.cache/triton",
     ):
         command += ["--env", setting]
-    if local:
+    if offline:
         command += ["--env", "HF_HUB_OFFLINE=1"]
     command += [
         *mounts,
@@ -120,6 +129,8 @@ def exl3_command(
         f"/recipes/{target.recipe.name}",
         action,
     ]
+    if approved_files is not None:
+        command += ["--approved-files", *approved_files]
     if local:
         command += ["--donor", _donor(donor)]
     if allow_copy:
@@ -149,7 +160,7 @@ def strata_command(
     """Plan Strata's CPU-side artifact preparation without probing Docker or devices."""
     if local_only and not (use_draft and use_vision):
         raise ValueError("Local upgrade preparation requires the full artifact set")
-    mounts = _mounts(target, data_readonly=local_only)
+    mounts = _mounts(target, readonly=local_only)
     command = _container(
         target,
         uid=uid,

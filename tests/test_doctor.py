@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import doctor
 import pytest
+from exl3_fixtures import locked_source, restore_source
 from launcher import discover_recipes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,45 +97,56 @@ def test_prepared_checks_sizes_and_missing_artifacts_for_strata(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
-    ("omission", "detail"),
-    [
-        (None, "checksum"),
-        ("index", "Incomplete EXL3 shard index"),
-        ("shard", "Incomplete EXL3 shard index"),
-    ],
+    "missing", ["tokenizer.json", "config.json", "model-00002-of-00002.safetensors"]
 )
-def test_check_prepared_detects_invalid_exl3_receipt_with_full_verification(
-    tmp_path: Path,
-    omission: str | None,
-    detail: str,
+def test_check_prepared_detects_missing_locked_sidecar_or_shard(
+    tmp_path: Path, missing: str
 ) -> None:
     from dataclasses import replace
 
     original = next(recipe for recipe in RECIPES.values() if recipe.adapter == "tabbyapi")
-    recipe_dir = tmp_path / "recipe"
-    (recipe_dir / "config").mkdir(parents=True)
-    spec = {"directory": "weights", "files": ["config.json"]}
-    (recipe_dir / "config/models.lock.json").write_text(json.dumps({"target": spec}))
-    recipe = replace(original, directory=recipe_dir, draft="off")
-    models = tmp_path / "models"
-    weights = models / recipe.data_subpath / "weights"
-    weights.mkdir(parents=True)
-    (weights / "config.json").write_bytes(b"abc")
-    (weights / "model.safetensors").write_bytes(b"payload")
-    hashes = {"config.json": "0" * 64, "model.safetensors": "0" * 64}
-    if omission:
-        index = "model.safetensors.index.json"
-        (weights / index).write_text('{"weight_map":{"weights":"missing.safetensors"}}')
-        if omission == "shard":
-            hashes[index] = "0" * 64
-    receipt = {"source": spec, "sha256": hashes}
-    (weights / "prepared.json").write_text(json.dumps(receipt))
-    assert doctor.check_prepared(recipe, models).status == "PASS"
+    config = tmp_path / "recipe/config"
+    config.mkdir(parents=True)
+    files = {
+        "config.json": b"{}",
+        "tokenizer.json": b"{}",
+        "model-00001-of-00002.safetensors": b"one",
+        "model-00002-of-00002.safetensors": b"two",
+        "model.safetensors.index.json": (
+            b'{"weight_map":{"one":"model-00001-of-00002.safetensors",'
+            b'"two":"model-00002-of-00002.safetensors"}}'
+        ),
+    }
+    spec = locked_source("target", files)
+    (config / "models.lock.json").write_text(json.dumps({"target": spec}))
+    recipe = replace(original, directory=config.parent, draft="off")
+    folder = restore_source(tmp_path, "target", files)
+    assert doctor.check_prepared(recipe, tmp_path, verify=True).status == "PASS"
+    (folder / missing).unlink()
 
-    finding = doctor.check_prepared(recipe, models, verify=True)
+    finding = doctor.check_prepared(recipe, tmp_path, verify=True)
 
     assert finding.status == "FAIL"
-    assert detail in finding.detail
+    assert missing in finding.detail
+
+
+def test_check_prepared_verifies_unmarked_restore_without_writing_or_approving_start(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    original = next(recipe for recipe in RECIPES.values() if recipe.adapter == "tabbyapi")
+    config = tmp_path / "recipe/config"
+    config.mkdir(parents=True)
+    (config / "models.lock.json").write_text(json.dumps({"target": locked_source("target")}))
+    recipe = replace(original, directory=config.parent, draft="off")
+    folder = restore_source(tmp_path, "target")
+
+    assert doctor.check_prepared(recipe, tmp_path).status == "FAIL"
+    assert doctor.check_prepared(recipe, tmp_path, verify=True).status == "PASS"
+    assert not (tmp_path / recipe.data_subpath).exists()
+    (folder / "config.json").write_bytes(b"!!")
+    assert "Checksum mismatch" in doctor.check_prepared(recipe, tmp_path, verify=True).detail
 
 
 def test_check_prepared_requires_hadamard_coverage_for_v5_pack(tmp_path: Path) -> None:
