@@ -49,13 +49,8 @@ def configure(
 
 
 def prepare_hint(detail: str, recipe_name: str) -> str:
-    command = [
-        "python3",
-        "runtimes/strata/scripts/prepare_models.py",
-        "--recipe",
-        f"recipes/{recipe_name}",
-    ]
-    label = "Repeat model preparation from the host checkout with the same data root"
+    command = ["llm-recipes", "prepare", recipe_name]
+    label = "On the host, use the same data root (--models if nondefault), then review the plan"
     return f"{detail}\n\n{label}\n\n{shlex.join(command)}"
 
 

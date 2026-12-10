@@ -23,11 +23,17 @@ from recipe_config import recipe_paths, release_key
 RUNTIME = Path(__file__).resolve().parents[1]
 
 
-def read_metadata(path: Path) -> dict[str, Any]:
+def read_metadata(path: Path, *, expected_sha256: str | None = None) -> dict[str, Any]:
     try:
-        payload = json.loads(path.read_text())
+        if expected_sha256 is None:
+            payload = json.loads(path.read_text())
+        else:
+            contents = path.read_bytes()
+            if hashlib.sha256(contents).hexdigest() != expected_sha256:
+                raise ValueError(f"Model lock changed after preview: {path}")
+            payload = json.loads(contents)
     except (OSError, ValueError) as error:
-        raise ValueError(f"Cannot read Strata metadata: {path}") from error
+        raise ValueError(f"Cannot read Strata metadata at {path}: {error}") from error
     if not isinstance(payload, dict):
         raise ValueError(f"Strata metadata is not an object: {path}")
     return payload
@@ -261,6 +267,7 @@ def prepare(
     use_draft: bool = True,
     use_vision: bool = True,
     approved_downloads: frozenset[str] | None = None,
+    model_lock_sha256: str | None = None,
 ) -> None:
     """Prepare the locked target, CPU projector, tokenizer, and Q2_0 MTP runtime."""
     if donor is not None and not (use_draft and use_vision):
@@ -268,7 +275,7 @@ def prepare(
     from model_artifacts import artifact_path, staged_preparation, strata_pack_path
 
     config, _ = recipe_paths(recipe)
-    lock = read_metadata(config / "models.lock.json")
+    lock = read_metadata(config / "models.lock.json", expected_sha256=model_lock_sha256)
     # The projector has its own checksum and is independent of the pack and MTP receipt.
     projector = lock.pop("projector", None)
     key = release_key(config)
@@ -429,11 +436,16 @@ def main() -> int:
         metavar="DATA_ROOT_PATH",
         help="Authorize one missing source; use llm-recipes prepare for a reviewed list",
     )
+    parser.add_argument("--model-lock-sha256", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.local_only and args.allow_download:
+        parser.error("--local-only cannot be combined with --allow-download")
     recipe = args.recipe.expanduser().resolve()
     try:
         config, folder = recipe_paths(recipe)
         if args.inside_container:
+            if args.allow_download and not args.model_lock_sha256:
+                raise ValueError("Missing approved model lock digest")
             sys.path.append("/repo-scripts")
             prepare(
                 recipe,
@@ -444,6 +456,7 @@ def main() -> int:
                 use_draft=not args.no_draft,
                 use_vision=not args.no_vision,
                 approved_downloads=frozenset(args.allow_download),
+                model_lock_sha256=args.model_lock_sha256,
             )
             return 0
         sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
@@ -458,6 +471,7 @@ def main() -> int:
         manifest = json.loads((pins / "runtime.json").read_text())
         image = manifest["image"] if args.runtime_image is None else args.runtime_image
         target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
+        lock_sha256 = hashlib.sha256((config / "models.lock.json").read_bytes()).hexdigest()
 
         def command(operation: str) -> list[str]:
             create_managed_directory(artifact_path(models, ".cache"))
@@ -475,6 +489,7 @@ def main() -> int:
                 use_draft=not args.no_draft,
                 use_vision=not args.no_vision,
                 approved_downloads=tuple(args.allow_download),
+                model_lock_sha256=lock_sha256,
                 operation_id=operation,
             )
 

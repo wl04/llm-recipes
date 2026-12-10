@@ -300,11 +300,13 @@ def test_prepare_host_mounts_runtime_and_selected_recipe(
     assert f"type=bind,src={models},dst=/models,readonly" in command
     assert f"type=bind,src={UNSLOTH},dst=/recipes/{UNSLOTH.name},readonly" in command
     assert f"type=bind,src={RUNTIME},dst=/runtime,readonly" in command
-    assert command[-4:] == [
+    assert command[-6:] == [
         "/runtime/scripts/prepare_models.py",
         "--recipe",
         f"/recipes/{UNSLOTH.name}",
         "--inside-container",
+        "--model-lock-sha256",
+        hashlib.sha256((UNSLOTH / "config/models.lock.json").read_bytes()).hexdigest(),
     ]
 
 
@@ -347,6 +349,16 @@ def test_prepare_projector_checks_existing_recipe_output_before_reuse(tmp_path: 
         with pytest.raises(ValueError, match="checksum"):
             prepare.prepare_projector(projector, root)
     run.assert_called_once()
+
+
+def test_prepare_refuses_changed_lock_before_publishing_any_source(tmp_path: Path) -> None:
+    root = tmp_path / "recipes/test"
+
+    with pytest.raises(ValueError, match="Model lock changed after preview"):
+        prepare.prepare(UNSLOTH, root, model_lock_sha256="0" * 64)
+
+    assert not root.exists()
+    assert not (tmp_path / "models").exists()
 
 
 def test_prepare_weights_refuses_to_fetch_file_absent_after_preview(tmp_path: Path) -> None:

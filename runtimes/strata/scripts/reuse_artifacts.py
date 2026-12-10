@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from model_artifacts import (
+    CopyApprovalRequired,
     FileRecord,
     artifact_path,
     inventory,
@@ -356,8 +357,8 @@ class LocalPreparation:
 
     def mtp_donors(self) -> list[Path]:
         recipes = self.data / "recipes"
-        candidates = [*sorted(recipes.glob(f"*/prepared/{self.final.name}/prepared.json"))]
-        candidates += [self.donor / "prepared.json"]
+        candidates = [self.donor / "prepared.json"]
+        candidates += sorted(recipes.glob(f"*/prepared/{self.final.name}/prepared.json"))
         candidates += sorted(recipes.glob("*/prepared/*/prepared.json"))
         candidates += sorted(recipes.glob("*/prepared.json"))
         return list(dict.fromkeys(path.parent for path in candidates if path.parent != self.final))
@@ -390,7 +391,13 @@ class LocalPreparation:
                 vocab_matches = source_files[VOCAB]["sha256"] == vocab_digest
                 if not vocab_matches:
                     del source_files[VOCAB]
-                files = stage_files(source, dest, source_files, allow_copy=self.allow_copy)
+                try:
+                    files = stage_files(source, dest, source_files, allow_copy=self.allow_copy)
+                except CopyApprovalRequired:
+                    if donor.is_relative_to(self.root):
+                        raise
+                    shutil.rmtree(dest)
+                    continue
                 if not vocab_matches:
                     shutil.copyfile(self.vocab, dest / VOCAB)
                     files.update(inventory(dest, [VOCAB]))
@@ -441,18 +448,19 @@ class LocalPreparation:
         folder = dest.parent
         folder.mkdir()
         name = f"mtp-{quant}.gguf"
+        staged_gguf: tuple[dict[str, FileRecord], dict[str, Any]] | None = None
         if intermediate:
             donor, old = intermediate
             verify_inventory(donor / "mtp", old["files"], verify=self.verify)
-            gguf_files = stage_files(
-                donor / "mtp", folder, old["files"], allow_copy=self.allow_copy
-            )
-            producer = old["producer"]
-            print(
-                f"{self.root.name}: rebuilding MTP runtime from the existing quantized GGUF",
-                flush=True,
-            )
-        else:
+            try:
+                files = stage_files(donor / "mtp", folder, old["files"], allow_copy=self.allow_copy)
+                staged_gguf = (files, old["producer"])
+            except CopyApprovalRequired:
+                if donor.is_relative_to(self.root):
+                    raise
+                shutil.rmtree(folder)
+                folder.mkdir()
+        if staged_gguf is None:
             source = self.local_mtp_source()
             print(
                 f"{self.root.name}: rebuilding MTP runtime from verified local tensors", flush=True
@@ -462,6 +470,12 @@ class LocalPreparation:
             )
             gguf_files = inventory(folder, [name])
             producer = self.build
+        else:
+            gguf_files, producer = staged_gguf
+            print(
+                f"{self.root.name}: rebuilding MTP runtime from the existing quantized GGUF",
+                flush=True,
+            )
         run("mtp_rt.py", "--gguf", str(folder / name), "--out", str(dest))
         shutil.copyfile(self.vocab, dest / VOCAB)
         validate_mtp(dest, quant)

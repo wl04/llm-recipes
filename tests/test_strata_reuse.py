@@ -1,7 +1,10 @@
 """CPU-only Strata candidates using small, structurally valid legacy preparations."""
 
+import errno
+import fcntl
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 from types import ModuleType
@@ -120,14 +123,23 @@ def split_image_tools(source: Path) -> Path:
 
 @pytest.mark.parametrize("layout", ["legacy", "engine-terminal"])
 @pytest.mark.parametrize("rocm_only", [False, True])
-def test_upgrade_reuses_distinct_packs_and_shares_mtp_without_sources(
-    tmp_path: Path, reuse: ModuleType, layout: str, rocm_only: bool
+def test_upgrade_prefers_recipe_local_mtp_when_sibling_is_on_another_mount(
+    tmp_path: Path, reuse: ModuleType, layout: str, rocm_only: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     roots = [tmp_path / "recipes" / name for name in ("ista", "unsloth")]
     source = tmp_path / "opt/src"
     tools = candidate_tools(source / "strata") if layout == "legacy" else split_image_tools(source)
     unexpected = Mock(side_effect=AssertionError("unexpected converter"))
     build = {**OLD, "base_tag": "10.3.0-full"} if rocm_only else NEW
+    link = os.link
+
+    def link_with_mount_boundary(source: Path, destination: Path, **options: Any) -> None:
+        if roots[0] in source.parents and roots[1] in destination.parents:
+            raise OSError(errno.EXDEV, "cross-mount hard link")
+        link(source, destination, **options)
+
+    monkeypatch.setattr(os, "link", link_with_mount_boundary)
+    monkeypatch.setattr(fcntl, "ioctl", Mock(side_effect=OSError(errno.EOPNOTSUPP, "no reflinks")))
 
     for root, compat in zip(roots, (False, True), strict=True):
         lock, projector = install(root, compat=compat)
@@ -155,7 +167,7 @@ def test_upgrade_reuses_distinct_packs_and_shares_mtp_without_sources(
         assert (staged / "prepared.json").is_file()
         assert (donor / PACK / "dense.bin").read_bytes() == b"fixture"
     assert not (a / PACK / "dense.bin").samefile(b / PACK / "dense.bin")
-    assert (a / MTP / "experts.bin").samefile(b / MTP / "experts.bin")
+    assert not (a / MTP / "experts.bin").samefile(b / MTP / "experts.bin")
     shutil.rmtree(roots[0] / "prepared" / OLD_KEY)
     shutil.rmtree(a)
     assert (b / MTP / "experts.bin").read_bytes() == b"fixture"

@@ -151,6 +151,7 @@ def strata_command(
     use_draft: bool = True,
     use_vision: bool = True,
     approved_downloads: tuple[str, ...] = (),
+    model_lock_sha256: str | None = None,
     donor: str = "base",
     allow_copy: bool = False,
     verify: bool = False,
@@ -160,6 +161,8 @@ def strata_command(
     """Plan Strata's CPU-side artifact preparation without probing Docker or devices."""
     if local_only and not (use_draft and use_vision):
         raise ValueError("Local upgrade preparation requires the full artifact set")
+    if local_only and approved_downloads:
+        raise ValueError("Local upgrade preparation cannot approve downloads")
     offline = local_only or approved_downloads == ()
     mounts = _mounts(target, readonly=True)
     command = _container(
@@ -185,6 +188,8 @@ def strata_command(
         f"/recipes/{target.recipe.name}",
         "--inside-container",
     ]
+    if model_lock_sha256 is not None:
+        command += ["--model-lock-sha256", model_lock_sha256]
     for path in approved_downloads:
         command += ["--allow-download", path]
     if not use_draft:

@@ -269,6 +269,10 @@ def stage_files(
     return result
 
 
+class CopyApprovalRequired(ValueError):
+    """Staging needs an explicitly approved full payload copy."""
+
+
 def stage_payload(
     source: Path,
     dest: Path,
@@ -296,7 +300,9 @@ def stage_payload(
     else:
         return
     if not allow_copy:
-        raise ValueError(f"Copying {source} requires {size:,} bytes; retry with --allow-copy")
+        raise CopyApprovalRequired(
+            f"Copying {source} requires {size:,} bytes; retry with --allow-copy"
+        )
     with source.open("rb") as reader, dest.open("xb") as writer:
         shutil.copyfileobj(reader, writer)
 

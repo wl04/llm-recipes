@@ -377,6 +377,14 @@ def upgrade(tag: str, config: dict[str, Any], prepare_only: bool) -> None:
     save(record, {**prior, **state, "image_id": image_id})
     for index, name in enumerate(names, 1):
         print(f"\nPreparing recipe {index}/{len(names)}  {name}", flush=True)
+        print(
+            command_hint(
+                "If local sources are missing, review and run Prepare outside this trial",
+                ["llm-recipes", "prepare", name, "--models", str(models)],
+                stream=sys.stdout,
+            ),
+            flush=True,
+        )
         run_trial_process(
             [
                 sys.executable,
@@ -385,6 +393,8 @@ def upgrade(tag: str, config: dict[str, Any], prepare_only: bool) -> None:
                 str(manifest_path(name).parents[1]),
                 "--models",
                 str(models),
+                "--runtime-image",
+                image_id,
             ],
             cwd=candidate,
         )

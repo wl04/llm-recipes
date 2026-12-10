@@ -281,7 +281,7 @@ def prepare_models(
         raise ValueError(
             command_hint(
                 f"{recipe.name}: {error}\nFor missing or damaged inputs, explicitly prepare them",
-                *commands,
+                ["llm-recipes", "prepare", recipe.name, "--models", str(models)],
                 stream=sys.stderr,
             )
         ) from error

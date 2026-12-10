@@ -417,6 +417,10 @@ def _prepare_artifacts(
         create_managed_directory(artifact_path(models, recipe.data_subpath.as_posix()))
         if any(path.startswith("models/") for path in step.files):
             create_managed_directory(artifact_path(models, "models"))
+        model_lock = str(recipe.directory / "config/models.lock.json")
+        lock_sha256 = next(
+            source.sha256 for source in selection.inputs if source.path == model_lock
+        )
         command = strata_command(
             target,
             uid=os.getuid(),
@@ -426,6 +430,7 @@ def _prepare_artifacts(
             use_draft=recipe.draft == "on",
             use_vision=recipe.vision != "off",
             approved_downloads=step.files,
+            model_lock_sha256=lock_sha256,
         )
     else:
         use_draft = any(item.name == "convert" for item in plan.stages)

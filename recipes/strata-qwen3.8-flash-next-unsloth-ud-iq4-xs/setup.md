@@ -15,7 +15,8 @@ The four target GGUF shards occupy **87.24 GiB on disk**. Budget about **120 GiB
 To restore the IQ4_XS bundle, place all four GGUF shards in `<data-root>/models/qwen3.8-flash-next-unsloth-ud-iq4-xs/UD-IQ4_XS/` with the exact filenames in the [model lock](config/models.lock.json). For CPU vision, restore `mmproj-Qwen3.8-Flash-Next-BF16.gguf` to `<data-root>/models/qwen3.8-flash-next-ista-mmproj-bf16/`. Keep a separate backup. Preparation verifies restored bytes against the lock before using them and refuses to overwrite conflicts.
 
 ```bash
-python3 runtimes/strata/scripts/prepare_models.py --recipe recipes/strata-qwen3.8-flash-next-unsloth-ud-iq4-xs
+llm-recipes prepare strata-qwen3.8-flash-next-unsloth-ud-iq4-xs --dry-run
+llm-recipes prepare strata-qwen3.8-flash-next-unsloth-ud-iq4-xs
 ```
 
 [Model lock](config/models.lock.json) · [Preparation and file layout](../../docs/runtimes/strata.md#preparation)
