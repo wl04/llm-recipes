@@ -9,7 +9,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 from command_hints import command_hint
-from paths import runtime_prefix
 from runtime_build_jobs import (
     BuildJob,
     BuildScope,
@@ -18,6 +17,7 @@ from runtime_build_jobs import (
     read_runtime_build,
     reconcile_runtime_build,
     run_runtime_build,
+    runtime_build_prefix,
     runtime_build_status,
 )
 from runtime_build_plan import (
@@ -76,11 +76,7 @@ def add_runtime_build_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _scope(args: argparse.Namespace, application: Path) -> BuildScope:
-    installed = not (application / ".git").exists()
-    prefix: Path = args.prefix or (application.parent if installed else runtime_prefix())
-    prefix = prefix.expanduser().resolve()
-    if installed and application != prefix / "app":
-        raise ValueError("--prefix must name the prefix of this installed launcher")
+    prefix = runtime_build_prefix(application, args.prefix)
     return BuildScope(args.source.expanduser().resolve(), prefix)
 
 

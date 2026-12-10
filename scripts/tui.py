@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Terminal dashboard for recipes, instances, diagnostics, and logs."""
+"""Terminal dashboard for recipes, runtime builds, and instances."""
 
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -35,6 +36,7 @@ from preparation_tui import PreparationJobsScreen, PreparationScreen
 from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe, require_ready
 from removal_tui import RemovalScreen
 from rich.text import Text
+from runtime_build_tui import RuntimeBuildView, RuntimeJobsScreen
 from terminal_output import STATUS_STYLES
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -65,6 +67,36 @@ LOG_HISTORY = 500
 def load_recipes() -> dict[str, Recipe]:
     """Discover launchable recipes from the repository."""
     return discover_recipes(ROOT / "recipes")
+
+
+def _recipe_model_label(recipe: Recipe) -> str:
+    try:
+        lock = json.loads((recipe.directory / "config/models.lock.json").read_text())
+        if not isinstance(lock, dict):
+            return "Unavailable"
+        model_id = lock.get("model_id")
+        if isinstance(model_id, str) and model_id:
+            return f"Optional: {model_id}" if recipe.adapter == "comfyui" else model_id
+        if recipe.adapter == "tabbyapi":
+            return str(lock["target"]["directory"])
+        if recipe.adapter == "strata":
+            first_shard = next(
+                (
+                    item["path"]
+                    for item in lock["files"]
+                    if re.search(r"-00001-of-\d{5}\.gguf$", item["path"])
+                ),
+                None,
+            )
+            if first_shard is None:
+                return str(lock["repository"])
+            source = Path(first_shard)
+            return f"{lock['repository']} · {source.parent.name or source.name}"
+        if recipe.adapter == "comfyui":
+            return f"Optional: {lock['filename']}"
+    except OSError, ValueError, KeyError, IndexError, TypeError:
+        return "Unavailable"
+    return "—"
 
 
 def load_instances() -> list[dict[str, str]]:
@@ -472,7 +504,7 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
 
 
 class LlmRecipesApp(App[None]):
-    """Recipe dashboard with readiness details and an independent instance list."""
+    """Keep recipe, runtime build, and instance operations separate."""
 
     CSS = """
     #instance-table { height: 1fr; }
@@ -482,7 +514,7 @@ class LlmRecipesApp(App[None]):
         ("s", "start_selected", "Configure launch"),
         ("d", "show_readiness", "Readiness details"),
         ("p", "prepare_selected", "Prepare"),
-        ("j", "show_jobs", "Preparation jobs"),
+        ("j", "show_jobs", "Jobs"),
         ("R", "remove_selected", "Remove recipe"),
         ("c", "clean_selected", "Clean artifacts"),
         ("x", "stop_selected", "Stop instance"),
@@ -502,9 +534,11 @@ class LlmRecipesApp(App[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static("", id="status", markup=False)
-        with TabbedContent():
+        with TabbedContent() as tabs:
             with TabPane("Recipes", id="recipes"):
                 yield DataTable(id="recipe-table")
+            with TabPane("Runtimes", id="runtimes"):
+                yield RuntimeBuildView(ROOT, tabs)
             with TabPane("Instances", id="instances"):
                 yield DataTable(id="instance-table")
                 yield Link("", id="instance-dashboard")
@@ -517,7 +551,7 @@ class LlmRecipesApp(App[None]):
 
     def _setup_tables(self) -> None:
         recipes = self.query_one("#recipe-table", DataTable)
-        recipes.add_columns("Recipe", "Runtime", "Engine", "Port")
+        recipes.add_columns("Recipe", "Service", "Model", "Effective release", "Port")
         recipes.add_column("Readiness", key="readiness")
         instances = self.query_one("#instance-table", DataTable)
         instances.add_columns("Instance", "Recipe", "Status", "Ports")
@@ -541,6 +575,8 @@ class LlmRecipesApp(App[None]):
         try:
             recipes = load_recipes()
             self.call_from_thread(self._fill_recipes, recipes, generation)
+            if not recipes:
+                return
             host = inspect_host()
         except Exception as error:  # noqa: BLE001 - the status bar reports worker failures
             self.call_from_thread(self._discovery_error, generation, str(error))
@@ -575,8 +611,9 @@ class LlmRecipesApp(App[None]):
         for recipe in recipes.values():
             table.add_row(
                 recipe.name,
-                recipe.runtime.partition("/")[0],
-                recipe.engine,
+                recipe.adapter,
+                _recipe_model_label(recipe),
+                recipe.runtime,
                 str(recipe.port),
                 "checking…",
                 key=recipe.name,
@@ -689,7 +726,11 @@ class LlmRecipesApp(App[None]):
             self._status(summary)
 
     def action_show_jobs(self) -> None:
-        self.push_screen(PreparationJobsScreen())
+        match self.query_one(TabbedContent).active:
+            case "recipes":
+                self.push_screen(PreparationJobsScreen())
+            case "runtimes":
+                self.query_one(RuntimeBuildView).show_jobs()
 
     def action_remove_selected(self) -> None:
         self._removal_flow(clean=False)
@@ -714,10 +755,18 @@ class LlmRecipesApp(App[None]):
 
     async def action_quit(self) -> None:
         if (
-            isinstance(self.screen, (PreparationScreen, PreparationJobsScreen, RemovalScreen))
+            isinstance(
+                self.screen,
+                (PreparationScreen, PreparationJobsScreen, RemovalScreen, RuntimeJobsScreen),
+            )
             and self.screen.busy
         ):
             self.screen.action_close()
+            return
+        if self.screen_stack[0].query_one(RuntimeBuildView).building:
+            self.screen_stack[0].query_one("#status", Static).update(
+                "A runtime build is still running. Use Runtime jobs to monitor or cancel it."
+            )
             return
         await super().action_quit()
 
@@ -751,6 +800,8 @@ class LlmRecipesApp(App[None]):
         self.load_instances()
 
     def action_stop_selected(self) -> None:
+        if self.query_one(TabbedContent).active != "instances":
+            return
         name = self._selected_name("#instance-table")
         if name is not None:
             self.stop_instance(name)
@@ -767,6 +818,8 @@ class LlmRecipesApp(App[None]):
         self.call_from_thread(self.load_instances)
 
     def action_show_logs(self) -> None:
+        if self.query_one(TabbedContent).active != "instances":
+            return
         name = self._selected_name("#instance-table")
         if name is not None:
             self.push_screen(LogStreamScreen(name))

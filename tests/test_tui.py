@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -76,19 +77,60 @@ def make_app() -> SilentApp:
     return SilentApp()
 
 
-def test_fill_recipes_renders_one_row_per_recipe_with_pending_doctor() -> None:
+def test_fill_recipes_lists_service_model_and_effective_release_from_recipe_config(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "models.lock.json").write_text('{"target": {"directory": "publisher-model-3bpw"}}')
+    recipe = replace(RECIPE, directory=tmp_path, runtime="exllamav3-tabbyapi/releases/v1-effective")
+
     async def scenario() -> None:
         app = make_app()
         async with app.run_test() as pilot:
             await pilot.pause()
-            app._fill_recipes({"alpha": RECIPE})
+            app._fill_recipes({"alpha": recipe})
             table = app.query_one("#recipe-table", DataTable)
             assert table.row_count == 1
-            row = table.get_row_at(0)
-            assert row[0] == "alpha"
-            assert row[1] == "strata"
-            assert row[3] == "5000"
-            assert row[4] == "checking…"
+            assert table.get_row_at(0) == [
+                "alpha",
+                "tabbyapi",
+                "publisher-model-3bpw",
+                "exllamav3-tabbyapi/releases/v1-effective",
+                "5000",
+                "checking…",
+            ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("model_id", "label"),
+    [(None, "publisher/target-gguf · IQ4_XS"), ("target-iq4-xs", "target-iq4-xs")],
+)
+def test_fill_recipes_uses_the_strata_target_model_when_projector_precedes_its_shards(
+    tmp_path: Path, model_id: str | None, label: str
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    lock: dict[str, object] = {
+        "repository": "publisher/target-gguf",
+        "files": [
+            {"path": "vision/mmproj.gguf"},
+            {"path": "IQ4_XS/target-00002-of-00003.gguf"},
+            {"path": "IQ4_XS/target-00001-of-00003.gguf"},
+        ],
+    }
+    if model_id is not None:
+        lock["model_id"] = model_id
+    (config / "models.lock.json").write_text(json.dumps(lock))
+    recipe = replace(RECIPE, directory=tmp_path, adapter="strata")
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test():
+            app._fill_recipes({recipe.name: recipe})
+            assert app.query_one("#recipe-table", DataTable).get_row_at(0)[2] == label
 
     asyncio.run(scenario())
 

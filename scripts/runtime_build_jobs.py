@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ from uuid import uuid4
 
 from build_runtime import build_command, write_build_context
 from lifecycle_locks import build_guard, file_guard
+from paths import runtime_prefix
 from preparation_jobs import (
     ProcessIdentity,
     cancellation_requested,
@@ -31,6 +33,16 @@ from runtime_build_plan import (
 JOB_DIRECTORY = Path("operations/runtime-build")
 JOB_STATES = {"approved", "running", "succeeded", "failed", "cancelled"}
 LABEL_NAMESPACE = "io.llm-recipes.runtime-build"
+
+
+def runtime_build_prefix(application: Path, requested: Path | None = None) -> Path:
+    """Resolve the job prefix for a source checkout or the active installed launcher."""
+    installed = not (application / ".git").exists()
+    prefix = requested or (application.parent if installed else runtime_prefix())
+    prefix = prefix.expanduser().resolve()
+    if installed and application != prefix / "app":
+        raise ValueError(f"Runtime builds require the installed launcher at {prefix / 'app'}")
+    return prefix
 
 
 @dataclass(frozen=True)
@@ -165,6 +177,43 @@ def read_runtime_build(scope: BuildScope, identifier: str) -> tuple[RuntimeBuild
     ):
         raise ValueError("Runtime build job does not match its approved scope")
     return plan, job
+
+
+def list_runtime_builds(scope: BuildScope) -> Iterator[tuple[str, BuildJob]]:
+    """List readable approvals bound to this checkout and prefix without resuming them."""
+    try:
+        with _directory(scope.prefix / JOB_DIRECTORY) as descriptor:
+            identifiers = sorted(os.listdir(descriptor))
+    except FileNotFoundError:
+        return
+    for identifier in identifiers:
+        try:
+            plan, job = read_runtime_build(scope, identifier)
+        except OSError, ValueError:
+            continue
+        yield f"{plan.family}/{plan.release}", job
+
+
+def runtime_build_log_tail(scope: BuildScope, job: BuildJob) -> str:
+    """Read the end of the log for a scoped job observation."""
+    if job.attempt is None:
+        return ""
+    try:
+        with _directory(job.attempt_directory(scope)) as directory:
+            descriptor = os.open(
+                "build.log", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+            )
+            try:
+                info = os.fstat(descriptor)
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("Runtime build log is not a regular file")
+                return os.pread(descriptor, 8192, max(0, info.st_size - 8192)).decode(
+                    "utf-8", "replace"
+                )
+            finally:
+                os.close(descriptor)
+    except FileNotFoundError:
+        return ""
 
 
 def approve_runtime_build(plan: RuntimeBuildPlan) -> BuildJob:
