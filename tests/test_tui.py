@@ -13,6 +13,7 @@ import pytest
 import tui
 from docker_endpoint import DockerEngine
 from launcher import LaunchOptions, Recipe
+from preparation_tui import PreparationScreen
 from removal_tui import RemovalScreen
 from serving_start import ServingContainer
 from textual.widgets import (
@@ -181,6 +182,80 @@ def test_start_selected_without_focused_row_does_not_run_any_command(
             assert calls == []
 
     asyncio.run(scenario())
+
+
+def test_prepare_key_opens_selected_recipe_only_on_recipes_tab() -> None:
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            app._fill_recipes({})
+            await pilot.press("p")
+            assert not isinstance(app.screen, PreparationScreen)
+
+            app._fill_recipes({RECIPE.name: RECIPE})
+            tabs = app.query_one(TabbedContent)
+            tabs.active = "instances"
+            await pilot.pause()
+            await pilot.press("p")
+            assert not isinstance(app.screen, PreparationScreen)
+
+            tabs.active = "recipes"
+            await pilot.pause()
+            await pilot.press("p")
+            screen = app.screen
+            assert isinstance(screen, PreparationScreen)
+            assert screen.recipe == RECIPE
+            assert screen.query_one("#prep-confirm", Button).disabled
+
+    asyncio.run(scenario())
+
+
+def test_configure_launch_uses_recipe_defaults_independently_of_prepare(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    recipe = replace(RECIPE, runtime="exllamav3-tabbyapi/releases/example")
+    models = tmp_path / "models"
+    models.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(models, target_is_directory=True)
+    monkeypatch.setattr(tui, "DEFAULT_MODELS", alias)
+    monkeypatch.setattr(tui, "load_instances", list)
+    launched: list[LaunchOptions] = []
+    monkeypatch.setattr(tui, "launch_recipe", lambda recipe, options: launched.append(options))
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            app._fill_recipes({recipe.name: recipe})
+            await pilot.press("s")
+            launch = app.screen
+            assert not launch.query("#launch-prepare")
+            launch.query_one("#launch-draft", Switch).value = False
+            launch.query_one("#launch-vision", Select).value = "on"
+            await pilot.press("escape", "p")
+            prepare = app.screen
+            assert isinstance(prepare, PreparationScreen)
+            assert prepare.query_one("#prep-draft", Switch).value is True
+            assert prepare.query_one("#prep-vision", Select).value == "off"
+            prepare.query_one("#prep-draft", Switch).value = False
+            prepare.query_one("#prep-vision", Select).value = "on"
+            prepare.query_one("#prep-root", Input).value = str(tmp_path / "other")
+
+            await pilot.press("escape", "s")
+            launch = app.screen
+            assert launch.query_one("#launch-draft", Switch).value is True
+            assert launch.query_one("#launch-vision", Select).value == "off"
+            preview = str(launch.query_one("#launch-preview", Static).content)
+            assert f"Data root: {models}" in preview
+            assert f"Release: {recipe.runtime}" in preview
+            assert not launched
+            await pilot.click("#launch-start")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+
+    asyncio.run(scenario())
+    assert [(options.models, options.draft, options.vision) for options in launched] == [
+        (models, "on", "off")
+    ]
 
 
 def test_removal_keys_open_the_matching_preview_flow() -> None:
@@ -531,11 +606,12 @@ def test_instance_dashboard_links_follow_selected_published_port() -> None:
     asyncio.run(scenario())
 
 
-def test_launch_form_shows_browser_address_without_llm_controls_for_comfyui(
-    monkeypatch: pytest.MonkeyPatch,
+def test_launch_form_shows_effective_selection_and_starts_without_llm_controls_for_comfyui(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     recipe = launcher.discover_recipes(Path(__file__).resolve().parents[1] / "recipes")["comfyui"]
     launched: list[LaunchOptions] = []
+    monkeypatch.setattr(tui, "DEFAULT_MODELS", tmp_path)
     monkeypatch.setattr(tui, "launch_recipe", lambda recipe, options: launched.append(options))
     monkeypatch.setattr(tui, "load_instances", list)
 
@@ -546,7 +622,7 @@ def test_launch_form_shows_browser_address_without_llm_controls_for_comfyui(
             app._fill_recipes(app._recipes)
             await pilot.press("s")
             form = app.screen
-            for control in ("context", "draft", "vision", "api-monitor"):
+            for control in ("context", "draft", "vision", "api-monitor", "prepare"):
                 assert not form.query(f"#launch-{control}")
             port = form.query_one("#launch-port", Input)
             port.value = "8288"
@@ -554,9 +630,10 @@ def test_launch_form_shows_browser_address_without_llm_controls_for_comfyui(
             assert port.value == "8188"
             port.value = "8288"
             await pilot.pause()
-            assert "ComfyUI: http://127.0.0.1:8288/" in str(
-                form.query_one("#launch-preview", Static).render()
-            )
+            preview = str(form.query_one("#launch-preview", Static).content)
+            assert "ComfyUI: http://127.0.0.1:8288/" in preview
+            assert f"Release: {recipe.runtime}" in preview
+            assert f"Data root: {tmp_path}" in preview
 
             await pilot.click("#launch-start")
             await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)

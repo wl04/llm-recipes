@@ -320,7 +320,7 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
     def __init__(self, recipe: Recipe, models: Path) -> None:
         super().__init__()
         self.recipe = recipe
-        self.models = models
+        self.models = models.expanduser().resolve()
         self._starting = False
 
     def compose(self) -> ComposeResult:
@@ -328,7 +328,7 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
         capabilities = ADAPTER_CAPABILITIES[recipe.adapter]
         vision_labels = {"off": "Off", "on": "GPU", "cpu": "CPU"}
         with Vertical(id="launch-dialog"):
-            yield Static(f"Launch {recipe.name}", id="launch-title", markup=False)
+            yield Static(f"Configure launch: {recipe.name}", id="launch-title", markup=False)
             with VerticalScroll(id="launch-fields"):
                 with Horizontal(classes="launch-row"):
                     yield Label("Instance name")
@@ -360,7 +360,6 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
                 yield Static("", id="launch-error", markup=False)
             with Horizontal(id="launch-buttons"):
                 yield Button("Start", variant="primary", id="launch-start")
-                yield Button("Plan preparation", id="launch-prepare")
                 yield Button("Reset defaults", id="launch-reset")
                 yield Button("Cancel", id="launch-cancel")
 
@@ -402,17 +401,18 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
         return options
 
     def _update_preview(self) -> None:
+        selection = f"Data root: {self.models}\nRelease: {self.recipe.runtime}"
         try:
             options = self._options()
         except ValueError:
-            text = f"Model root: {self.models}\nEnter valid launch options to preview the address."
+            text = f"{selection}\nEnter valid launch options to preview the address."
         else:
             address = (
                 f"ComfyUI: {dashboard_url(self.recipe.adapter, options.port)}"
                 if self.recipe.adapter == "comfyui"
                 else f"API: http://127.0.0.1:{options.port}/v1"
             )
-            text = f"{address}\nModel root: {options.models}\nLogs: {options.logs}"
+            text = f"{address}\n{selection}\nLogs: {options.logs}"
         self.query_one("#launch-preview", Static).update(text)
 
     def on_input_changed(self) -> None:
@@ -439,13 +439,6 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
             if capabilities.api_monitor:
                 self.query_one("#launch-api-monitor", Checkbox).value = False
             self.query_one("#launch-error", Static).update("")
-        elif event.button.id == "launch-prepare":
-            try:
-                options = self._options()
-            except ValueError as error:
-                self.query_one("#launch-error", Static).update(str(error))
-                return
-            self.app.push_screen(PreparationScreen(self.recipe, options.models, options))
         elif event.button.id == "launch-start":
             error_box = self.query_one("#launch-error", Static)
             try:

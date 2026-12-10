@@ -1,20 +1,22 @@
 import asyncio
 import threading
 from collections.abc import Callable
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 import preparation_tui
 import pytest
-from launcher import discover_recipes
+from launcher import Recipe, discover_recipes
 from preparation_jobs import JobRecord, capture_selection
 from preparation_runner import StageCancelled
 from preparation_tui import PreparationScreen
 from recipe_preparation import PreparationStep, RecipePreparationPlan
 from textual.app import App
-from textual.widgets import Button, Static
+from textual.widgets import Button, Input, Select, Static, Switch
 
 
-def test_preparation_screen_waits_for_approval_and_cancellation(
+def test_prepare_waits_for_approval_and_stays_open_while_cancelling_comfyui_job(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -59,6 +61,7 @@ def test_preparation_screen_waits_for_approval_and_cancellation(
         app = ScreenApp()
         async with app.run_test(size=(100, 32)) as pilot:
             assert app.screen.query_one("#prep-confirm", Button).disabled
+            assert app.screen.query_one("#prep-cancel", Button).disabled
             await pilot.click("#prep-preview")
             await asyncio.wait_for(app.workers.wait_for_complete(), 5)
             assert not submitted.is_set()
@@ -69,6 +72,9 @@ def test_preparation_screen_waits_for_approval_and_cancellation(
             async with asyncio.timeout(5):
                 while app.screen.query_one("#prep-cancel", Button).disabled:
                     await asyncio.sleep(0.01)
+            for selector in ("#prep-root", "#prep-asset", "#prep-preview", "#prep-auth"):
+                assert app.screen.query_one(selector).disabled
+            await pilot.click("#prep-close")
             await pilot.press("escape")
             assert isinstance(app.screen, PreparationScreen)
             await pilot.click("#prep-cancel")
@@ -79,13 +85,219 @@ def test_preparation_screen_waits_for_approval_and_cancellation(
     asyncio.run(scenario())
 
 
+def _plan(recipe: Recipe, models: Path, *, asset: str | None = None) -> RecipePreparationPlan:
+    selection = capture_selection(
+        recipe,
+        models.resolve(),
+        scripts=Path(__file__).resolve().parents[1] / "scripts",
+        inputs=(recipe.directory / "config/launch.json",),
+        assets=(asset,) if asset else (),
+    )
+    return RecipePreparationPlan(recipe, selection, None, None, (PreparationStep("build"),), ())
+
+
+def _app_with_prepare(recipe: Recipe, models: Path) -> App[None]:
+    class ScreenApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(PreparationScreen(recipe, models))
+
+    return ScreenApp()
+
+
+@pytest.mark.parametrize(("adapter", "vision"), [("strata", "cpu"), ("tabbyapi", "on")])
+def test_prepare_previews_exact_features_and_invalidates_approval_when_inputs_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, adapter: str, vision: str
+) -> None:
+    recipes = discover_recipes(Path(__file__).resolve().parents[1] / "recipes")
+    recipe = next(recipe for recipe in recipes.values() if recipe.adapter == adapter)
+    models = tmp_path / "models"
+    alternate_root = tmp_path / "alternate"
+    alternate_root.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(alternate_root, target_is_directory=True)
+    requested: list[tuple[str | None, str | None, int | None]] = []
+    prepared: list[RecipePreparationPlan] = []
+
+    def preview(
+        recipe: Recipe,
+        models: Path,
+        *,
+        draft: str | None = None,
+        vision: str | None = None,
+        context: int | None = None,
+        asset: str | None = None,
+    ) -> RecipePreparationPlan:
+        requested.append((draft, vision, context))
+        return _plan(
+            replace(recipe, draft=draft or recipe.draft, vision=vision or recipe.vision),
+            models,
+            asset=asset,
+        )
+
+    def prepare(plan: RecipePreparationPlan, **_callbacks: object) -> tuple[None, str]:
+        prepared.append(plan)
+        return None, "ready"
+
+    monkeypatch.setattr(preparation_tui, "plan_recipe_preparation", preview)
+    monkeypatch.setattr(preparation_tui, "prepare_recipe", prepare)
+
+    async def scenario() -> None:
+        app = _app_with_prepare(recipe, models)
+        async with app.run_test(size=(100, 32)) as pilot:
+            screen = app.screen
+            draft_field = screen.query_one("#prep-draft", Switch)
+            vision_field = screen.query_one("#prep-vision", Select)
+            root_field = screen.query_one("#prep-root", Input)
+            confirm = screen.query_one("#prep-confirm", Button)
+            details = screen.query_one("#prep-plan", Static)
+            screen.query_one("#prep-preview", Button).active_effect_duration = 0
+            assert draft_field.value is True
+            assert vision_field.value == vision
+            assert not screen.query("#prep-asset")
+
+            for input_name in ("draft", "vision", "root"):
+                await pilot.click("#prep-preview")
+                await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+                assert not confirm.disabled
+                if input_name == "draft":
+                    draft_field.value = False
+                elif input_name == "vision":
+                    vision_field.value = "off"
+                else:
+                    root_field.value = str(alias)
+                await pilot.pause()
+                assert confirm.disabled
+                assert "Preview" in str(details.content)
+                assert recipe.runtime not in str(details.content)
+                await pilot.click("#prep-confirm")
+                assert not prepared
+
+            await pilot.click("#prep-preview")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert f"Release: {recipe.runtime}" in str(details.content)
+            assert f"Data root: {alternate_root}" in str(details.content)
+            assert f"Context: {recipe.context}; draft: off; vision: off" in str(details.content)
+            assert not prepared
+            await pilot.click("#prep-confirm")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert confirm.disabled
+
+    asyncio.run(scenario())
+    assert requested == [
+        ("on", vision, None),
+        ("off", vision, None),
+        ("off", "off", None),
+        ("off", "off", None),
+    ]
+    assert len(prepared) == 1
+    selected = prepared[0].selection
+    assert (selected.models, selected.runtime) == (str(alternate_root), recipe.runtime)
+    assert (selected.context, selected.draft, selected.vision) == (recipe.context, "off", "off")
+
+
+def test_prepare_invalidates_comfyui_preview_when_asset_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = discover_recipes(Path(__file__).resolve().parents[1] / "recipes")["comfyui"]
+    requested: list[str | None] = []
+
+    def preview(
+        recipe: Recipe, models: Path, *, asset: str | None = None, **options: object
+    ) -> RecipePreparationPlan:
+        assert not any(options.values())
+        requested.append(asset)
+        return _plan(recipe, models, asset=asset)
+
+    monkeypatch.setattr(preparation_tui, "plan_recipe_preparation", preview)
+
+    async def scenario() -> None:
+        app = _app_with_prepare(recipe, tmp_path)
+        async with app.run_test(size=(100, 32)) as pilot:
+            screen = app.screen
+            asset = screen.query_one("#prep-asset", Select)
+            confirm = screen.query_one("#prep-confirm", Button)
+            screen.query_one("#prep-preview", Button).active_effect_duration = 0
+            assert asset.value == "service"
+            assert not screen.query("#prep-draft, #prep-vision")
+            await pilot.click("#prep-preview")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert not confirm.disabled
+
+            asset.value = "workflow:trellis2"
+            await pilot.pause()
+            assert confirm.disabled
+            assert recipe.runtime not in str(screen.query_one("#prep-plan", Static).content)
+            assert requested == [None]
+
+            await pilot.click("#prep-preview")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert not confirm.disabled
+            details = str(screen.query_one("#prep-plan", Static).content)
+            assert f"Release: {recipe.runtime}" in details
+            assert f"Data root: {tmp_path}" in details
+            assert "draft:" not in details
+            assert "vision:" not in details
+
+    asyncio.run(scenario())
+    assert requested == [None, "workflow:trellis2"]
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_prepare_requires_new_preview_and_approval_after_authentication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
+) -> None:
+    recipe = discover_recipes(Path(__file__).resolve().parents[1] / "recipes")["comfyui"]
+    plan = _plan(recipe, tmp_path)
+    calls: list[str] = []
+
+    def preview(*_args: object, **_options: object) -> RecipePreparationPlan:
+        calls.append("preview")
+        if blocked and "auth" not in calls:
+            return replace(plan, blockers=("Docker credentials expired",))
+        return plan
+
+    def prepare(selected: RecipePreparationPlan, **_callbacks: object) -> tuple[None, str]:
+        assert selected == plan
+        calls.append("prepare")
+        return None, "ready"
+
+    monkeypatch.setattr(App, "suspend", lambda _: nullcontext())
+    monkeypatch.setattr(preparation_tui, "refresh_sudo_ticket", lambda: calls.append("auth"))
+    monkeypatch.setattr(preparation_tui, "plan_recipe_preparation", preview)
+    monkeypatch.setattr(preparation_tui, "prepare_recipe", prepare)
+
+    async def scenario() -> None:
+        app = _app_with_prepare(recipe, tmp_path)
+        async with app.run_test(size=(100, 32)) as pilot:
+            screen = app.screen
+            confirm = screen.query_one("#prep-confirm", Button)
+            screen.query_one("#prep-preview", Button).active_effect_duration = 0
+            await pilot.click("#prep-preview")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert confirm.disabled is blocked
+
+            await pilot.click("#prep-auth")
+            assert confirm.disabled
+            assert recipe.runtime not in str(screen.query_one("#prep-plan", Static).content)
+            assert calls == ["preview", "auth"]
+
+            await pilot.click("#prep-preview")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert not confirm.disabled
+            assert calls == ["preview", "auth", "preview"]
+            await pilot.click("#prep-confirm")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+
+    asyncio.run(scenario())
+    assert calls == ["preview", "auth", "preview", "prepare"]
+
+
 def test_jobs_screen_keeps_mutation_active_when_observation_finishes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from preparation_jobs import create_job
     from preparation_tui import PreparationJobsScreen
-    from textual.widgets import Select
 
     root = Path(__file__).resolve().parents[1]
     recipe = discover_recipes(root / "recipes")["comfyui"]

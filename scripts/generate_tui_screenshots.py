@@ -117,7 +117,7 @@ async def capture() -> dict[str, str]:
             inputs=(strata.directory / "config/models.lock.json",),
         )
         selected = replace(
-            selected, runtime_directory="/home/user/.llm-recipes/app/runtimes/strata"
+            selected, runtime_directory=f"/home/user/.llm-recipes/app/runtimes/{selected.runtime}"
         )
         plan = RecipePreparationPlan(
             strata,

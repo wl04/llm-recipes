@@ -6,7 +6,7 @@ from pathlib import Path
 from subprocess import SubprocessError
 from typing import ClassVar
 
-from launcher import ADAPTER_CAPABILITIES, LaunchOptions, Recipe, refresh_sudo_ticket
+from launcher import ADAPTER_CAPABILITIES, Recipe, refresh_sudo_ticket
 from paths import runtime_prefix
 from preparation_jobs import JobRecord, job_directory, read_job
 from preparation_recovery import iter_jobs, reconcile_job, request_cancel
@@ -18,7 +18,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, RichLog, Select, Static
+from textual.widgets import Button, Input, Label, RichLog, Select, Static, Switch
 
 
 class PreparationScreen(ModalScreen[str]):
@@ -26,42 +26,64 @@ class PreparationScreen(ModalScreen[str]):
     CSS = """
     PreparationScreen { align: center middle; }
     #prep-dialog { width: 94%; height: 90%; border: round $accent; padding: 0 1; }
+    .prep-row { height: auto; align-vertical: middle; }
+    .prep-row Label { width: 14; }
+    .prep-row Input, .prep-row Select { width: 1fr; }
     #prep-details { height: 1fr; }
-    #prep-log { height: 1fr; }
+    #prep-log { display: none; height: 1fr; }
     #prep-buttons { height: 3; }
     #prep-buttons Button { margin-right: 1; min-width: 8; }
     """
 
-    def __init__(self, recipe: Recipe, models: Path, options: LaunchOptions | None = None) -> None:
+    def __init__(self, recipe: Recipe, models: Path) -> None:
         super().__init__()
         self.recipe = recipe
         self.models = models
-        self.options = options
         self.plan: RecipePreparationPlan | None = None
         self.busy = False
         self._job: Path | None = None
         self._summary = ""
 
     def compose(self) -> ComposeResult:
+        recipe = self.recipe
+        capabilities = ADAPTER_CAPABILITIES[recipe.adapter]
+        vision_labels = {"off": "Off", "on": "GPU", "cpu": "CPU"}
         with Vertical(id="prep-dialog"):
-            yield Static(f"Prepare {self.recipe.name} (does not start a service)", markup=False)
-            yield Input(str(self.models), id="prep-root", compact=True)
-            if self.recipe.adapter == "comfyui":
-                locks = self.recipe.directory / "config/workflows"
+            yield Static(f"Prepare {recipe.name} (does not start a service)", markup=False)
+            with Horizontal(classes="prep-row"):
+                yield Label("Data root")
+                yield Input(str(self.models), id="prep-root", compact=True)
+            if capabilities.llm_options:
+                with Horizontal(classes="prep-row"):
+                    yield Label("Drafting")
+                    yield Switch(recipe.draft == "on", id="prep-draft")
+                with Horizontal(classes="prep-row"):
+                    yield Label("Vision")
+                    yield Select(
+                        [(vision_labels[value], value) for value in capabilities.vision_modes],
+                        value=recipe.vision,
+                        allow_blank=False,
+                        id="prep-vision",
+                        compact=True,
+                    )
+            elif recipe.adapter == "comfyui":
+                locks = recipe.directory / "config/workflows"
                 workflows = sorted(
                     path.name.removesuffix(".lock.json") for path in locks.glob("*.lock.json")
                 )
-                yield Select(
-                    [
-                        ("Service image", "service"),
-                        ("Smoke assets", "smoke"),
-                        *((name, f"workflow:{name}") for name in workflows),
-                    ],
-                    allow_blank=False,
-                    value="service",
-                    id="prep-asset",
-                    compact=True,
-                )
+                with Horizontal(classes="prep-row"):
+                    yield Label("Assets")
+                    yield Select(
+                        [
+                            ("Service image", "service"),
+                            ("Smoke assets", "smoke"),
+                            *((name, f"workflow:{name}") for name in workflows),
+                        ],
+                        allow_blank=False,
+                        value="service",
+                        id="prep-asset",
+                        compact=True,
+                    )
             with VerticalScroll(id="prep-details"):
                 yield Static("Preview the plan before approving it.", id="prep-plan", markup=False)
             yield RichLog(id="prep-log", max_lines=160, wrap=True, min_width=8)
@@ -79,25 +101,35 @@ class PreparationScreen(ModalScreen[str]):
     def _status(self, message: str, style: str = "step") -> None:
         self.query_one("#prep-status", Static).update(Text(message, style=STATUS_STYLES[style]))
 
+    def _approvable_plan(self) -> RecipePreparationPlan | None:
+        plan = self.plan
+        if self.busy or plan is None or plan.blockers or not plan.stages:
+            return None
+        return plan
+
     def _enable_buttons(self) -> None:
-        for selector in ("#prep-preview", "#prep-root", "#prep-auth"):
-            self.query_one(selector).disabled = self.busy
-        for asset_field in self.query("#prep-asset"):
-            asset_field.disabled = self.busy
-        self.query_one("#prep-confirm", Button).disabled = (
-            self.busy or self.plan is None or bool(self.plan.blockers) or not self.plan.stages
-        )
+        for widget in self.query("Input, Select, Switch, #prep-preview, #prep-auth"):
+            widget.disabled = self.busy
+        self.query_one("#prep-confirm", Button).disabled = self._approvable_plan() is None
         self.query_one("#prep-cancel", Button).disabled = not self.busy or self._job is None
 
+    def _clear_plan(self) -> None:
+        self.plan = None
+        self.query_one("#prep-plan", Static).update("Preview the plan before approving it.")
+
     def _invalidate_plan(self) -> None:
-        if not self.busy:
-            self.plan = None
+        if not self.busy and self.plan is not None:
+            self._clear_plan()
             self._enable_buttons()
+            self._status("Inputs changed. Preview again.")
 
     def on_input_changed(self) -> None:
         self._invalidate_plan()
 
     def on_select_changed(self) -> None:
+        self._invalidate_plan()
+
+    def on_switch_changed(self) -> None:
         self._invalidate_plan()
 
     def action_close(self) -> None:
@@ -113,48 +145,54 @@ class PreparationScreen(ModalScreen[str]):
         elif action == "prep-cancel" and self._job is not None and self.busy:
             self._cancel(self._job)
         elif action == "prep-auth" and not self.busy:
+            self._clear_plan()
+            self._enable_buttons()
             try:
                 with self.app.suspend():
                     refresh_sudo_ticket()
             except (OSError, ValueError, RuntimeError) as error:
                 self._status(str(error), "error")
             else:
-                self._invalidate_plan()
                 self._status("Authenticated. Preview again.", "success")
         elif action == "prep-preview" and not self.busy:
-            root = self.query_one("#prep-root", Input).value.strip()
-            if not root:
-                self._status("Enter a data root.", "error")
-                return
-            asset = (
-                str(self.query_one("#prep-asset", Select).value)
-                if self.recipe.adapter == "comfyui"
-                else "service"
-            )
-            self.plan = None
-            self.busy = True
-            self._enable_buttons()
-            self._status("Inspecting the selected inputs…")
-            self._preview(Path(root), None if asset == "service" else asset)
-        elif action == "prep-confirm" and self.plan is not None and not self.busy:
+            self._begin_preview()
+        elif action == "prep-confirm" and (plan := self._approvable_plan()) is not None:
             self.busy = True
             self._job = None
             self._enable_buttons()
-            self.query_one("#prep-log", RichLog).clear()
+            log = self.query_one("#prep-log", RichLog)
+            log.clear()
+            log.display = True
             self._status("Rechecking the approved plan…")
-            self._prepare(self.plan)
+            self._prepare(plan)
+
+    def _begin_preview(self) -> None:
+        self._clear_plan()
+        self.query_one("#prep-log", RichLog).display = False
+        root = self.query_one("#prep-root", Input).value.strip()
+        if not root:
+            self._enable_buttons()
+            self._status("Enter a data root.", "error")
+            return
+        draft = vision = asset = None
+        if ADAPTER_CAPABILITIES[self.recipe.adapter].llm_options:
+            draft = "on" if self.query_one("#prep-draft", Switch).value else "off"
+            vision = str(self.query_one("#prep-vision", Select).value)
+        elif self.recipe.adapter == "comfyui":
+            selected = str(self.query_one("#prep-asset", Select).value)
+            asset = None if selected == "service" else selected
+        self.busy = True
+        self._enable_buttons()
+        self._status("Inspecting the selected inputs…")
+        self._preview(Path(root), draft=draft, vision=vision, asset=asset)
 
     @work(thread=True)
-    def _preview(self, models: Path, asset: str | None) -> None:
-        options = self.options if ADAPTER_CAPABILITIES[self.recipe.adapter].llm_options else None
+    def _preview(
+        self, models: Path, *, draft: str | None, vision: str | None, asset: str | None
+    ) -> None:
         try:
             plan = plan_recipe_preparation(
-                self.recipe,
-                models,
-                asset=asset,
-                context=options.context if options else None,
-                draft=options.draft if options else None,
-                vision=options.vision if options else None,
+                self.recipe, models, asset=asset, draft=draft, vision=vision
             )
         except (OSError, ValueError, KeyError, TypeError, SubprocessError) as error:
             self.app.call_from_thread(self._previewed, None, str(error))
@@ -170,9 +208,15 @@ class PreparationScreen(ModalScreen[str]):
             return
         selected = plan.selection
         text = Text(
-            f"{selected.runtime_directory}\n{selected.image}\nData root: {selected.models}\n"
-            f"Context: {selected.context}; draft: {selected.draft}; vision: {selected.vision}\n"
+            f"Data root: {selected.models}\nRelease: {selected.runtime}\n"
+            f"Image: {selected.image}\nPins: {selected.runtime_directory}\n"
         )
+        if ADAPTER_CAPABILITIES[selected.adapter].llm_options:
+            text.append(
+                f"Context: {selected.context}; draft: {selected.draft}; vision: {selected.vision}\n"
+            )
+        elif selected.assets:
+            text.append(f"Assets: {', '.join(selected.assets)}\n")
         for step in plan.stages:
             space = "unknown" if step.peak_bytes is None else f"{step.peak_bytes:,} bytes"
             text.append(
@@ -242,7 +286,7 @@ class PreparationScreen(ModalScreen[str]):
 
     def _finished(self, summary: str, style: str) -> None:
         self.busy = False
-        self.plan = None
+        self._clear_plan()
         self._summary = summary
         self._enable_buttons()
         location = f" · Logs: {self._job}" if self._job else ""
