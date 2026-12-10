@@ -13,6 +13,8 @@ import removal_execution
 import removal_journal
 import retained_artifacts
 from docker_endpoint import DockerEngine
+from doctor import check_prepared
+from launcher import discover_recipes
 from local_artifacts import reserve_output
 from removal_entries import pin_removal_entry
 from removal_execution import execute_removal, recover_removal
@@ -56,6 +58,7 @@ def _checkout(root: Path) -> None:
     (config / "models.lock.json").write_text(
         json.dumps(
             {
+                "model_id": "shared-model",
                 "repository": "models/example",
                 "revision": "a" * 40,
                 "filename": "model.safetensors",
@@ -116,6 +119,49 @@ def test_execute_removal_requires_destructive_confirmation_for_recipe_user_data(
 
     assert user_data.read_bytes() == b"frame"
     require_no_removal_operations(prefix)
+
+
+@pytest.mark.usefixtures("no_containers")
+def test_execute_removal_preserves_verified_source_used_by_another_recipe(
+    tmp_path: Path,
+) -> None:
+    prefix, checkout, models = _roots(tmp_path)
+    shutil.copytree(checkout / "recipes/beta", checkout / "recipes/alpha")
+    recipes = discover_recipes(checkout / "recipes", local=False)
+    source = models / "models/shared-model/model.safetensors"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_PAYLOAD)
+    user = models / "recipes/alpha/user"
+    user.mkdir(parents=True)
+    (user / "workflow.json").write_text("{}")
+    assert check_prepared(recipes["alpha"], models, verify=True).status == "PASS"
+    assert check_prepared(recipes["beta"], models, verify=True).status == "PASS"
+    identity = source.stat().st_ino
+
+    plan = plan_removal(prefix, models, "alpha")
+    execute_removal(
+        plan,
+        checkout=checkout,
+        trial_registries=(),
+        confirm=True,
+        confirm_user_data=True,
+        engine=DockerEngine("unix:///test.sock", interactive=False),
+    )
+
+    assert not user.exists()
+    assert source.read_bytes() == _PAYLOAD
+    assert source.stat().st_ino == identity
+    assert check_prepared(recipes["beta"], models, verify=True).status == "PASS"
+
+
+def test_reserve_output_refuses_shared_model_bundle_as_writable_logs(tmp_path: Path) -> None:
+    prefix, _, models = _roots(tmp_path)
+    source = models / "models/shared-model"
+
+    with pytest.raises(ValueError, match="Output overlaps managed data"):
+        reserve_output(prefix, models, "beta", source, "logs")
+
+    assert not source.exists()
 
 
 @pytest.mark.usefixtures("no_containers")

@@ -132,9 +132,9 @@ def trial_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         manifest = json.loads((config / "launch.json").read_text())
         manifest["runtime"] = "strata"
         upgrade.save(config / "launch.json", manifest)
-        upgrade.save(config / "models.lock.json", weights)
+        upgrade.save(config / "models.lock.json", {**weights, "model_id": f"{name}-source"})
         if name in installed_names:
-            shard = models / "recipes" / name / "models/shard.gguf"
+            shard = models / "models" / f"{name}-source" / "shard.gguf"
             shard.parent.mkdir(parents=True)
             shard.write_bytes(b"x")
     shutil.rmtree(root / upgrade.RUNTIME / "releases", ignore_errors=True)
@@ -202,8 +202,7 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     models = data_home()
     app = runtime_prefix() / "app"
     installed_names = ("first-model", "second-model")
-    shard = models / "recipes/second-model/models/shard.gguf"
-    weights = json.loads((root / "recipes/second-model/config/models.lock.json").read_text())
+    shard = models / "models/second-model-source/shard.gguf"
     tag = "v0.2.18"
     options = upgrade.settings(root / upgrade.RUNTIME / "upgrade.json")
     shard.write_bytes(b"")
@@ -249,8 +248,12 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     trial = trials[installed_names[0]]
     data_dir = models / trials[installed_names[-1]].data_subpath
     for name in installed_names:
+        weights = json.loads((root / "recipes" / name / "config/models.lock.json").read_text())
         folder = models / trials[name].data_subpath
-        for directory, recipe in ((folder, old[name]), (folder / "prepared" / tag, trials[name])):
+        for directory, recipe in (
+            (folder / "prepared/base", old[name]),
+            (folder / "prepared" / tag, trials[name]),
+        ):
             versions = json.loads(
                 (recipe.runtime_directory / "container/versions.lock.json").read_text()
             )
@@ -329,24 +332,24 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     with pytest.raises(ValueError, match="pending edits"):
         upgrade.manage(tag, True)
     (candidate / "notes").unlink()
-    (data_dir / "prepared.json").rename(data_dir / "backup")
+    (data_dir / "prepared/base/prepared.json").rename(data_dir / "backup")
     with pytest.raises(ValueError, match=r"prepared.json"):
         upgrade.manage(tag, True)
     assert discover_recipes(app / "recipes") == selected
-    (data_dir / "backup").rename(data_dir / "prepared.json")
+    (data_dir / "backup").rename(data_dir / "prepared/base/prepared.json")
     mounted = True
     with pytest.raises(ValueError, match="A container still mounts"):
         upgrade.manage(tag, True)
     assert discover_recipes(app / "recipes") == selected
     assert candidate.is_dir()
-    assert (data_dir / "prepared.json").is_file()
+    assert (data_dir / "prepared/base/prepared.json").is_file()
 
     mounted = False
     upgrade.manage(tag, True)
     upgrade.manage(tag, True)
     assert discover_recipes(app / "recipes") == old
     assert shard.read_bytes() == b"x"
-    assert (data_dir / "prepared.json").is_file()
+    assert (data_dir / "prepared/base/prepared.json").is_file()
     assert not (data_dir / "prepared" / tag).exists()
     assert not candidate.exists()
     assert query("git", "rev-parse", f"strata-{tag}") == revision

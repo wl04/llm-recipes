@@ -6,6 +6,7 @@ import struct
 import subprocess
 import time
 import zlib
+from dataclasses import replace
 from http.client import RemoteDisconnected
 from io import BytesIO
 from pathlib import Path
@@ -163,16 +164,84 @@ def test_start_uses_loopback_and_persistent_mounts_without_checkpoint(tmp_path: 
     assert not data.exists()
     assert "127.0.0.1:8288:8188" in command
     assert "--device=/dev/kfd" in command
-    assert command[-4:] == ["--port", "8188", "--models", "/models/recipes/comfyui/models"]
+    assert command[-4:] == ["--port", "8188", "--models", "/opt/src/ComfyUI/models"]
     root = data / recipe.data_subpath
     for name in ("input", "output", "user"):
         assert f"type=bind,src={root / name},dst=/comfy-data/{name}" in command
-    assert f"type=bind,src={data},dst=/models,readonly" in command
+    assert not any("dst=/opt/src/ComfyUI/models" in arg or "dst=/models" in arg for arg in command)
 
     prepare_start(recipe, options)
 
-    assert list((root / "models").iterdir()) == []
+    assert not (data / "models").exists()
+    assert not (root / "models").exists()
     assert all((root / name).is_dir() for name in ("input", "output", "user"))
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_start_command_projects_only_verified_optional_files_into_comfyui_categories(
+    tmp_path: Path, corrupt: bool
+) -> None:
+    recipe = discover_recipes(ROOT / "recipes")["comfyui"]
+    recipe_config = tmp_path / "copied/config"
+    recipe_config.mkdir(parents=True)
+    options = resolve_launch_options(
+        recipe, name="comfyui", models=tmp_path, logs=tmp_path / "logs"
+    )
+    pin = {
+        "model_id": "smoke-id",
+        "repository": "test/repo",
+        "revision": "a" * 40,
+        "filename": "smoke.safetensors",
+        "size_bytes": 4,
+        "sha256": hashlib.sha256(b"test").hexdigest(),
+    }
+    (recipe_config / "models.lock.json").write_text(json.dumps(pin))
+    workflows = recipe_config / "workflows"
+    workflows.mkdir()
+    (workflows / "selected.lock.json").write_text(
+        json.dumps(
+            [
+                {**pin, "model_id": "workflow-id", "filename": "vae/shape.safetensors"},
+                {**pin, "model_id": "missing-id", "filename": "vae/optional.safetensors"},
+            ]
+        )
+    )
+    recipe = replace(recipe, directory=recipe_config.parent)
+    restored = tmp_path / "models/workflow-id/vae/shape.safetensors"
+    restored.parent.mkdir(parents=True)
+    restored.write_bytes(b"fail" if corrupt else b"test")
+    unrelated = tmp_path / "models/unrelated-id/other.safetensors"
+    unrelated.parent.mkdir(parents=True)
+    unrelated.write_bytes(b"test")
+
+    if corrupt:
+        with pytest.raises(ValueError, match="checksum"):
+            start_command(recipe, options, groups=[], uid=1000, gid=1000)
+    else:
+        command = start_command(recipe, options, groups=[], uid=1000, gid=1000)
+
+        assert [arg for arg in command if "dst=/opt/src/ComfyUI/models/" in arg] == [
+            f"type=bind,src={restored},dst=/opt/src/ComfyUI/models/vae/shape.safetensors,readonly"
+        ]
+
+
+@pytest.mark.parametrize("destination", [".cache", "recipes/comfyui/user"])
+def test_prepare_start_rejects_writable_alias_of_shared_sources(
+    tmp_path: Path, destination: str
+) -> None:
+    recipe = discover_recipes(ROOT / "recipes")["comfyui"]
+    data = tmp_path / "data"
+    source = data / "models/shared-model"
+    source.mkdir(parents=True)
+    alias = data / destination
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    alias.symlink_to(source, target_is_directory=True)
+    options = resolve_launch_options(
+        recipe, name="comfyui", models=data, logs=data / "logs/comfyui"
+    )
+
+    with pytest.raises(ValueError, match="Redirected"):
+        prepare_start(recipe, options)
 
 
 def test_prepare_start_creates_removable_comfyui_directories_under_shared_umask(
@@ -197,7 +266,6 @@ def test_prepare_start_creates_removable_comfyui_directories_under_shared_umask(
         storage / "input",
         storage / "output",
         storage / "user",
-        storage / "models",
         options.logs.parent,
         options.logs,
         prefix / "ownership/outputs",
@@ -232,7 +300,7 @@ def test_doctor_warns_without_mutation_when_checkpoint_is_absent(tmp_path: Path)
 
     assert configuration.status == "PASS"
     assert prepared.status == "WARN"
-    assert "checkpoint" in prepared.detail.lower()
+    assert str(tmp_path / "models/sd-v1-5/v1-5-pruned-emaonly.safetensors") in prepared.detail
     assert list(tmp_path.iterdir()) == []
 
 
@@ -363,6 +431,7 @@ def test_prepare_checkpoint_publishes_only_verified_downloads(
         "fixture.safetensors",
         len(payload),
         hashlib.sha256(payload).hexdigest(),
+        model_id="test-source",
     )
     target = checkpoint.path(tmp_path)
 
@@ -372,11 +441,11 @@ def test_prepare_checkpoint_publishes_only_verified_downloads(
     monkeypatch.setattr(models, "urlopen", lambda *a, **kw: Response(download))
 
     if download == payload:
-        models.prepare_checkpoint(checkpoint, target)
+        models.prepare_checkpoint(checkpoint, tmp_path)
         assert target.read_bytes() == payload
     else:
         with pytest.raises(ValueError, match="checksum"):
-            models.prepare_checkpoint(checkpoint, target)
+            models.prepare_checkpoint(checkpoint, tmp_path)
         assert list(target.parent.iterdir()) == []
 
 

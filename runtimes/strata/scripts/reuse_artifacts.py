@@ -12,6 +12,7 @@ from model_artifacts import (
     artifact_path,
     inventory,
     sha256,
+    source_bundle,
     stage_files,
     staged_preparation,
     strata_pack_path,
@@ -127,7 +128,7 @@ def validate_mtp(folder: Path, quantization: str) -> None:
 
 def donor_root(root: Path, key: str) -> Path:
     if key == "base":
-        return root
+        return root / "prepared/base"
     if not re.fullmatch(r"v[0-9][A-Za-z0-9.-]{0,126}", key):
         raise ValueError("Invalid donor preparation key")
     return root / "prepared" / key
@@ -247,7 +248,7 @@ class LocalPreparation:
             raise ValueError(f"Conflicting preparation at {self.final}")
         known = artifact_receipt(self.final if existing else self.donor)
         shards = locked_inventory(
-            self.root / "models",
+            source_bundle(self.data, self.lock["model_id"]),
             {item["path"]: item for item in self.pack["shards"]},
             known.get("shards", {}),
             verify=self.verify,
@@ -296,16 +297,17 @@ class LocalPreparation:
         convert: Callable[[dict[str, Any], Path], None],
         known: dict[str, FileRecord] | None,
     ) -> None:
-        target = artifact_path(self.data, spec["path"])
+        target = artifact_path(self.root / "prepared", spec["path"])
         if target.exists():
             reason = "reusing locked projector"
         else:
             source = next(item for item in self.lock["files"] if item["path"] == spec["source"])
-            locked_inventory(target.parent, {spec["source"]: source}, {}, verify=True)
-            convert(spec, self.data)
+            bundle = source_bundle(self.data, spec["model_id"])
+            locked_inventory(bundle, {spec["source"]: source}, {}, verify=True)
+            convert(spec, self.root)
             reason = "rebuilt projector from verified local BF16"
         self.projector_records = locked_inventory(
-            self.data,
+            self.root / "prepared",
             {spec["path"]: spec},
             known or {},
             verify=self.verify,

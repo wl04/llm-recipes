@@ -13,7 +13,7 @@ from urllib.request import Request
 import comfyui_smoke as smoke
 import pytest
 from check_comfyui import Generation
-from launcher import Recipe, discover_recipes, file_sha256
+from launcher import Recipe, discover_recipes, file_sha256, start_command
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "sha256:" + "a" * 64
@@ -31,7 +31,7 @@ def recipe(tmp_path: Path) -> Recipe:
     pin = json.loads(model_lock.read_text())
     pin.update(size_bytes=10, sha256=hashlib.sha256(b"checkpoint").hexdigest())
     model_lock.write_text(json.dumps(pin))
-    model = tmp_path / "live/recipes/comfyui/models/checkpoints" / pin["filename"]
+    model = tmp_path / "live/models/sd-v1-5" / pin["filename"]
     model.parent.mkdir(parents=True)
     model.write_bytes(b"checkpoint")
     return discover_recipes(tmp_path / "recipes", local=False)["comfyui"]
@@ -84,11 +84,12 @@ def test_smoke_requires_files_to_survive_container_recreation(
     live = tmp_path / "live"
 
     @contextmanager
-    def running(_recipe: Recipe, image: str, data: Path, logs: Path) -> Iterator[str]:
+    def running(_recipe: Recipe, image: str, models: Path, data: Path, logs: Path) -> Iterator[str]:
         assert image == IMAGE
+        assert models == live
         assert data != live
         assert logs.parent.parent == data.parent
-        assert (data / "recipes/comfyui/models/checkpoints").is_dir()
+        assert list(data.rglob("*.safetensors")) == []
         starts.append(data)
         try:
             yield "http://127.0.0.1:8188"
@@ -96,8 +97,9 @@ def test_smoke_requires_files_to_survive_container_recreation(
             stops.append(data)
 
     def generation(
-        _recipe: Recipe, _base: str, data: Path, _timeout: float
+        _recipe: Recipe, _base: str, models: Path, data: Path, _timeout: float
     ) -> tuple[Generation, ...]:
+        assert models == live
         output = data / "output/smoke"
         output.mkdir(parents=True)
         results = []
@@ -138,10 +140,10 @@ def test_smoke_requires_files_to_survive_container_recreation(
 
     if missing_workflow:
         with pytest.raises(ValueError, match="did not retain"):
-            smoke.run(recipe, live, IMAGE, "v1.2.3", allow_copy=False, inputs_sha256="test")
+            smoke.run(recipe, live, IMAGE, "v1.2.3", inputs_sha256="test")
         assert list(live.rglob("acceptance.json")) == []
     else:
-        receipt = smoke.run(recipe, live, IMAGE, "v1.2.3", allow_copy=False, inputs_sha256="test")
+        receipt = smoke.run(recipe, live, IMAGE, "v1.2.3", inputs_sha256="test")
         report = json.loads(receipt.read_text())
         assert report["image_id"] == IMAGE
         assert report["recreation_verified"]
@@ -173,12 +175,19 @@ def test_running_stops_owned_container_when_it_reports_the_wrong_image(
 ) -> None:
     lifecycle: Any = Mock()
     lifecycle.start.return_value.meta = {"image_id": "sha256:" + "b" * 64}
-    monkeypatch.setattr(smoke, "ContainerControl", Mock(return_value=lifecycle))
+    control = Mock(return_value=lifecycle)
+    monkeypatch.setattr(smoke, "ContainerControl", control)
 
     with (
         pytest.raises(ValueError, match="different image"),
-        smoke.running(recipe, IMAGE, tmp_path, tmp_path / "logs"),
+        smoke.running(recipe, IMAGE, tmp_path / "live", tmp_path / "trial", tmp_path / "logs"),
     ):
         pytest.fail("Unexpected running server")
 
     lifecycle.stop.assert_called_once_with()
+    selected, options = control.call_args.args
+    command = start_command(selected, options, groups=[], uid=1000, gid=1000)
+    source = smoke.checked_checkpoint(recipe, tmp_path / "live")
+    destination = f"/opt/src/ComfyUI/models/checkpoints/{source.name}"
+    assert f"type=bind,src={source},dst={destination},readonly" in command
+    assert f"type=bind,src={tmp_path}/trial/recipes/comfyui/user,dst=/comfy-data/user" in command

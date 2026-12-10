@@ -15,16 +15,17 @@ The [image lock](../../runtimes/comfyui/container/versions.lock.json) pins the s
 
 ## Persistent storage
 
-Under `~/llm-recipes/recipes/comfyui/` by default:
+Source files are stored at `<data-root>/models/<model_id>/<filename>` using the values in the recipe locks. Start verifies the size and SHA-256 of each available locked file and mounts it read-only in the corresponding ComfyUI category. Missing files are not mounted and do not prevent starting the browser service. Recipe removal does not delete the source files. See [restore instructions](../../recipes/comfyui/setup.md#restore-locked-assets).
+
+Writable storage under `~/llm-recipes/recipes/comfyui/` by default:
 
 | Folder | Access | Contents |
 | --- | --- | --- |
-| `models/` | Read-only in the container | Model folders; the smoke checkpoint goes in `models/checkpoints/`. |
 | `input/` | Writable | Browser uploads. |
 | `output/` | Writable | Saved images, including `output/smoke/` from the acceptance graph. |
 | `user/` | Writable | ComfyUI user data, including saved workflows. |
 
-The launcher creates the directories on start. Different instances of this recipe share those directories; use a separate data root if you need isolation. `~/llm-recipes/logs/comfyui/server.log` retains the selected GPU record and upstream logs across restarts. The adjacent `facts.json` records the current image ID and launch configuration. Neither requires a running container to read. `doctor` warns if the optional smoke checkpoint is absent and checks its size when present; it never downloads or rehashes it.
+The launcher creates writable directories on start; deletion of these recipe-owned user directories requires separate authorization. Different instances of this recipe share those directories; use a separate data root if you need isolation. `~/llm-recipes/logs/comfyui/server.log` retains the selected GPU record and upstream logs across restarts. The adjacent `facts.json` records the current image ID and launch configuration. Neither requires a running container to read. `doctor` warns if the optional smoke checkpoint is absent and checks its size when present; it never downloads or rehashes it.
 
 ## Runtime upgrade
 
@@ -48,7 +49,7 @@ python3 scripts/install.py install
 python3 scripts/upgrade_runtime.py comfyui --adopt <key>
 ```
 
-The full trial verifies the checkpoint and runs cold and warm generation. It recreates the candidate server and checks that the uploaded input, saved workflow, and generated images remain readable. Trial data, logs, and the acceptance receipt are under `<data root>/comfyui-trials/`; the server cannot write to your live ComfyUI data. Only a completed, matching trial can be adopted. Adoption backs up the live `user/` directory under `<data root>/comfyui-backups/`. Do not start another ComfyUI instance while adopting.
+The full trial verifies and mounts the same shared smoke checkpoint read-only and runs cold and warm generation. It recreates the candidate server and checks that the uploaded input, saved workflow, and generated images remain readable. Trial data, logs, and the acceptance receipt are under `<data root>/comfyui-trials/`; the server cannot write to your live ComfyUI data. Only a completed, matching trial can be adopted. Adoption backs up the live `user/` directory under `<data root>/comfyui-backups/`. Do not start another ComfyUI instance while adopting.
 
 Use `python3 scripts/upgrade_runtime.py comfyui --delete <key>` to discard an unpublished trial or roll back a local adoption. Stop any candidate instances first. Rollback restores the runtime selection, not the user-data backup; restore that backup separately if needed. Live checkpoints, inputs, outputs, and workflows are not removed.
 

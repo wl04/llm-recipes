@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,16 +33,10 @@ def read_metadata(path: Path) -> dict[str, Any]:
     return payload
 
 
-def clear_staging(path: Path) -> None:
-    try:
-        shutil.rmtree(path)
-    except OSError as error:
-        raise ValueError(f"Cannot clear Strata output directory: {path}") from error
-
-
 def verify(path: Path, size: int, digest: str) -> None:
     """Check both the expected size and SHA-256; preserve invalid files for inspection."""
-    if path.stat().st_size != size:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size != size:
         raise ValueError(f"Size mismatch: {path}; expected {size} bytes")
     print(f"Verifying {path.name}…", flush=True)
     with path.open("rb") as source:
@@ -50,22 +45,29 @@ def verify(path: Path, size: int, digest: str) -> None:
         raise ValueError(f"SHA-256 checksum mismatch: {path}; move the file aside before retrying")
 
 
-def download(url: str, path: Path, size: int, digest: str, data_root: Path | None = None) -> None:
-    """Resume into a .part file, then atomically publish only verified bytes."""
-    from model_artifacts import reuse_download
+def download(url: str, path: Path, size: int, digest: str, *, allow_download: bool = True) -> None:
+    """Resume a staged download and publish only verified bytes."""
+    from model_artifacts import artifact_path
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = artifact_path(path.parent, path.name)
     if path.exists():
         verify(path, size, digest)
         return
-    partial = path.with_name(path.name + ".part")
-    offset = partial.stat().st_size if partial.exists() else 0
+    if not allow_download:
+        raise ValueError(f"Unapproved download {path}; preview again")
+
+    partial = artifact_path(path.parent, path.name + ".part")
+    try:
+        info = partial.lstat()
+    except FileNotFoundError:
+        offset = 0
+    else:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Unsafe partial download: {partial}")
+        offset = info.st_size
     if offset > size:
         raise ValueError(f"Oversized partial download: {partial}")
     if offset < size:
-        if data_root is not None and reuse_download(data_root, path, size, digest):
-            partial.unlink(missing_ok=True)
-            return
         headers = {"Range": f"bytes={offset}-"} if offset else {}
         request = urllib.request.Request(url, headers=headers)
         print(f"Downloading {path.name}: {offset:,}/{size:,} bytes", flush=True)
@@ -87,7 +89,11 @@ def download(url: str, path: Path, size: int, digest: str, data_root: Path | Non
                         print(f"{path.name}: {offset:,}/{size:,} bytes", flush=True)
                         reported = offset
     verify(partial, size, digest)
-    partial.replace(path)
+    try:
+        path.hardlink_to(partial)
+    except FileExistsError:
+        verify(path, size, digest)
+    partial.unlink()
 
 
 def pinned_mtp_revision(source: Path) -> str:
@@ -105,16 +111,16 @@ def pinned_mtp_revision(source: Path) -> str:
 
 def pack_arguments(lock: dict[str, Any], root: Path, output: Path | None = None) -> list[str]:
     """Select the first shard for any split count and the locked conversion options."""
-    from model_artifacts import strata_pack_path
+    from model_artifacts import artifact_path, source_bundle, strata_pack_path
 
     first = [item for item in lock["files"] if re.search(r"-00001-of-\d{5}\.gguf$", item["path"])]
     if len(first) != 1:
         raise ValueError("Model lock must contain exactly one first shard")
     args = [
         "--gguf",
-        str(root / "models" / first[0]["path"]),
+        str(artifact_path(source_bundle(root.parents[1], lock["model_id"]), first[0]["path"])),
         "--out",
-        str((output or root) / strata_pack_path(lock)),
+        str((output or root / "prepared/base") / strata_pack_path(lock)),
     ]
     if lock.get("pack", {}).get("compat_bf16", False):
         args.append("--compat-bf16")
@@ -149,10 +155,15 @@ def quantize_projector(source: Path, output: Path) -> None:
         subprocess.run([Path(build) / "bin/llama-quantize", source, output, "Q8_0"], check=True)
 
 
-def prepare_projector(projector: dict[str, Any], data_root: Path) -> None:
-    """Publish one verified CPU projector shared by recipes using the same conversion."""
-    target = data_root / projector["path"]
-    target.parent.mkdir(parents=True, exist_ok=True)
+def prepare_projector(projector: dict[str, Any], root: Path) -> None:
+    """Publish the recipe's CPU projector from the shared locked BF16 source."""
+    from model_artifacts import artifact_path, source_bundle
+    from paths import create_managed_directory
+
+    target = artifact_path(root / "prepared", projector["path"])
+    bundle = source_bundle(root.parents[1], projector["model_id"])
+    source = artifact_path(bundle, projector["source"])
+    create_managed_directory(target.parent)
     with target.with_suffix(".lock").open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
         if target.exists():
@@ -160,33 +171,38 @@ def prepare_projector(projector: dict[str, Any], data_root: Path) -> None:
             return
         with tempfile.TemporaryDirectory(dir=target.parent) as stage:
             partial = Path(stage) / target.name
-            quantize_projector(target.with_name(projector["source"]), partial)
+            quantize_projector(source, partial)
             verify(partial, projector["size_bytes"], projector["sha256"])
-            partial.replace(target)
+            target.hardlink_to(partial)
 
 
 def prepare_weights(
-    root: Path, lock: dict[str, Any], projector: dict[str, Any] | None, *, use_vision: bool = True
+    root: Path,
+    lock: dict[str, Any],
+    projector: dict[str, Any] | None,
+    *,
+    use_vision: bool = True,
+    approved_downloads: frozenset[str] | None = None,
 ) -> None:
-    """Prepare published GGUF files, verifying any existing files before reuse."""
-    for item in lock["files"]:
-        path = root / "models" / item["path"]
+    """Verify existing GGUF files and fetch only authorized missing inputs."""
+    from model_artifacts import strata_weight_sources
+    from paths import create_managed_directory
+
+    data_root = root.parents[1]
+    for path, item in strata_weight_sources(root, lock, projector, use_vision=use_vision):
+        relative = path.relative_to(data_root).as_posix()
+        allowed = approved_downloads is None or relative in approved_downloads
         url = (
             f"https://huggingface.co/{item.get('repository', lock['repository'])}/resolve/"
             f"{item.get('revision', lock['revision'])}/{item['path']}"
         )
-        if projector and item["path"] == projector["source"]:
-            if not use_vision:
-                continue
-            if (root.parents[1] / projector["path"]).is_file():
-                continue
-            path = (root.parents[1] / projector["path"]).with_name(path.name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.with_suffix(".lock").open("a") as guard:
-                fcntl.flock(guard, fcntl.LOCK_EX)
-                download(url, path, item["size_bytes"], item["sha256"], root.parents[1])
-        else:
-            download(url, path, item["size_bytes"], item["sha256"], root.parents[1])
+        create_managed_directory(path.parent)
+        directory = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            download(url, path, item["size_bytes"], item["sha256"], allow_download=allowed)
+        finally:
+            os.close(directory)
 
 
 def _prepare_mtp(
@@ -223,6 +239,7 @@ def prepare(
     verify_local: bool = False,
     use_draft: bool = True,
     use_vision: bool = True,
+    approved_downloads: frozenset[str] | None = None,
 ) -> None:
     """Prepare the locked target, CPU projector, tokenizer, and Q2_0 MTP runtime."""
     if donor is not None and not (use_draft and use_vision):
@@ -279,15 +296,21 @@ def prepare(
             )
             local.prepare(run, lambda output: pack_arguments(lock, root, output), prepare_projector)
             return
-        final = artifact_path(root, f"prepared/{key}") if key else root
+        final = artifact_path(root, f"prepared/{key or 'base'}")
         pack = strata_pack_path(lock)
         saved_path = artifact_path(final, "prepared.json")
-        if (key and final.exists()) or saved_path.exists():
+        if final.exists():
             saved = read_metadata(saved_path)
             if saved.get("models") != lock or saved.get("image") != versions:
                 raise ValueError(f"Conflicting preparation at {final}")
             validate_outputs(final, pack, use_draft=False)
-            prepare_weights(root, lock, projector, use_vision=use_vision)
+            prepare_weights(
+                root,
+                lock,
+                projector,
+                use_vision=use_vision,
+                approved_downloads=approved_downloads,
+            )
             mtp = artifact_path(final, "mtp")
             if use_draft and not mtp.exists():
                 owner = {"models": lock, "image": versions, "stage": "mtp"}
@@ -296,53 +319,25 @@ def prepare(
                     _validate_files(_mtp_outputs(partial))
             validate_outputs(final, pack, use_draft=use_draft)
             if projector and use_vision:
-                prepare_projector(projector, root.parents[1])
+                prepare_projector(projector, root)
             print(f"Reusing {final}", flush=True)
             return
-        output = final.with_name("." + key + ".partial") if key else root
-        if key and (output.resolve() != output or final.resolve() != final):
-            raise ValueError(
-                "Versioned preparation directory must be inside the recipe data directory"
+        inputs = {"models": lock, "image": versions}
+        with staged_preparation(final, inputs) as output:
+            prepare_weights(
+                root,
+                lock,
+                projector,
+                use_vision=use_vision,
+                approved_downloads=approved_downloads,
             )
-        if key:
-            marker = output / "preparing.json"
-            inputs = {"models": lock, "image": versions}
-            if output.exists():
-                previous = read_metadata(marker) if marker.exists() else {}
-                if previous == {**inputs, "mode": "local"}:
-                    clear_staging(output)
-                elif previous != inputs and any(output.iterdir()):
-                    raise ValueError(f"Different preparation already in progress at {output}")
-            output.mkdir(parents=True, exist_ok=True)
-            marker.write_text(json.dumps(inputs) + "\n")
-        receipt = output / "prepared.json"
-        prepare_weights(root, lock, projector, use_vision=use_vision)
-        receipt.unlink(missing_ok=True)
-        if not key:
-            # Converters must never open a hard-linked donor payload for writing.
-            outputs = [output / strata_pack_path(lock)]
-            if any(path.resolve() != path for path in outputs):
-                raise ValueError(f"Redirected preparation output under {output}")
-            for path in outputs:
-                if path.exists():
-                    clear_staging(path)
-        run("iq_pack.py", *pack_arguments(lock, root, output))
-        if use_draft:
-            mtp = artifact_path(output, "mtp")
-            if not mtp.exists():
-                owner = {"models": lock, "image": versions, "stage": "mtp"}
-                with staged_preparation(mtp, owner) as partial:
-                    _prepare_mtp(partial, root, lock["mtp"], tools, run)
-                    _validate_files(_mtp_outputs(partial))
-        validate_outputs(output, pack, use_draft=use_draft)
-        if projector and use_vision:
-            prepare_projector(projector, root.parents[1])
-        temporary = receipt.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"models": lock, "image": versions}, indent=2) + "\n")
-        temporary.replace(receipt)
-        if key:
-            output.rename(final)
-            (final / "preparing.json").unlink(missing_ok=True)
+            run("iq_pack.py", *pack_arguments(lock, root, output))
+            if use_draft:
+                _prepare_mtp(output / "mtp", root, lock["mtp"], tools, run)
+            validate_outputs(output, pack, use_draft=use_draft)
+            if projector and use_vision:
+                prepare_projector(projector, root)
+            (output / "prepared.json").write_text(json.dumps(inputs, indent=2) + "\n")
         print(
             f"Prepared Strata model, tokenizer, MTP, and CPU vision files under {root}", flush=True
         )
@@ -392,6 +387,8 @@ def main() -> int:
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--no-draft", action="store_true", help="Skip MTP preparation")
     parser.add_argument("--no-vision", action="store_true", help="Skip projector preparation")
+    parser.add_argument("--restrict-downloads", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--allow-download", action="append", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     recipe = args.recipe.expanduser().resolve()
     try:
@@ -406,9 +403,14 @@ def main() -> int:
                 verify_local=args.verify,
                 use_draft=not args.no_draft,
                 use_vision=not args.no_vision,
+                approved_downloads=(
+                    frozenset(args.allow_download) if args.restrict_downloads else None
+                ),
             )
             return 0
         sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
+        from model_artifacts import artifact_path
+        from paths import create_managed_directory
         from preparation_commands import PreparationTarget, strata_command
         from writer_intents import run_direct_writer
 
@@ -420,7 +422,9 @@ def main() -> int:
         target = PreparationTarget(recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image)
 
         def command(operation: str) -> list[str]:
-            (models / ".cache").mkdir(exist_ok=True)
+            create_managed_directory(artifact_path(models, ".cache"))
+            if args.local_only:
+                create_managed_directory(artifact_path(models, folder.as_posix()))
             return strata_command(
                 target,
                 uid=os.getuid(),

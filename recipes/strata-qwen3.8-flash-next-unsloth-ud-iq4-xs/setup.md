@@ -12,6 +12,8 @@ python3 scripts/build_runtime.py strata --recipe strata-qwen3.8-flash-next-unslo
 
 The four target GGUF shards occupy **87.24 GiB on disk**. Budget about **120 GiB total** for a fresh model preparation, including the shards, model pack, tokenizer, Q8_0 CPU projector and files used to build the Q2_0 MTP draft.
 
+To restore the IQ4_XS bundle, place all four GGUF shards in `<data-root>/models/qwen3.8-flash-next-unsloth-ud-iq4-xs/UD-IQ4_XS/` with the exact filenames in the [model lock](config/models.lock.json). For CPU vision, restore `mmproj-Qwen3.8-Flash-Next-BF16.gguf` to `<data-root>/models/qwen3.8-flash-next-ista-mmproj-bf16/`. Keep a separate backup. Preparation verifies restored bytes against the lock before using them and refuses to overwrite conflicts.
+
 ```bash
 python3 runtimes/strata/scripts/prepare_models.py --recipe recipes/strata-qwen3.8-flash-next-unsloth-ud-iq4-xs
 ```

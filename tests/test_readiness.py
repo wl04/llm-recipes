@@ -238,6 +238,7 @@ def prepared_strata(tmp_path: Path) -> tuple[Recipe, Path]:
     folder = tmp_path / "recipe"
     (folder / "config").mkdir(parents=True)
     lock = {
+        "model_id": "test-model",
         "files": [
             {"path": "target.gguf", "size_bytes": 3},
             {"path": "projector-bf16.gguf", "size_bytes": 7},
@@ -251,13 +252,19 @@ def prepared_strata(tmp_path: Path) -> tuple[Recipe, Path]:
     (folder / "config/models.lock.json").write_text(json.dumps(lock))
     recipe = replace(STRATA, directory=folder, draft="off", vision="off")
     root = tmp_path / "models" / recipe.data_subpath
-    (root / "models").mkdir(parents=True)
-    (root / "models/target.gguf").write_bytes(b"abc")
+    shard = tmp_path / "models/models/test-model/target.gguf"
+    shard.parent.mkdir(parents=True)
+    shard.write_bytes(b"abc")
     prepared = root / "prepared" / recipe.runtime_directory.name
     prepared.mkdir(parents=True)
     versions = json.loads((recipe.runtime_directory / "container/versions.lock.json").read_text())
     (prepared / "prepared.json").write_text(
-        json.dumps({"models": {"files": lock["files"]}, "image": versions})
+        json.dumps(
+            {
+                "models": {key: value for key, value in lock.items() if key != "projector"},
+                "image": versions,
+            }
+        )
     )
     for name in doctor.STRATA_PACK_FILES:
         path = prepared / "packs/iq3_xxs" / name

@@ -10,6 +10,36 @@ from test_strata import RUNTIME, UNSLOTH, load_module
 prepare = load_module("strata_prepare", RUNTIME / "scripts/prepare_models.py")
 
 
+def test_prepare_weights_uses_one_source_bundle_for_two_recipes(tmp_path: Path) -> None:
+    filename = "UD-IQ4_XS/model-00001-of-00001.gguf"
+    payload = b"test shard"
+    lock = {
+        "model_id": "qwen-unsloth-iq4-xs",
+        "repository": "example/qwen",
+        "revision": "test",
+        "files": [
+            {
+                "path": filename,
+                "size_bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        ],
+    }
+    source = tmp_path / "models" / "qwen-unsloth-iq4-xs" / filename
+    source.parent.mkdir(parents=True)
+    source.write_bytes(payload)
+
+    with patch.object(
+        prepare.urllib.request, "urlopen", side_effect=AssertionError("unexpected download")
+    ) as request:
+        prepare.prepare_weights(tmp_path / "recipes/one", lock, None)
+        prepare.prepare_weights(tmp_path / "recipes/two", lock, None)
+
+    request.assert_not_called()
+    assert source.read_bytes() == payload
+    assert not (tmp_path / "recipes").exists()
+
+
 def test_download_reuses_verified_existing_file(tmp_path: Path) -> None:
     path = tmp_path / "model"
     path.write_bytes(b"weights")
@@ -76,25 +106,45 @@ def test_download_resumes_and_verifies_response(tmp_path: Path) -> None:
     assert path.read_bytes() == b"weights"
 
 
+def test_download_preserves_conflicting_file_created_during_fetch(tmp_path: Path) -> None:
+    path = tmp_path / "model"
+    digest = hashlib.sha256(b"weights").hexdigest()
+
+    chunks = iter([b"weights", b""])
+
+    def read(size: int) -> bytes:
+        path.write_bytes(b"damaged")
+        return next(chunks)
+
+    with patch.object(prepare.urllib.request, "urlopen") as request:
+        request.return_value.__enter__.return_value.read.side_effect = read
+        with pytest.raises(ValueError, match="checksum"):
+            prepare.download("https://example.invalid/model", path, 7, digest)
+
+    assert path.read_bytes() == b"damaged"
+    assert path.with_suffix(".part").read_bytes() == b"weights"
+
+
 def test_pack_command_selects_four_shards_and_compatibility_for_unsloth() -> None:
     lock = {
+        "model_id": "qwen-unsloth",
         "files": [{"path": "UD-IQ3_XXS/model-00001-of-00004.gguf"}],
         "pack": {"compat_bf16": True},
     }
-    args = prepare.pack_arguments(lock, Path("/models/strata-unsloth"))
+    args = prepare.pack_arguments(lock, Path("/models/recipes/strata-unsloth"))
     assert args == [
         "--gguf",
-        "/models/strata-unsloth/models/UD-IQ3_XXS/model-00001-of-00004.gguf",
+        "/models/models/qwen-unsloth/UD-IQ3_XXS/model-00001-of-00004.gguf",
         "--out",
-        "/models/strata-unsloth/packs/iq3_xxs",
+        "/models/recipes/strata-unsloth/prepared/base/packs/iq3_xxs",
         "--compat-bf16",
     ]
 
 
 def test_pack_command_preserves_two_shard_ista_defaults() -> None:
-    lock = {"files": [{"path": "IQ3_XXS/model-00001-of-00002.gguf"}]}
-    args = prepare.pack_arguments(lock, Path("/models/strata"))
-    assert args[1] == "/models/strata/models/IQ3_XXS/model-00001-of-00002.gguf"
+    lock = {"model_id": "qwen-ista", "files": [{"path": "IQ3_XXS/model-00001-of-00002.gguf"}]}
+    args = prepare.pack_arguments(lock, Path("/models/recipes/strata"))
+    assert args[1] == "/models/models/qwen-ista/IQ3_XXS/model-00001-of-00002.gguf"
     assert "--compat-bf16" not in args
 
 
@@ -134,7 +184,9 @@ def test_prepare_records_selected_lock_without_touching_baseline(
             return json.dumps(versions)
         return original_read(path)
 
-    def download(url: str, path: Path, size: int, digest: str, data_root: Path) -> None:
+    def download(
+        url: str, path: Path, size: int, digest: str, *, allow_download: bool = True
+    ) -> None:
         if not path.exists():
             urls.append(url)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -184,22 +236,22 @@ def test_prepare_records_selected_lock_without_touching_baseline(
             rerun.assert_not_called()
 
     projector_lock = lock.pop("projector")
-    output = root / "prepared/v0.2.18" if versioned else root
+    output = root / "prepared/v0.2.18" if versioned else root / "prepared/base"
     assert json.loads((output / "prepared.json").read_text()) == {"models": lock, "image": versions}
     assert baseline.read_text() == "baseline receipt"
     source = lock["files"][-1]["path"]
     assert not (root / "models" / source).exists()
     if optional:
-        projector.assert_called_with(projector_lock, root.parents[1])
+        projector.assert_called_with(projector_lock, root)
         pack_mtp = next(command for command in calls if Path(command[1]).name == "mtp_pack.py")
         assert pack_mtp[pack_mtp.index("--src") + 1] == str(tmp_path / "shared-source")
-        assert (tmp_path / "projectors" / source).is_file()
+        assert (tmp_path / "models" / projector_lock["model_id"] / source).is_file()
         assert len(urls) == 5
         assert "ISTA-DASLab/" in urls[-1]
     else:
         projector.assert_not_called()
         assert not (output / "mtp").exists()
-        assert not (tmp_path / "projectors" / source).exists()
+        assert not (tmp_path / "models" / projector_lock["model_id"] / source).exists()
         assert len(calls) == 1
         assert len(urls) == 4
     assert all("unsloth/Qwen3.8-Flash-Next-GGUF/resolve/084c631" in url for url in urls[:4])
@@ -251,27 +303,27 @@ def test_prepare_host_mounts_runtime_and_selected_recipe(
 
 
 def test_release_preparation_uses_shared_weights_and_versioned_outputs(tmp_path: Path) -> None:
+    root = tmp_path / "recipes/test"
     args = prepare.pack_arguments(
         {
-            "files": [
-                {
-                    "path": "weights-00001-of-00002.gguf",
-                }
-            ]
+            "model_id": "qwen-test",
+            "files": [{"path": "weights-00001-of-00002.gguf"}],
         },
-        tmp_path,
-        tmp_path / "prepared/v0.2.18",
+        root,
+        root / "prepared/v0.2.18",
     )
-    assert args[1] == str(tmp_path / "models/weights-00001-of-00002.gguf")
-    assert args[3] == str(tmp_path / "prepared/v0.2.18/packs/iq3_xxs")
+    assert args[1] == str(tmp_path / "models/qwen-test/weights-00001-of-00002.gguf")
+    assert args[3] == str(root / "prepared/v0.2.18/packs/iq3_xxs")
 
 
-def test_shared_projector_is_converted_once_and_checked_on_reuse(tmp_path: Path) -> None:
-    source = tmp_path / "projectors" / "bf16.gguf"
-    source.parent.mkdir()
+def test_prepare_projector_checks_existing_recipe_output_before_reuse(tmp_path: Path) -> None:
+    root = tmp_path / "recipes/test"
+    source = tmp_path / "models/test-projector/bf16.gguf"
+    source.parent.mkdir(parents=True)
     source.write_bytes(b"source")
-    target = tmp_path / "projectors/q8.gguf"
+    target = root / "prepared/projectors/q8.gguf"
     projector = {
+        "model_id": "test-projector",
         "path": "projectors/q8.gguf",
         "source": source.name,
         "size_bytes": 2,
@@ -283,35 +335,56 @@ def test_shared_projector_is_converted_once_and_checked_on_reuse(tmp_path: Path)
         partial.write_bytes(b"q8")
 
     with patch.object(prepare, "quantize_projector", side_effect=convert) as run:
-        prepare.prepare_projector(projector, tmp_path)
-        prepare.prepare_projector(projector, tmp_path)
+        prepare.prepare_projector(projector, root)
+        prepare.prepare_projector(projector, root)
         target.write_bytes(b"xx")
         with pytest.raises(ValueError, match="checksum"):
-            prepare.prepare_projector(projector, tmp_path)
+            prepare.prepare_projector(projector, root)
     run.assert_called_once()
 
 
-@pytest.mark.parametrize("matches", [True, False])
-def test_prepare_weights_reuses_only_verified_sibling_shards(tmp_path: Path, matches: bool) -> None:
+def test_prepare_weights_refuses_to_fetch_file_absent_after_preview(tmp_path: Path) -> None:
+    lock = {
+        "model_id": "test-model",
+        "repository": "test/weights",
+        "revision": "rev",
+        "files": [{"path": "new.gguf", "size_bytes": 7, "sha256": "0" * 64}],
+    }
+    root = tmp_path / "recipes/test"
+    with (
+        patch.object(prepare.urllib.request, "urlopen") as fetch,
+        pytest.raises(ValueError, match="preview again"),
+    ):
+        prepare.prepare_weights(root, lock, None, approved_downloads=frozenset())
+
+    fetch.assert_not_called()
+    assert not (tmp_path / "models/test-model/new.gguf").exists()
+
+
+def test_prepare_weights_ignores_other_bundles_when_locked_source_is_missing(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "recipes/new"
-    sibling = tmp_path / "recipes/old/models/quant/old-00004.gguf"
-    sibling.parent.mkdir(parents=True)
-    sibling.write_bytes(b"weights" if matches else b"dAMaged")
+    other = tmp_path / "models/another-bundle/quant/old-00004.gguf"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"weights")
     filename = "other/new-00004.gguf"
     item = {
         "path": filename,
         "size_bytes": 7,
         "sha256": hashlib.sha256(b"weights").hexdigest(),
     }
-    lock = {"repository": "test/weights", "revision": "rev", "files": [item]}
-    target = root / "models" / filename
+    lock = {"model_id": "new", "repository": "test/weights", "revision": "rev", "files": [item]}
+    target = tmp_path / "models/new" / filename
+
     with patch.object(prepare.urllib.request, "urlopen") as request:
         request.return_value.__enter__.return_value.read.side_effect = [b"weights", b""]
         prepare.prepare_weights(root, lock, None)
-        assert request.call_count == (0 if matches else 1)
+
+    request.assert_called_once()
     assert target.read_bytes() == b"weights"
-    assert target.samefile(sibling) == matches
-    assert sibling.read_bytes() == (b"weights" if matches else b"dAMaged")
+    assert not target.samefile(other)
+    assert other.read_bytes() == b"weights"
 
 
 def test_iq4_recipe_uses_its_own_pack_directory() -> None:
@@ -319,6 +392,6 @@ def test_iq4_recipe_uses_its_own_pack_directory() -> None:
 
     recipe = UNSLOTH.with_name("strata-qwen3.8-flash-next-unsloth-ud-iq4-xs")
     lock = json.loads((recipe / "config/models.lock.json").read_text())
-    args = prepare.pack_arguments(lock, Path("/models/new"))
-    assert args[3] == "/models/new/packs/iq4_xs"
+    args = prepare.pack_arguments(lock, Path("/models/recipes/new"))
+    assert args[3] == "/models/recipes/new/prepared/base/packs/iq4_xs"
     assert "--compat-bf16" in args

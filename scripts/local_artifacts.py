@@ -85,7 +85,7 @@ def _validate_output_scope(
         path.is_relative_to(recipe_baselines) and path != recipe_baselines
     ):
         return
-    reserved = ("recipes", "projectors", "baselines", "logs", "comfyui-backups", ".cache")
+    reserved = ("models", "recipes", "projectors", "baselines", "logs", "comfyui-backups", ".cache")
     if any(_overlaps(path, models / name) for name in reserved):
         raise ValueError(f"Output overlaps managed data: {path}")
 
@@ -311,7 +311,13 @@ def inventory_removal(prefix: Path, models: Path, recipe: str) -> RemovalInvento
         blockers.append(str(error))
     shared = tuple(
         path
-        for path in (models / "projectors", models / ".cache", prefix / "app", prefix / "builds")
+        for path in (
+            models / "models",
+            models / "projectors",
+            models / ".cache",
+            prefix / "app",
+            prefix / "builds",
+        )
         if path.exists()
     )
     recipe_data = models / "recipes" / recipe

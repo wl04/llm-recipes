@@ -19,11 +19,11 @@ The builder chooses the source layout from the runtime lock. CMake uses the phys
 
 ## Preparation
 
-The data root defaults to `~/llm-recipes`. Set `LLM_RECIPES_HOME` before preparation and launch to use another location. Preparation downloads the pinned GGUF shards into `recipes/<recipe>/models/` and verifies their size and SHA-256. If a matching file exists in the data root’s recipe or projector directories, preparation reuses it automatically by hard link, reflink or copy. Recipes using the same pinned checkpoint share the verified BF16 MTP source under `.cache/strata/mtp/<repository>/<revision>/`.
+Set `LLM_RECIPES_HOME` before preparation and launch to select the data root (default `~/llm-recipes`). Put restored GGUF shards in `<data-root>/models/<model-id>/`, keeping the relative paths in `config/models.lock.json`. Preparation checks their size and SHA-256, downloads only missing locked shards, and never replaces conflicting source files. Recipes with the same `model_id` use the same source bundle. Packs, tokenizer outputs, MTP conversions, and receipts live in the recipe's `prepared/` directory.
 
-The Qwen3.8-Flash-Next recipes serve the same Q8_0 CPU projector under `<data root>/projectors/`. Preparation builds the quantizer from the image's pinned llama.cpp source on first use and checks the output against the model lock. It can add the projector to an existing preparation without repacking the model or regenerating MTP. The pinned BF16 source lives beside Q8_0 in `projectors/`.
+For CPU vision the BF16 projector lives in its own locked source bundle under `models/`. The quantizer uses the image's pinned llama.cpp source and verifies the converted Q8_0 output under `recipes/<recipe-id>/prepared/projectors/`. It can add the projector without repacking the model or regenerating MTP. BF16 MTP tensors extracted by the pinned downloader are cached under `.cache/strata/mtp/<repository>/<revision>/`.
 
-The Unsloth recipes convert small tensors to BF16 and retain the experts’ published formats. Each recipe keeps its generated pack, tokenizer, Q2_0 draft and receipt in `recipes/<recipe>/prepared/<version>/`. Repeating preparation reuses a completed matching receipt and resumes partial downloads.
+The Unsloth recipes convert small tensors to BF16 and retain the experts’ published formats. Each recipe keeps its generated pack, tokenizer, Q2_0 draft and receipt in `recipes/<recipe>/prepared/base/` or `recipes/<recipe>/prepared/<release>/`. Repeating preparation reuses a completed matching receipt and resumes partial downloads.
 
 ## Serving
 
@@ -56,7 +56,7 @@ To test the latest stable release for all installed Strata recipes, run this fro
 python3 scripts/upgrade_runtime.py strata
 ```
 
-The published GGUFs and the verified Q8_0 projector stay at their original paths. The candidate can reuse the projector without its BF16 source. ISTA and Unsloth retain separate target packs; recipes with the same MTP inputs can share the runtime payloads. The upgrader only needs source tensors or conversion intermediates for stages that cannot reuse a serving artifact.
+The candidate reads the published GGUF bundle and uses the recipe's prepared projector. The candidate can reuse the projector without its BF16 source. ISTA and Unsloth retain separate target packs; recipes with the same MTP inputs can share the runtime payloads. The upgrader only needs source tensors or conversion intermediates for stages that cannot reuse a serving artifact.
 
 The upgrader tests a short text generation on each candidate with its recipe defaults. When all pass, choose the printed adopt or discard command. The per-recipe baselines are optional; use them to check changes in MTP acceptance, CPU vision, or long-context behavior. Follow the [launcher guide](../launcher.md#upgrade-a-container-runtime) to resume, adopt, or roll back. Use `scripts/upgrade_strata.py` with its original tag and configuration to manage trials created by that entry point.
 

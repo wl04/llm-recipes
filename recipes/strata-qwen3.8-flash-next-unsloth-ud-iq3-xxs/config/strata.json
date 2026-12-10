@@ -4,9 +4,9 @@
     "--pack",
     "/models/recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/packs/iq3_xxs",
     "--native",
-    "/models/recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/models/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf",
+    "/models/models/qwen3.8-flash-next-unsloth-ud-iq3-xxs/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf",
     "--ple-gguf",
-    "/models/recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/models/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00004-of-00004.gguf",
+    "/models/models/qwen3.8-flash-next-unsloth-ud-iq3-xxs/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00004-of-00004.gguf",
     "--expert-profile",
     "/opt/src/strata/data/expert-profile.bin",
     "--expert-cache",
@@ -34,8 +34,8 @@
   "backend": "hip",
   "vision": {
     "exe": "/opt/strata/bin/strata-vision",
-    "mmproj": "/models/projectors/mmproj-Qwen3.8-Flash-Next-Q8_0.gguf",
-    "model": "/models/recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/models/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf",
+    "mmproj": "/models/recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/prepared/projectors/mmproj-Qwen3.8-Flash-Next-Q8_0.gguf",
+    "model": "/models/models/qwen3.8-flash-next-unsloth-ud-iq3-xxs/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf",
     "gpu": false,
     "min_tokens": 1024,
     "max_tokens": 1024

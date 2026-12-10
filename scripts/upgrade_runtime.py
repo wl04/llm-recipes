@@ -27,7 +27,7 @@ from command_hints import command_hint
 from doctor import check_configuration, check_prepared, read_json
 from launcher import Recipe, discover_recipes
 from lifecycle_locks import data_guard, trial_guard
-from model_artifacts import artifact_path
+from model_artifacts import artifact_path, source_bundle
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
 from recipe_ids import canonical_recipe_id
@@ -298,20 +298,23 @@ def select_recipes(
         recipe = installed.get(name, default)
         root = models / recipe.data_subpath
         if recipe.adapter == "comfyui":
-            if load_checkpoint(recipe).path(root).is_file():
+            if load_checkpoint(recipe).path(models).is_file():
                 selected.append(recipe)
             continue
         lock = read_json(recipe.directory / "config/models.lock.json")
+        if recipe.adapter == "strata":
+            bundle = source_bundle(models, lock["model_id"])
+            candidates = (artifact_path(bundle, file["path"]) for file in lock["files"])
+            if any(path.is_file() for path in candidates) or (root / "prepared").is_dir():
+                selected.append(recipe)
+            continue
         markers = (
-            ("models", "packs", "mtp")
-            if recipe.adapter == "strata"
-            else (
-                lock["target"]["directory"],
-                lock["draft"]["directory"],
-                lock["conversion"]["directory"],
-            )
+            lock["target"]["directory"],
+            lock["draft"]["directory"],
+            lock["conversion"]["directory"],
+            "prepared",
         )
-        if any((root / path).exists() for path in (*markers, "prepared", "prepared.json")):
+        if any((root / path).exists() for path in markers):
             selected.append(recipe)
     if not selected:
         raise ValueError(f"No local {runtime} model installations under {models / 'recipes'}")
@@ -692,9 +695,7 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
     if runtime == "comfyui":
         with data_guard(models, exclusive=False):
             require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
-            verify_comfyui_trial(
-                record, state, selected, names, models, image_id, key, args.allow_copy
-            )
+            verify_comfyui_trial(record, state, selected, names, models, image_id, key)
         return
     failures = []
     for name in names:
@@ -746,16 +747,13 @@ def verify_comfyui_trial(
     models: Path,
     image_id: str,
     key: str,
-    allow_copy: bool,
 ) -> None:
     fingerprints = {}
     receipts = {}
     for name in names:
         recipe = selected[name]
         before = comfyui_smoke.fingerprint(recipe, models)
-        receipt = comfyui_smoke.run(
-            recipe, models, image_id, key, allow_copy=allow_copy, inputs_sha256=before
-        )
+        receipt = comfyui_smoke.run(recipe, models, image_id, key, inputs_sha256=before)
         if comfyui_smoke.fingerprint(recipe, models) != before:
             raise ValueError(f"{name}: ComfyUI smoke inputs changed during verification")
         fingerprints[name] = before

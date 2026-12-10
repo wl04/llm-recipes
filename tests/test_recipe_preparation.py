@@ -135,6 +135,13 @@ def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
     output = models / recipe.data_subpath / "target/config.json"
     target_spec = {"directory": "target", "files": ["config.json"]}
     digest = hashlib.sha256(b"fixture").hexdigest()
+    if adapter == "strata":
+        output = models / "models/test-model/new.gguf"
+        lock = {
+            "model_id": "test-model",
+            "files": [{"path": "new.gguf", "size_bytes": 7, "sha256": digest}],
+        }
+        (recipe.directory / "config/models.lock.json").write_text(json.dumps(lock))
     receipt = json.dumps({"source": target_spec, "sha256": {"config.json": digest}})
     image = "sha256:" + "a" * 64
     calls: list[str] = []
@@ -166,6 +173,7 @@ def test_prepare_recipe_executes_only_approved_download_and_verifies_files(
         assert kwargs["use_draft"] is False
         if adapter == "strata":
             assert kwargs["use_vision"] is False
+            assert kwargs["approved_downloads"] == ("models/test-model/new.gguf",)
             assert (target.models / ".cache").is_dir()
         calls.append(action)
         return [
@@ -278,6 +286,60 @@ def test_prepare_cli_accepts_tracked_comfyui_workflow_without_docker(
     assert plan["selection"]["assets"] == ["workflow:trellis2"]
     assert plan["stages"][0]["name"] == "assets"
     assert not models.exists()
+
+
+def test_prepare_recipe_requires_new_approval_when_equal_size_missing_assets_change(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+    import json
+
+    from recipe_preparation import prepare_recipe
+
+    recipe = Recipe(
+        "custom-comfyui",
+        tmp_path / "recipes/custom-comfyui",
+        "comfyui",
+        tmp_path / "runtimes/comfyui",
+        "comfyui",
+        "comfyui",
+        "test/image:v1",
+        8188,
+        0,
+        "off",
+        "off",
+    )
+    lock = recipe.directory / "config/workflows/example.lock.json"
+    lock.parent.mkdir(parents=True)
+    pin = {
+        "model_id": "pinned-source",
+        "repository": "test/repo",
+        "revision": "a" * 40,
+        "size_bytes": 5,
+        "sha256": hashlib.sha256(b"asset").hexdigest(),
+    }
+    lock.write_text(
+        json.dumps(
+            [{**pin, "filename": name} for name in ("first.safetensors", "second.safetensors")]
+        )
+    )
+    for control in ("runtime.json", "container/versions.lock.json"):
+        path = recipe.runtime_directory / control
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+    data_root = tmp_path / "data"
+    first = data_root / "models/pinned-source/first.safetensors"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(b"asset")
+    second = first.with_name("second.safetensors")
+    approved = plan_recipe_preparation(recipe, data_root, asset="workflow:example")
+    first.rename(second)
+
+    with pytest.raises(ValueError, match="plan changed"):
+        prepare_recipe(approved, prefix=tmp_path / "prefix")
+
+    assert not first.exists()
+    assert second.read_bytes() == b"asset"
 
 
 def test_verify_downloads_rejects_nonempty_file_with_wrong_checksum(

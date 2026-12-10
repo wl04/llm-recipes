@@ -36,7 +36,7 @@ from launcher import (
     write_json_atomic,
 )
 from lifecycle_locks import data_guard, file_guard, trial_guard
-from model_artifacts import artifact_path
+from model_artifacts import artifact_path, source_bundle
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
 from trial_process import retain_trial_guards, run_trial_process
@@ -311,7 +311,11 @@ def upgrade(tag: str, config: dict[str, Any], prepare_only: bool) -> None:
             name
             for name, recipe in recipes.items()
             if recipe.adapter == "strata"
-            and (weights := models / recipe.data_subpath / "models").is_dir()
+            and (
+                weights := source_bundle(
+                    models, read_json(recipe.directory / "config/models.lock.json")["model_id"]
+                )
+            ).is_dir()
             and any(weights.iterdir())
         ]
     if not names:

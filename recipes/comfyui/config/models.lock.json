@@ -1,4 +1,5 @@
 {
+  "model_id": "sd-v1-5",
   "repository": "stable-diffusion-v1-5/stable-diffusion-v1-5",
   "revision": "451f4fe16113bff5a5d2269ed5ad43b0592e9a14",
   "filename": "v1-5-pruned-emaonly.safetensors",

@@ -62,13 +62,15 @@ def test_prepared_checks_sizes_and_missing_artifacts_for_strata(tmp_path: Path) 
 
     recipe_dir = tmp_path / "recipe"
     (recipe_dir / "config").mkdir(parents=True)
-    lock = {"files": [{"path": "target.gguf", "size_bytes": 3}]}
+    lock = {"model_id": "test-model", "files": [{"path": "target.gguf", "size_bytes": 3}]}
     (recipe_dir / "config/models.lock.json").write_text(json.dumps(lock))
     recipe = replace(STRATA, directory=recipe_dir, draft="off")
     models = tmp_path / "models"
     root = models / recipe.data_subpath
-    (root / "models").mkdir(parents=True)
-    (root / "models/target.gguf").write_bytes(b"abc")
+    root.mkdir(parents=True)
+    shard = models / "models/test-model/target.gguf"
+    shard.parent.mkdir(parents=True)
+    shard.write_bytes(b"abc")
     versions = json.loads((recipe.runtime_directory / "container/versions.lock.json").read_text())
     prepared = root / "prepared" / recipe.runtime_directory.name
     prepared.mkdir(parents=True)
@@ -86,9 +88,9 @@ def test_prepared_checks_sizes_and_missing_artifacts_for_strata(tmp_path: Path) 
         path.write_text("artifact")
 
     assert doctor.check_prepared(recipe, models).status == "PASS"
-    (root / "models/target.gguf").write_bytes(b"ab")
+    shard.write_bytes(b"ab")
     assert "Size differs" in doctor.check_prepared(recipe, models).detail
-    (root / "models/target.gguf").write_bytes(b"abc")
+    shard.write_bytes(b"abc")
     (prepared / "packs/iq3_xxs/index.txt").unlink()
     assert "Missing or empty" in doctor.check_prepared(recipe, models).detail
 

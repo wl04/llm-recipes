@@ -47,7 +47,9 @@ def _overlap(scope: Path, component: Path) -> bool:
 
 
 def _prepared(recipe: Recipe) -> Path:
-    return Path("prepared") / recipe.runtime_directory.name if "/" in recipe.runtime else Path()
+    if "/" in recipe.runtime:
+        return Path("prepared") / recipe.runtime_directory.name
+    return Path("prepared/base") if recipe.adapter == "strata" else Path()
 
 
 def _exl3_transfer_claims(
@@ -131,7 +133,7 @@ def comfyui_claims(recipe_directories: Iterable[Path]) -> dict[str, FileClaim]:
     claims: dict[str, FileClaim] = {}
     for recipe in recipe_directories:
         for checkpoint in _checkpoints(recipe):
-            name = checkpoint.relative_path
+            name = f"models/{checkpoint.comfyui_name}"
             claim: FileClaim = {"size": checkpoint.size_bytes, "sha256": checkpoint.sha256}
             if claims.setdefault(name, claim) != claim:
                 raise ValueError(f"Conflicting retained claims for {name}: {recipe}")
@@ -310,7 +312,8 @@ def _strata_locked_weights(
             or path.name == projector["source"]
         ):
             raise ValueError(f"Invalid Strata projector output: {path}")
-        claims[path.as_posix()] = _sized_claim(projector, "size_bytes", str(path))
+        key = (recipe.data_subpath / "prepared" / path).as_posix()
+        claims[key] = _sized_claim(projector, "size_bytes", str(path))
     root = models / recipe.data_subpath
     paths: set[str] = set()
     for file in files:
@@ -413,7 +416,7 @@ def _checkpoints(recipe: Path) -> Iterator[Checkpoint]:
     config = recipe / "config"
     smoke = config / "models.lock.json"
     _require_lock(smoke)
-    yield parse_checkpoint(read_json(smoke), smoke)
+    yield parse_checkpoint(read_json(smoke), smoke, retained_claim=True)
     workflows = config / "workflows"
     try:
         info = workflows.lstat()
@@ -424,7 +427,7 @@ def _checkpoints(recipe: Path) -> Iterator[Checkpoint]:
     for lock in sorted(workflows.iterdir()):
         if lock.name.endswith(".lock.json"):
             _require_lock(lock)
-            yield from load_workflow(lock)
+            yield from load_workflow(lock, retained_claim=True)
 
 
 def _require_lock(path: Path, label: str = "ComfyUI lock") -> None:

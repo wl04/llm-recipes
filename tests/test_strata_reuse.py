@@ -68,7 +68,7 @@ def install(root: Path, *, compat: bool) -> tuple[dict[str, Any], dict[str, Any]
     for i in (1, 2):
         name = f"weights-{i:05}-of-00002.gguf"
         payload = (b"unsloth" if compat else b"ista") + bytes([i])
-        save(root / "models" / name, payload)
+        save(root.parents[1] / "models" / f"test-gguf-{root.name}" / name, payload)
         files.append(local_file(name, payload))
     donor = root / "prepared" / OLD_KEY
     write_pack(donor / PACK, files, compat)
@@ -79,6 +79,7 @@ def install(root: Path, *, compat: bool) -> tuple[dict[str, Any], dict[str, Any]
     lock = {
         "repository": "fixture/target",
         "revision": "a" * 40,
+        "model_id": f"test-gguf-{root.name}",
         "files": [*files, local_file("bf16.gguf", b"unused")],
         "pack": {"compat_bf16": compat},
         "mtp": {
@@ -89,7 +90,7 @@ def install(root: Path, *, compat: bool) -> tuple[dict[str, Any], dict[str, Any]
         },
     }
     projector = {**local_file("projectors/q8.gguf", b"vision"), "source": "bf16.gguf"}
-    save(root.parents[1] / projector["path"], b"vision")
+    save(root / "prepared" / projector["path"], b"vision")
     save(donor / "prepared.json", json.dumps({"models": lock, "image": OLD}).encode())
     return lock, projector
 
@@ -171,7 +172,7 @@ def test_upgrade_rebuilds_only_pack_when_target_inputs_change(
         lock["pack"]["compat_bf16"] = True
     else:
         path = lock["files"][1]["path"]
-        save(root / "models" / path, b"quantized")
+        save(root.parents[1] / "models" / lock["model_id"] / path, b"quantized")
         lock["files"][1] = local_file(path, b"quantized")
 
     def convert(script: str, output: str) -> None:

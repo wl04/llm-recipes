@@ -367,12 +367,14 @@ def _start(recipe: Recipe, args: argparse.Namespace) -> int:
     """Validate prerequisites before creating runtime directories or a container."""
     options = _start_options(recipe, args)
     uid, gid = os.getuid(), os.getgid()
-    # Validate the plan before host-device access or directory creation.
-    command = start_command(recipe, options, groups=[], uid=uid, gid=gid)
     if args.dry_run:
+        command = start_command(recipe, options, groups=[], uid=uid, gid=gid)
         print("# GPU group IDs are resolved from device nodes at launch.")
         print(shlex.join(command))
         return 0
+    if recipe.adapter != "comfyui":
+        # Validate the model-serving plan before host-device access or directory creation.
+        start_command(recipe, options, groups=[], uid=uid, gid=gid)
     refresh_sudo_ticket()
     require_ready(recipe, options)
     with serving_guard(recipe, options.models):

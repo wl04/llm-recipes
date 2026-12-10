@@ -1,4 +1,5 @@
 {
+  "model_id": "qwen3.8-flash-next-ista-iq3-xxs",
   "repository": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
   "revision": "ed59f92082b1e93c0e96d60a8b11aab089b52f09",
   "files": [
@@ -27,6 +28,7 @@
   },
   "projector": {
     "source": "mmproj-Qwen3.8-Flash-Next-BF16.gguf",
+    "model_id": "qwen3.8-flash-next-ista-mmproj-bf16",
     "path": "projectors/mmproj-Qwen3.8-Flash-Next-Q8_0.gguf",
     "size_bytes": 616703328,
     "sha256": "6cbb8943b156bed0aca85a48a2d33f1c820885c5787447b0c37985f54809b0fe"

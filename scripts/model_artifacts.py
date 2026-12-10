@@ -107,6 +107,29 @@ def artifact_path(root: Path, name: str) -> Path:
     return path
 
 
+def source_bundle(data_root: Path, model_id: object) -> Path:
+    """Locate a model bundle by its explicit, filesystem-safe ID."""
+    if not isinstance(model_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,159}", model_id):
+        raise ValueError(f"Invalid model bundle ID: {model_id!r}")
+    return data_root / "models" / model_id
+
+
+def strata_weight_sources(
+    root: Path, lock: dict[str, Any], projector: dict[str, Any] | None, *, use_vision: bool
+) -> Iterator[tuple[Path, dict[str, Any]]]:
+    """Select the published files needed for a recipe's CPU preparation."""
+    data_root = root.parents[1]
+    bundle = source_bundle(data_root, lock["model_id"])
+    for item in lock["files"]:
+        name = item["path"]
+        if projector and name == projector["source"]:
+            if not use_vision or artifact_path(root / "prepared", projector["path"]).is_file():
+                continue
+            yield artifact_path(source_bundle(data_root, projector["model_id"]), name), item
+        else:
+            yield artifact_path(bundle, name), item
+
+
 def file_info(path: Path) -> os.stat_result:
     info = path.stat()
     if not stat.S_ISREG(info.st_mode) or not info.st_size:

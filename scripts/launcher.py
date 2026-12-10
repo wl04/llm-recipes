@@ -19,6 +19,8 @@ import pi_config
 from docker_endpoint import DockerEngine
 from lifecycle_locks import OperationBusy, data_guard, file_guard
 from local_artifacts import reserve_output
+from model_artifacts import artifact_path
+from prepare_comfyui_models import serving_checkpoints, verify_checkpoint
 from serving_start import create_serving_container
 
 
@@ -76,6 +78,7 @@ class LaunchOptions:
     port: int
     detached: bool = False
     api_monitor: bool = False
+    comfyui_trial_data: Path | None = None
 
 
 def instance_name(value: str) -> str:
@@ -297,6 +300,9 @@ def mount(source: Path, destination: str, readonly: bool = False) -> list[str]:
     return ["--mount", f"type=bind,src={source},dst={destination}{suffix}"]
 
 
+COMFYUI_MODELS = "/opt/src/ComfyUI/models"
+
+
 def engine_command(recipe: Recipe, options: LaunchOptions) -> list[str]:
     """Translate launch options into the recipe's native entry point."""
     if recipe.adapter not in ADAPTER_CAPABILITIES:
@@ -314,7 +320,7 @@ def engine_command(recipe: Recipe, options: LaunchOptions) -> list[str]:
             "--port",
             str(recipe.port),
             "--models",
-            str(Path("/models") / recipe.data_subpath / "models"),
+            COMFYUI_MODELS,
         ]
     return [
         "python3",
@@ -394,12 +400,29 @@ def start_command(
     command += mount(
         repo_scripts or Path(__file__).resolve().parent, "/repo-scripts", readonly=True
     )
-    command += mount(models, "/models", readonly=True)
-    command += mount(models / ".cache", "/cache")
+    writable_root = options.comfyui_trial_data or models
+    if recipe.adapter != "comfyui":
+        command += mount(models, "/models", readonly=True)
+    cache = (
+        artifact_path(writable_root, ".cache") if recipe.adapter == "comfyui" else models / ".cache"
+    )
+    command += mount(cache, "/cache")
     command += mount(logs, "/logs")
     if recipe.adapter == "comfyui":
         command += ["--env", "HOME=/cache"]
-        for name, source in comfyui_storage(recipe, models).items():
+        smoke_only = options.comfyui_trial_data is not None
+        for name, checkpoint in serving_checkpoints(
+            recipe.directory, smoke_only=smoke_only
+        ).items():
+            source = checkpoint.path(models)
+            try:
+                verify_checkpoint(checkpoint, source)
+            except FileNotFoundError:
+                if smoke_only:
+                    raise
+                continue
+            command += mount(source, f"{COMFYUI_MODELS}/{name}", readonly=True)
+        for name, source in comfyui_storage(recipe, writable_root).items():
             command += mount(source, f"/comfy-data/{name}")
     return [*command, recipe.image, *engine_command(recipe, options)]
 
@@ -423,27 +446,29 @@ def gpu_groups() -> list[int]:
 
 def comfyui_storage(recipe: Recipe, data_root: Path) -> dict[str, Path]:
     """Writable ComfyUI bind sources, separate from the read-only model mount."""
-    root = data_root / recipe.data_subpath
-    return {name: root / name for name in ("input", "output", "user")}
+    return {
+        name: artifact_path(data_root, str(recipe.data_subpath / name))
+        for name in ("input", "output", "user")
+    }
 
 
 def prepare_start(recipe: Recipe, options: LaunchOptions) -> None:
     """Validate writable mount inputs and create runtime directories on the host."""
     validate_options(options, recipe.adapter)
+    writable_root = options.comfyui_trial_data or options.models
     if recipe.adapter == "comfyui":
-        for source in (
-            *comfyui_storage(recipe, options.models).values(),
-            options.models / recipe.data_subpath / "models",
-        ):
+        cache = artifact_path(writable_root, ".cache")
+        for source in (*comfyui_storage(recipe, writable_root).values(), cache):
             paths.create_managed_directory(source)
     if not options.models.is_dir():
         raise ValueError(f"Model directory does not exist: {options.models}")
     if not (recipe.runtime_source / "scripts/serve.py").is_file():
         raise ValueError(f"Missing serving entry point in {recipe.directory}")
-    (options.models / ".cache").mkdir(exist_ok=True)
+    if recipe.adapter != "comfyui":
+        (options.models / ".cache").mkdir(exist_ok=True)
     reserve_output(
         paths.runtime_prefix(),
-        options.models,
+        writable_root,
         recipe.name,
         options.logs,
         "logs",

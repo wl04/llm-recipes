@@ -18,13 +18,13 @@ python3 scripts/check_comfyui.py --prepare
 
 [Model lock](config/models.lock.json) · [Model storage](../../docs/runtimes/comfyui.md#persistent-storage)
 
-### Add models from the browser
+### Restore locked assets
 
-1. Open the workflow in **Templates**. If it needs weights, open **View details → Missing Models** and click **Download** beside each missing file. In the self-hosted UI this starts a browser download.
-2. In your desktop file manager, open `~/llm-recipes/recipes/comfyui/models/`. If you set `LLM_RECIPES_HOME` or launched with `--models`, replace `~/llm-recipes` with that data root. Move each completed download into the subfolder shown by ComfyUI, creating it if needed. Keep the original filename. The running container reads these folders from the host.
-3. Click **Refresh** in the missing-models list, or press **R** on the canvas to refresh node definitions. Select the file in its loader if needed. [ComfyUI template and download instructions](https://docs.comfy.org/interface/features/template)
+The data root defaults to `~/llm-recipes`. Use the same `--models` value or `LLM_RECIPES_HOME` for preparation, launch, and checks. For each asset, place the file from your backup or browser download at `<data-root>/models/<model_id>/<filename>`, exactly as specified in [the smoke lock](config/models.lock.json) or the [workflow locks](config/workflows/). Keep any subfolder in the locked filename.
 
-Each use-case guide also includes an optional preparation command. It checks file sizes and SHA-256 hashes, reuses matching files (including browser downloads), and resumes interrupted transfers when the server supports byte ranges. Supply the same `--models` data root used at launch, or set `LLM_RECIPES_HOME`.
+For example, restore the smoke checkpoint to `<data-root>/models/sd-v1-5/v1-5-pruned-emaonly.safetensors`, without inserting a `checkpoints/` folder. ComfyUI sees that file in its `checkpoints` category.
+
+Run the smoke preparation above or the optional preparation command in the use-case guide to verify the restored bytes. Preparation checks size and SHA-256, fetches only missing locked files, and can resume interrupted downloads. Start verifies and mounts the available locked files read-only. If you prepare or restore files after opening ComfyUI, stop and start the instance to make them available.
 
 ## Launch
 

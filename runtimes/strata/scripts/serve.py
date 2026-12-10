@@ -59,14 +59,26 @@ def prepare_hint(detail: str, recipe_name: str) -> str:
     return f"{detail}\n\n{label}\n\n{shlex.join(command)}"
 
 
+def _include_repo_scripts() -> None:
+    scripts = Path("/repo-scripts")
+    if not scripts.is_dir():
+        scripts = RUNTIME.parent.parent / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.append(str(scripts))
+
+
 def validate_model_files(
     root: Path, lock: dict[str, Any], projector: dict[str, Any] | None = None
 ) -> None:
     """Check every locked shard, including middle shards, without rehashing at startup."""
+    _include_repo_scripts()
+    from model_artifacts import artifact_path, source_bundle
+
+    bundle = source_bundle(root.parents[1], lock["model_id"])
     for item in lock["files"]:
-        path = root / "models" / item["path"]
         if projector and item["path"] == projector["source"]:
             continue
+        path = artifact_path(bundle, item["path"])
         if not path.is_file() or path.stat().st_size != item["size_bytes"]:
             raise ValueError(prepare_hint(f"Missing or incomplete model file: {path}", root.name))
 
@@ -91,10 +103,7 @@ def validate_files(config: dict[str, Any]) -> None:
 
 def run_logged(command: list[str], log: Path, environment: dict[str, str]) -> int:
     """Relay the server's output through the shared container helper."""
-    scripts = Path("/repo-scripts")
-    if not scripts.is_dir():
-        scripts = RUNTIME.parent.parent / "scripts"
-    sys.path.append(str(scripts))
+    _include_repo_scripts()
     from container_process import run_logged as relay
 
     return relay(command, log, environment)
@@ -139,20 +148,18 @@ def main() -> int:
             modern=built.get("layout") == "engine-terminal",
         )
         root = Path("/models") / folder
-        prepared = root / "prepared" / key if key else root
-        if key:
-            for flag in ("--pack", "--mtp"):
-                if flag in config["args"]:
-                    index = config["args"].index(flag) + 1
-                    config["args"][index] = str(
-                        prepared / Path(config["args"][index]).relative_to(root)
-                    )
-            config["tokenizer"] = str(prepared / Path(config["tokenizer"]).relative_to(root))
+        prepared = root / "prepared" / (key or "base")
+        for flag in ("--pack", "--mtp"):
+            if flag in config["args"]:
+                index = config["args"].index(flag) + 1
+                relative = Path(config["args"][index]).relative_to(root)
+                config["args"][index] = str(prepared / relative)
+        config["tokenizer"] = str(prepared / Path(config["tokenizer"]).relative_to(root))
         receipt = json.loads((prepared / "prepared.json").read_text())
         models = json.loads((config_dir / "models.lock.json").read_text())
         projector = models.pop("projector", None)
         if projector and "vision" in config:
-            target = Path("/models") / projector["path"]
+            target = root / "prepared" / projector["path"]
             if (
                 Path(config["vision"]["mmproj"]) != target
                 or target.stat().st_size != projector["size_bytes"]
@@ -161,7 +168,7 @@ def main() -> int:
         if receipt.get("models") != models or receipt.get("image") != expected:
             raise ValueError(prepare_hint("Prepared model lock differs", recipe.name))
         if "artifact_schema" in receipt:
-            sys.path.append("/repo-scripts")
+            _include_repo_scripts()
             from model_artifacts import strata_pack_path, verify_output_receipt
 
             layout = {"pack": str(strata_pack_path(models))}

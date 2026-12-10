@@ -70,8 +70,18 @@ def test_bind_retained_transfers_verifies_staged_bytes_against_applicable_recipe
     }
     lock: dict[str, object]
     if runtime == "strata":
-        lock = {"files": [{"path": "q/model.gguf", "size_bytes": 7, "sha256": _DIGEST}]}
-        relative = "models/q/model.gguf"
+        lock = {
+            "model_id": "test-model",
+            "files": [{"path": "vision-original.gguf", "size_bytes": 5, "sha256": "0" * 64}],
+            "projector": {
+                "source": "vision-original.gguf",
+                "model_id": "test-projector",
+                "path": "projectors/vision.gguf",
+                "size_bytes": 7,
+                "sha256": _DIGEST,
+            },
+        }
+        relative = "prepared/projectors/vision.gguf"
     elif runtime == "exllamav3-tabbyapi":
         lock = {"target": exl3_target}
         relative = "target/model.safetensors"

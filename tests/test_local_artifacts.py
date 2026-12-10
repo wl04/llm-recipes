@@ -38,6 +38,16 @@ def test_inventory_removal_blocks_unregistered_legacy_log_even_with_facts(tmp_pa
     assert any(str(logs) in reason for reason in plan.blockers)
 
 
+def test_reserve_output_refuses_shared_source_bundle(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    source = data / "models/my-model"
+
+    with pytest.raises(ValueError, match="overlaps managed data"):
+        reserve_output(tmp_path / "prefix", data, "a", source, "logs")
+
+    assert not source.exists()
+
+
 def test_reserve_output_refuses_overlapping_other_recipe_directory(tmp_path: Path) -> None:
     root = tmp_path / "data"
     prefix = tmp_path / "prefix"

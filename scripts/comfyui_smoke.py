@@ -8,6 +8,7 @@ import tempfile
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request
@@ -37,7 +38,7 @@ from launcher import (
     select_image,
     write_json_atomic,
 )
-from model_artifacts import artifact_path, file_info, stage_files
+from model_artifacts import artifact_path
 from preparation_commands import PreparationTarget, comfyui_command
 from prepare_comfyui_models import verify_checkpoint
 
@@ -49,9 +50,8 @@ WORKFLOW_ROUTE = "/userdata/" + quote("workflows/upgrade-smoke.json", safe="")
 
 def checked_checkpoint(recipe: Recipe, models: Path) -> Path:
     checkpoint = load_checkpoint(recipe)
-    target = checkpoint.path(models / recipe.data_subpath)
     try:
-        file_info(target)
+        target = checkpoint.path(models)
         verify_checkpoint(checkpoint, target)
     except (OSError, ValueError) as error:
         preparation = PreparationTarget(
@@ -129,14 +129,14 @@ def check_gpu_idle(arch: str) -> None:
 
 
 @contextmanager
-def running(recipe: Recipe, image_id: str, data: Path, logs: Path) -> Iterator[str]:
+def running(recipe: Recipe, image_id: str, models: Path, data: Path, logs: Path) -> Iterator[str]:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     options = resolve_launch_options(
         recipe,
         name=f"comfyui-smoke-{uuid4().hex[:12]}",
-        models=data,
+        models=models,
         logs=logs,
         port=port,
         detached=True,
@@ -145,7 +145,7 @@ def running(recipe: Recipe, image_id: str, data: Path, logs: Path) -> Iterator[s
     lock = read_object(recipe.runtime_directory / "container/versions.lock.json")
     control = ContainerControl(
         selected,
-        options,
+        replace(options, comfyui_trial_data=data),
         repo_scripts=recipe.runtime_source.parents[1] / "scripts",
         gpu_vram_gib=lambda: gpu_vram_gib(lock["gpu_arch"]),
         record_facts=lambda info, engine: record_start_facts(
@@ -217,42 +217,26 @@ def run(
     image_id: str,
     key: str,
     *,
-    allow_copy: bool,
     inputs_sha256: str,
 ) -> Path:
     """Generate cold and warm, then verify files through a second owned container."""
-    checkpoint = checked_checkpoint(recipe, models)
-    shared = models / recipe.data_subpath
+    checked_checkpoint(recipe, models)
     parent = artifact_path(models, f"comfyui-trials/{key}/{recipe.name}")
     parent.mkdir(parents=True, exist_ok=True)
     attempt = Path(tempfile.mkdtemp(prefix="attempt-", dir=parent))
     data = attempt / "data"
     recipe_data = data / recipe.data_subpath
     logs = attempt / "logs"
-    relative = str(checkpoint.relative_to(shared))
-    pin = load_checkpoint(recipe)
-    stage_files(
-        shared,
-        recipe_data,
-        {
-            relative: {
-                "size": pin.size_bytes,
-                "sha256": pin.sha256,
-                "mtime_ns": checkpoint.stat().st_mtime_ns,
-            }
-        },
-        allow_copy=allow_copy,
-    )
     lock = read_object(recipe.runtime_directory / "container/versions.lock.json")
     output = recipe_data / "output"
     try:
         with maintain_sudo_ticket(lambda message: print(message, file=sys.stderr)):
-            with running(recipe, image_id, data, logs / "initial") as base:
+            with running(recipe, image_id, models, data, logs / "initial") as base:
                 stats = check_service(base, lock, STARTUP_TIMEOUT)
-                jobs = check_generation(recipe, base, recipe_data, GENERATION_TIMEOUT)
+                jobs = check_generation(recipe, base, models, recipe_data, GENERATION_TIMEOUT)
                 original = {job.path: job.path.read_bytes() for job in jobs}
                 uploaded, workflow = persist(base, original[jobs[0].path])
-            with running(recipe, image_id, data, logs / "recreated") as base:
+            with running(recipe, image_id, models, data, logs / "recreated") as base:
                 check_service(base, lock, STARTUP_TIMEOUT)
                 verify_persisted(base, WORKFLOW_ROUTE, workflow)
                 verify_persisted(base, view_route(uploaded, "", "input"), original[jobs[0].path])

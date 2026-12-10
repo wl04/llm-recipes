@@ -1,5 +1,6 @@
 [
   {
+    "model_id": "comfy-org-hunyuan3d-2.1",
     "repository": "Comfy-Org/Hunyuan-3D-2.1",
     "revision": "d28dcff0eb85a3740955e24cb1d53def66591278",
     "filename": "hunyuan_3d_v2.1.safetensors",

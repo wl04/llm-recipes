@@ -17,13 +17,14 @@ class Response(BytesIO):
 
 
 @pytest.mark.parametrize("supports_ranges", [True, False])
-def test_prepare_resumes_an_interrupted_workflow_and_reuses_browser_files(
+def test_prepare_resumes_missing_asset_when_another_asset_is_restored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, supports_ranges: bool
 ) -> None:
     payload = b"test model bytes"
     directory = tmp_path / "locks"
     directory.mkdir()
     pin = {
+        "model_id": "test-source",
         "repository": "test/repo",
         "revision": "a" * 40,
         "filename": "vae/first.safetensors",
@@ -41,7 +42,7 @@ def test_prepare_resumes_an_interrupted_workflow_and_reuses_browser_files(
     monkeypatch.setattr(prepare, "LOCKS", directory)
     data = tmp_path / "data"
     monkeypatch.setenv("LLM_RECIPES_HOME", str(data))
-    models = data / "recipes/comfyui/models"
+    models = data / "models/test-source"
     first = models / "vae/first.safetensors"
     first.parent.mkdir(parents=True)
     first.write_bytes(payload[::-1])
@@ -71,24 +72,24 @@ def test_prepare_checkpoint_creates_safe_parents_under_shared_umask(
 ) -> None:
     payload = b"checkpoint"
     root = tmp_path / "data"
-    recipe = root / "recipes/comfyui"
     pin = prepare.Checkpoint(
         "test/repo",
         "a" * 40,
         "checkpoints/model.safetensors",
         len(payload),
         hashlib.sha256(payload).hexdigest(),
+        model_id="test-source",
     )
-    target = pin.path(recipe)
+    target = root / "models/test-source/checkpoints/model.safetensors"
     monkeypatch.setattr(prepare, "urlopen", lambda *_args, **_kwargs: Response(payload, 200))
     previous = os.umask(0o002)
     try:
-        prepare.prepare_checkpoint(pin, target, root)
+        prepare.prepare_checkpoint(pin, root)
     finally:
         os.umask(previous)
 
     assert target.read_bytes() == payload
-    directories = (recipe.parent, recipe, recipe / "models", target.parent)
+    directories = (root, root / "models", target.parent.parent, target.parent)
     assert all(directory.stat().st_mode & 0o022 == 0 for directory in directories)
 
 
@@ -98,7 +99,7 @@ def test_workflow_locks_resolve_to_distinct_model_files(workflow: str, count: in
     assert len(pins) == len({pin.path(Path("/models")) for pin in pins}) == count
 
 
-def test_workflow_reuses_verified_weights_across_runtimes(
+def test_prepare_downloads_missing_source_without_reusing_recipe_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = tmp_path / "recipes/other-runtime/models/another-filename"
@@ -110,13 +111,15 @@ def test_workflow_reuses_verified_weights_across_runtimes(
         "renamed.safetensors",
         7,
         hashlib.sha256(b"weights").hexdigest(),
+        model_id="source-id",
     )
-    target = model.path(tmp_path / "recipes/comfyui")
-    monkeypatch.setattr(prepare, "urlopen", lambda *a, **kw: pytest.fail("Unexpected download"))
+    target = tmp_path / "models/source-id/renamed.safetensors"
+    monkeypatch.setattr(prepare, "urlopen", lambda *a, **kw: Response(b"weights", 200))
 
-    prepare.prepare_checkpoint(model, target, tmp_path)
+    prepare.prepare_checkpoint(model, tmp_path)
 
-    assert target.samefile(source)
+    assert target.read_bytes() == source.read_bytes() == b"weights"
+    assert not target.samefile(source)
 
 
 @pytest.mark.parametrize("smoke", [False, True])
@@ -128,6 +131,7 @@ def test_main_uses_selected_recipe_without_downloading_unselected_assets(
     recipe = tmp_path / "catalog/selected-comfyui"
     payload = b"pinned model"
     pin = {
+        "model_id": "test-source",
         "repository": "test/repo",
         "revision": "a" * 40,
         "filename": "pinned.safetensors",
@@ -138,7 +142,7 @@ def test_main_uses_selected_recipe_without_downloading_unselected_assets(
     lock.parent.mkdir(parents=True)
     lock.write_text(json.dumps(pin if smoke else [pin]))
     data = tmp_path / "data"
-    target = data / "recipes/selected-comfyui/models/checkpoints/pinned.safetensors"
+    target = data / "models/test-source/pinned.safetensors"
     target.parent.mkdir(parents=True)
     target.write_bytes(payload)
     before = target.stat().st_mtime_ns
@@ -150,4 +154,64 @@ def test_main_uses_selected_recipe_without_downloading_unselected_assets(
     assert result == 0
     assert target.read_bytes() == payload
     assert target.stat().st_mtime_ns == before
-    assert not (data / "recipes/comfyui").exists()
+    assert not (data / "recipes").exists()
+
+
+@pytest.mark.parametrize("model_id", [None, "../source", "Publisher/source"])
+def test_parse_checkpoint_rejects_invalid_source_ids_for_preparation(model_id: str | None) -> None:
+    lock = {
+        "repository": "publisher/source",
+        "revision": "a" * 40,
+        "filename": "source.safetensors",
+        "size_bytes": 1,
+        "sha256": "a" * 64,
+    }
+    if model_id is not None:
+        lock["model_id"] = model_id
+
+    with pytest.raises(ValueError, match="model bundle ID"):
+        prepare.parse_checkpoint(lock, Path("models.lock.json"))
+
+
+@pytest.mark.parametrize("redirected", [False, True])
+def test_prepare_refuses_conflicting_source_without_replacing_or_downloading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, redirected: bool
+) -> None:
+    pin = prepare.Checkpoint(
+        "test/repo",
+        "a" * 40,
+        "file.safetensors",
+        3,
+        hashlib.sha256(b"new").hexdigest(),
+        model_id="source-id",
+    )
+    target = tmp_path / "models/source-id/file.safetensors"
+    target.parent.mkdir(parents=True)
+    existing = tmp_path / "existing" if redirected else target
+    existing.write_bytes(b"old")
+    if redirected:
+        target.symlink_to(existing)
+    monkeypatch.setattr(prepare, "urlopen", lambda *a, **kw: pytest.fail("Unexpected download"))
+
+    with pytest.raises(ValueError, match="Redirected" if redirected else "checksum"):
+        prepare.prepare_checkpoint(pin, tmp_path)
+
+    assert target.read_bytes() == b"old"
+    assert target.is_symlink() == redirected
+
+
+def test_load_workflow_rejects_two_source_bundles_in_the_same_comfyui_slot(tmp_path: Path) -> None:
+    lock = tmp_path / "workflow.lock.json"
+    pin = {
+        "repository": "test/repo",
+        "revision": "a" * 40,
+        "filename": "vae/file.safetensors",
+        "size_bytes": 7,
+        "sha256": "a" * 64,
+    }
+    lock.write_text(json.dumps([{**pin, "model_id": model_id} for model_id in ("first", "second")]))
+
+    with pytest.raises(
+        ValueError, match=r"Conflicting ComfyUI model pins for vae/file\.safetensors"
+    ):
+        prepare.load_workflow(lock)

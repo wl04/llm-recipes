@@ -22,7 +22,7 @@ from model_artifacts import artifact_path
 from preparation_recovery import require_no_interrupted_jobs
 from prepare_comfyui_models import (
     Checkpoint,
-    parse_checkpoint,
+    load_smoke_checkpoint,
     prepare_checkpoint,
     verify_checkpoint,
 )
@@ -43,8 +43,7 @@ def read_object(path: Path) -> dict[str, Any]:
 
 
 def load_checkpoint(recipe: Recipe) -> Checkpoint:
-    path = recipe.directory / "config/models.lock.json"
-    return parse_checkpoint(read_object(path), path)
+    return load_smoke_checkpoint(recipe.directory)
 
 
 def api_request(
@@ -206,10 +205,10 @@ def check_service(base: str, lock: dict[str, Any], timeout: float) -> dict[str, 
 
 
 def check_generation(
-    recipe: Recipe, base: str, data: Path, timeout: float
+    recipe: Recipe, base: str, models: Path, data: Path, timeout: float
 ) -> tuple[Generation, Generation]:
     checkpoint = load_checkpoint(recipe)
-    target = checkpoint.path(data)
+    target = checkpoint.path(models)
     if not target.is_file():
         raise ValueError(f"Checkpoint missing: {target}; run with --prepare first")
     verify_checkpoint(checkpoint, target)
@@ -246,11 +245,11 @@ def main() -> int:
         data = models / recipe.data_subpath
         if args.prepare:
             checkpoint = load_checkpoint(recipe)
-            target = checkpoint.path(data)
+            target = checkpoint.path(models)
             print(f"Preparing {checkpoint.size_bytes:,}-byte checkpoint: {target}", flush=True)
             with data_guard(models, exclusive=False):
                 require_no_interrupted_jobs(paths.runtime_prefix().expanduser().resolve(), models)
-                prepare_checkpoint(checkpoint, target, models)
+                prepare_checkpoint(checkpoint, models)
             print(f"Verified SHA-256 {checkpoint.sha256}: {target}")
             return 0
         port = recipe.port if args.port is None else args.port
@@ -261,7 +260,7 @@ def main() -> int:
         check_service(base, versions, args.timeout)
         if not args.service_only:
             with data_guard(models, exclusive=False):
-                check_generation(recipe, base, data, args.timeout)
+                check_generation(recipe, base, models, data, args.timeout)
     except (
         OSError,
         HTTPException,

@@ -19,12 +19,12 @@ class PreparationTarget:
     image: str
 
 
-def _mounts(target: PreparationTarget) -> list[str]:
+def _mounts(target: PreparationTarget, *, data_readonly: bool = False) -> list[str]:
     arguments: list[str] = []
     for source, destination, readonly in (
         (target.recipe, f"/recipes/{target.recipe.name}", True),
         (target.runtime, "/runtime", True),
-        (target.models, "/models", False),
+        (target.models, "/models", data_readonly),
         (target.scripts, "/repo-scripts", True),
     ):
         if not source.is_absolute():
@@ -139,6 +139,7 @@ def strata_command(
     local_only: bool = False,
     use_draft: bool = True,
     use_vision: bool = True,
+    approved_downloads: tuple[str, ...] | None = None,
     donor: str = "base",
     allow_copy: bool = False,
     verify: bool = False,
@@ -148,7 +149,7 @@ def strata_command(
     """Plan Strata's CPU-side artifact preparation without probing Docker or devices."""
     if local_only and not (use_draft and use_vision):
         raise ValueError("Local upgrade preparation requires the full artifact set")
-    mounts = _mounts(target)
+    mounts = _mounts(target, data_readonly=local_only)
     command = _container(
         target,
         uid=uid,
@@ -158,6 +159,9 @@ def strata_command(
         offline=local_only,
     )
     command += ["--env", "HOME=/tmp", "--env", "XDG_CACHE_HOME=/cache", *mounts]
+    if local_only:
+        recipe_data = Path("recipes") / target.recipe.name
+        command += mount(target.models / recipe_data, f"/models/{recipe_data.as_posix()}")
     command += mount(target.models / ".cache", "/cache")
     command += [
         target.image,
@@ -167,6 +171,10 @@ def strata_command(
         f"/recipes/{target.recipe.name}",
         "--inside-container",
     ]
+    if approved_downloads is not None:
+        command.append("--restrict-downloads")
+        for path in approved_downloads:
+            command += ["--allow-download", path]
     if not use_draft:
         command.append("--no-draft")
     if not use_vision:

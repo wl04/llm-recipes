@@ -291,6 +291,7 @@ _STRATA_MTP_LOCK = {
 _STRATA_TENSORS = {"layer.safetensors": "d" * 64}
 _STRATA_MTP_INPUTS = {**_STRATA_MTP_LOCK, "tensors": _STRATA_TENSORS}
 _STRATA_LOCK = {
+    "model_id": "example-model",
     "repository": "models/example",
     "revision": "a" * 40,
     "files": [
@@ -301,6 +302,7 @@ _STRATA_LOCK = {
     "mtp": _STRATA_MTP_LOCK,
     "projector": {
         "source": "vision-original.gguf",
+        "model_id": "example-projector",
         "path": "projectors/vision.gguf",
         "size_bytes": 4,
         "sha256": "b" * 64,
@@ -349,9 +351,9 @@ def test_strata_claims_distinguish_shards_original_and_prepared_projectors(tmp_p
     claims = strata_claims(recipe, tmp_path / "models", "weights")
 
     expected: dict[str, FileClaim] = {
-        "recipes/retained/models/part/model.gguf": {"size": 7, "sha256": _PAYLOAD_SHA256},
-        "projectors/vision-original.gguf": {"size": 5, "sha256": "a" * 64},
-        "projectors/vision.gguf": {"size": 4, "sha256": "b" * 64},
+        "models/example-model/part/model.gguf": {"size": 7, "sha256": _PAYLOAD_SHA256},
+        "models/example-projector/vision-original.gguf": {"size": 5, "sha256": "a" * 64},
+        "recipes/retained/prepared/projectors/vision.gguf": {"size": 4, "sha256": "b" * 64},
     }
     assert claims == expected
 

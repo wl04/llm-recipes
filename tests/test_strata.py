@@ -40,12 +40,14 @@ def strata_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pat
     config = recipe / "config"
     config.mkdir(parents=True)
     models = tmp_path / "mounted-models"
-    prepared = models / "recipes" / recipe.name
-    shards = prepared / "models"
+    recipe_root = models / "recipes" / recipe.name
+    prepared = recipe_root / "prepared/base"
+    shards = models / "models/test-model"
     shards.mkdir(parents=True)
+    prepared.mkdir(parents=True)
     for artifact in ("model.gguf", "ple.gguf", "expert.bin"):
         (shards / artifact).write_bytes(b"x")
-    (shards / "tokenizer.json").write_text("{}")
+    (prepared / "tokenizer.json").write_text("{}")
     (config / "launch.json").write_text('{"runtime":"strata"}')
     (config / "strata.json").write_text(
         json.dumps(
@@ -63,11 +65,11 @@ def strata_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pat
                     "32768",
                 ],
                 "port": 8080,
-                "tokenizer": str(shards),
+                "tokenizer": str(recipe_root),
             }
         )
     )
-    lock = {"files": [{"path": "model.gguf", "size_bytes": 1}]}
+    lock = {"model_id": "test-model", "files": [{"path": "model.gguf", "size_bytes": 1}]}
     (config / "models.lock.json").write_text(json.dumps(lock))
     runtime = tmp_path / "runtime"
     (runtime / "container").mkdir(parents=True)
@@ -311,14 +313,38 @@ def test_recipe_paths_keeps_model_data_separate() -> None:
     assert recipe_paths(UNSLOTH) == (UNSLOTH / "config", Path("recipes") / UNSLOTH.name)
 
 
+def test_validate_model_files_loads_helpers_without_host_python_path(tmp_path: Path) -> None:
+    bundle = tmp_path / "models/test-model"
+    bundle.mkdir(parents=True)
+    (bundle / "shard.gguf").write_bytes(b"data")
+    scripts = RUNTIME / "scripts"
+    recipe_data = tmp_path / "recipes/test"
+    lock = {"model_id": "test-model", "files": [{"path": "shard.gguf", "size_bytes": 4}]}
+    program = (
+        "from pathlib import Path\n"
+        "import sys\n"
+        f"sys.path.append({str(scripts)!r})\n"
+        "from serve import validate_model_files\n"
+        f"validate_model_files(Path({str(recipe_data)!r}), {lock!r})\n"
+    )
+
+    result = subprocess.run([sys.executable, "-I", "-c", program], check=False, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_validate_model_files_rejects_missing_middle_shard(tmp_path: Path) -> None:
     files = [{"path": f"model-{i:05d}-of-00004.gguf", "size_bytes": 1} for i in range(1, 5)]
-    (tmp_path / "models").mkdir()
+    source = tmp_path / "models/test-model"
+    source.mkdir(parents=True)
     for item in files:
         if item["path"] != "model-00002-of-00004.gguf":
-            (tmp_path / "models" / str(item["path"])).write_bytes(b"x")
+            (source / str(item["path"])).write_bytes(b"x")
+
     with pytest.raises(ValueError, match="00002"):
-        serve.validate_model_files(tmp_path, {"files": files})
+        serve.validate_model_files(
+            tmp_path / "recipes/test", {"model_id": "test-model", "files": files}
+        )
 
 
 @pytest.mark.parametrize("recipe", [RECIPE, UNSLOTH], ids=["ista", "unsloth"])

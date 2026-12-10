@@ -51,11 +51,16 @@ def test_recipe_matches_preparation_and_client_with_native_configuration(name: s
         port, model = native["port"], native["model_name"]
         args = native["args"]
         assert int(args[args.index("--max-context") + 1]) == recipe.context
-        locked_files = {root / "models" / item["path"] for item in lock["files"]}
+        bundle = Path("/models/models") / lock["model_id"]
+        locked_files = {
+            bundle / item["path"]
+            for item in lock["files"]
+            if item["path"] != lock["projector"]["source"]
+        }
         for flag in ("--native", "--ple-gguf"):
             assert Path(args[args.index(flag) + 1]) in locked_files
-        assert root / "models" / lock["projector"]["source"] in locked_files
-        assert Path(native["vision"]["mmproj"]) == Path("/models") / lock["projector"]["path"]
+        assert any(item["path"] == lock["projector"]["source"] for item in lock["files"])
+        assert Path(native["vision"]["mmproj"]) == root / "prepared" / lock["projector"]["path"]
         pack = root / "packs" / lock.get("pack", {}).get("directory", "iq3_xxs")
         assert Path(args[args.index("--pack") + 1]) == pack
         assert Path(args[args.index("--mtp") + 1]) == root / "mtp/rt"

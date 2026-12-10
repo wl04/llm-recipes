@@ -81,6 +81,18 @@ def test_strata_command_identifies_owned_noninteractive_execution(
     assert not target.models.exists()
 
 
+def test_strata_command_mounts_only_selected_outputs_writable_for_offline_preparation(
+    target: PreparationTarget,
+) -> None:
+    command = strata_command(target, uid=1000, gid=1000, local_only=True)
+
+    assert "--network=none" in command
+    assert f"type=bind,src={target.models},dst=/models,readonly" in command
+    assert f"type=bind,src={target.models}/recipes/example,dst=/models/recipes/example" in command
+    assert f"type=bind,src={target.models}/.cache,dst=/cache" in command
+    assert not target.models.exists()
+
+
 @pytest.mark.parametrize("field", ["recipe", "runtime", "models", "scripts"])
 def test_preparation_commands_reject_invalid_mounts_before_execution(
     target: PreparationTarget,

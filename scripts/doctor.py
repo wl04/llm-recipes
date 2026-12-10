@@ -16,11 +16,13 @@ from model_artifacts import (
     artifact_path,
     check_exl3_inventory,
     sha256,
+    source_bundle,
     strata_pack_path,
     strata_requires_hadamard,
     verify_inventory,
     verify_output_receipt,
 )
+from prepare_comfyui_models import verify_checkpoint
 
 
 @dataclass(frozen=True)
@@ -117,9 +119,9 @@ def check_prepared(recipe: Recipe, models: Path, *, verify: bool = False) -> Fin
         root = models / recipe.data_subpath
         if recipe.adapter == "comfyui":
             checkpoint = load_checkpoint(recipe)
-            path = checkpoint.path(root)
+            path = checkpoint.path(models)
             try:
-                info = path.stat()
+                verify_checkpoint(checkpoint, path, checksum=verify)
             except FileNotFoundError:
                 return Finding(
                     "Prepared models",
@@ -127,13 +129,8 @@ def check_prepared(recipe: Recipe, models: Path, *, verify: bool = False) -> Fin
                     f"Optional checkpoint missing: {path}. "
                     "ComfyUI can start; prepare the optional checkpoint to test generation.",
                 )
-            if verify:
-                artifact_path(root, path.relative_to(root).as_posix())
-            if not stat.S_ISREG(info.st_mode) or info.st_size != checkpoint.size_bytes:
-                raise ValueError(f"Checkpoint size differs from the lock: {path}")
-            if verify and sha256(path) != checkpoint.sha256:
-                raise ValueError(f"Checkpoint checksum differs from the lock: {path}")
-            return Finding("Prepared models", "PASS", f"Checkpoint size verified: {path}")
+            verified = "checksum" if verify else "size"
+            return Finding("Prepared models", "PASS", f"Checkpoint {verified} verified: {path}")
         lock = read_json(recipe.directory / "config/models.lock.json")
         versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
         if recipe.adapter == "strata":
@@ -151,8 +148,8 @@ def strata_weight_path(root: Path, lock: dict[str, Any], name: str) -> Path:
     """Locate a published GGUF on the host or in the container."""
     projector = lock.get("projector")
     if projector and name == projector["source"]:
-        return (root.parents[1] / Path(projector["path"])).with_name(name)
-    return root / "models" / name
+        return artifact_path(source_bundle(root.parents[1], projector["model_id"]), name)
+    return artifact_path(source_bundle(root.parents[1], lock["model_id"]), name)
 
 
 def _check_strata_preparation(
@@ -164,7 +161,8 @@ def _check_strata_preparation(
     verify: bool = False,
 ) -> None:
     """Verify the strata receipt, the locked weight sizes, and the pack layout."""
-    prepared = root / "prepared" / recipe.runtime_directory.name if "/" in recipe.runtime else root
+    key = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
+    prepared = root / "prepared" / key
     pack_lock = {key: value for key, value in lock.items() if key != "projector"}
     if verify:
         artifact_path(prepared, "prepared.json")
@@ -187,25 +185,21 @@ def _check_strata_preparation(
         raise ValueError(f"Missing verified artifact inventory: {prepared}")
     projector = lock.get("projector")
     if projector and recipe.vision == "cpu":
-        path = root.parents[1] / projector["path"]
+        path = artifact_path(root / "prepared", projector["path"])
         require_file(path)
         if path.stat().st_size != projector["size_bytes"]:
             raise ValueError(f"Size differs from projector lock: {path}")
-        if verify:
-            artifact_path(root.parents[1], projector["path"])
-            if sha256(path) != projector["sha256"]:
-                raise ValueError(f"Projector checksum differs from the lock: {path}")
+        if verify and sha256(path) != projector["sha256"]:
+            raise ValueError(f"Projector checksum differs from the lock: {path}")
     for item in lock["files"]:
-        path = strata_weight_path(root, lock, item["path"])
         if projector and item["path"] == projector["source"]:
             continue
+        path = strata_weight_path(root, lock, item["path"])
         require_file(path)
         if path.stat().st_size != item["size_bytes"]:
             raise ValueError(f"Size differs from model lock: {path}")
-        if verify:
-            artifact_path(root, path.relative_to(root).as_posix())
-            if sha256(path) != item["sha256"]:
-                raise ValueError(f"Model checksum differs from the lock: {path}")
+        if verify and sha256(path) != item["sha256"]:
+            raise ValueError(f"Model checksum differs from the lock: {path}")
     for filename in _strata_required_files(recipe.draft == "on", strata_pack_path(lock)):
         require_file(prepared / filename)
 
@@ -360,7 +354,7 @@ def _strata_endpoints(
         if projector:
             if str(strata_weight_path(root, lock, projector["source"])) not in files:
                 raise ValueError("Vision conversion source is not a locked model path")
-            files = {str(Path("/models") / projector["path"])}
+            files = {str(root / "prepared" / projector["path"])}
         if vision.get("mmproj") not in files:
             raise ValueError("Vision projector is not a locked model path")
     return port, model

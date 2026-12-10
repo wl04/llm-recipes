@@ -6,17 +6,17 @@ import fcntl
 import json
 import os
 import re
+import stat
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 import paths
-from launcher import instance_name
 from lifecycle_locks import data_guard
-from model_artifacts import artifact_path, reuse_download, sha256
-from preparation_recovery import require_no_interrupted_jobs
+from model_artifacts import artifact_path, file_info, sha256, source_bundle
 
 RECIPE = Path(__file__).resolve().parents[1] / "recipes/comfyui"
 LOCKS = RECIPE / "config/workflows"
@@ -29,24 +29,28 @@ class Checkpoint:
     filename: str
     size_bytes: int
     sha256: str
+    model_id: str | None
 
     @property
     def url(self) -> str:
         return f"https://huggingface.co/{self.repository}/resolve/{self.revision}/{self.filename}"
 
     @property
-    def relative_path(self) -> str:
-        """Location beneath the recipe data root, independent of the filesystem."""
-        relative = self.filename if "/" in self.filename else f"checkpoints/{self.filename}"
-        return f"models/{relative}"
+    def comfyui_name(self) -> str:
+        return self.filename if "/" in self.filename else f"checkpoints/{self.filename}"
 
-    def path(self, recipe_root: Path) -> Path:
-        return artifact_path(recipe_root, self.relative_path)
+    def path(self, data_root: Path) -> Path:
+        return artifact_path(source_bundle(data_root, self.model_id), self.filename)
 
 
-def parse_checkpoint(lock: object, path: Path, *, workflow: bool = False) -> Checkpoint:
+def parse_checkpoint(
+    lock: object, path: Path, *, workflow: bool = False, retained_claim: bool = False
+) -> Checkpoint:
     if not isinstance(lock, dict):
         raise ValueError(f"Expected a model object in {path}")
+    # Historical recipe-local claims can predate the shared bundle ID.
+    if not retained_claim or "model_id" in lock:
+        source_bundle(Path(), lock.get("model_id"))
     filename = r"[\w.-]+\.safetensors"
     if workflow:
         filename = rf"(?:[\w-]+/)?{filename}"
@@ -60,22 +64,49 @@ def parse_checkpoint(lock: object, path: Path, *, workflow: bool = False) -> Che
             raise ValueError(f"Invalid {key} in {path}")
     if type(lock.get("size_bytes")) is not int or lock["size_bytes"] <= 0:
         raise ValueError(f"Invalid size_bytes in {path}")
-    return Checkpoint(**lock)
+    return Checkpoint(**{"model_id": None, **lock})
 
 
-def load_workflow(path: Path) -> list[Checkpoint]:
+def load_smoke_checkpoint(recipe: Path) -> Checkpoint:
+    lock = recipe / "config/models.lock.json"
+    return parse_checkpoint(json.loads(lock.read_text()), lock)
+
+
+def load_workflow(path: Path, *, retained_claim: bool = False) -> list[Checkpoint]:
     try:
         entries = json.loads(path.read_text())
     except json.JSONDecodeError as error:
         raise ValueError(f"Invalid workflow lock {path}: {error}") from error
     if not isinstance(entries, list) or not entries:
         raise ValueError(f"Expected a nonempty model list in {path}")
-    return [parse_checkpoint(entry, path, workflow=True) for entry in entries]
+    checkpoints = [
+        parse_checkpoint(entry, path, workflow=True, retained_claim=retained_claim)
+        for entry in entries
+    ]
+    return checkpoints if retained_claim else list(_model_projection(checkpoints).values())
 
 
-def verify_checkpoint(checkpoint: Checkpoint, path: Path) -> None:
-    if path.stat().st_size != checkpoint.size_bytes or sha256(path) != checkpoint.sha256:
-        raise ValueError(f"Checkpoint size or checksum differs from the lock: {path}")
+def _model_projection(checkpoints: Iterable[Checkpoint]) -> dict[str, Checkpoint]:
+    projection: dict[str, Checkpoint] = {}
+    for checkpoint in checkpoints:
+        if projection.setdefault(checkpoint.comfyui_name, checkpoint) != checkpoint:
+            raise ValueError(f"Conflicting ComfyUI model pins for {checkpoint.comfyui_name}")
+    return projection
+
+
+def serving_checkpoints(recipe: Path, *, smoke_only: bool) -> dict[str, Checkpoint]:
+    checkpoints = [load_smoke_checkpoint(recipe)]
+    if not smoke_only:
+        for lock in sorted((recipe / "config/workflows").glob("*.lock.json")):
+            checkpoints.extend(load_workflow(lock))
+    return _model_projection(checkpoints)
+
+
+def verify_checkpoint(checkpoint: Checkpoint, path: Path, *, checksum: bool = True) -> None:
+    if file_info(path).st_size != checkpoint.size_bytes:
+        raise ValueError(f"Checkpoint size differs from the lock: {path}")
+    if checksum and sha256(path) != checkpoint.sha256:
+        raise ValueError(f"Checkpoint checksum differs from the lock: {path}")
 
 
 def download_remaining(checkpoint: Checkpoint, stage: Path, offset: int) -> None:
@@ -100,23 +131,28 @@ def download_remaining(checkpoint: Checkpoint, stage: Path, offset: int) -> None
                 raise ValueError(f"Incomplete download, rerun to resume: {checkpoint.filename}")
 
 
-def prepare_checkpoint(checkpoint: Checkpoint, path: Path, data_root: Path | None = None) -> None:
+def prepare_checkpoint(checkpoint: Checkpoint, data_root: Path) -> None:
     """Resume a partial file and publish verified bytes without replacing existing models."""
+    path = checkpoint.path(data_root)
     paths.create_managed_directory(path.parent)
-    directory = os.open(path.parent, os.O_DIRECTORY)
+    bundle = source_bundle(data_root, checkpoint.model_id)
+    directory = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)
+        path = checkpoint.path(data_root)
         if path.exists():
             verify_checkpoint(checkpoint, path)
             return
         stage = artifact_path(path.parent, f".{path.name}.{checkpoint.sha256}.part")
-        offset = stage.stat().st_size if stage.exists() else 0
+        try:
+            info = stage.lstat()
+        except FileNotFoundError:
+            offset = 0
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"Unsafe partial checkpoint: {stage}")
+            offset = info.st_size
         if offset < checkpoint.size_bytes:
-            if data_root is not None and reuse_download(
-                data_root, path, checkpoint.size_bytes, checkpoint.sha256
-            ):
-                stage.unlink(missing_ok=True)
-                return
             download_remaining(checkpoint, stage, offset)
         try:
             verify_checkpoint(checkpoint, stage)
@@ -133,6 +169,8 @@ def prepare_checkpoint(checkpoint: Checkpoint, path: Path, data_root: Path | Non
 
 
 def main(argv: list[str] | None = None) -> int:
+    from preparation_recovery import require_no_interrupted_jobs
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workflow", nargs="?", help="Workflow lock name from the selected recipe")
     parser.add_argument("--smoke", action="store_true", help="Prepare only the smoke checkpoint")
@@ -151,10 +189,8 @@ def main(argv: list[str] | None = None) -> int:
     selection = "smoke" if args.smoke else args.workflow
     try:
         models = args.models.expanduser().resolve()
-        root = paths.recipe_data_dir(models, instance_name(recipe.name))
         if args.smoke:
-            lock = recipe / "config/models.lock.json"
-            pins = [parse_checkpoint(json.loads(lock.read_text()), lock)]
+            pins = [load_smoke_checkpoint(recipe)]
         else:
             pins = load_workflow(locks / f"{args.workflow}.lock.json")
         inherited = args.data_guard_fd
@@ -162,13 +198,13 @@ def main(argv: list[str] | None = None) -> int:
             if inherited is None:
                 require_no_interrupted_jobs(paths.runtime_prefix().expanduser().resolve(), models)
             for index, pin in enumerate(pins, 1):
-                target = pin.path(root)
+                target = pin.path(models)
                 action = "Verifying" if target.exists() else "Preparing"
                 print(
                     f"[{index}/{len(pins)}] {action} {target} ({pin.size_bytes:,} bytes)",
                     flush=True,
                 )
-                prepare_checkpoint(pin, target, models)
+                prepare_checkpoint(pin, models)
     except (OSError, HTTPException, ValueError, TypeError) as error:
         print(f"Model preparation failed: {error}", file=sys.stderr)
         return 1
