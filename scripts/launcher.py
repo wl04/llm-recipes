@@ -53,6 +53,7 @@ class Recipe:
     engine_version: str | None = None
     engine_source_version: str | None = None
     selection: SelectionStack | None = None
+    image_override: str | None = None
 
     @property
     def runtime_source(self) -> Path:
@@ -192,7 +193,8 @@ def select_image(recipe: Recipe, override: str | None) -> Recipe:
         return recipe
     if recipe.selection is not None and override != recipe.image:
         raise ValueError(f"{recipe.name}: image override disagrees with verified runtime")
-    return replace(recipe, image=image_reference(override))
+    image = image_reference(override)
+    return replace(recipe, image=image, image_override=image)
 
 
 def local_selections(recipe: str, *, prefix: Path | None = None) -> list[str]:

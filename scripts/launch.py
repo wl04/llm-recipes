@@ -363,6 +363,22 @@ def _start_options(recipe: Recipe, args: argparse.Namespace) -> LaunchOptions:
     )
 
 
+def _named_recipe(name: str) -> Recipe:
+    directory = ROOT / "recipes"
+    try:
+        recipes = discover_recipes(directory, name=name)
+    except ValueError as error:
+        cause = error.__cause__
+        if not isinstance(cause, FileNotFoundError) or cause.filename != str(
+            directory / name / "config/launch.json"
+        ):
+            raise
+        recipes = {}
+    if name not in recipes:
+        raise ValueError(f"Unknown recipe: {name}. Use 'list' to see available recipes.")
+    return recipes[name]
+
+
 def _start(recipe: Recipe, args: argparse.Namespace) -> int:
     """Validate prerequisites before creating runtime directories or a container."""
     options = _start_options(recipe, args)
@@ -378,8 +394,8 @@ def _start(recipe: Recipe, args: argparse.Namespace) -> int:
     refresh_sudo_ticket()
     require_ready(recipe, options)
     with serving_guard(recipe, options.models):
-        selected = discover_recipes(ROOT / "recipes").get(recipe.name)
-        if selected is None or selected.adapter != recipe.adapter:
+        selected = _named_recipe(recipe.name)
+        if selected.adapter != recipe.adapter:
             raise ValueError(f"Selection changed for {recipe.name}; try again")
         selected = select_image(selected, args.runtime_image)
         options = _start_options(selected, args)
@@ -429,13 +445,10 @@ def main(argv: list[str] | None = None) -> int:
             return operation_command(args)
         if args.action not in ("start", "list", "doctor", "readiness", "prepare"):
             return _lifecycle(args)
-        recipes = discover_recipes(ROOT / "recipes")
         if args.action == "list":
-            return _list(recipes, args)
+            return _list(discover_recipes(ROOT / "recipes"), args)
         args.recipe = canonical_recipe_id(args.recipe)
-        if args.recipe not in recipes:
-            raise ValueError(f"Unknown recipe: {args.recipe}. Use 'list' to see available recipes.")
-        recipe = select_image(recipes[args.recipe], args.runtime_image)
+        recipe = select_image(_named_recipe(args.recipe), args.runtime_image)
         if args.action == "prepare":
             return prepare_command(recipe, args)
         if args.action == "readiness":

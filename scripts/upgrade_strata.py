@@ -648,8 +648,8 @@ def print_adoption_hints(candidate: Path, branch: str) -> None:
             )
         )
     print(
-        '\nWait for "verified runtime source promoted to the installed snapshot" for every '
-        "recipe using this worktree; keep it if any verified selection still needs it."
+        '\nWait for "promoted <release> from <worktree> to the installed snapshot" for this exact '
+        "worktree and every recipe using it; keep it if any verified selection still needs it."
     )
     print(
         command_hint(
@@ -1085,15 +1085,10 @@ def _rollback_selections(
         if previous.entries:
             updates[name] = previous
             continue
-        # Once published, the manifest may point at the release being rolled back.
-        # Keep the verified predecessor selected whenever ordinary discovery cannot restore it.
-        try:
-            published_image = _image_id(canonical.image, docker)
-        except ValueError, subprocess.SubprocessError:
-            published_image = None
+        # Only the exact recorded immutable ID can replace a baseline-only receipt.
         updates[name] = (
             None
-            if canonical.runtime == predecessor.runtime and published_image == predecessor.image
+            if canonical.runtime == predecessor.runtime and canonical.image == predecessor.image
             else replace(previous, restore_baseline=True)
         )
     return updates

@@ -249,7 +249,7 @@ def test_prepare_cli_dry_run_renders_plan_without_executing(
     import preparation_cli
     import recipe_preparation
 
-    monkeypatch.setattr(launch, "discover_recipes", lambda _: {recipe.name: recipe})
+    monkeypatch.setattr(launch, "discover_recipes", lambda _, **_kwargs: {recipe.name: recipe})
     monkeypatch.setattr(
         recipe_preparation,
         "inspect_recipe",

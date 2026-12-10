@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -28,7 +28,7 @@ from launcher import (
     write_json_atomic,
 )
 from lifecycle_locks import OperationBusy, file_guard
-from runtime_selection import RuntimePin, SelectionStack, read_selection
+from runtime_selection import Adoption, RuntimePin, SelectionStack, read_selection
 from trial_registry import git_common_directory
 
 RUNTIME_INCLUDES = ("scripts", "recipes", "runtimes", "assets", "templates")
@@ -213,13 +213,19 @@ def _promote_pin(
     return installed
 
 
-def selection_promotions(staging: Path, prefix: Path) -> dict[Path, SelectionStack]:
+@dataclass(frozen=True)
+class SelectionPromotion:
+    stack: SelectionStack
+    promoted_entries: tuple[Adoption, ...]
+
+
+def selection_promotions(staging: Path, prefix: Path) -> dict[Path, SelectionPromotion]:
     """Rebase verified matching releases onto the new snapshot, retaining history and image IDs."""
     registry = prefix / "selections"
     if registry.is_symlink() or (registry.exists() and not registry.is_dir()):
         raise ValueError(f"Invalid runtime selection directory: {registry}")
     app = prefix / "app"
-    updates: dict[Path, SelectionStack] = {}
+    updates: dict[Path, SelectionPromotion] = {}
     for path in sorted(registry.glob("*.json")):
         stack = read_selection(prefix, path.stem)
         if stack is None:
@@ -242,7 +248,12 @@ def selection_promotions(staging: Path, prefix: Path) -> dict[Path, SelectionSta
         except (OSError, ValueError) as error:
             raise ValueError(f"Cannot preserve verified selection for {name}: {error}") from error
         if replacement != stack:
-            updates[path] = replacement
+            promoted = tuple(
+                entry
+                for previous, entry in zip(stack.entries, replacement.entries, strict=True)
+                if previous.pin.source != entry.pin.source
+            )
+            updates[path] = SelectionPromotion(replacement, promoted)
     return updates
 
 
@@ -341,13 +352,21 @@ def install(root: Path, prefix: Path, *, force: bool, with_dependencies: bool) -
                     runtime_environment(prefix), target_is_directory=True
                 )
             stamp = json.loads((staging / "VERSION").read_text())
-            selections = selection_promotions(staging, prefix)
-            activate_snapshot(prefix, selections, runtime_python)
+            promotions = selection_promotions(staging, prefix)
+            activate_snapshot(
+                prefix,
+                {path: promotion.stack for path, promotion in promotions.items()},
+                runtime_python,
+            )
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
-        for selection in selections:
-            log(f"{selection.stem}: verified runtime source promoted to the installed snapshot")
+        for promotion in promotions.values():
+            for entry in promotion.promoted_entries:
+                log(
+                    f"{promotion.stack.recipe}: promoted {entry.pin.runtime} from {entry.trial} "
+                    "to the installed snapshot"
+                )
         revision = stamp["repo_commit"] or "unknown commit"
         log(f"installed snapshot of {revision} into {prefix / 'app'}")
         return 0

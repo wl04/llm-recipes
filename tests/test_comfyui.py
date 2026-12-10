@@ -70,7 +70,8 @@ def test_start_resolves_comfyui_again_while_holding_data_guard(
     selected = select_image(previous, "comfyui:candidate")
     seen: list[str] = []
 
-    def discover(_root: Path) -> dict[str, Recipe]:
+    def discover(_root: Path, *, name: str) -> dict[str, Recipe]:
+        assert name == "comfyui"
         if not seen:
             seen.append("initial lookup")
             return {"comfyui": previous}

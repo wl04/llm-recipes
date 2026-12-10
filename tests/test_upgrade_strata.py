@@ -292,12 +292,16 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
 
     query = upgrade.output
 
+    retagged = False
+
     def fake_output(*args: str, cwd: Path | None = None) -> str:
         if args[:3] == ("sudo", "docker", "run"):
             recipe = trial if _TRIAL_IMAGE in args else old[installed_names[0]]
             return (recipe.runtime_directory / "container/versions.lock.json").read_text()
         if args[:4] == ("sudo", "docker", "image", "inspect"):
-            return _TRIAL_IMAGE if args[-1] in (trial.image, _TRIAL_IMAGE) else _BASE_IMAGE
+            if args[-1] in (trial.image, _TRIAL_IMAGE):
+                return _TRIAL_IMAGE
+            return "sha256:" + "c" * 64 if retagged and args[-1] != _BASE_IMAGE else _BASE_IMAGE
         if args[:4] == ("sudo", "docker", "image", "ls"):
             return _TRIAL_IMAGE if "--all" in args else ""
         if args[:2] == ("sudo", "docker"):
@@ -345,7 +349,7 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     assert f"python3 {root}/scripts/install.py install" in actions
     assert f"git -C {root} worktree remove {candidate}" in actions
     assert f"git -C {root} branch -d {branch}" in actions
-    assert "verified runtime source promoted to the installed snapshot" in actions
+    assert "promoted <release> from <worktree> to the installed snapshot" in actions
     assert "Keep the image and prepared model files" in actions
     assert actions.index("pull --ff-only") < actions.index("worktree remove")
     revision = query("git", "rev-parse", "HEAD", cwd=candidate)
@@ -380,7 +384,11 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
     first_model, second_model = installed_names
     upgrade.manage(tag, True, recipe_name=first_model)
     retained = discover_recipes(app / "recipes")
-    assert retained[first_model] == old[first_model]
+    restored = retained[first_model]
+    assert restored.image == _BASE_IMAGE
+    assert restored.runtime_directory == old[first_model].runtime_directory
+    assert restored.selection is not None
+    assert restored.selection.active == restored.selection.baseline
     assert retained[second_model] == selected[second_model]
     assert candidate.is_dir()
     assert (data_dir / "prepared" / tag).exists()
@@ -388,7 +396,15 @@ def test_adoption_selects_installed_strata_models_and_delete_restores_each(
         upgrade.manage(tag, True, recipe_name=first_model)
     upgrade.manage(tag, True)
     upgrade.manage(tag, True)
-    assert discover_recipes(app / "recipes") == old
+    retagged = True
+    assert fake_output("sudo", "docker", "image", "inspect", old[first_model].image) != _BASE_IMAGE
+
+    restored_recipes = discover_recipes(app / "recipes")
+
+    for name in installed_names:
+        assert restored_recipes[name].image == _BASE_IMAGE
+        assert restored_recipes[name].runtime_directory == old[name].runtime_directory
+    assert restored_recipes["catalog-only"] == old["catalog-only"]
     assert shard.read_bytes() == b"x"
     assert (data_dir / "prepared/base/prepared.json").is_file()
     assert not (data_dir / "prepared" / tag).exists()

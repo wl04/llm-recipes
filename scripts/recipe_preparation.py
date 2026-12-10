@@ -27,6 +27,7 @@ from launcher import (
     refresh_selected_recipe,
     require_selected_root,
     resolve_launch_options,
+    select_image,
 )
 from lifecycle_locks import data_guard, file_guard
 from model_artifacts import artifact_path, strata_mtp_cache, strata_weight_sources
@@ -544,6 +545,7 @@ def prepare_recipe(
         selected = refresh_selected_recipe(plan.recipe, prefix)
         if selected.selection != plan.recipe.selection:
             raise ValueError("Runtime selection changed; preview preparation again")
+        selected = select_image(selected, plan.recipe.image_override)
         llm = selected.adapter != "comfyui"
         current = plan_recipe_preparation(
             selected,

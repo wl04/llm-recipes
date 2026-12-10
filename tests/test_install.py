@@ -400,7 +400,7 @@ def test_selection_promotions_preserve_image_and_history_only_when_inputs_match(
     if drift:
         assert matches == {}
     else:
-        promoted = matches[overlay]
+        promoted = matches[overlay].stack
         assert promoted.active.source == "installed"
         assert promoted.active.image == stack.active.image
         assert promoted.baseline == stack.baseline
@@ -639,3 +639,39 @@ def test_activate_snapshot_restores_snapshot_and_receipts_when_publication_fails
     assert first.read_text() == "original first"
     assert second.read_text() == "original second"
     assert (app / "scripts/launch.py").read_text() == "print('launch')\n"
+
+
+def test_install_reports_exact_worktree_and_release_for_partial_history_promotion(
+    roots: dict[str, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prefix = roots["runtime"]
+    app = prefix / "app"
+    checkout, older, active = (tmp_path / name for name in ("checkout", "older", "active"))
+    for root in (app, checkout, older, active):
+        shutil.copytree(REPO / "recipes/comfyui", root / "recipes/comfyui")
+        shutil.copytree(REPO / "runtimes/comfyui", root / "runtimes/comfyui")
+    original = discover_recipes(checkout / "recipes", local=False)["comfyui"]
+    other_runtime = "comfyui/releases/v99.0.0"
+    shutil.copytree(original.runtime_directory, active / "runtimes" / other_runtime)
+    manifest_path = active / "recipes/comfyui/config/launch.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["runtime"] = other_runtime
+    manifest_path.write_text(json.dumps(manifest))
+    registry = tmp_path / "registry"
+    monkeypatch.setattr(install_module, "git_common_directory", lambda _: registry)
+    stack = selection_record(prefix, "comfyui", roots["data"], older, active, registry=registry)
+    receipt = prefix / "selections/comfyui.json"
+    receipt.parent.mkdir()
+    receipt.write_text(json.dumps(stack.record()))
+
+    assert install(checkout, prefix, force=True, with_dependencies=False) == 0
+
+    output = capsys.readouterr().out
+    assert f"{original.runtime} from {older}" in output
+    assert str(active) not in output
+    selected = discover_recipes(app / "recipes", prefix=prefix)["comfyui"]
+    assert selected.runtime == other_runtime
+    assert selected.runtime_directory == active / "runtimes" / other_runtime

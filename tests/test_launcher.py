@@ -227,7 +227,7 @@ def test_parse_instances_reads_tab_separated_records() -> None:
 def test_list_json_emits_recipe_records(
     recipe: launcher.Recipe, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(launch, "discover_recipes", lambda _: {recipe.name: recipe})
+    monkeypatch.setattr(launch, "discover_recipes", lambda _, **_kwargs: {recipe.name: recipe})
 
     assert launch.main(["list", "--json"]) == 0
 

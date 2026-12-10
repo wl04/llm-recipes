@@ -154,3 +154,77 @@ def test_readiness_blocks_when_a_different_image_answers_for_the_pin(
 
     assert report.state != "ready"
     assert "did not confirm" in next(item.detail for item in report.findings if item.id == "image")
+
+
+def test_prepare_recipe_keeps_approved_image_override_for_an_installed_unadopted_recipe(
+    selected_recipe: tuple[Recipe, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+
+    from launcher import select_image
+
+    adopted, models, receipt = selected_recipe
+    receipt.unlink()
+    unadopted = discover_recipes(adopted.directory.parent)[adopted.name]
+    alternate = "local/alternate:verified"
+    identity = "sha256:" + "e" * 64
+    selected = select_image(unadopted, alternate)
+    _mock_readiness(monkeypatch, selected)
+
+    def observe(_label: str, arguments: list[str], _hint: str) -> doctor.Finding:
+        assert arguments[2] == alternate
+        return doctor.Finding("Image", "PASS", identity)
+
+    monkeypatch.setattr(doctor, "inspect_command", observe)
+    monkeypatch.setattr(recipe_preparation, "_docker_image_id", lambda _: identity)
+    preview = recipe_preparation.plan_recipe_preparation(
+        selected, models, draft="off", vision="off"
+    )
+    assert not preview.blockers
+    assert preview.stages
+
+    class ObservedStage(Exception):
+        pass
+
+    def inspect_argv(_job: object, _stage: str, argv: tuple[str, ...], **_: object) -> None:
+        assert identity in argv
+        raise ObservedStage
+
+    monkeypatch.setattr(recipe_preparation, "run_stage", inspect_argv)
+    with pytest.raises(ObservedStage):
+        recipe_preparation.prepare_recipe(preview, prefix=receipt.parents[1])
+
+
+@pytest.mark.parametrize("command", ["readiness", "prepare", "start"])
+def test_cli_targets_only_the_requested_recipe_when_another_selection_has_drifted(
+    selected_recipe: tuple[Recipe, Path, Path],
+    command: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import launch
+
+    recipe, models, _ = selected_recipe
+    healthy = "healthy"
+    shutil.copytree(recipe.directory, recipe.directory.with_name(healthy))
+    (recipe.runtime_directory / "runtime.json").unlink()
+    monkeypatch.setattr(launch, "ROOT", recipe.directory.parents[1])
+    observed: list[str] = []
+
+    def invoke(target: Recipe, _settings: object) -> int:
+        observed.append(target.name)
+        return 0
+
+    monkeypatch.setattr(launch, "_readiness", invoke)
+    monkeypatch.setattr(launch, "prepare_command", invoke)
+    monkeypatch.setattr(launch, "refresh_sudo_ticket", lambda: None)
+    monkeypatch.setattr(launch, "require_ready", lambda *_: None)
+    monkeypatch.setattr(launch, "_launch_ready", invoke)
+
+    with pytest.raises(SystemExit):
+        launch.main([command, recipe.name, "--models", str(models)])
+    assert "runtime.json" in capsys.readouterr().err
+    assert not observed
+
+    assert launch.main([command, healthy, "--models", str(models)]) == 0
+    assert observed == [healthy]
