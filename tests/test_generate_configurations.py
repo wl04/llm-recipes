@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -148,6 +149,51 @@ def test_main_fails_when_recipe_folder_mismatches_slug(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_recipe_tree(tmp_path, recipe_name="wrong-folder-name")
+
+    exit_code = run_main(monkeypatch, tmp_path)
+
+    assert exit_code == 2
+
+
+@pytest.mark.parametrize(
+    ("recipe_name", "caption"),
+    [
+        ("tabbyapi-example-27b-exl3", "Example-27B / EXL3"),
+        ("strata-example-27b-unsloth-ud-iq4-xs", "Example-27B / GGUF Unsloth UD-IQ4_XS"),
+    ],
+)
+def test_main_generates_configuration_from_service_first_profile_template(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recipe_name: str, caption: str
+) -> None:
+    template = Path(__file__).resolve().parents[1] / "templates" / "recipe"
+    recipe = tmp_path / "recipes" / recipe_name
+    experiment = recipe / "001-2026-01-01-test"
+    shutil.copytree(template / "NNN-YYYY-MM-DD-description", experiment)
+    shutil.copyfile(template / "recipe.md", recipe / "recipe.md")
+    profile = experiment / "profile.yaml"
+    profile.write_text(
+        profile.read_text()
+        .replace("id: Model / Format", f"id: {caption}")
+        .replace("recipe_folder: tabbyapi-model-format", f"recipe_folder: {recipe_name}")
+    )
+
+    exit_code = run_main(monkeypatch, tmp_path)
+
+    assert exit_code == 0
+    assert f"{START}\n\n# {caption}\n" in (experiment / "configuration.md").read_text()
+    assert (
+        "[Configuration](001-2026-01-01-test/configuration.md)"
+        in (recipe / "recipe.md").read_text()
+    )
+
+
+def test_main_rejects_unrelated_variant_in_explicit_strata_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe_name = "strata-example-27b-unsloth-ud-iq4-xs"
+    recipe = write_recipe_tree(tmp_path, recipe_name)
+    profile = recipe / "001-2026-01-01-test" / "profile.yaml"
+    profile.write_text(f"id: Example-27B / GGUF Unsloth UD-IQ3_XXS\nrecipe_folder: {recipe_name}\n")
 
     exit_code = run_main(monkeypatch, tmp_path)
 

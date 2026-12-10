@@ -93,7 +93,7 @@ def test_build_matches_locked_base_image_for_runtime(runtime: Path) -> None:
 
 
 def test_templates_generate_current_guides_for_new_recipe(tmp_path: Path) -> None:
-    recipe = tmp_path / "model-format"
+    recipe = tmp_path / "tabbyapi-model-format"
     shutil.copytree(ROOT / "templates/recipe", recipe)
     shutil.copytree(ROOT / "templates/container", recipe, dirs_exist_ok=True)
     result = recipe / "001-2026-11-13-check"
@@ -113,7 +113,7 @@ def test_templates_generate_current_guides_for_new_recipe(tmp_path: Path) -> Non
 
 
 def test_baseline_summary_template_renders_results_and_is_index_compatible(tmp_path: Path) -> None:
-    recipe = tmp_path / "model-format"
+    recipe = tmp_path / "tabbyapi-model-format"
     shutil.copytree(ROOT / "templates/recipe", recipe)
     result = recipe / "002-2026-11-13-baseline"
     (recipe / "NNN-YYYY-MM-DD-description").rename(result)

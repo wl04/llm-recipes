@@ -329,6 +329,35 @@ def test_session_create_builds_the_experiment_from_templates(
     assert "coding-session" in capsys.readouterr().out
 
 
+def test_session_create_rejects_first_profile_when_service_first_slug_has_no_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = runfixtures._make_repo(tmp_path)
+    recipe_name = "strata-example-27b-unsloth-ud-iq4-xs"
+    recipe = root / "recipes" / recipe_name
+    recipe.mkdir()
+    index = recipe / "recipe.md"
+    original_index = f"## Experiments\n\n{gen.INDEX_START}\n\n{gen.INDEX_END}\n"
+    index.write_text(original_index)
+    monkeypatch.setenv("LLM_RECIPES_HOME", str(tmp_path / "data"))
+    instance = "coding"
+    logs = tmp_path / "data" / "logs" / instance
+    logs.mkdir(parents=True)
+    (logs / "engine.log").write_text(STRATA_ENGINE_LOG)
+    facts = _facts(instance=instance, recipe=recipe_name, runtime="strata", adapter="strata")
+    (logs / "facts.json").write_text(json.dumps(facts))
+
+    code = cli.main(["session", instance, "--create", "coding"], root=root)
+
+    assert code != 0
+    error = capsys.readouterr().err
+    assert recipe_name in error
+    assert "profile.yaml" in error
+    assert "recipe_folder" in error
+    assert list(recipe.iterdir()) == [index]
+    assert index.read_text() == original_index
+
+
 def test_session_create_rejects_invalid_arguments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

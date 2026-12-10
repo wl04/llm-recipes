@@ -1,9 +1,9 @@
 # Adding recipes and results
 
-Create `recipes/<service>-<model-variant>/` for a model-serving recipe (for example, `recipes/tabbyapi-qwen3.8-27b-exl3/`). Copy `recipe.md` and the `NNN-YYYY-MM-DD-description/` folder from `templates/recipe/`. The importer uses the shared baseline and session summary templates directly.
+Create `recipes/<service>-<model-variant>/` for a model-serving recipe, following the [recipe identity rule](#recipe-identity-and-folder-name). Copy `recipe.md` and the `NNN-YYYY-MM-DD-description/` folder from `templates/recipe/`. The importer uses the shared baseline and session summary templates directly.
 
 ```text
-recipes/<model-format>/
+recipes/<service>-<model-variant>/
   recipe.md
   NNN-YYYY-MM-DD-description/
     configuration.md
@@ -13,7 +13,7 @@ recipes/<model-format>/
     session-results.json # Optional: coding-session activity
 ```
 
-1. Set `id` in `profile.yaml` using the naming rule below; the configuration title is generated from it. An overview in `configuration.md` is optional. Keep the generated-section markers in place.
+1. Set `id` and `recipe_folder` in `profile.yaml`; the configuration title is generated from `id`. An overview in `configuration.md` is optional. Keep the generated-section markers in place.
 2. Name the experiment folder `NNN-YYYY-MM-DD-description`: a three-digit sequence within the recipe, result date, and lowercase hyphen-separated workload or variant. Start at `001` and assign the next number for each new experiment, including those on the same day. Continue numbering across dates and keep assigned numbers fixed.
 3. Fill in `profile.yaml` with the hardware, software, model, and effective settings used for that result, following the [profile structure](#experiment-profile). Use `null` for unknown values. Record the client in `software.harness`, the API server in `software.server`, and the inference engine in `software.engine`, with their versions or revisions.
 4. Fill in `summary.md` with the workload, statistics, memory measurements, and observations. The generator owns the title line: it writes `# NNN · YYYY-MM-DD — Description` from the folder name, or from the `title` key in `profile.yaml` when you need different wording. Within the report, number sessions #1, #2, and so on. Remove unused sections.
@@ -48,7 +48,7 @@ Use the target checkpoint’s display name in `model.name`. For GGUF, take the p
 | Section | Content |
 |---|---|
 | `id` | Model / format identity; shared by experiments regardless of their hardware. |
-| `recipe_folder` | Stable directory name when it has a suffix beyond the model and format. Omit for a new model-format directory. |
+| `recipe_folder` | Exact recipe directory name, without `recipes/`. Set it for new service-first recipes. |
 | `hardware`, `os` | Measured host facts (CPU, RAM, GPU, driver). |
 | `software` | Harness, engine release and source revision, server, ROCm release, base image digest, and actual running image ID. |
 | `model` | Identity and quantization from the recipe locks. |
@@ -179,7 +179,14 @@ The generator writes the configuration footer. Baseline imports and session crea
 
 ## Recipe identity and folder name
 
-Use `Model / Format` for `id`, for example `Qwen3.8-27B / EXL3`. Qualify independently maintained quantizations in the format, such as `GGUF Unsloth UD-IQ3_XXS`. Lowercase the parts, replace runs of characters other than letters, digits, periods and hyphens with a hyphen, trim outer hyphens, and join the parts with a hyphen: `qwen3.8-27b-exl3`.
+Use `Model / Format` for `id`. Qualify independently maintained quantizations in the format, such as `GGUF Unsloth UD-IQ4_XS`. To form `recipe_folder`, lowercase both parts, replace runs of characters other than ASCII letters, digits, periods and hyphens with a hyphen, trim outer hyphens from each part, then join the parts with a hyphen and prefix the service (`tabbyapi-` or `strata-`). For Strata variants, the folder may omit `gguf-` between the model and the variant; the profile `id` still includes `GGUF`.
+
+| `id` | `recipe_folder` |
+|---|---|
+| `Example-27B / EXL3` | `tabbyapi-example-27b-exl3` |
+| `Example-27B / GGUF Unsloth UD-IQ4_XS` | `strata-example-27b-unsloth-ud-iq4-xs` |
+
+Baseline imports and session reports reuse the existing profile caption. Without an existing profile, they need a recognizable format token in the recipe folder, such as `exl3` or `gguf`. To import the first result directly for a new Strata recipe, include `gguf` in the folder name (for example, `strata-example-27b-gguf-unsloth-ud-iq4-xs`). For a folder without a recognizable format token, author an experiment with an explicit `id` and `recipe_folder` before importing reports.
 
 Keep the same folder and numbering when the GPU or its capacity changes. Record the observed GPU and memory in each experiment's `hardware` section; leave unknowns null. The folder is also the launcher ID and model-data path. Historical four-part profiles remain readable, but do not supply measured hardware. See [recipe identifiers](launcher.md#recipe-identifiers) for supported historical operands.
 

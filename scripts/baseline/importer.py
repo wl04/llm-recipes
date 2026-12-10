@@ -165,6 +165,12 @@ def experiment_identity(recipe_name: str) -> tuple[str, str]:
         None,
     )
     if format_at is None:
+        if recipe_name.startswith(("tabbyapi-", "strata-")):
+            raise ValueError(
+                f"{recipe_name}: cannot infer the model and format for the first experiment; "
+                "author an experiment with a profile.yaml that sets id (Model / Format) "
+                "and recipe_folder (see docs/authoring.md#recipe-identity-and-folder-name)"
+            )
         format_at = len(model_and_format) - 1
     if format_at == 0:
         raise ValueError(f"{recipe_name}: no model part before the format part")

@@ -1,4 +1,5 @@
 id: Model / Format
+recipe_folder: tabbyapi-model-format
 hardware:
   cpu: CPU model
   gpu: GPU model

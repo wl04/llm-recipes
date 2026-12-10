@@ -29,7 +29,19 @@ exit with code 0. Docker or authentication failures return `"status": "error"` w
 
 ## Recipe identifiers
 
-The [catalog](../README.md#recipes) lists service-first recipe IDs. Former catalog IDs and supported hardware-suffixed IDs are accepted as recipe operands. Catalog entries and default instance names use the canonical ID; explicit instance names, `status`, `logs`, `stop`, and `session` use the exact instance name. The launcher does not rename local files.
+The [catalog](../README.md#recipes) lists service-first recipe IDs. The launcher accepts these historical aliases as recipe operands:
+
+| Historical alias | Canonical recipe ID |
+|---|---|
+| `qwen3.8-27b-exl3` | `tabbyapi-qwen3.8-27b-exl3` |
+| `qwen3.8-flash-next-gguf-ista-iq3-xxs` | `strata-qwen3.8-flash-next-ista-iq3-xxs` |
+| `qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs` | `strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs` |
+| `qwen3.8-flash-next-gguf-unsloth-ud-iq4-xs` | `strata-qwen3.8-flash-next-unsloth-ud-iq4-xs` |
+| `qwen3.8-27b-exl3-rx-9070-xt-16-gb-vram` | `tabbyapi-qwen3.8-27b-exl3` |
+| `qwen3.8-flash-next-gguf-ista-iq3-xxs-rx-9070-xt-16-gb-vram` | `strata-qwen3.8-flash-next-ista-iq3-xxs` |
+| `qwen3.8-flash-next-gguf-unsloth-ud-iq3-xxs-rx-9070-xt-16-gb-vram` | `strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs` |
+
+An alias selects `<data home>/recipes/<canonical-recipe-id>/`. The launcher neither looks in the historical directory nor renames local files. Catalog entries and default instance names use the canonical ID; explicit instance names, `status`, `logs`, `stop`, and `session` use the exact instance name.
 
 ## Runtime build provenance
 

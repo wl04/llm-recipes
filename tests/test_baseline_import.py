@@ -277,6 +277,29 @@ def test_import_reuses_the_identity_of_existing_experiments(tmp_path: Path) -> N
     assert profile["id"] == "QWEN3.8-27B / EXL3"
 
 
+def test_import_rejects_first_profile_when_service_first_slug_has_no_format(tmp_path: Path) -> None:
+    root = _make_repo(tmp_path)
+    recipe_name = "strata-example-27b-unsloth-ud-iq4-xs"
+    recipe = root / "recipes" / recipe_name
+    recipe.mkdir()
+    index = recipe / "recipe.md"
+    original_index = f"## Experiments\n\n{gen.INDEX_START}\n\n{gen.INDEX_END}\n"
+    index.write_text(original_index)
+    facts = {**FACTS, "recipe": recipe_name, "runtime": "strata", "adapter": "strata"}
+    server = {**_results()["server"], "kind": "strata", "model": "example-27b-iq4-xs"}
+    run_dir = _make_run(
+        tmp_path,
+        {**_results(), "recipe": recipe_name, "server": server},
+        _meta(recipe=recipe_name, launch_facts=facts),
+    )
+
+    with pytest.raises(ValueError, match=r"strata-example.*profile\.yaml.*recipe_folder"):
+        importer.import_run(run_dir, root)
+
+    assert list(recipe.iterdir()) == [index]
+    assert index.read_text() == original_index
+
+
 @pytest.mark.parametrize("changed", [False, True])
 def test_import_verifies_archived_config_in_source_checkout_before_publishing(
     tmp_path: Path, changed: bool

@@ -267,13 +267,18 @@ def profile_identity(data: Mapping[str, object]) -> tuple[str, str]:
     parts = caption.split(" / ")
     if len(parts) not in (2, 4) or any(not part.strip() for part in parts):
         raise ValueError("Profile id must be Model / Format or a four-part hardware-specific id")
-    slug = "-".join(re.sub(r"[^a-z0-9.-]+", "-", part.lower()).strip("-") for part in parts)
+    slug_parts = [re.sub(r"[^a-z0-9.-]+", "-", part.lower()).strip("-") for part in parts]
+    slug = "-".join(slug_parts)
+    service_folders = {f"tabbyapi-{slug}", f"strata-{slug}"}
+    if len(slug_parts) == 2 and slug_parts[1].startswith("gguf-"):
+        variant = slug_parts[1].removeprefix("gguf-")
+        service_folders.add(f"strata-{slug_parts[0]}-{variant}")
     folder = data.get("recipe_folder", slug)
     if not isinstance(folder, str) or (
         folder != canonical_recipe_id(slug)
         and folder != slug
         and not folder.startswith(f"{slug}-")
-        and not any(folder == f"{service}-{slug}" for service in ("tabbyapi", "strata"))
+        and folder not in service_folders
     ):
         raise ValueError(f"Recipe folder must match the model and format: {slug}")
     return " / ".join(parts[:2]), folder
