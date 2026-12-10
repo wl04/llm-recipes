@@ -14,10 +14,10 @@ from docker_bindings import inspect_recorded_bindings
 from docker_endpoint import DockerEngine
 from launcher import comfyui_data_guard
 from lifecycle_locks import baseline_guard, data_guard, file_guard, trial_guard
-from local_artifacts import LocalArtifact, RemovalInventory, inventory_removal
+from local_artifacts import LocalArtifact, OwnershipRecovery, RemovalInventory, inventory_removal
 from preparation_recovery import require_no_interrupted_jobs
 from removal_entries import has_safe_directory_permissions
-from removal_journal import RemovalRecovery
+from removal_journal import DeletionJournal, RemovalRecovery, open_deletion_journal
 from removal_links import is_legacy_transfer_residue, legacy_link_blockers
 from removal_mounts import require_safe_removal_mounts
 
@@ -48,9 +48,16 @@ def plan_removal(
     *,
     categories: tuple[str, ...] | None = None,
     recovery: RemovalRecovery | None = None,
+    ownership_recovery: OwnershipRecovery | None = None,
 ) -> RemovalPlan:
     """Collect ownership and dependent links without modifying either root."""
-    inventory = inventory_removal(prefix, models, recipe, deletion_categories=categories)
+    inventory = inventory_removal(
+        prefix,
+        models,
+        recipe,
+        deletion_categories=categories,
+        ownership_recovery=ownership_recovery,
+    )
     departing = tuple(item.path for item in inventory.artifacts)
     excluded: tuple[LocalArtifact, ...] = ()
     if categories is not None:
@@ -165,24 +172,75 @@ def guard_removal_scope(
     recovery: RemovalRecovery | None = None,
 ) -> Iterator[None]:
     """Exclude managed writers and check mounts without authorizing deletion."""
-    prefix, models, recipe = plan.inventory.prefix, plan.inventory.models, plan.inventory.recipe
-    if any(not root.is_absolute() or root != root.resolve() for root in (prefix, models)):
-        raise ValueError("Removal roots changed since preview")
-    if prefix.is_relative_to(models) or models.is_relative_to(prefix):
-        raise ValueError("Removal requires separate runtime and model roots")
+    prefix, models = plan.inventory.prefix, plan.inventory.models
     if recovery is not None:
         plan = tolerate_in_flight(plan, recovery)
+    _require_unblocked(plan)
+    scopes = _scopes(plan, recovery)
+    with _removal_locks(prefix, models, scopes, recovery) as locks:
+        _verify_guarded_scope(plan, scopes, locks, engine=engine, recovery=recovery)
+        yield
+
+
+@contextmanager
+def guard_removal_recovery(
+    prefix: Path, recovery: RemovalRecovery, *, engine: DockerEngine | None
+) -> Iterator[tuple[RemovalPlan, DeletionJournal, OwnershipRecovery]]:
+    """Revalidate the saved scope under writer guards and its exact journal lease."""
+    models = recovery.models
+    with (
+        _removal_locks(prefix, models, tuple(sorted(recovery.covered)), recovery) as locks,
+        open_deletion_journal(prefix, recovery.operation) as journal,
+    ):
+        if journal.progress != recovery.progress:
+            raise ValueError("Removal journal changed since scope validation")
+        ownership = OwnershipRecovery(models, recovery.recipe, journal.entries)
+        plan = plan_removal(
+            prefix,
+            models,
+            recovery.recipe,
+            categories=recovery.categories,
+            recovery=recovery,
+            ownership_recovery=ownership,
+        )
+        _require_unblocked(plan)
+        scopes = _scopes(plan, recovery)
+        require_safe_removal_mounts(prefix, models, scopes)
+        _verify_guarded_scope(
+            plan,
+            scopes,
+            locks,
+            engine=engine,
+            recovery=recovery,
+            ownership_recovery=ownership,
+        )
+        yield plan, journal, ownership
+
+
+def _require_unblocked(plan: RemovalPlan) -> None:
     if plan.blockers:
         raise ValueError("Removal plan is blocked: " + "; ".join(plan.blockers))
 
-    def replanned() -> RemovalPlan:
-        return plan_removal(prefix, models, recipe, categories=plan.categories, recovery=recovery)
 
+def _scopes(plan: RemovalPlan, recovery: RemovalRecovery | None) -> tuple[Path, ...]:
     paths = {item.path for item in plan.inventory.artifacts}
     paths.update(item.ownership for item in plan.inventory.artifacts if item.ownership is not None)
     if recovery is not None:
         paths.update(recovery.covered)
-    scopes = tuple(sorted(paths))
+    return tuple(sorted(paths))
+
+
+RemovalLocks = tuple[tuple[Path, int], ...]
+
+
+@contextmanager
+def _removal_locks(
+    prefix: Path, models: Path, scopes: tuple[Path, ...], recovery: RemovalRecovery | None
+) -> Iterator[RemovalLocks]:
+    if any(not root.is_absolute() or root != root.resolve() for root in (prefix, models)):
+        raise ValueError("Removal roots changed since preview")
+    if prefix.is_relative_to(models) or models.is_relative_to(prefix):
+        raise ValueError("Removal requires separate runtime and model roots")
     require_safe_removal_mounts(prefix, models, scopes)
     with (
         trial_guard(prefix, exclusive=True) as trial,
@@ -195,36 +253,56 @@ def guard_removal_scope(
         require_no_interrupted_jobs(
             prefix, models, except_removal=recovery.operation if recovery else None
         )
-        if replanned() != plan:
-            raise ValueError("Removal scope changed; review a new plan")
-        existing_scopes = tuple(path for path in scopes if _is_present(path))
-        if existing_scopes:
-            try:
-                current = engine if engine is not None else DockerEngine.current(interactive=False)
-            except subprocess.CalledProcessError as error:
-                detail = (error.stderr or "").strip() or "Cannot select the Docker daemon"
-                raise ValueError(detail) from error
-            bindings = inspect_recorded_bindings(existing_scopes, prefix=prefix, current=current)
-            if bindings:
-                binding = bindings[0]
-                raise ValueError(
-                    f"A container still mounts removal scope: {binding.container}"
-                    f" ({binding.source})"
-                )
-        require_safe_removal_mounts(prefix, models, scopes)
-        if replanned() != plan:
-            raise ValueError("Removal scope changed; review a new plan")
-        _verify_removal_locks(
-            (
-                (prefix / "locks/trial-writers.lock", trial),
-                (prefix / ".install.lock", installation),
-                (models / ".comfyui-data.lock", comfyui),
-                (models / ".lifecycle.lock", data),
-                (prefix / "locks/baseline-writers.lock", baseline),
-                (prefix / "locks/output-ownership.lock", ownership),
-            )
+        yield (
+            (prefix / "locks/trial-writers.lock", trial),
+            (prefix / ".install.lock", installation),
+            (models / ".comfyui-data.lock", comfyui),
+            (models / ".lifecycle.lock", data),
+            (prefix / "locks/baseline-writers.lock", baseline),
+            (prefix / "locks/output-ownership.lock", ownership),
         )
-        yield
+
+
+def _verify_guarded_scope(
+    plan: RemovalPlan,
+    scopes: tuple[Path, ...],
+    locks: RemovalLocks,
+    *,
+    engine: DockerEngine | None,
+    recovery: RemovalRecovery | None,
+    ownership_recovery: OwnershipRecovery | None = None,
+) -> None:
+    prefix, models, recipe = plan.inventory.prefix, plan.inventory.models, plan.inventory.recipe
+
+    def replanned() -> RemovalPlan:
+        return plan_removal(
+            prefix,
+            models,
+            recipe,
+            categories=plan.categories,
+            recovery=recovery,
+            ownership_recovery=ownership_recovery,
+        )
+
+    if replanned() != plan:
+        raise ValueError("Removal scope changed; review a new plan")
+    existing_scopes = tuple(path for path in scopes if _is_present(path))
+    if existing_scopes:
+        try:
+            current = engine if engine is not None else DockerEngine.current(interactive=False)
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or "").strip() or "Cannot select the Docker daemon"
+            raise ValueError(detail) from error
+        bindings = inspect_recorded_bindings(existing_scopes, prefix=prefix, current=current)
+        if bindings:
+            binding = bindings[0]
+            raise ValueError(
+                f"A container still mounts removal scope: {binding.container} ({binding.source})"
+            )
+    require_safe_removal_mounts(prefix, models, scopes)
+    if replanned() != plan:
+        raise ValueError("Removal scope changed; review a new plan")
+    _verify_removal_locks(locks)
 
 
 def _is_present(path: Path) -> bool:
@@ -235,7 +313,7 @@ def _is_present(path: Path) -> bool:
     return True
 
 
-def _verify_removal_locks(locks: tuple[tuple[Path, int], ...]) -> None:
+def _verify_removal_locks(locks: RemovalLocks) -> None:
     for path, descriptor in locks:
         try:
             unchanged = path.parent.resolve() == path.parent and os.path.samestat(

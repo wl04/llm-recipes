@@ -9,17 +9,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from docker_endpoint import DockerEngine
-from local_artifacts import recipe_output_records, recipe_user_data, require_no_shared_source_scope
+from local_artifacts import (
+    OwnershipRecovery,
+    recipe_output_records,
+    recipe_user_data,
+    require_no_shared_source_scope,
+)
 from removal_entries import EntryIdentity, RemovalEntry, pin_removal_entry
 from removal_journal import (
     RemovalRecovery,
     create_deletion_journal,
     finish_deletion_retirement,
-    open_deletion_journal,
     removal_journal_state,
 )
 from removal_mounts import require_safe_removal_mounts
-from removal_safety import RemovalPlan, guard_removal_scope, plan_removal
+from removal_safety import RemovalPlan, guard_removal_recovery, guard_removal_scope, plan_removal
 
 
 @dataclass(frozen=True)
@@ -91,23 +95,17 @@ def recover_removal(
     if state == "complete":
         return RemovalResult(operation, ())
     recovery = RemovalRecovery.read(prefix, operation)
-    plan = plan_removal(
-        prefix, models, recovery.recipe, categories=recovery.categories, recovery=recovery
-    )
-    if plan.inventory.models != recovery.models:
+    models = models.resolve()
+    if models != recovery.models:
         raise ValueError(
-            f"Removal operation {operation} was created for {recovery.models}, "
-            f"not {plan.inventory.models}"
+            f"Removal operation {operation} was created for {recovery.models}, not {models}"
         )
     with (
         _recoverable(operation),
-        guard_removal_scope(plan, engine=engine, recovery=recovery),
-        open_deletion_journal(prefix, operation) as journal,
+        guard_removal_recovery(prefix, recovery, engine=engine) as (plan, journal, ownership),
     ):
-        if journal.progress != recovery.progress:
-            raise ValueError("Removal journal changed since scope validation")
         saved = journal.entries
-        _require_coverage(plan, saved, prefix)
+        _require_coverage(plan, saved, ownership)
         recipe_data = plan.inventory.models / "recipes" / recovery.recipe
         for entry in saved:
             if entry.path == recipe_data:
@@ -115,7 +113,7 @@ def recover_removal(
                     (*recipe_user_data(entry.path), *recipe_user_data(entry.quarantine)),
                     recovery.progress.user_data_approved,
                 )
-        journal.remove_entries(check=_mount_checker(prefix, models))
+        journal.remove_entries(check=_mount_checker(prefix, models, ownership=ownership))
         journal.retire(verify=_final_check(plan))
     return RemovalResult(
         operation, tuple(entry.path for entry in saved if entry.state != "completed")
@@ -159,15 +157,21 @@ def _check_mounts(prefix: Path, models: Path, scopes: tuple[Path, ...]) -> None:
     require_safe_removal_mounts(prefix, models, scopes)
 
 
-def _mount_checker(prefix: Path, models: Path) -> Callable[[RemovalEntry], None]:
+def _mount_checker(
+    prefix: Path, models: Path, *, ownership: OwnershipRecovery | None = None
+) -> Callable[[RemovalEntry], None]:
     def check(entry: RemovalEntry) -> None:
         _check_mounts(prefix, models, (entry.path, entry.quarantine))
-        require_no_shared_source_scope(prefix, models, entry.path, entry.quarantine)
+        require_no_shared_source_scope(
+            prefix, models, entry.path, entry.quarantine, ownership_recovery=ownership
+        )
 
     return check
 
 
-def _require_coverage(plan: RemovalPlan, saved: tuple[RemovalEntry, ...], prefix: Path) -> None:
+def _require_coverage(
+    plan: RemovalPlan, saved: tuple[RemovalEntry, ...], ownership: OwnershipRecovery
+) -> None:
     """Require the journal to cover today's plan, with only own records and committed work extra.
 
     Pending entries must match the plan, an ownership record, or a pinned rename that made it to
@@ -187,7 +191,9 @@ def _require_coverage(plan: RemovalPlan, saved: tuple[RemovalEntry, ...], prefix
             for item in plan.excluded
         ):
             raise ValueError(f"Deletion journal overlaps an unselected path: {entry.path}")
-    allowed = planned | recipe_output_records(prefix, models, plan.inventory.recipe)
+    allowed = planned | recipe_output_records(
+        plan.inventory.prefix, models, plan.inventory.recipe, ownership_recovery=ownership
+    )
     extra = sorted(
         str(entry.path)
         for entry in saved

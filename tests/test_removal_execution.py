@@ -903,3 +903,73 @@ def test_recover_removal_replays_when_progress_write_crashes_before_replacement(
     assert not entry.quarantine.exists()
     assert not staged.exists()
     assert removal_operations(prefix) == ()
+
+
+@pytest.mark.usefixtures("no_containers")
+@pytest.mark.parametrize(
+    "residue", ["pinned", "durably_detached", "unrecorded", "replaced", "wrong_owner", "wrong_path"]
+)
+def test_recover_removal_only_replays_its_validated_ownership_record_quarantine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, residue: str
+) -> None:
+    prefix, _, models = _roots(tmp_path)
+    logs = models / "logs/alpha"
+    reserve_output(prefix, models, "alpha", logs, "logs")
+    (ownership,) = (prefix / "ownership/outputs").iterdir()
+    plan = plan_removal(prefix, models, "alpha", categories=("logs",))
+    engine = Mock(spec=DockerEngine)
+    write_progress = removal_journal._write_progress
+
+    def crash_before_record_detach_is_published(
+        descriptor: int, progress: removal_journal.DeletionProgress
+    ) -> None:
+        if any(entry.path == ownership and entry.state == "detached" for entry in progress.entries):
+            if residue == "durably_detached":
+                write_progress(descriptor, progress)
+            raise OSError("Interrupted before recording ownership detachment")
+        write_progress(descriptor, progress)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(
+            removal_journal, "_write_progress", crash_before_record_detach_is_published
+        )
+        with pytest.raises(ValueError, match="Interrupted before recording ownership detachment"):
+            execute_removal(plan, confirm=True, engine=engine)
+
+    (operation,) = removal_operations(prefix)
+    (entry,) = [
+        e for e in removal_journal.read_deletions(prefix, operation).entries if e.path == ownership
+    ]
+    assert not ownership.exists()
+    assert entry.state == ("detached" if residue == "durably_detached" else "pending")
+    quarantine = entry.quarantine
+    if residue == "unrecorded":
+        quarantine = quarantine.rename(quarantine.with_name(f".lifecycle-remove-{'f' * 32}-0"))
+    elif residue == "replaced":
+        replacement = quarantine.with_name("replacement")
+        replacement.write_bytes(quarantine.read_bytes())
+        replacement.replace(quarantine)
+    elif residue in {"wrong_owner", "wrong_path"}:
+        document = json.loads(quarantine.read_bytes())
+        if residue == "wrong_owner":
+            document["recipe"] = "beta"
+        else:
+            document["path"] = str(models / "logs/other")
+        quarantine.write_text(json.dumps(document))
+
+    preview = plan_removal(prefix, models, "alpha", categories=("logs",))
+    assert any("Invalid output ownership record" in blocker for blocker in preview.blockers)
+
+    if residue not in {"pinned", "durably_detached"}:
+        with pytest.raises(ValueError, match="Invalid output ownership record"):
+            recover_removal(prefix, models, operation, engine=engine)
+        assert quarantine.is_file()
+        assert removal_operations(prefix) == (operation,)
+        return
+
+    result = recover_removal(prefix, models, operation, engine=engine)
+
+    assert result.deleted == (ownership,)
+    assert not quarantine.exists()
+    assert not logs.exists()
+    assert removal_operations(prefix) == ()

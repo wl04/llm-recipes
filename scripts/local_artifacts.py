@@ -16,6 +16,7 @@ from typing import Literal
 from lifecycle_locks import file_guard
 from model_artifacts import source_bundle
 from paths import create_managed_directory, data_home
+from removal_entries import EntryIdentity, RemovalEntry
 
 OutputKind = Literal["logs", "baselines"]
 SHARED_DATA_DIRECTORIES = ("models", "projectors", ".cache")
@@ -51,6 +52,15 @@ class OutputOwner:
     device: int
     inode: int
     verified: bool
+
+
+@dataclass(frozen=True)
+class OwnershipRecovery:
+    """Ownership entries borrowed from the active removal journal under its lease."""
+
+    models: Path
+    recipe: str
+    entries: tuple[RemovalEntry, ...]
 
 
 def _recipe_name(name: str) -> None:
@@ -154,12 +164,17 @@ def _raise_walk_error(error: OSError) -> None:
 
 
 def require_no_shared_source_scope(
-    prefix: Path, models: Path, path: Path, quarantine: Path
+    prefix: Path,
+    models: Path,
+    path: Path,
+    quarantine: Path,
+    *,
+    ownership_recovery: OwnershipRecovery | None = None,
 ) -> None:
     """Guard original and quarantined scopes, including resumed output deletion."""
     if path.is_relative_to(prefix) and quarantine.is_relative_to(prefix):
         return
-    owners = [owner for _, owner, _ in _read_owners(prefix)]
+    owners = [owner for _, owner, _ in _read_owners(prefix, ownership_recovery)]
     roots = _known_data_roots(models, owners)
     output = not path.is_relative_to(models) or any(owner.path == str(path) for owner in owners)
     for scope in (path, quarantine):
@@ -186,12 +201,14 @@ def ownership_records(prefix: Path) -> Path:
     return _records(prefix)
 
 
-def recipe_output_records(prefix: Path, models: Path, recipe: str) -> frozenset[Path]:
+def recipe_output_records(
+    prefix: Path, models: Path, recipe: str, *, ownership_recovery: OwnershipRecovery | None = None
+) -> frozenset[Path]:
     """Ownership records in this prefix that register outputs for one recipe and root."""
     _recipe_name(recipe)
     return frozenset(
         record
-        for record, owner, _ in _read_owners(prefix)
+        for record, owner, _ in _read_owners(prefix, ownership_recovery)
         if owner.models == str(models) and owner.recipe == recipe
     )
 
@@ -208,15 +225,27 @@ def _children(directory: Path) -> list[Path]:
         return []
 
 
-def _read_owners(prefix: Path) -> list[tuple[Path, OutputOwner, tuple[int, int, int]]]:
+def _read_owners(
+    prefix: Path, recovery: OwnershipRecovery | None = None
+) -> list[tuple[Path, OutputOwner, tuple[int, int, int]]]:
+    directory = _records(prefix)
+    quarantined = {
+        entry.quarantine: entry
+        for entry in (() if recovery is None else recovery.entries)
+        if entry.path.parent == directory and entry.state != "completed"
+    }
     result: list[tuple[Path, OutputOwner, tuple[int, int, int]]] = []
-    for record in _children(_records(prefix)):
+    for record in _children(directory):
+        entry = quarantined.get(record)
+        original = entry.path if entry is not None else record
         descriptor = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as stream:
             status = os.fstat(stream.fileno())
             if not stat.S_ISREG(status.st_mode) or status.st_size > 65536:
                 raise ValueError(f"Invalid output ownership record: {record}")
             try:
+                if entry is not None:
+                    _require_quarantined_owner(entry, status)
                 owner = OutputOwner(**json.loads(stream.read(65537)))
                 _recipe_name(owner.recipe)
                 root, path = Path(owner.models), Path(owner.path)
@@ -225,12 +254,16 @@ def _read_owners(prefix: Path) -> list[tuple[Path, OutputOwner, tuple[int, int, 
                     or not root.is_absolute()
                     or not path.is_absolute()
                     or ".." in (*root.parts, *path.parts)
-                    or _record_path(prefix, path) != record
+                    or _record_path(prefix, path) != original
                     or type(owner.device) is not int
                     or type(owner.inode) is not int
                     or type(owner.verified) is not bool
                 ):
                     raise ValueError("Invalid owner fields")
+                if entry is not None and (
+                    recovery is None or root != recovery.models or owner.recipe != recovery.recipe
+                ):
+                    raise ValueError("Ownership quarantine differs from the journal's scope")
                 _validate_output_scope(prefix, root, owner.recipe, path, owner.kind)
                 if path == root / "logs" and owner.verified:
                     raise ValueError("Shared logs directory is not exclusive")
@@ -240,8 +273,21 @@ def _read_owners(prefix: Path) -> list[tuple[Path, OutputOwner, tuple[int, int, 
             identity = (status.st_dev, status.st_ino, status.st_ctime_ns)
             if identity != (current.st_dev, current.st_ino, current.st_ctime_ns):
                 raise ValueError(f"Output ownership record changed: {record}")
-        result.append((record, owner, identity))
+        result.append((original, owner, identity))
     return result
+
+
+def _require_quarantined_owner(entry: RemovalEntry, status: os.stat_result) -> None:
+    if (
+        EntryIdentity.observe(status) != entry.target
+        or EntryIdentity.observe(entry.path.parent.lstat()) != entry.parent
+    ):
+        raise ValueError("Ownership quarantine identity changed")
+    try:
+        entry.path.lstat()
+    except FileNotFoundError:
+        return
+    raise ValueError("Original ownership record is still present")
 
 
 def _sync_path(path: Path) -> None:
@@ -337,7 +383,12 @@ def reserve_output(
 
 
 def inventory_removal(
-    prefix: Path, models: Path, recipe: str, *, deletion_categories: tuple[str, ...] | None = None
+    prefix: Path,
+    models: Path,
+    recipe: str,
+    *,
+    deletion_categories: tuple[str, ...] | None = None,
+    ownership_recovery: OwnershipRecovery | None = None,
 ) -> RemovalInventory:
     """Read managed locations and register ambiguity as a blocker, without mutating them."""
     from preparation_recovery import UNRESOLVED, iter_jobs
@@ -370,7 +421,7 @@ def inventory_removal(
     add(models / "recipes" / recipe, "models")
     add(models / "baselines" / recipe, "baselines")
     try:
-        owners = _read_owners(prefix)
+        owners = _read_owners(prefix, ownership_recovery)
         for record_path, owner, record_identity in owners:
             path = Path(owner.path)
             if owner.verified:
