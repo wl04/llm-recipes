@@ -46,7 +46,15 @@ def build_command(context: Path, base: str, image: str | None, max_jobs: int) ->
 
 def image_check_command(image_id: str, groups: list[int]) -> list[str]:
     """Run the image's built-in GPU check without mounting model files."""
-    return ["sudo", "docker", "run", "--rm", *gpu_access_args(groups), image_reference(image_id)]
+    return [
+        "sudo",
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        *gpu_access_args(groups),
+        image_reference(image_id),
+    ]
 
 
 def comfyui_build_fingerprint(context: Path) -> str:

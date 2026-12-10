@@ -470,6 +470,8 @@ def run(subject: str, runtime: str, catalog: dict[str, Recipe], args: argparse.N
                 return
             raise ValueError(f"No saved {runtime} trial for {key}")
         state = read_json(record)
+        if "build_attachment" in state:
+            raise ValueError("Use llm-recipes runtime-trial with the original attachment scope")
         files = state["files"]
         if subject in catalog and subject not in trials.trial_names(files):
             raise ValueError(f"{subject} is not part of trial {key}")
@@ -594,8 +596,16 @@ def validate_exl3_lock(lock: dict[str, Any]) -> None:
         raise ValueError("Expected locked draft conversion arguments")
 
 
-def check_adoption(subject: str, key: str, state: dict[str, Any], image: str) -> None:
-    resume = trial_command(subject, "resume", key)
+def check_adoption(
+    subject: str,
+    key: str,
+    state: dict[str, Any],
+    image: str,
+    *,
+    verified_image: str | None = None,
+    resume: list[str] | None = None,
+) -> None:
+    resume = resume or trial_command(subject, "resume", key)
     if not state.get("image_id"):
         raise ValueError(
             command_hint(
@@ -604,7 +614,9 @@ def check_adoption(subject: str, key: str, state: dict[str, Any], image: str) ->
                 stream=sys.stderr,
             )
         )
-    current_id = trials.output("sudo", "docker", "image", "inspect", "--format", "{{.Id}}", image)
+    current_id = verified_image or trials.output(
+        "sudo", "docker", "image", "inspect", "--format", "{{.Id}}", image
+    )
     if current_id != state["image_id"]:
         raise ValueError(
             command_hint(
@@ -686,6 +698,8 @@ def stage_trial(
     pins = Path("runtimes") / runtime / "releases" / key
     record = trials.trial_record(key, runtime)
     state = read_json(record) if record.exists() else {}
+    if "build_attachment" in state:
+        raise ValueError("Use llm-recipes runtime-trial with the original attachment scope")
     generated = dict(state.get("files", {}))
     donor_keys: dict[str, str] = dict(state.get("donors", {}))
     model_locks: dict[str, Any] = dict(state.get("model_locks", {}))
@@ -755,16 +769,26 @@ def stage_trial(
     )
 
 
-def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) -> None:
-    record = trials.trial_record(key, runtime)
+def run_trial(
+    runtime: str,
+    key: str,
+    models: Path,
+    args: argparse.Namespace,
+    *,
+    record: Path | None = None,
+    prefix: Path | None = None,
+    immutable_id: str | None = None,
+) -> None:
+    record = record or trials.trial_record(key, runtime)
+    prefix = prefix or runtime_prefix().expanduser().resolve()
     state = read_json(record)
     if not args.image_only and "model_smoke" in state:
         del state["model_smoke"]
         trials.save(record, state)
     files = state["files"]
     pins = Path("runtimes") / runtime / "releases" / key
-    lock = files[str(pins / "container/versions.lock.json")]
-    descriptor = files[str(pins / "runtime.json")]
+    lock = trials.trial_json(files[str(pins / "container/versions.lock.json")])
+    descriptor = trials.trial_json(files[str(pins / "runtime.json")])
     candidate = Path(state["candidate"])
     names = trials.trial_names(files)
     selected = discover_recipes(candidate / "recipes", local=False)
@@ -772,12 +796,19 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
     model_locks = state.get("model_locks", {})
     if runtime == "comfyui" and not args.image_only:
         comfyui_smoke.check_gpu_idle(lock["gpu_arch"])
-    image_id = trials.build_or_check(candidate, descriptor["image"], lock, args.max_jobs, runtime)
+    if immutable_id is None:
+        image_id = trials.build_or_check(
+            candidate, descriptor["image"], lock, args.max_jobs, runtime
+        )
+    else:
+        image_id = immutable_id
+        trials.check_candidate_image(image_id, lock, candidate / pins, runtime)
     container_python = trials.output(
         "sudo",
         "docker",
         "run",
         "--rm",
+        "--pull=never",
         "--network=none",
         "--entrypoint",
         "python3",
@@ -793,7 +824,7 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
         return
     if runtime == "comfyui":
         with data_guard(models, exclusive=False):
-            require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
+            require_no_interrupted_jobs(prefix, models)
             verify_comfyui_trial(record, state, selected, names, models, image_id, key)
         return
     failures = []
@@ -826,7 +857,7 @@ def run_trial(runtime: str, key: str, models: Path, args: argparse.Namespace) ->
         logs = models / "logs" / f"model-smoke-{runtime}-{key}" / name
         print(f"Model smoke [{index}/{len(names)}]: {name}", flush=True)
         with data_guard(models, exclusive=False):
-            require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
+            require_no_interrupted_jobs(prefix, models)
             before = model_smoke.fingerprint(recipe, models)
             model_smoke.run(recipe, models, image_id, logs)
             if model_smoke.fingerprint(recipe, models) != before:

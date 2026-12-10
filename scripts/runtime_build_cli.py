@@ -8,12 +8,14 @@ import tarfile
 from dataclasses import asdict
 from pathlib import Path
 
+from command_hints import command_hint
 from paths import runtime_prefix
 from runtime_build_jobs import (
     BuildJob,
     BuildScope,
     approve_runtime_build,
     cancel_runtime_build,
+    read_runtime_build,
     reconcile_runtime_build,
     run_runtime_build,
     runtime_build_status,
@@ -22,9 +24,11 @@ from runtime_build_plan import (
     FAMILIES,
     MAX_PLAN_BYTES,
     RuntimeBuildPlan,
+    bind_trial_installation,
     plan_exact_build,
     plan_latest_build,
 )
+from runtime_trial_cli import runtime_trial_command_line
 
 
 def add_runtime_build_arguments(parser: argparse.ArgumentParser) -> None:
@@ -115,6 +119,25 @@ def _show_job(scope: BuildScope, job: BuildJob) -> None:
     print(json.dumps(result, indent=2))
 
 
+def _show_trial_handoff(scope: BuildScope, job: BuildJob) -> None:
+    if job.state != "succeeded":
+        return
+    try:
+        plan, _ = read_runtime_build(scope, job.identifier)
+        plan = bind_trial_installation(plan)
+    except (OSError, ValueError) as error:
+        print(f"Runtime trial prerequisite: {error}", file=sys.stderr)
+        return
+    print(
+        command_hint(
+            "Choose RECIPE and DATA_ROOT, then verify this build for that recipe",
+            runtime_trial_command_line(plan, job, "attach", recipe="RECIPE", models="DATA_ROOT"),
+            stream=sys.stderr,
+        ),
+        file=sys.stderr,
+    )
+
+
 def _progress(chunk: str) -> None:
     print(chunk, end="", file=sys.stderr, flush=True)
 
@@ -148,6 +171,7 @@ def runtime_build_command(args: argparse.Namespace, *, application: Path) -> int
         else:
             job = runtime_build_status(scope, args.job)
         _show_job(scope, job)
+        _show_trial_handoff(scope, job)
         return int(action != "status" and job.state in {"failed", "cancelled"})
     except (
         KeyError,

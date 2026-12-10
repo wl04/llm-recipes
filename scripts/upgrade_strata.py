@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -288,29 +288,37 @@ def build_or_check(
             cwd=candidate,
         )
         image_id = output("sudo", "docker", "image", "inspect", "--format", "{{.Id}}", image)
-    if runtime == "comfyui":
-        key = image.rsplit(":", 1)[1]
-        path = candidate / "runtimes/comfyui/releases" / key / "container/versions.lock.json"
-        verify_comfyui_image_lock(image_id, path.read_bytes())
-        print(f"Checking image {image} ({image_id})", flush=True)
-        run_trial_process(image_check_command(image_id, gpu_groups()))
-        return image_id
-    saved = output(
-        "sudo",
-        "docker",
-        "run",
-        "--rm",
-        "--network=none",
-        "--entrypoint",
-        "cat",
-        image_id,
-        "/opt/build/versions.lock.json",
-    )
-    if json.loads(saved) != lock:
-        raise ValueError(f"{image} already has different inputs; select a new image_suffix")
-    print(f"Checking image {image} ({image_id})", flush=True)
-    run_trial_process(image_check_command(image_id, gpu_groups()))
+    key = image.rsplit(":", 1)[1]
+    pins = candidate / "runtimes" / runtime / "releases" / key
+    check_candidate_image(image_id, lock, pins, runtime, tag=image)
     return image_id
+
+
+def check_candidate_image(
+    image_id: str, lock: dict[str, Any], pins: Path, runtime: str, *, tag: str | None = None
+) -> None:
+    """Check the embedded lock and GPU support of an already selected image."""
+    if runtime == "comfyui":
+        verify_comfyui_image_lock(image_id, (pins / "container/versions.lock.json").read_bytes())
+    else:
+        saved = output(
+            "sudo",
+            "docker",
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--entrypoint",
+            "cat",
+            image_id,
+            "/opt/build/versions.lock.json",
+        )
+        if json.loads(saved) != lock:
+            if tag is not None:
+                raise ValueError(f"{tag} already has different inputs; select a new image_suffix")
+            raise ValueError(f"Image {image_id} already has different inputs")
+    print(f"Checking image {image_id}", flush=True)
+    run_trial_process(image_check_command(image_id, gpu_groups()))
 
 
 def upgrade(tag: str, config: dict[str, Any], prepare_only: bool) -> None:
@@ -454,9 +462,19 @@ def expected_trial_files(pins: Path, names: list[str]) -> set[str]:
 
 
 def trial_file_value(path: Path, value: object) -> object:
+    if isinstance(value, str):
+        return value
     if path.parts[:2] == ("runtimes", "comfyui") and path.name == "versions.lock.json":
         return json.dumps(value, indent=2) + "\n"
     return value
+
+
+def trial_json(value: object) -> dict[str, Any]:
+    """Read a JSON trial pin supplied as exact recorded text or as an object."""
+    contents = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(contents, dict):
+        raise ValueError("Expected a JSON object in trial pins")
+    return contents
 
 
 def matches_trial_file(path: Path, value: object) -> bool:
@@ -488,6 +506,7 @@ def stage_files(
     names: list[str],
     *,
     metadata: dict[str, Any] | None = None,
+    source: Path | None = None,
 ) -> dict[str, Any]:
     state = {
         **(metadata or {}),
@@ -502,6 +521,7 @@ def stage_files(
     ):
         raise ValueError(f"Conflicting trial inputs at {record}")
     manifests = {manifest_path(name) for name in names}
+    root = source or ROOT
     for name, value in generated.items():
         path = Path(name)
         if (
@@ -514,7 +534,7 @@ def stage_files(
         if (
             dest.exists()
             and not matches_trial_file(dest, trial_file_value(path, value))
-            and (Path(name) not in manifests or dest.read_bytes() != (ROOT / name).read_bytes())
+            and (Path(name) not in manifests or dest.read_bytes() != (root / name).read_bytes())
         ):
             raise ValueError(f"Conflicting candidate file: {dest}")
     save(record, {**prior, **state})
@@ -745,6 +765,15 @@ def _check_exl3_rollback(
         raise ValueError(f"Unexpected preparation at {prepared}")
 
 
+@dataclass(frozen=True)
+class AttachedTrialScope:
+    source: Path
+    prefix: Path
+    models: Path
+    record: Path
+    installation_guard: int
+
+
 def manage_trial(
     key: str,
     delete: bool,
@@ -753,9 +782,11 @@ def manage_trial(
     *,
     verify_adoption: Callable[[dict[str, Any], str], None] | None = None,
     recipe_name: str | None = None,
+    attachment: AttachedTrialScope | None = None,
 ) -> None:
-    record = trial_record(key, runtime)
-    candidate = ROOT.with_name(f"{ROOT.name}-{runtime}-{key}")
+    record = attachment.record if attachment else trial_record(key, runtime)
+    source = attachment.source if attachment else ROOT
+    candidate = source.with_name(f"{source.name}-{runtime}-{key}")
     try:
         if record.resolve() != record:
             raise ValueError(f"Redirected trial record: {record}")
@@ -764,7 +795,9 @@ def manage_trial(
         if delete and not _directory_exists(candidate):
             return
         raise ValueError(f"Run the upgrade command for {key} first") from error
-    models = data_home().resolve()
+    if (attachment is not None) != ("build_attachment" in state):
+        raise ValueError("Use llm-recipes runtime-trial with the original attachment scope")
+    models = attachment.models if attachment else data_home().resolve()
     if state["candidate"] != str(candidate) or state["models"] != str(models):
         raise ValueError("Use the checkout and model root that prepared this trial")
     pins = Path("runtimes") / runtime / "releases" / key
@@ -773,9 +806,9 @@ def manage_trial(
     manifests = {str(manifest_path(name)) for name in names}
     if not names or set(files) != expected_trial_files(pins, names):
         raise ValueError("Invalid trial record")
-    image = files[str(pins / "runtime.json")]["image"]
+    image = trial_json(files[str(pins / "runtime.json")])["image"]
     branch = f"{runtime}-{key}"
-    if _directory_exists(candidate):
+    if attachment is None and _directory_exists(candidate):
         common = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
         if (
             output(*common, cwd=candidate) != output(*common)
@@ -807,7 +840,7 @@ def manage_trial(
             ):
                 continue
             raise ValueError(f"Modified trial file: {path}")
-    prefix = runtime_prefix().expanduser().resolve()
+    prefix = attachment.prefix if attachment else runtime_prefix().expanduser().resolve()
     app = prefix / "app"
     if not delete and verify_adoption is None:
         raise ValueError(
@@ -817,13 +850,17 @@ def manage_trial(
                 stream=sys.stderr,
             )
         )
-    installation = guards.enter_context(file_guard(prefix / ".install.lock", exclusive=True))
+    installation = (
+        attachment.installation_guard
+        if attachment
+        else guards.enter_context(file_guard(prefix / ".install.lock", exclusive=True))
+    )
     if runtime == "comfyui":
         comfyui = guards.enter_context(comfyui_data_guard(models, exclusive=True))
         guards.enter_context(retain_trial_guards(comfyui))
     data = guards.enter_context(data_guard(models, exclusive=True))
     guards.enter_context(retain_trial_guards(installation, data))
-    require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
+    require_no_interrupted_jobs(prefix, models)
     consumers = [recipe_name] if recipe_name is not None else names
     if not set(consumers) <= set(names):
         raise ValueError("Requested recipe is not part of this trial")
@@ -851,7 +888,24 @@ def manage_trial(
             selections,
             active,
             verify_adoption,
+            commit_trial=attachment is None,
         )
+        return
+
+    if attachment is not None:
+        if not active:
+            raise ValueError("The attached trial is not selected for this recipe")
+        engine = DockerEngine.current(interactive=True)
+        daemon = engine.identity()
+        # A shared immutable image is not an ownership boundary for another recipe's containers.
+        prepared = models / manifest_path(names[0]).parents[1] / "prepared" / key
+        scopes = tuple(path for path in (candidate, prepared) if _directory_exists(path))
+        _require_no_trial_mounts(scopes, prefix, engine)
+        rollbacks = _rollback_selections(app, active, models, engine.observe)
+        if engine.identity() != daemon:
+            raise ValueError("Docker daemon changed during rollback inspection")
+        _save_rollbacks(prefix, rollbacks)
+        print(f"Rolled back {key} for {', '.join(active)}; retaining build and trial artifacts.")
         return
 
     scoped_group = recipe_name is not None and len(names) > 1
@@ -949,13 +1003,7 @@ def manage_trial(
             raise ValueError(f"Image tag belongs to another build: {image}")
     rollbacks = _rollback_selections(app, active, models, docker)
     scopes = tuple(path for path in (candidate, *directories) if _directory_exists(path))
-    if bindings := inspect_recorded_bindings(
-        scopes, prefix=runtime_prefix().expanduser().resolve(), current=engine
-    ):
-        binding = bindings[0]
-        raise ValueError(
-            f"A container still mounts trial artifacts: {binding.container} ({binding.source})"
-        )
+    _require_no_trial_mounts(scopes, prefix, engine)
     if engine.identity() != daemon or docker(*image_query) != tagged_id:
         raise ValueError("Docker daemon or trial image changed during rollback inspection")
     _save_rollbacks(prefix, rollbacks)
@@ -980,6 +1028,14 @@ def manage_trial(
     print(f"Removed trial {key}. Any unmerged adoption commit remains on {branch}.")
 
 
+def _require_no_trial_mounts(scopes: tuple[Path, ...], prefix: Path, engine: DockerEngine) -> None:
+    if bindings := inspect_recorded_bindings(scopes, prefix=prefix, current=engine):
+        binding = bindings[0]
+        raise ValueError(
+            f"A container still mounts trial artifacts: {binding.container} ({binding.source})"
+        )
+
+
 def _save_rollbacks(prefix: Path, rollbacks: dict[str, SelectionStack | None]) -> None:
     for name, replacement in rollbacks.items():
         save(selection_path(prefix, name), replacement.record() if replacement else [])
@@ -998,6 +1054,8 @@ def _publish_adoptions(
     selections: dict[str, SelectionStack | None],
     active: dict[str, SelectionStack],
     verify_adoption: Callable[[dict[str, Any], str], None],
+    *,
+    commit_trial: bool,
 ) -> None:
     app = prefix / "app"
     stamp = read_json(app / "VERSION")
@@ -1050,17 +1108,23 @@ def _publish_adoptions(
             raise ValueError(f"{name}: active adoption already pins different verified inputs")
     if runtime == "comfyui" and updates:
         snapshot_comfyui_users(models, key, installed, sorted(updates))
-    run_trial_process(["git", "add", "--", *files], cwd=candidate)
-    branch = f"{runtime}-{key}"
-    if output("git", "diff", "--cached", "--name-only", cwd=candidate):
-        run_trial_process(
-            ["git", "commit", "-m", f"Select {runtime} {key} for {len(selections)} local recipes"],
-            cwd=candidate,
-        )
+    if commit_trial:
+        run_trial_process(["git", "add", "--", *files], cwd=candidate)
+        if output("git", "diff", "--cached", "--name-only", cwd=candidate):
+            run_trial_process(
+                [
+                    "git",
+                    "commit",
+                    "-m",
+                    f"Select {runtime} {key} for {len(selections)} local recipes",
+                ],
+                cwd=candidate,
+            )
     for name, stack in updates.items():
         save(selection_path(prefix, name), stack.record())
     print(f"Adopted {key} for {', '.join(selections)}.")
-    print_adoption_hints(candidate, branch)
+    if commit_trial:
+        print_adoption_hints(candidate, f"{runtime}-{key}")
 
 
 def _rollback_selections(

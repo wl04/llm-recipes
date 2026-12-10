@@ -40,6 +40,7 @@ from recipe_ids import canonical_recipe_id
 from removal_cli import recover_command, removal_command
 from removal_safety import REMOVAL_CATEGORIES
 from runtime_build_cli import add_runtime_build_arguments, runtime_build_command
+from runtime_trial_cli import add_runtime_trial_arguments, runtime_trial_cli
 from terminal_output import status_line
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +61,9 @@ def parser() -> argparse.ArgumentParser:
             "build-runtime",
             help="plan and build a standalone runtime image without a recipe",
         )
+    )
+    add_runtime_trial_arguments(
+        commands.add_parser("runtime-trial", help="verify a standalone build for one recipe")
     )
     list_command = commands.add_parser(
         "list", help="list recipes and their selected runtime images"
@@ -416,6 +420,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.action == "build-runtime":
             return runtime_build_command(args, application=ROOT)
+        if args.action == "runtime-trial":
+            return runtime_trial_cli(args, application=ROOT)
         if args.action == "tui":
             from tui import main as run_tui
 

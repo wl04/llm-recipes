@@ -102,7 +102,16 @@ def test_existing_image_is_checked_by_id_only_when_lock_matches(
         upgrade.build_or_check(tmp_path, image, {"pin": "expected"}, 4)
         run.assert_called_once()
         assert run.call_args.args == (
-            ["sudo", "docker", "run", "--rm", "--device=/dev/kfd", "--device=/dev/dri", digest],
+            [
+                "sudo",
+                "docker",
+                "run",
+                "--rm",
+                "--pull=never",
+                "--device=/dev/kfd",
+                "--device=/dev/dri",
+                digest,
+            ],
         )
 
 

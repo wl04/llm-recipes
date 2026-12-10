@@ -92,6 +92,23 @@ llm-recipes build-runtime --source "$source" --prefix "$prefix" retry "$job"
 
 Jobs live under `<runtime prefix>/operations/runtime-build/<job>/`. `plan.json` records the approved bytes and scope; `record.json` records the current attempt and its result. Attempts retain their own plain logs and exit evidence. `cancel` or Ctrl+C in the foreground requests that the owned Docker client stop; it does not prune Docker resources or promise that daemon-side cache work has stopped. If the frontend exits, `reconcile` requires the execution lease to be free and checks durable client exit and image ownership evidence. Proven failures and cancellations can be reconciled after checkout or installation drift. Missing evidence leaves the job unreconciled, not retryable. Retry accepts approved, failed or cancelled jobs and uses the same plan with a fresh attempt ID; it refuses stale checkout, installation or build inputs. No standalone attempt tags or retags an image. An untagged image can be removed by Docker pruning; recorded provenance does not guarantee the image is still present.
 
+### Verify a build for one recipe
+
+A successful job prints a `runtime-trial` command on stderr without changing the JSON result. Replace `RECIPE` with one canonical recipe ID from `llm-recipes list` and `DATA_ROOT` with the model data directory to verify. Use the installed executable at the prefix named in the command. For a checkout-only build, install the same clean checkout into that prefix first. The trial binds the installed snapshot, Git registry, reviewed build closure and immutable image ID to the selected recipe, its model lock and launch defaults, and the data root.
+
+For example, to verify a Strata build with the family base selected:
+
+```bash
+recipe=strata-qwen3.8-flash-next-unsloth-ud-iq4-xs
+models=/path/to/data-root
+"$prefix/bin/llm-recipes" runtime-trial --source "$source" --prefix "$prefix" \
+  --candidate default --job "$job" --recipe "$recipe" --models "$models" attach
+```
+
+Attach checks the image and runs the recipe's local preparation and model smoke test with its configured features. Use a free GPU and the recipe's prepared or locally restored model sources. A build can verify for one recipe and fail for another; each attachment has its own worktree and acceptance evidence. If verification fails, run the printed `resume` command with the same scope after correcting the reported problem. Resume neither queries upstream nor builds or looks up a candidate image tag.
+
+Use the printed `adopt` command only after verification passes. It selects the verified runtime and image for that canonical installed recipe without replacing the recipe's configuration or creating a tag or Git commit, or publishing a branch. The printed `rollback` command restores the recorded prior runtime and image for that recipe under the same scope. Stop containers using the trial before rolling back. Rollback retains the standalone image, trial and preparation artifacts; it does not build an image, resolve a release, or affect other recipes.
+
 ### Recipe builder provenance
 
 The recipe builder snapshots the selected release's build inputs and checks their contents and permissions before and after building. It obtains the immutable image ID from Docker's build result and publishes the requested tag only after input and image verification. The optional GPU image check is explicit and separate.

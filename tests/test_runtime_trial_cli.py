@@ -1,0 +1,423 @@
+import hashlib
+import json
+import shlex
+import shutil
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from unittest.mock import Mock
+
+import comfyui_smoke
+import install
+import launch
+import model_smoke
+import pytest
+import runtime_build_jobs as jobs
+import upgrade_runtime
+import upgrade_strata
+from comfyui_upgrade import DEPENDENCY_FILES
+from docker_endpoint import DockerEngine
+from launcher import Recipe, discover_recipes
+from runtime_build_plan import plan_exact_build, plan_latest_build
+from test_docker_bindings import FakeMountObserver
+from test_runtime_build_jobs import IMAGE_ID, DockerBuild
+from test_runtime_build_plan import runtime_checkout as runtime_checkout
+from trial_process import run_trial_process
+
+BASE_IMAGE = "sha256:" + "b" * 64
+COMFY_RELEASE = "v0.46.0-rocm10.2.0-torch2.15.0"
+
+
+def recipe_fingerprint(recipe: Recipe, _: Path) -> str:
+    return hashlib.sha256(recipe.name.encode()).hexdigest()
+
+
+ORIGINAL_INSPECT_RESULT = jobs._inspect_result
+RECIPES = (
+    "strata-qwen3.8-flash-next-ista-iq3-xxs",
+    "strata-qwen3.8-flash-next-unsloth-ud-iq4-xs",
+)
+
+
+@dataclass(frozen=True)
+class InstalledCandidate:
+    source: Path
+    prefix: Path
+    models: Path
+    result: jobs.BuildJob
+    verification: Mock
+
+    def command(self, recipe: str, action: str, **overrides: str) -> list[str]:
+        scope = {
+            "source": str(self.source),
+            "prefix": str(self.prefix),
+            "candidate": "default",
+            "job": self.result.identifier,
+            "recipe": recipe,
+            "models": str(self.models),
+            **overrides,
+        }
+        return [
+            "runtime-trial",
+            *(part for name, value in scope.items() for part in (f"--{name}", value)),
+            action,
+        ]
+
+    def states(self, family: str = "strata") -> dict[str, dict[str, object]]:
+        return {
+            next(iter(state["model_locks"])): state
+            for path in (self.source / ".git" / f"{family}-trials").glob("*.json")
+            if (state := json.loads(path.read_text()))
+        }
+
+
+@pytest.fixture
+def candidate(
+    runtime_checkout: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> InstalledCandidate:
+    source = runtime_checkout
+    prefix = source.parent / "nondefault install"
+    models = source.parent / "different models"
+    scenario = getattr(request, "param", "installed")
+    comfyui = scenario == "comfyui"
+    for name in ("comfyui",) if comfyui else RECIPES:
+        relative = Path("recipes") / name / "config"
+        shutil.copytree(launch.ROOT / relative, source / relative)
+    for entry in ("assets", "scripts", "templates"):
+        shutil.copytree(launch.ROOT / entry, source / entry, ignore=install.IGNORED_DIRECTORIES)
+    git = ["git", "-C", str(source)]
+    subprocess.run([*git, "config", "user.name", "Test"], check=True)
+    subprocess.run([*git, "config", "user.email", "test@example.com"], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "launcher and recipes"], check=True)
+    monkeypatch.setenv("HOME", str(source.parent))
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(source.parent / "unexpected prefix"))
+    monkeypatch.setenv("LLM_RECIPES_HOME", str(source.parent / "unexpected models"))
+    install_after_build = scenario == "checkout-only"
+    if not install_after_build:
+        assert install.install(source, prefix, force=True, with_dependencies=False) == 0
+    models.mkdir()
+    if comfyui:
+        pins = source / "runtimes/comfyui"
+        dependencies = {name: (pins / "container" / name).read_text() for name in DEPENDENCY_FILES}
+        versions = json.loads((pins / "container/versions.lock.json").read_text())
+        versions["requirements_input_sha256"] = hashlib.sha256(
+            dependencies["requirements.in"].encode()
+        ).hexdigest()
+        resolver = Mock(
+            return_value=(
+                COMFY_RELEASE,
+                versions,
+                json.loads((pins / "runtime.json").read_text()),
+                dependencies,
+                (),
+            )
+        )
+        monkeypatch.setattr(upgrade_runtime, "resolve_latest_runtime", resolver)
+        plan = plan_latest_build(source, prefix, "comfyui", "default")
+        resolver.side_effect = AssertionError("must not resolve again")
+    else:
+        plan = plan_exact_build(source, prefix, "strata", "default")
+    scope = jobs.BuildScope(source, prefix)
+    approved = jobs.approve_runtime_build(plan)
+    docker = DockerBuild()
+    result = jobs.run_runtime_build(
+        scope, approved.identifier, run=docker.run, capture=docker.capture
+    )
+    if install_after_build:
+        assert install.install(source, prefix, force=True, with_dependencies=False) == 0
+    monkeypatch.setattr(
+        jobs,
+        "_inspect_result",
+        lambda image, job, _: ORIGINAL_INSPECT_RESULT(image, job, docker.capture),
+    )
+    monkeypatch.setattr(launch, "ROOT", prefix / "app")
+    monkeypatch.chdir(models)
+    monkeypatch.setattr(
+        upgrade_runtime, "resolve", Mock(side_effect=AssertionError("must not resolve"))
+    )
+    monkeypatch.setattr(
+        upgrade_strata,
+        "build_or_check",
+        Mock(side_effect=AssertionError("must not build or look up a tag")),
+    )
+    monkeypatch.setattr(upgrade_strata, "gpu_groups", list)
+    trial_output = upgrade_strata.output
+
+    def output(*command: str, cwd: Path | None = None) -> str:
+        if command[0] == "git":
+            return trial_output(*command, cwd=cwd)
+        assert command[:3] == ("sudo", "docker", "run")
+        assert IMAGE_ID in command
+        if command[-1] == "/opt/build/versions.lock.json":
+            if "sha256sum" in command:
+                return hashlib.sha256(plan.versions).hexdigest() + "  versions.lock.json"
+            return plan.versions.decode()
+        assert command[-1] == "--version"
+        return "Python 3.14.0"
+
+    def run(
+        command: list[str], *, cwd: Path | None = None, env: Mapping[str, str] | None = None
+    ) -> None:
+        if command[0] == "git":
+            run_trial_process(command, cwd=cwd, env=env)
+            return
+        assert command[:3] == ["sudo", "docker", "run"]
+        assert IMAGE_ID in command
+
+    monkeypatch.setattr(upgrade_strata, "output", output)
+    monkeypatch.setattr(upgrade_strata, "run_trial_process", run)
+    monkeypatch.setattr(upgrade_runtime, "prepare_models", Mock())
+    monkeypatch.setattr(model_smoke, "fingerprint", recipe_fingerprint)
+
+    def smoke(recipe: Recipe, data_root: Path, image: str, logs: Path) -> None:
+        assert data_root == models
+        assert image == IMAGE_ID
+        assert logs.is_relative_to(models)
+        if recipe.name == RECIPES[1]:
+            raise ValueError("candidate failed to generate for second model")
+
+    verification = Mock(side_effect=smoke)
+    monkeypatch.setattr(model_smoke, "run", verification)
+    if comfyui:
+        monkeypatch.setattr(comfyui_smoke, "check_gpu_idle", Mock())
+        monkeypatch.setattr(comfyui_smoke, "fingerprint", recipe_fingerprint)
+
+        def comfyui_run(
+            recipe: Recipe, data_root: Path, image: str, key: str, *, inputs_sha256: str
+        ) -> Path:
+            assert data_root == models
+            assert image == IMAGE_ID
+            receipt = data_root / "comfyui-trials" / key / recipe.name / "attempt/acceptance.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text(
+                json.dumps(
+                    {
+                        "image_id": image,
+                        "inputs_sha256": inputs_sha256,
+                        "recreation_verified": True,
+                    }
+                )
+            )
+            return receipt
+
+        monkeypatch.setattr(comfyui_smoke, "run", comfyui_run)
+    return InstalledCandidate(source, prefix, models, result, verification)
+
+
+def test_build_runtime_prints_executable_handoff_for_nondefault_install(
+    candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+
+    assert (
+        launch.main(
+            [
+                "build-runtime",
+                "--source",
+                str(candidate.source),
+                "--prefix",
+                str(candidate.prefix),
+                "status",
+                candidate.result.identifier,
+            ]
+        )
+        == 0
+    )
+
+    output = capsys.readouterr()
+    assert json.loads(output.out)["image_id"] == IMAGE_ID
+    executable = candidate.prefix / "bin/llm-recipes"
+    command = next(shlex.split(line) for line in output.err.splitlines() if "runtime-trial" in line)
+    assert command[0] == str(executable)
+    command[command.index("--recipe") + 1] = RECIPES[0]
+    command[command.index("--models") + 1] = str(candidate.models)
+    assert command[1:] == candidate.command(RECIPES[0], "attach")
+    assert subprocess.run(
+        [command[0], "runtime-trial", "--help"], capture_output=True, check=True
+    ).stdout
+
+
+def test_attach_records_independent_acceptance_when_consumers_diverge(
+    candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+    assert launch.main(candidate.command(RECIPES[1], "attach")) == 1
+
+    failed = capsys.readouterr().err
+    assert "candidate failed to generate for second model" in failed
+    first, second = (candidate.states()[name] for name in RECIPES)
+    assert first["candidate"] != second["candidate"]
+    assert first["image_id"] == second["image_id"] == IMAGE_ID
+    assert first["model_smoke"] == {
+        "image_id": IMAGE_ID,
+        "recipes": {RECIPES[0]: hashlib.sha256(RECIPES[0].encode()).hexdigest()},
+    }
+    assert "model_smoke" not in second
+    assert not (candidate.prefix / "selections").exists()
+
+
+@pytest.mark.parametrize(
+    "change", ["models", "candidate", "features", "installed features", "registry", "closure"]
+)
+def test_resume_rejects_changed_scope_without_using_cached_acceptance(
+    candidate: InstalledCandidate, change: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+    state = candidate.states()[RECIPES[0]]
+    other_root = candidate.models.with_name("other data")
+    other_root.mkdir()
+    overrides = {}
+    if change == "models":
+        overrides["models"] = str(other_root)
+    elif change == "candidate":
+        overrides["candidate"] = "v0.2.18"
+    elif change in {"features", "installed features"}:
+        root = Path(str(state["candidate"])) if change == "features" else candidate.prefix / "app"
+        manifest = root / "recipes" / RECIPES[0] / "config/launch.json"
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "vision": "on"}))
+    elif change == "registry":
+        stamp = candidate.prefix / "app/VERSION"
+        stamp.write_text(
+            json.dumps({**json.loads(stamp.read_text()), "trial_registry": str(other_root)})
+        )
+    else:
+        dockerfile = candidate.source / "runtimes/strata/container/Dockerfile"
+        dockerfile.write_text(dockerfile.read_text() + "\n# changed\n")
+
+    assert launch.main(candidate.command(RECIPES[0], "resume", **overrides)) == 1
+    assert "runtime-trial:" in capsys.readouterr().err
+    assert candidate.verification.call_count == 1
+
+
+def test_resume_rechecks_image_and_model_when_scope_is_unchanged(
+    candidate: InstalledCandidate,
+) -> None:
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+
+    assert launch.main(candidate.command(RECIPES[0], "resume")) == 0
+
+    assert candidate.verification.call_count == 2
+
+
+def test_attach_rejects_unrelated_image_before_creating_trial(
+    candidate: InstalledCandidate,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    unrelated = DockerBuild()
+    monkeypatch.setattr(
+        jobs,
+        "_inspect_result",
+        lambda image, job, _: ORIGINAL_INSPECT_RESULT(image, job, unrelated.capture),
+    )
+
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 1
+
+    assert "does not belong to the approved attempt" in capsys.readouterr().err
+    assert not candidate.states()
+    candidate.verification.assert_not_called()
+
+
+def test_adopt_and_rollback_preserve_canonical_recipe_when_shared_build_results_diverge(
+    candidate: InstalledCandidate,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app = candidate.prefix / "app"
+    original = discover_recipes(app / "recipes")
+    manifest = original[RECIPES[0]].directory / "config/launch.json"
+    original_manifest = manifest.read_bytes()
+    predecessor_image = original[RECIPES[0]].image
+    image_tags = {predecessor_image: BASE_IMAGE}
+    queried_images = []
+    output = upgrade_strata.output
+
+    def docker(*args: str) -> str:
+        if args[:2] == ("container", "ls"):
+            assert all("ancestor=" not in arg for arg in args)
+            return ""
+        assert args[:2] == ("image", "inspect")
+        queried_images.append(args[-1])
+        return image_tags.get(args[-1], args[-1])
+
+    def query(*command: str, cwd: Path | None = None) -> str:
+        if command[:4] == ("sudo", "docker", "image", "inspect"):
+            assert command[-1] == predecessor_image
+            return image_tags[predecessor_image]
+        return output(*command, cwd=cwd)
+
+    monkeypatch.setattr(upgrade_strata, "output", query)
+    monkeypatch.setattr(DockerEngine, "current", lambda **_: FakeMountObserver(docker))
+    can_serve = Mock()
+    monkeypatch.setattr(upgrade_strata, "check_ready_recipe", can_serve)
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+    assert launch.main(candidate.command(RECIPES[1], "attach")) == 1
+    capsys.readouterr()
+
+    assert launch.main(candidate.command(RECIPES[0], "adopt")) == 0
+    assert launch.main(candidate.command(RECIPES[1], "adopt")) == 1
+    assert "model smoke" in capsys.readouterr().err
+
+    listing = subprocess.check_output([candidate.prefix / "bin/llm-recipes", "list", "--json"])
+    selected_images = {row["name"]: row["image"] for row in json.loads(listing)}
+    assert selected_images[RECIPES[0]] == IMAGE_ID
+    assert selected_images[RECIPES[1]] == original[RECIPES[1]].image
+    adopted = discover_recipes(app / "recipes", prefix=candidate.prefix)
+    assert adopted[RECIPES[0]].image == IMAGE_ID
+    assert adopted[RECIPES[0]].directory == original[RECIPES[0]].directory
+    assert adopted[RECIPES[1]] == original[RECIPES[1]]
+    assert manifest.read_bytes() == original_manifest
+    assert "git push" not in capsys.readouterr().out
+    monkeypatch.setattr(
+        jobs,
+        "_inspect_result",
+        Mock(side_effect=AssertionError("must not look up candidate during rollback")),
+    )
+    image_tags[predecessor_image] = "sha256:" + "c" * 64
+    assert launch.main(candidate.command(RECIPES[0], "rollback")) == 0
+
+    assert queried_images == [BASE_IMAGE]
+    restored = discover_recipes(app / "recipes", prefix=candidate.prefix)
+    assert restored[RECIPES[0]].runtime == original[RECIPES[0]].runtime
+    assert restored[RECIPES[0]].image == BASE_IMAGE
+    assert restored[RECIPES[0]].directory == original[RECIPES[0]].directory
+    assert restored[RECIPES[1]] == original[RECIPES[1]]
+    assert candidate.verification.call_count == 2
+    assert len(candidate.states()) == 2
+    assert manifest.read_bytes() == original_manifest
+
+
+@pytest.mark.parametrize("candidate", ["checkout-only"], indirect=True)
+def test_attach_binds_a_first_clean_install_after_checkout_only_build(
+    candidate: InstalledCandidate,
+) -> None:
+    plan, _ = jobs.read_runtime_build(
+        jobs.BuildScope(candidate.source, candidate.prefix), candidate.result.identifier
+    )
+    assert plan.installation_stamp is None
+
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+    assert launch.main(candidate.command(RECIPES[0], "resume")) == 0
+
+    assert candidate.verification.call_count == 2
+
+
+@pytest.mark.parametrize("candidate", ["comfyui"], indirect=True)
+def test_attach_retains_exact_generated_comfyui_lock_for_lifecycle_checks(
+    candidate: InstalledCandidate,
+) -> None:
+    assert launch.main(candidate.command("comfyui", "attach", candidate=COMFY_RELEASE)) == 0
+
+    state = candidate.states("comfyui")["comfyui"]
+    files = state["files"]
+    assert isinstance(files, dict)
+    (name,) = [name for name in files if name.endswith("/versions.lock.json")]
+    lock = Path(str(state["candidate"])) / name
+    plan, _ = jobs.read_runtime_build(
+        jobs.BuildScope(candidate.source, candidate.prefix), candidate.result.identifier
+    )
+
+    assert lock.read_bytes() == plan.versions
+    assert upgrade_strata.trial_file_value(Path(name), files[name]) == plan.versions.decode()

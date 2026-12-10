@@ -21,7 +21,12 @@ from preparation_jobs import (
 )
 from preparation_runner import run_waited_command
 from private_records import read_private_record, replace_private_record
-from runtime_build_plan import MAX_PLAN_BYTES, RuntimeBuildPlan, validate_runtime_build
+from runtime_build_plan import (
+    MAX_PLAN_BYTES,
+    RuntimeBuildPlan,
+    bind_trial_installation,
+    validate_runtime_build,
+)
 
 JOB_DIRECTORY = Path("operations/runtime-build")
 JOB_STATES = {"approved", "running", "succeeded", "failed", "cancelled"}
@@ -219,7 +224,11 @@ def _inspect_result(image_id: str, job: BuildJob, capture: DockerCapture) -> Non
 
 
 def inspect_runtime_build_result(
-    scope: BuildScope, identifier: str, *, capture: DockerCapture = _docker_capture
+    scope: BuildScope,
+    identifier: str,
+    *,
+    capture: DockerCapture = _docker_capture,
+    for_trial: bool = False,
 ) -> tuple[RuntimeBuildPlan, BuildJob]:
     """Read and verify a completed build against local inputs and its current Docker image.
 
@@ -228,6 +237,8 @@ def inspect_runtime_build_result(
     plan, job = read_runtime_build(scope, identifier)
     if job.state != "succeeded" or job.image_id is None:
         raise ValueError("Runtime build has no successful immutable result")
+    if for_trial:
+        plan = bind_trial_installation(plan)
     validate_runtime_build(plan)
     _inspect_result(job.image_id, job, capture)
     return plan, job

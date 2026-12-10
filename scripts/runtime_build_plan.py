@@ -5,7 +5,7 @@ import json
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import upgrade_runtime
@@ -113,6 +113,16 @@ def verify_build_source(plan: RuntimeBuildPlan) -> None:
         raise ValueError("Runtime build source checkout, registry or commit changed")
     if _installation_stamp(plan.prefix, plan.source) != plan.installation_stamp:
         raise ValueError("Runtime build installation changed; inspect a fresh plan")
+
+
+def bind_trial_installation(plan: RuntimeBuildPlan) -> RuntimeBuildPlan:
+    """Allow first installation for handoff, but never substitute an existing reviewed snapshot."""
+    stamp = _installation_stamp(plan.prefix, plan.source)
+    if stamp is None:
+        raise ValueError("Install the approved source checkout into this prefix before attaching")
+    if plan.installation_stamp not in (None, stamp):
+        raise ValueError("The installed snapshot differs from the approved build")
+    return replace(plan, installation_stamp=stamp)
 
 
 @dataclass(frozen=True)
