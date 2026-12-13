@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -59,6 +60,7 @@ from prepare_comfyui_models import (
     verify_checkpoint,
     verify_checkpoint_for_use,
 )
+from radiance_models import LOCK_PATH, load_model, model_requires_download
 from readiness import inspect_recipe
 from runtime_selection import runtime_input_files, selection_path
 
@@ -164,7 +166,7 @@ def _exl3_steps(recipe: Recipe, models: Path) -> tuple[list[PreparationStep], st
 
 
 def _selected_model_lock_sha256(selection: PreparationSelection) -> str:
-    lock_path = Path(selection.recipe_directory) / "config/models.lock.json"
+    lock_path = Path(selection.recipe_directory) / LOCK_PATH
     for source in selection.inputs:
         if source.path == str(lock_path):
             return source.sha256
@@ -246,7 +248,22 @@ def plan_recipe_preparation(
         elif finding.required and finding.status in {"blocked", "unknown"}:
             blockers.append(f"{finding.id}: {finding.detail}")
         elif finding.id == "models" and finding.status == "needs-preparation":
-            if recipe.adapter == "strata":
+            if recipe.adapter == "radiance":
+                try:
+                    model = load_model(recipe.directory)
+                    model_lock_sha256 = model.lock_sha256
+                    download = model_requires_download(model, models)
+                    stages.append(
+                        PreparationStep(
+                            "radiance-model",
+                            network=download,
+                            peak_bytes=model.size_bytes if download else None,
+                            files=(model.relative_path.as_posix(),) if download else (),
+                        )
+                    )
+                except (OSError, ValueError) as error:
+                    blockers.append(str(error))
+            elif recipe.adapter == "strata":
                 missing_sources: list[str] = []
                 try:
                     model_content = (recipe.directory / "config/models.lock.json").read_bytes()
@@ -456,7 +473,24 @@ def _prepare_artifacts(
     operation = f"{job.record.identifier}-{step.name}"
     verify: Callable[[], None] = partial(_model_check, recipe, models)
     container: str | None = name
-    if step.name == "assets":
+    if recipe.adapter == "radiance" and step.name == "radiance-model":
+        command = [
+            sys.executable,
+            str(SCRIPTS / "radiance_models.py"),
+            "--recipe",
+            str(recipe.directory),
+            "--models",
+            str(models),
+            "--data-guard-fd",
+            str(guards[1]),
+            "--lock-sha256",
+            _selected_model_lock_sha256(selection),
+        ]
+        if step.network:
+            [filename] = step.files
+            command.extend(("--approved-file", filename))
+        container = None
+    elif recipe.adapter == "comfyui" and step.name == "assets":
         [asset] = selection.assets
         lock_sha256, checkpoints = _approved_checkpoints(recipe, asset, selection)
 
@@ -474,7 +508,7 @@ def _prepare_artifacts(
             lock_sha256=lock_sha256,
         )
         container = None
-    elif step.name == "models":
+    elif recipe.adapter == "strata" and step.name == "models":
         create_managed_directory(artifact_path(models, ".cache"))
         create_managed_directory(artifact_path(models, recipe.data_subpath.as_posix()))
         if any(path.startswith("models/") for path in step.files):
@@ -491,7 +525,7 @@ def _prepare_artifacts(
             approved_downloads=step.files,
             model_lock_sha256=lock_sha256,
         )
-    else:
+    elif recipe.adapter == "tabbyapi" and step.name in {"download", "convert"}:
         use_draft = any(item.name == "convert" for item in plan.stages)
         create_writable_paths(models, recipe.data_subpath, write_sources=step.network)
         command = exl3_command(
@@ -508,6 +542,8 @@ def _prepare_artifacts(
         )
         if not step.gpu:
             verify = partial(_verify_downloads, recipe, models, source=use_draft)
+    else:
+        raise ValueError(f"Unsupported preparation stage {step.name} for {recipe.adapter}")
 
     def confirm_stopped() -> None:
         if container is not None:

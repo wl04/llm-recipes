@@ -11,6 +11,7 @@ from launcher import (
     Recipe,
     require_selected_root,
     resolve_launch_options,
+    serving_script,
     validate_options,
 )
 
@@ -125,7 +126,7 @@ def _finding(
 
 def _runtime(recipe: Recipe) -> ReadinessFinding:
     try:
-        doctor.require_file(recipe.runtime_source / "scripts/serve.py")
+        doctor.require_file(recipe.runtime_source / "scripts" / serving_script(recipe.adapter))
         doctor.read_json(recipe.runtime_directory / "runtime.json")
         doctor.read_json(recipe.runtime_directory / "container/versions.lock.json")
         recipe.gpu_architecture()
@@ -133,6 +134,21 @@ def _runtime(recipe: Recipe) -> ReadinessFinding:
         status: Status = "unknown" if doctor.failure_code(error) == "unavailable" else "blocked"
         return ReadinessFinding("runtime", status, str(error), actions=("repair-installation",))
     return ReadinessFinding("runtime", "ready", str(recipe.runtime_directory))
+
+
+def _models(recipe: Recipe, models: Path) -> ReadinessFinding:
+    optional = recipe.adapter == "comfyui"
+    prepared = doctor.check_prepared(recipe, models)
+    invalid = recipe.adapter == "radiance" and prepared.code == "invalid"
+    actions = ("prepare-workflow",) if optional else ("prepare",)
+    return _finding(
+        "models",
+        prepared,
+        failure="blocked" if invalid else "needs-preparation",
+        actions=("review-artifacts",) if invalid else actions,
+        required=not optional,
+        scope="workflow" if optional else "recipe",
+    )
 
 
 def inspect_recipe(
@@ -156,7 +172,12 @@ def inspect_recipe(
         vision=vision,
     )
     validate_options(options, recipe.adapter)
-    effective = replace(recipe, draft=options.draft, vision=options.vision)
+    effective = replace(
+        recipe,
+        draft=options.draft,
+        vision=options.vision,
+        context=options.context if recipe.adapter == "radiance" else recipe.context,
+    )
     try:
         require_selected_root(recipe, models)
     except ValueError as error:
@@ -181,7 +202,13 @@ def inspect_recipe(
             actions=("authenticate", "check-host"),
             scope="host",
         ),
-        _finding("devices", host.devices, failure="blocked", actions=("check-host",), scope="host"),
+        _finding(
+            "devices",
+            doctor.check_radiance_device() if recipe.adapter == "radiance" else host.devices,
+            failure="blocked",
+            actions=("check-host",),
+            scope="host",
+        ),
         _runtime(effective),
     ]
     if host.docker.status == "PASS":
@@ -232,14 +259,7 @@ def inspect_recipe(
                 required=not optional,
                 scope="workflow" if optional else "recipe",
             ),
-            _finding(
-                "models",
-                doctor.check_prepared(effective, models),
-                failure="needs-preparation",
-                actions=("prepare-workflow",) if optional else ("prepare",),
-                required=not optional,
-                scope="workflow" if optional else "recipe",
-            ),
+            _models(effective, models),
             ReadinessFinding(
                 "verification",
                 "skipped",

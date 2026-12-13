@@ -34,6 +34,9 @@ from model_artifacts import (
 )
 from prepare_comfyui_models import verify_checkpoint
 from private_records import read_bounded_record
+from radiance_gpu import radiance_device
+from radiance_models import inspect_model
+from radiance_settings import render_radiance_settings
 
 
 @dataclass(frozen=True)
@@ -144,6 +147,12 @@ def check_prepared(
                 )
             verified = "checksum" if verify else "size"
             return Finding("Prepared models", "PASS", f"Checkpoint {verified} verified: {path}")
+        if recipe.adapter == "radiance":
+            path = inspect_model(recipe.directory, models, verify=verify)
+            checked = "SHA-256" if verify else "receipt and file metadata"
+            return Finding("Prepared models", "PASS", f"Radiance {checked} verified: {path}")
+        if recipe.adapter not in {"strata", "tabbyapi"}:
+            raise ValueError(f"Unsupported preparation adapter: {recipe.adapter}")
         lock = read_json(recipe.directory / "config/models.lock.json")
         versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
         if recipe.adapter == "strata":
@@ -161,7 +170,12 @@ def check_prepared(
         return Finding("Prepared models", "PASS", f"Metadata and required artifacts: {root}")
     except (OSError, ValueError, KeyError, TypeError) as error:
         code = failure_code(error)
-        action = "Check artifact access." if code == "unavailable" else "Preparation is required."
+        if code == "unavailable":
+            action = "Check artifact access."
+        elif recipe.adapter == "radiance" and code == "invalid":
+            action = "Review the locked model and preparation receipt; no files were changed."
+        else:
+            action = "Preparation is required."
         return Finding("Prepared models", "FAIL", f"{error}. {action}", code=code)
 
 
@@ -318,6 +332,11 @@ def check_configuration(recipe: Recipe) -> Finding:
             if graph["1"]["inputs"]["ckpt_name"] != checkpoint.filename:
                 raise ValueError("Smoke graph and checkpoint lock disagree")
             return Finding("Configuration", "PASS", "Smoke graph uses the locked checkpoint")
+        if recipe.adapter == "radiance":
+            render_radiance_settings(recipe.directory, port=recipe.port, context=recipe.context)
+            return Finding("Configuration", "PASS", "Radiance uses the locked local model and port")
+        if recipe.adapter not in {"strata", "tabbyapi"}:
+            raise ValueError(f"Unsupported configuration adapter: {recipe.adapter}")
         lock = read_json(folder / "models.lock.json")
         root = Path("/models") / recipe.data_subpath
         if recipe.adapter == "strata":
@@ -449,6 +468,17 @@ def check_devices(devices: Path = Path("/dev")) -> Finding:
         )
 
 
+def check_radiance_device() -> Finding:
+    """Observe the unique gfx1201 device without initializing it."""
+    try:
+        device = radiance_device()
+    except (OSError, ValueError) as error:
+        return Finding("Radiance device", "FAIL", str(error), code=failure_code(error))
+    return Finding(
+        "Radiance device", "PASS", f"One gfx1201 device in KFD topology: {device.render}"
+    )
+
+
 def diagnose(recipe: Recipe, models: Path, *, devices: Path = Path("/dev")) -> list[Finding]:
     """Collect independent host and recipe checks without modifying files or running images."""
     docker = inspect_command(
@@ -468,6 +498,8 @@ def diagnose(recipe: Recipe, models: Path, *, devices: Path = Path("/dev")) -> l
         )
     else:
         findings.append(Finding("Image", "SKIP", "Docker access is required"))
-    findings.append(check_devices(devices))
+    findings.append(
+        check_radiance_device() if recipe.adapter == "radiance" else check_devices(devices)
+    )
     findings.extend([check_configuration(recipe), check_prepared(recipe, models)])
     return findings
