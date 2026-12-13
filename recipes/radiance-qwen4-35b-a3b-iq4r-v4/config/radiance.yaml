@@ -1,0 +1,15 @@
+server:
+  host: 0.0.0.0
+  port: 8090
+models:
+  qwen4-35b-a3b:
+    model: /models/models/qwen4-35b-a3b-radiance-iq4r-v4/qwen4-35b-a3b-iq4r-v4-df2.rad
+    tp: 1
+    max-num-seqs: 1
+    max-model-len: 266240
+    max-num-batched-tokens: 2048
+    kv-cache-dtype: i8
+    ngram-placement: disk
+    mm-max-patches: 0
+    checkpoint-slots: 0
+    num-speculative-tokens: 0
