@@ -317,6 +317,12 @@ Review the source refs and held components, pinned base image digest, build inpu
 
 On Runtimes, **Runtime jobs** or **j** opens jobs in the selected checkout and installation prefix. Inspect a job's current state and log tail; **Refresh** updates the list. **Cancel job** requests cancellation, and **Reconcile** checks an interrupted attempt for durable completion evidence. Opening or refreshing this view never retries a build. Use the [standalone build CLI](#build-a-standalone-runtime) for saved previews and explicit retries.
 
+For a successful job, choose **Verify with a recipe…**, select a compatible installed recipe, and confirm the data root. **Check** reads local prerequisites and recorded trial state. A built image is not yet verified for the recipe. If locked inputs are missing, use **Copy Prepare** to preview preparation, then rerun without `--dry-run` and confirm the plan to supply the missing inputs. When **Check** offers **Copy Verify**, it supplies the scoped `attach` or `resume` command. Verification uses local model inputs and requires working Docker access and an available compatible GPU.
+
+Run the copied command in your terminal, then return and choose **Check** again. A verified trial is not automatically adopted. **Copy Adopt** provides a separate command when the recorded verification still matches the chosen scope. Running it changes only that recipe’s local runtime selection. The CLI rechecks prerequisites before taking action; the dashboard does not run any of these commands.
+
+![Runtime trial handoff showing a missing recipe prerequisite](../assets/tui/runtime-trial.svg)
+
 Select a recipe on the Recipes tab and press **R** for complete removal or **c** for selective cleaning. Both screens preview the data root, every path that would be deleted, shared resources that stay, space totals, and blockers. Nothing runs until you choose the action again to confirm it, and editing the root or the categories discards that preview. Recipe-owned user data requires its own authorization checkbox, and a clean starts only after you select the categories it covers. **Authenticate** refreshes credentials outside the worker. A pending removal journal blocks the action until **Reconcile** converges it. The screen refuses to close while an operation is running, and an interrupted run keeps its journal.
 
 ![Removal preview in the terminal dashboard](../assets/tui/removal.svg)

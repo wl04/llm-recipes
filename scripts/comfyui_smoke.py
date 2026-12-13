@@ -40,7 +40,10 @@ from launcher import (
 )
 from model_artifacts import artifact_path
 from preparation_commands import PreparationTarget, comfyui_command
-from prepare_comfyui_models import verify_checkpoint_for_use
+from prepare_comfyui_models import (
+    require_checkpoint_verification_record,
+    verify_checkpoint_for_use,
+)
 from runtime_selection import recipe_inputs, runtime_inputs
 
 STARTUP_TIMEOUT = 180.0
@@ -72,9 +75,14 @@ def checked_checkpoint(recipe: Recipe, models: Path) -> Path:
     return target
 
 
-def fingerprint(recipe: Recipe, models: Path) -> str:
-    """Bind acceptance to the current live checkpoint and the exact smoke inputs."""
-    checkpoint = checked_checkpoint(recipe, models)
+def fingerprint(recipe: Recipe, models: Path, *, checkpoint_prefix: Path | None = None) -> str:
+    """Bind acceptance to the checkpoint and smoke inputs, optionally without hashing weights."""
+    pin = load_checkpoint(recipe)
+    if checkpoint_prefix is None:
+        checkpoint = checked_checkpoint(recipe, models)
+    else:
+        checkpoint = pin.path(models)
+        require_checkpoint_verification_record(pin, checkpoint, checkpoint_prefix)
     source = recipe.runtime_source
     scripts = source.parents[1] / "scripts"
     inputs: tuple[Path, ...] = (
@@ -98,7 +106,6 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
         Path(__file__),
         Path(__file__).with_name("check_comfyui.py"),
     )
-    pin = load_checkpoint(recipe)
     helpers = (
         scripts / "prepare_comfyui_models.py",
         Path(__file__).with_name("prepare_comfyui_models.py"),

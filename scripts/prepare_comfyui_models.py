@@ -151,8 +151,7 @@ def verify_checkpoint(checkpoint: Checkpoint, path: Path, *, checksum: bool = Tr
 
 
 @contextmanager
-def _verification_records(*, create: bool) -> Iterator[int]:
-    prefix = paths.runtime_prefix().expanduser().resolve()
+def _verification_records(prefix: Path, *, create: bool) -> Iterator[int]:
     directory = artifact_path(prefix, "comfyui-verification")
     if create:
         paths.create_managed_directory(prefix)
@@ -174,10 +173,12 @@ def _verification_record(
     return f"{key}.json", json.dumps([1, str(path), checkpoint.sha256, identity]).encode()
 
 
-def _has_verification(checkpoint: Checkpoint, path: Path, identity: CheckpointIdentity) -> bool:
+def _has_verification(
+    checkpoint: Checkpoint, path: Path, identity: CheckpointIdentity, prefix: Path
+) -> bool:
     name, expected = _verification_record(checkpoint, path, identity)
     try:
-        with _verification_records(create=False) as directory:
+        with _verification_records(prefix, create=False) as directory:
             return read_private_record(directory, name, max_bytes=4096) == expected
     except OSError, ValueError:
         # Missing or invalid evidence never substitutes for hashing the asset.
@@ -187,8 +188,26 @@ def _has_verification(checkpoint: Checkpoint, path: Path, identity: CheckpointId
 def verify_checkpoint_for_use(checkpoint: Checkpoint, path: Path) -> None:
     """Use private preparation evidence only for the same locked bytes and unchanged inode."""
     identity = _checkpoint_identity(checkpoint, path)
-    if not _has_verification(checkpoint, path, identity):
+    prefix = paths.runtime_prefix().expanduser().resolve()
+    if not _has_verification(checkpoint, path, identity, prefix):
         _require_checksum(checkpoint, path, _cached_checkpoint_digest(path, identity))
+    if _checkpoint_identity(checkpoint, path) != identity:
+        raise ValueError(f"Checkpoint changed during verification: {path}")
+
+
+class CheckpointVerificationUnconfirmed(ValueError):
+    """Current checkpoint bytes cannot be confirmed from a local verification record."""
+
+
+def require_checkpoint_verification_record(
+    checkpoint: Checkpoint, path: Path, prefix: Path
+) -> None:
+    """Check existing private verification evidence without hashing or writing the checkpoint."""
+    identity = _checkpoint_identity(checkpoint, path)
+    if not _has_verification(checkpoint, path, identity, prefix):
+        raise CheckpointVerificationUnconfirmed(
+            f"No current checkpoint verification record: {path}"
+        )
     if _checkpoint_identity(checkpoint, path) != identity:
         raise ValueError(f"Checkpoint changed during verification: {path}")
 
@@ -198,7 +217,9 @@ def _remember_verified_checkpoint(checkpoint: Checkpoint, path: Path) -> None:
     _require_checksum(checkpoint, path, _checkpoint_digest(path, identity))
     name, expected = _verification_record(checkpoint, path, identity)
     try:
-        with _verification_records(create=True) as directory:
+        with _verification_records(
+            paths.runtime_prefix().expanduser().resolve(), create=True
+        ) as directory:
             replace_private_record(directory, name, expected)
     except (OSError, ValueError) as error:
         print(

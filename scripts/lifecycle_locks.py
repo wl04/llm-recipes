@@ -17,6 +17,31 @@ class OperationBusy(ValueError):
     """Another process holds the requested lifecycle guard."""
 
 
+def conflicting_flock(guards: Mapping[Path, bool]) -> Path | None:
+    """Observe a conflicting Linux flock without acquiring or creating a guard."""
+    identities = {}
+    for path, exclusive in guards.items():
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Unexpected lock file: {path}")
+        key = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+        identities[key] = (path, exclusive)
+    if not identities:
+        return None
+    # Only granted FLOCK entries have this field order; waiting entries include an arrow.
+    with Path("/proc/locks").open() as locks:
+        for line in locks:
+            row = line.split()
+            if len(row) >= 8 and row[1] == "FLOCK" and row[5] in identities:
+                path, exclusive = identities[row[5]]
+                if exclusive or row[3] == "WRITE":
+                    return path
+    return None
+
+
 @contextmanager
 def file_guard(path: Path, *, exclusive: bool) -> Iterator[int]:
     """Hold a nonblocking lock outside artifact trees; yield its inheritable descriptor."""

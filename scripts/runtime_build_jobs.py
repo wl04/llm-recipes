@@ -272,6 +272,16 @@ def _inspect_result(image_id: str, job: BuildJob, capture: DockerCapture) -> Non
         raise ValueError("Build result does not belong to the approved attempt")
 
 
+def read_successful_runtime_build(
+    scope: BuildScope, identifier: str
+) -> tuple[RuntimeBuildPlan, BuildJob]:
+    """Read a persisted success without checking whether its image is still available."""
+    plan, job = read_runtime_build(scope, identifier)
+    if job.state != "succeeded" or job.image_id is None:
+        raise ValueError("Runtime build has no successful immutable result")
+    return plan, job
+
+
 def inspect_runtime_build_result(
     scope: BuildScope,
     identifier: str,
@@ -283,12 +293,11 @@ def inspect_runtime_build_result(
 
     This observation does not authorize attachment or select the image for any recipe.
     """
-    plan, job = read_runtime_build(scope, identifier)
-    if job.state != "succeeded" or job.image_id is None:
-        raise ValueError("Runtime build has no successful immutable result")
+    plan, job = read_successful_runtime_build(scope, identifier)
     if for_trial:
         plan = bind_trial_installation(plan)
     validate_runtime_build(plan)
+    assert job.image_id is not None
     _inspect_result(job.image_id, job, capture)
     return plan, job
 

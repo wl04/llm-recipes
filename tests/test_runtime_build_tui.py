@@ -17,7 +17,7 @@ import tui
 from test_runtime_build_jobs import IMAGE_ID, DockerBuild
 from test_runtime_build_plan import runtime_checkout as runtime_checkout
 from test_tui import INSTANCE_RECORD, RECIPE, SilentApp
-from textual.widgets import DataTable, Input, RichLog, Select, Static, TabbedContent
+from textual.widgets import Button, DataTable, Input, RichLog, Select, Static, TabbedContent
 
 
 @pytest.fixture
@@ -162,6 +162,9 @@ def test_runtime_approval_builds_exact_reviewed_release_without_a_recipe(
             assert job.image_id == IMAGE_ID
             status = app.screen.query_one("#runtime-job-status", Static)
             await until(lambda: IMAGE_ID in str(status.content))
+            assert "Image built" in str(status.content)
+            assert "not verified" in str(status.content)
+            assert not app.screen.query_one("#runtime-job-verify", Button).disabled
 
     asyncio.run(scenario())
 
@@ -246,6 +249,7 @@ def test_runtime_jobs_only_show_and_act_on_jobs_in_the_selected_checkout(
             current = app.screen.query_one("#runtime-jobs-list", Select)
             status = app.screen.query_one("#runtime-job-status", Static)
             await until(lambda: "running" in str(status.content))
+            assert app.screen.query_one("#runtime-job-verify", Button).disabled
             assert current.value == pending.identifier
             log = app.screen.query_one(RichLog)
             assert any("builder stopped" in line.text for line in log.lines)

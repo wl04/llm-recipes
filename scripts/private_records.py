@@ -6,6 +6,8 @@ from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
 
+MAX_METADATA_BYTES = 4 * 1024 * 1024
+
 
 def replace_private_record(directory: int, name: str, content: bytes) -> None:
     """Sync file contents and the directory entry before returning."""
@@ -38,6 +40,18 @@ def read_private_record(directory: int, name: str, *, max_bytes: int) -> bytes:
     if len(content) > max_bytes:
         raise ValueError(f"Private record exceeds {max_bytes} bytes: {name}")
     return content
+
+
+def read_bounded_record(path: Path, *, max_bytes: int = MAX_METADATA_BYTES) -> bytes:
+    """Read small metadata without following redirected paths or blocking on a FIFO."""
+    path = path.absolute()
+    if path.parent.resolve() != path.parent:
+        raise ValueError(f"Redirected metadata directory: {path.parent}")
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        return read_private_record(directory, path.name, max_bytes=max_bytes)
+    finally:
+        os.close(directory)
 
 
 def _require_leaf(name: str) -> None:

@@ -11,10 +11,21 @@ from urllib.parse import urlsplit
 
 from check_comfyui import load_checkpoint, read_object
 from command_hints import command_hint
-from exl3_artifacts import check_conversion, check_source_preparation, locked_files, prepared_root
+from exl3_artifacts import (
+    check_conversion,
+    check_locked_file,
+    check_source_preparation,
+    conversion_matches,
+    conversion_path,
+    locked_files,
+    prepared_root,
+    receipt_path,
+    source_path,
+)
 from launcher import Recipe
 from model_artifacts import (
     artifact_path,
+    file_info,
     sha256,
     source_bundle,
     strata_pack_path,
@@ -22,6 +33,7 @@ from model_artifacts import (
     verify_output_receipt,
 )
 from prepare_comfyui_models import verify_checkpoint
+from private_records import read_bounded_record
 
 
 @dataclass(frozen=True)
@@ -34,11 +46,11 @@ class Finding:
     code: str = ""
 
 
-def read_json(path: Path) -> dict[str, Any]:
+def read_json(path: Path, *, bounded: bool = False) -> dict[str, Any]:
     """Read metadata, rejecting non-object documents."""
     # Every caller reports read failures as findings; see the handlers in this module.
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(read_bounded_record(path) if bounded else path.read_text())
     except json.JSONDecodeError as error:
         raise ValueError(f"Invalid JSON in {path}: {error}") from error
     if not isinstance(data, dict):
@@ -112,7 +124,9 @@ def _strata_required_files(draft: bool, pack: Path) -> list[str]:
     return files
 
 
-def check_prepared(recipe: Recipe, models: Path, *, verify: bool = False) -> Finding:
+def check_prepared(
+    recipe: Recipe, models: Path, *, verify: bool = False, recorded_metadata: bool = False
+) -> Finding:
     """Check locked preparation metadata and artifacts for the recipe's default capabilities."""
     try:
         root = models / recipe.data_subpath
@@ -133,12 +147,17 @@ def check_prepared(recipe: Recipe, models: Path, *, verify: bool = False) -> Fin
         lock = read_json(recipe.directory / "config/models.lock.json")
         versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
         if recipe.adapter == "strata":
-            _check_strata_preparation(lock, versions, root, recipe, verify=verify)
+            _check_strata_preparation(
+                lock, versions, root, recipe, verify=verify, recorded_metadata=recorded_metadata
+            )
         else:
             prepared = _exl3_prepared(recipe, models)
-            check_source_preparation(models, prepared, lock["target"], verify=verify)
-            if recipe.draft == "on":
-                check_conversion(prepared, lock, versions, verify=verify)
+            if recorded_metadata:
+                _check_exl3_metadata(recipe, models, prepared, lock, versions)
+            else:
+                check_source_preparation(models, prepared, lock["target"], verify=verify)
+                if recipe.draft == "on":
+                    check_conversion(prepared, lock, versions, verify=verify)
         return Finding("Prepared models", "PASS", f"Metadata and required artifacts: {root}")
     except (OSError, ValueError, KeyError, TypeError) as error:
         code = failure_code(error)
@@ -161,6 +180,7 @@ def _check_strata_preparation(
     recipe: Recipe,
     *,
     verify: bool = False,
+    recorded_metadata: bool = False,
 ) -> None:
     """Verify the strata receipt, the locked weight sizes, and the pack layout."""
     key = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
@@ -168,10 +188,16 @@ def _check_strata_preparation(
     pack_lock = {key: value for key, value in lock.items() if key != "projector"}
     if verify:
         artifact_path(prepared, "prepared.json")
-    receipt = read_json(prepared / "prepared.json")
+    receipt = read_json(prepared / "prepared.json", bounded=recorded_metadata)
     if receipt.get("models") != pack_lock or receipt.get("image") != versions:
         raise ValueError("Preparation receipt differs from model or runtime lock")
-    if "artifact_schema" in receipt:
+    if recorded_metadata:
+        if receipt.get("artifact_schema") != 1:
+            raise ValueError(
+                f"Verification is unconfirmed without a recorded inventory: {prepared}"
+            )
+        _check_strata_metadata(recipe, lock, root, prepared)
+    elif "artifact_schema" in receipt:
         layout = {"pack": str(strata_pack_path(lock))}
         if recipe.draft == "on":
             layout["mtp"] = "mtp/rt"
@@ -209,6 +235,66 @@ def _check_strata_preparation(
 def _exl3_prepared(recipe: Recipe, models: Path) -> Path:
     key = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
     return prepared_root(models / recipe.data_subpath, key)
+
+
+def _check_strata_metadata(
+    recipe: Recipe, lock: dict[str, Any], root: Path, prepared: Path
+) -> None:
+    inventory = read_json(artifact_path(prepared, "artifacts.json"), bounded=True)
+    if inventory.get("schema") != 1:
+        raise ValueError(f"Unsupported preparation inventory: {prepared}")
+    projector = lock.get("projector")
+    if projector and recipe.vision == "cpu":
+        _check_recorded_files(root / "prepared", inventory["projector"], {projector["path"]})
+    shards = {
+        spec["path"]
+        for spec in lock["files"]
+        if not projector or spec["path"] != projector["source"]
+    }
+    source = source_bundle(root.parents[1], lock["model_id"])
+    _check_recorded_files(source, inventory["shards"], shards)
+    pack = prepared / strata_pack_path(lock)
+    required: set[str] = set(STRATA_PACK_FILES)
+    header = read_bounded_record(artifact_path(pack, "native_experts.txt")).partition(b"\n")[0]
+    if strata_requires_hadamard(header.decode()):
+        required.add("hadamard.txt")
+    _check_recorded_files(pack, inventory["pack"]["files"], required)
+    if recipe.draft == "on":
+        _check_recorded_files(
+            prepared / "mtp/rt", inventory["mtp"]["files"], set(STRATA_DRAFT_FILES)
+        )
+
+
+def _check_exl3_metadata(
+    recipe: Recipe, models: Path, prepared: Path, lock: dict[str, Any], versions: dict[str, Any]
+) -> None:
+    target = lock["target"]
+    source = source_path(models, target)
+    identities = {
+        name: check_locked_file(artifact_path(source, name), spec, verify=False)
+        for name, spec in locked_files(target).items()
+    }
+    receipt = receipt_path(prepared, target)
+    if read_json(receipt, bounded=True) != {"source": target, "identities": identities}:
+        raise ValueError(f"Stale EXL3 source verification: {receipt}")
+    if recipe.draft == "on":
+        converted = conversion_path(prepared, lock)
+        saved = read_json(artifact_path(converted, "prepared.json"), bounded=True)
+        if not conversion_matches(saved, lock) or saved.get("build") != versions:
+            raise ValueError(f"Draft conversion lock differs: {converted}")
+        _check_recorded_files(converted, saved["inventory"], {"config.json"})
+
+
+def _check_recorded_files(folder: Path, records: object, required: set[str]) -> None:
+    if not isinstance(records, dict) or not required <= records.keys():
+        raise ValueError(f"Incomplete artifact inventory: {folder}")
+    for name, item in records.items():
+        path = artifact_path(folder, name)
+        info = file_info(path)
+        if not isinstance(item, dict) or (
+            info.st_size != item.get("size") or info.st_mtime_ns != item.get("mtime_ns")
+        ):
+            raise ValueError(f"Preparation metadata changed: {path}")
 
 
 def check_exl3_draft(recipe: Recipe, models: Path) -> Finding:

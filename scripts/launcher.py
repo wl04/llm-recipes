@@ -21,6 +21,7 @@ from lifecycle_locks import OperationBusy, data_guard, file_guard
 from local_artifacts import reserve_output
 from model_artifacts import artifact_path
 from prepare_comfyui_models import serving_checkpoints, verify_checkpoint_for_use
+from private_records import read_bounded_record
 from runtime_selection import (
     RuntimePin,
     SelectionStack,
@@ -202,8 +203,9 @@ def local_selections(recipe: str, *, prefix: Path | None = None) -> list[str]:
     return [entry.trial for entry in stack.entries] if stack else []
 
 
-def runtime_settings(runtime: Path) -> dict[str, str]:
-    settings = json.loads((runtime / "runtime.json").read_text())
+def runtime_settings(runtime: Path, *, bounded: bool = False) -> dict[str, str]:
+    path = runtime / "runtime.json"
+    settings = json.loads(read_bounded_record(path) if bounded else path.read_text())
     required = {"adapter", "engine", "image"}
     optional = {"engine_version", "engine_source_version"}
     if not isinstance(settings, dict) or set(settings) - optional != required:
@@ -270,7 +272,12 @@ def refresh_selected_recipe(recipe: Recipe, prefix: Path) -> Recipe:
 
 
 def discover_recipes(
-    directory: Path, *, local: bool = True, name: str | None = None, prefix: Path | None = None
+    directory: Path,
+    *,
+    local: bool = True,
+    name: str | None = None,
+    prefix: Path | None = None,
+    bounded: bool = False,
 ) -> dict[str, Recipe]:
     """Read recipe-local manifests; reject malformed or unsupported definitions."""
     recipes = {}
@@ -289,9 +296,9 @@ def discover_recipes(
     )
     for manifest in manifests:
         try:
-            if installed and manifest.resolve() != manifest:
+            if (installed or bounded) and manifest.resolve() != manifest:
                 raise ValueError("redirected canonical recipe manifest")
-            data = json.loads(manifest.read_text())
+            data = json.loads(read_bounded_record(manifest) if bounded else manifest.read_text())
             if not isinstance(data, dict) or not common_fields <= data.keys():
                 raise ValueError("expected fields: runtime and port plus adapter defaults")
             for key in {"runtime", "draft", "vision"} & data.keys():
@@ -302,10 +309,11 @@ def discover_recipes(
                     raise ValueError(f"{key} must be an integer")
             identifier = runtime_identifier(data["runtime"])
             runtime = manifest.parents[3] / "runtimes" / identifier
-            if installed and (runtime / "runtime.json").resolve() != runtime / "runtime.json":
+            descriptor = runtime / "runtime.json"
+            if (installed or bounded) and descriptor.resolve() != descriptor:
                 raise ValueError("redirected canonical runtime descriptor")
             runtime = runtime.resolve()
-            settings = runtime_settings(runtime)
+            settings = runtime_settings(runtime, bounded=bounded)
             capabilities = ADAPTER_CAPABILITIES[settings["adapter"]]
             fields = common_fields | llm_fields if capabilities.llm_options else common_fields
             if set(data) != fields:

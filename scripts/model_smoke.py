@@ -14,26 +14,32 @@ from baseline.lifecycle import ContainerControl, LifecycleError, maintain_sudo_t
 from doctor import read_json
 from exl3_artifacts import check_source_preparation, conversion_path, prepared_root, receipt_path
 from launcher import Recipe, file_sha256, recipe_config_files, resolve_launch_options, select_image
+from private_records import read_bounded_record
 from runtime_selection import recipe_inputs, runtime_inputs
 
 STARTUP_TIMEOUT_S = 180.0
 REQUEST_TIMEOUT_S = 30.0
 
 
-def fingerprint(recipe: Recipe, models: Path) -> str:
+def fingerprint(recipe: Recipe, models: Path, *, source_checked: bool = False) -> str:
     """Bind a smoke result to the launch configuration, runtime files, and preparation receipts."""
     root = models / recipe.data_subpath
     prepared = root / "prepared" / recipe.runtime_directory.name
     if recipe.adapter == "strata":
         receipts = [prepared / "prepared.json"]
         inventory = prepared / "artifacts.json"
-        if inventory.is_file():
+        try:
+            inventory.lstat()
+        except FileNotFoundError:
+            pass
+        else:
             receipts.append(inventory)
     else:
         lock = read_json(recipe.directory / "config/models.lock.json")
         release = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
         prepared = prepared_root(root, release)
-        check_source_preparation(models, prepared, lock["target"])
+        if not source_checked:
+            check_source_preparation(models, prepared, lock["target"])
         receipts = [receipt_path(prepared, lock["target"])]
         if recipe.draft == "on":
             receipts.append(conversion_path(prepared, lock) / "prepared.json")
@@ -42,13 +48,13 @@ def fingerprint(recipe: Recipe, models: Path) -> str:
         recipe.runtime_directory / "runtime.json",
         recipe.runtime_directory / "container/versions.lock.json",
         recipe.runtime_source / "scripts/serve.py",
-        *receipts,
     )
     hashes = [
         str(models),
         recipe_inputs(recipe.directory),
         runtime_inputs(recipe.runtime_directory, recipe.runtime_source),
         *(file_sha256(path) for path in inputs),
+        *(hashlib.sha256(read_bounded_record(path)).hexdigest() for path in receipts),
     ]
     return hashlib.sha256(json.dumps(hashes).encode()).hexdigest()
 

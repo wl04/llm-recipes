@@ -19,11 +19,12 @@ from doctor import read_json
 from launcher import Recipe, discover_recipes, refresh_sudo_ticket
 from lifecycle_locks import file_guard, trial_guard
 from preparation_recovery import require_no_interrupted_jobs
+from private_records import read_bounded_record
 from runtime_build_jobs import (
     BuildJob,
     BuildScope,
     inspect_runtime_build_result,
-    read_runtime_build,
+    read_successful_runtime_build,
 )
 from runtime_build_plan import RuntimeBuildPlan, bind_trial_installation, validate_runtime_build
 from trial_process import retain_trial_guards
@@ -63,8 +64,14 @@ def runtime_trial_command_line(
     ]
 
 
-def _canonical_config(plan: RuntimeBuildPlan, recipe: Recipe) -> dict[str, str]:
+def canonical_trial_config(plan: RuntimeBuildPlan, recipe: Recipe) -> dict[str, str]:
     """Compare the installed config with the job's committed source, not editing state."""
+    application = plan.prefix / "app"
+    if (
+        recipe.directory != application / "recipes" / recipe.name
+        or recipe.runtime_directory != application / "runtimes" / recipe.runtime
+    ):
+        raise ValueError(f"{recipe.name}: redirected canonical recipe or runtime directory")
     relative = trials.manifest_path(recipe.name).parent
     listed = subprocess.check_output(
         [
@@ -106,7 +113,8 @@ def _config_hashes(config: Path) -> dict[str, str]:
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise ValueError(f"Invalid recipe configuration entry: {path}")
         if path.is_file():
-            result[str(path.relative_to(config))] = hashlib.sha256(path.read_bytes()).hexdigest()
+            data = read_bounded_record(path)
+            result[str(path.relative_to(config))] = hashlib.sha256(data).hexdigest()
     return result
 
 
@@ -163,12 +171,15 @@ class AttachedTrial:
             raise ValueError("Candidate has missing or unexpected release files")
         return files
 
+    @property
+    def donor_release(self) -> str:
+        return Path(self.recipe.runtime).name if "/" in self.recipe.runtime else "base"
+
     def metadata(self) -> dict[str, Any]:
-        release = Path(self.recipe.runtime).name if "/" in self.recipe.runtime else "base"
         return {
             "build_attachment": self.scope(),
             "model_locks": {self.recipe.name: upgrade_runtime.validated_model_lock(self.recipe)},
-            "donors": {self.recipe.name: release},
+            "donors": {self.recipe.name: self.donor_release},
         }
 
     def check_state(self, state: dict[str, Any], files: dict[str, Any]) -> None:
@@ -183,14 +194,26 @@ class AttachedTrial:
                 "Requested recipe, build, installation or data root differs from the attached trial"
             )
 
-    def check_worktree(self, files: dict[str, Any], *, complete: bool = True) -> None:
+    def check_worktree(self, files: dict[str, Any], *, complete: bool = True) -> bool:
+        """Validate generated files, and report whether staging is complete."""
         candidate = self.candidate
         if candidate.resolve() != candidate:
             raise ValueError(f"Redirected candidate checkout: {candidate}")
         excluded = [f":(exclude){name}" for name in files]
-        git = ["git", "-C", str(candidate)]
+        git = ["git", "--no-optional-locks", "-C", str(candidate)]
         changed = subprocess.check_output(
-            [*git, "diff", "--name-only", self.plan.source.commit, "--", ".", *excluded], timeout=15
+            [
+                *git,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--name-only",
+                self.plan.source.commit,
+                "--",
+                ".",
+                *excluded,
+            ],
+            timeout=15,
         )
         untracked = subprocess.check_output([*git, "ls-files", "--others", "-z"], timeout=15)
         if changed.strip() or any(
@@ -206,16 +229,21 @@ class AttachedTrial:
         if files:
             config.pop("launch.json", None)
             expected.pop("launch.json", None)
+        fully_staged = True
         for name, value in files.items():
             path = candidate / name
-            if path.is_symlink() or path.resolve() != path:
-                raise ValueError(f"Redirected candidate file: {path}")
-            if not complete and not path.exists():
-                continue
-            if not path.is_file() or (complete and not trials.matches_trial_file(path, value)):
-                raise ValueError(f"Candidate file differs from the approved trial: {path}")
+            original = (
+                read_bounded_record(self.plan.source.checkout / name)
+                if not complete and Path(name) == trials.manifest_path(self.recipe.name)
+                else None
+            )
+            if not trials.check_stage_destination(path, value, original):
+                if complete:
+                    raise ValueError(f"Candidate file differs from the approved trial: {path}")
+                fully_staged = False
         if config != expected:
             raise ValueError("Candidate recipe configuration differs from the approved scope")
+        return fully_staged
 
     def manage(self, action: str, installation: int) -> None:
         if self.record.resolve() != self.record:
@@ -345,11 +373,9 @@ def runtime_trial_cli(args: argparse.Namespace, *, application: Path) -> int:
         action = args.trial_action
         managing = action in ("adopt", "rollback")
         with trial_guard(scope.prefix, exclusive=False) as trial_guard_fd:
-            plan, job = read_runtime_build(scope, args.job)
+            plan, job = read_successful_runtime_build(scope, args.job)
             if args.candidate != plan.release:
                 raise ValueError("Candidate does not match the approved build release")
-            if job.state != "succeeded" or job.image_id is None:
-                raise ValueError("Runtime build has no successful immutable result")
             with (plan.source.registry / f"{plan.family}-upgrade.lock").open("a") as guard:
                 fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with (
@@ -391,7 +417,7 @@ def _run_scoped_trial(
     catalog = discover_recipes(application / "recipes", name=args.recipe, local=False)
     if (recipe := catalog.get(args.recipe)) is None or recipe.runtime_source.name != plan.family:
         raise ValueError(f"Choose a canonical recipe for {plan.family}")
-    attached = AttachedTrial(plan, job, recipe, models, _canonical_config(plan, recipe))
+    attached = AttachedTrial(plan, job, recipe, models, canonical_trial_config(plan, recipe))
     if action in ("adopt", "rollback"):
         attached.manage(action, installation)
         if action == "adopt":

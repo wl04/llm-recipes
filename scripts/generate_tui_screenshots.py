@@ -7,7 +7,9 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
+import runtime_trial_tui
 from command_hints import command_hint
 from local_artifacts import LocalArtifact, RemovalInventory
 from preparation_jobs import capture_selection
@@ -15,7 +17,9 @@ from preparation_tui import PreparationScreen
 from recipe_preparation import PreparationStep, RecipePreparationPlan
 from removal_safety import RemovalPlan, RemovalSpace
 from removal_tui import RemovalScreen
-from textual.widgets import TabbedContent
+from runtime_build_jobs import BuildScope
+from runtime_trial_status import TrialHandoff
+from textual.widgets import Button, TabbedContent
 from tui import LaunchScreen, LlmRecipesApp, load_recipes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,11 +128,44 @@ async def capture() -> dict[str, str]:
         await pilot.pause()
         removal_preview = app.export_screenshot(title="llm-recipes removal preview")
 
+        await app.pop_screen()
+        tabs.active = "runtimes"
+        recipe_id = "strata-qwen3.8-flash-next-unsloth-ud-iq4-xs"
+        prefix = Path("/home/user/.llm-recipes")
+        scope = BuildScope(Path("/home/user/src/llm-recipes"), prefix)
+        report = TrialHandoff(
+            "Image built — not verified for this recipe",
+            ("Missing locked CPU vision projector: mmproj-Qwen3.8-Flash-Next-BF16.gguf",),
+            prepare_command=(
+                str(prefix / "bin/llm-recipes"),
+                "prepare",
+                recipe_id,
+                "--models",
+                str(DEMO_MODELS),
+                "--dry-run",
+            ),
+        )
+        with (
+            patch.object(runtime_trial_tui, "data_home", return_value=DEMO_MODELS),
+            patch.object(runtime_trial_tui, "trial_recipes", return_value=(recipe_id,)),
+            patch.object(runtime_trial_tui, "inspect_trial_handoff", return_value=report),
+        ):
+            trial = runtime_trial_tui.RuntimeTrialScreen(scope, "a" * 32, "strata/v0.2.30")
+            await app.push_screen(trial)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            trial.query_one("#runtime-trial-check", Button).active_effect_duration = 0
+            await pilot.click("#runtime-trial-check")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            verification = app.export_screenshot(title="llm-recipes runtime trial")
+
     return {
         "dashboard.svg": instances,
         "launch-settings.svg": launch,
         "preparation.svg": preparation,
         "removal.svg": removal_preview,
+        "runtime-trial.svg": verification,
     }
 
 

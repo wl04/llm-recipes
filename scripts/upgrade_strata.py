@@ -41,6 +41,7 @@ from lifecycle_locks import data_guard, file_guard, trial_guard
 from model_artifacts import artifact_path, file_info, source_bundle
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
+from private_records import read_bounded_record
 from runtime_selection import (
     Adoption,
     RuntimePin,
@@ -74,6 +75,27 @@ def docker_query(*arguments: str) -> str:
     return output("sudo", "docker", *arguments)
 
 
+def check_trial_worktree(root: Path, path: Path, branch: str) -> None:
+    """Check that the trial path is an existing worktree on the expected branch."""
+
+    def git(directory: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", "-C", str(directory), *args],
+            text=True,
+            timeout=15,
+        ).strip()
+
+    for directory in (path, root):
+        if Path(git(directory, "rev-parse", "--show-toplevel")) != directory:
+            raise ValueError(f"Expected a checkout at {directory}")
+    git_dir = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if (
+        git(path, *git_dir) != git(root, *git_dir)
+        or git(path, "branch", "--show-current") != branch
+    ):
+        raise ValueError(f"Another checkout occupies {path}")
+
+
 def worktree(
     root: Path,
     key: str,
@@ -86,15 +108,7 @@ def worktree(
     branch = f"{runtime}-{key}"
     path = root.with_name(f"{root.name}-{branch}")
     if path.exists():
-        for directory in (path, root):
-            if Path(output("git", "rev-parse", "--show-toplevel", cwd=directory)) != directory:
-                raise ValueError(f"Expected a checkout at {directory}")
-        git_dir = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
-        if (
-            output(*git_dir, cwd=path) != output(*git_dir, cwd=root)
-            or output("git", "branch", "--show-current", cwd=path) != branch
-        ):
-            raise ValueError(f"Another checkout occupies {path}")
+        check_trial_worktree(root, path, branch)
         reference = output("git", "rev-parse", "HEAD", cwd=root)
         if update_reference and output("git", "rev-parse", "HEAD", cwd=path) != reference:
             # Git handles conflicts in generated files during the fast-forward.
@@ -478,8 +492,8 @@ def trial_json(value: object) -> dict[str, Any]:
 
 def matches_trial_file(path: Path, value: object) -> bool:
     if isinstance(value, str):
-        return path.read_bytes() == value.encode("utf-8")
-    contents: object = json.loads(path.read_text())
+        return read_bounded_record(path) == value.encode("utf-8")
+    contents: object = json.loads(read_bounded_record(path))
     return contents == value
 
 
@@ -488,7 +502,7 @@ def _replace_trial_file(
     contents: str,
     *,
     scratch: Path,
-    check_destination: Callable[[], None] | None = None,
+    check_destination: Callable[[], object] | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -501,17 +515,20 @@ def _replace_trial_file(
         Path(temporary.name).replace(path)
 
 
-def _check_stage_destination(path: Path, value: object, original_manifest: bytes | None) -> None:
+def check_stage_destination(path: Path, value: object, original_manifest: bytes | None) -> bool:
+    """Reject conflicting files and report whether the expected file is already staged."""
     if path.is_symlink() or path.resolve() != path:
         raise ValueError(f"Invalid candidate file: {path}")
-    if path.exists() and (
-        not path.is_file()
-        or (
-            not matches_trial_file(path, value)
-            and (original_manifest is None or path.read_bytes() != original_manifest)
-        )
-    ):
-        raise ValueError(f"Conflicting candidate file: {path}")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISREG(info.st_mode):
+        if matches_trial_file(path, value):
+            return True
+        if original_manifest is not None and read_bounded_record(path) == original_manifest:
+            return False
+    raise ValueError(f"Conflicting candidate file: {path}")
 
 
 def save_trial_file(path: Path, value: object, *, scratch: Path, original: bytes | None) -> None:
@@ -521,7 +538,7 @@ def save_trial_file(path: Path, value: object, *, scratch: Path, original: bytes
         path,
         value if isinstance(value, str) else json.dumps(value, indent=2) + "\n",
         scratch=scratch,
-        check_destination=lambda: _check_stage_destination(path, value, original),
+        check_destination=lambda: check_stage_destination(path, value, original),
     )
 
 
@@ -558,7 +575,7 @@ def stage_files(
         dest = candidate / path
         contents = trial_file_value(path, value)
         original = (root / path).read_bytes() if path in manifests else None
-        _check_stage_destination(dest, contents, original)
+        check_stage_destination(dest, contents, original)
         writes.append((dest, contents, original))
     save(record, {**prior, **state})
     # Stage beside the worktree so a hard stop cannot leave scratch in the checkout.

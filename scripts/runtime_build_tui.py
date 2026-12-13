@@ -10,6 +10,7 @@ from typing import ClassVar
 import runtime_build_jobs as jobs
 import runtime_build_plan as builds
 from rich.text import Text
+from runtime_trial_tui import RuntimeTrialScreen
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -339,6 +340,7 @@ class RuntimeJobsScreen(ModalScreen[None]):
         self.preferred = preferred
         self.busy = False
         self._reading = False
+        self._built: tuple[str, str] | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="runtime-jobs-dialog"):
@@ -347,6 +349,7 @@ class RuntimeJobsScreen(ModalScreen[None]):
             )
             yield Select[str]([], id="runtime-jobs-list", compact=True)
             yield Static("Reading runtime jobs…", id="runtime-job-status", markup=False)
+            yield Button("Verify with a recipe…", id="runtime-job-verify", disabled=True)
             yield RichLog(id="runtime-job-log", max_lines=100, min_width=8, wrap=True)
             with Horizontal(id="runtime-job-actions"):
                 yield Button("Refresh", id="runtime-job-refresh")
@@ -366,12 +369,20 @@ class RuntimeJobsScreen(ModalScreen[None]):
 
     @on(Select.Changed, "#runtime-jobs-list")
     def _selection_changed(self) -> None:
+        current = self.query_one("#runtime-jobs-list", Select).value
+        if self._built is not None and self._built[0] != current:
+            self._built = None
+            self.query_one("#runtime-job-verify", Button).disabled = True
         self._observe()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
         if action == "runtime-job-close":
             self.action_close()
+        elif action == "runtime-job-verify" and self._built is not None and not self.busy:
+            identifier, candidate = self._built
+            if self.query_one("#runtime-jobs-list", Select).value == identifier:
+                self.app.push_screen(RuntimeTrialScreen(self.scope, identifier, candidate))
         elif not self.busy and not self._reading:
             if action == "runtime-job-refresh":
                 self._refresh()
@@ -431,6 +442,13 @@ class RuntimeJobsScreen(ModalScreen[None]):
                 jobs.reconcile_runtime_build(self.scope, identifier)
             plan, job = jobs.read_runtime_build(self.scope, identifier)
             status = f"{plan.family}/{plan.release} · {job.state} · {identifier}"
+            candidate = (
+                f"{plan.family}/{plan.release}"
+                if job.state == "succeeded" and job.image_id is not None
+                else None
+            )
+            if candidate is not None:
+                status += "\nImage built — not verified with a recipe by this job."
             if job.image_id is not None:
                 status += f"\nImage: {job.image_id}"
             if job.attempt is not None:
@@ -440,11 +458,19 @@ class RuntimeJobsScreen(ModalScreen[None]):
             log = jobs.runtime_build_log_tail(self.scope, job)
         except BUILD_ERRORS as error:
             status, log, running = str(error), "", False
+            candidate = None
         else:
             running = job.state == "running"
-        self.app.call_from_thread(self._display, identifier, status, log, running)
+        self.app.call_from_thread(self._display, identifier, status, log, running, candidate)
 
-    def _display(self, identifier: str | None, status: str, log: str, running: bool) -> None:
+    def _display(
+        self,
+        identifier: str | None,
+        status: str,
+        log: str,
+        running: bool,
+        candidate: str | None = None,
+    ) -> None:
         if not self.is_mounted:
             return
         self._reading = self.busy = False
@@ -460,3 +486,5 @@ class RuntimeJobsScreen(ModalScreen[None]):
             widget.write(Text(log))
         self.query_one("#runtime-job-cancel", Button).disabled = not running
         self.query_one("#runtime-job-reconcile", Button).disabled = not running
+        self._built = (identifier, candidate) if identifier and candidate else None
+        self.query_one("#runtime-job-verify", Button).disabled = self._built is None

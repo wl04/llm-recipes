@@ -32,6 +32,7 @@ from lifecycle_locks import data_guard, trial_guard
 from model_artifacts import artifact_path
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
+from private_records import read_bounded_record
 from recipe_ids import canonical_recipe_id
 from trial_process import retain_trial_guards, run_trial_process
 from upstream_release import IncompatibleRelease
@@ -625,35 +626,57 @@ def check_adoption(
                 stream=sys.stderr,
             )
         )
+    try:
+        check_model_smoke_evidence(key, state, current_id)
+    except (OSError, ValueError) as error:
+        raise ValueError(command_hint(f"{error}", resume, stream=sys.stderr)) from error
+
+
+def check_model_smoke_evidence(
+    key: str, state: dict[str, Any], image_id: str, *, observation_prefix: Path | None = None
+) -> None:
+    """Check recorded acceptance; observation mode never hashes model payloads."""
     candidate = Path(state["candidate"])
     for name, lock in state.get("model_locks", {}).items():
         path = candidate / trials.manifest_path(name).with_name("models.lock.json")
         if read_json(path) != lock:
             raise ValueError(f"{name}: model lock differs from the saved trial")
     report = state.get("model_smoke")
-    names = trials.trial_names(state["files"])
-    if isinstance(report, dict) and report.get("image_id") == current_id:
-        selected = discover_recipes(candidate / "recipes", local=False)
+    if isinstance(report, dict) and report.get("image_id") == image_id:
+        names = trials.trial_names(state["files"])
+        selected = discover_recipes(
+            candidate / "recipes", local=False, bounded=observation_prefix is not None
+        )
         models = Path(state["models"])
         is_comfyui = all(selected[name].adapter == "comfyui" for name in names)
-        try:
-            fingerprint = comfyui_smoke.fingerprint if is_comfyui else model_smoke.fingerprint
-            fingerprints = {name: fingerprint(selected[name], models) for name in names}
-            if is_comfyui:
-                verify_comfyui_receipts(
-                    models, key, current_id, fingerprints, report.get("receipts")
+        if is_comfyui:
+            fingerprints = {
+                name: (
+                    comfyui_smoke.fingerprint(selected[name], models)
+                    if observation_prefix is None
+                    else comfyui_smoke.fingerprint(
+                        selected[name], models, checkpoint_prefix=observation_prefix
+                    )
                 )
-        except (OSError, ValueError) as error:
-            raise ValueError(
-                command_hint(
-                    f"Cannot verify model smoke inputs: {error}", resume, stream=sys.stderr
+                for name in names
+            }
+            verify_comfyui_receipts(models, key, image_id, fingerprints, report.get("receipts"))
+        else:
+            fingerprints = {}
+            for name in names:
+                recipe = selected[name]
+                if observation_prefix is not None:
+                    found = check_prepared(recipe, models, recorded_metadata=True)
+                    if found.status != "PASS":
+                        raise ValueError(found.detail)
+                fingerprints[name] = (
+                    model_smoke.fingerprint(recipe, models, source_checked=True)
+                    if observation_prefix is not None and recipe.adapter == "tabbyapi"
+                    else model_smoke.fingerprint(recipe, models)
                 )
-            ) from error
         if fingerprints == report.get("recipes"):
             return
-    raise ValueError(
-        command_hint("Run the model smoke test for every trial recipe", resume, stream=sys.stderr)
-    )
+    raise ValueError("Run the model smoke test for every trial recipe")
 
 
 def verify_comfyui_receipts(
@@ -667,7 +690,7 @@ def verify_comfyui_receipts(
         relative = Path(saved["path"]).relative_to(root)
         if len(relative.parts) != 2 or relative.name != "acceptance.json":
             raise ValueError(f"{name}: invalid acceptance receipt location")
-        contents = artifact_path(root, relative.as_posix()).read_bytes()
+        contents = read_bounded_record(artifact_path(root, relative.as_posix()))
         if hashlib.sha256(contents).hexdigest() != saved["sha256"]:
             raise ValueError(f"{name}: modified acceptance receipt")
         try:
