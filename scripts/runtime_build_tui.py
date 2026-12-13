@@ -79,13 +79,21 @@ class RuntimeBuildView(Vertical):
     def __init__(self, application: Path, tabs: TabbedContent) -> None:
         super().__init__()
         self.tabs = tabs
-        self.checkout = str(application) if (application / ".git").exists() else ""
+        self.checkout = ""
         self.prefix: Path | None = None
         self._location_error = ""
         try:
             self.prefix = jobs.runtime_build_prefix(application)
         except (OSError, ValueError, RuntimeError) as error:
             self._location_error = str(error)
+        else:
+            checkout = (
+                application
+                if (application / ".git").exists()
+                else builds.installed_source_checkout(application)
+            )
+            if checkout is not None:
+                self.checkout = str(checkout)
         self._revision = 0
         self._reviewed: _Preview | None = None
         self._previewing = False

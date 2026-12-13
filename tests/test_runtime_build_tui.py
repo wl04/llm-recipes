@@ -1,12 +1,14 @@
 """Headless runtime dashboard tests using tracked inputs and a fake Docker build."""
 
 import asyncio
+import json
 import threading
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
+import install
 import paths
 import pytest
 import runtime_build_jobs as jobs
@@ -33,6 +35,61 @@ async def until(predicate: Callable[[], bool]) -> None:
 
 def enter_runtimes(app: SilentApp) -> None:
     app.query_one(TabbedContent).active = "runtimes"
+
+
+def test_runtime_source_defaults_to_the_checkout_used_for_installation(
+    runtime_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application = runtime_checkout.parent / "custom-prefix/app"
+    install.build_snapshot(runtime_checkout, application)
+    monkeypatch.setattr(tui, "ROOT", application)
+    forbidden = Mock(side_effect=AssertionError("opening Runtimes must not resolve a build"))
+    monkeypatch.setattr(builds, "source_identity", forbidden)
+    monkeypatch.setattr(builds, "plan_latest_build", forbidden)
+
+    async def scenario() -> None:
+        app = SilentApp()
+        async with app.run_test() as pilot:
+            enter_runtimes(app)
+            await pilot.pause()
+
+            source = app.query_one("#runtime-source", Input)
+            assert source.value == str(runtime_checkout)
+            assert not source.disabled
+            forbidden.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("metadata", ["invalid", "relative", "missing", "redirected"])
+def test_runtime_source_stays_blank_when_the_recorded_checkout_is_unusable(
+    metadata: str, runtime_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application = runtime_checkout.parent / "prefix/app"
+    application.mkdir(parents=True)
+    checkout = runtime_checkout.parent / "alias"
+    checkout.symlink_to(runtime_checkout, target_is_directory=True)
+    values = {
+        "relative": "source",
+        "missing": str(application.parent / "gone"),
+        "redirected": str(checkout),
+    }
+    (application / "VERSION").write_text(
+        "not JSON" if metadata == "invalid" else json.dumps({"source_checkout": values[metadata]})
+    )
+    monkeypatch.setattr(tui, "ROOT", application)
+
+    async def scenario() -> None:
+        app = SilentApp()
+        async with app.run_test() as pilot:
+            enter_runtimes(app)
+            await pilot.pause()
+
+            source = app.query_one("#runtime-source", Input)
+            assert source.value == ""
+            assert not source.disabled
+
+    asyncio.run(scenario())
 
 
 def test_runtime_navigation_does_not_execute_actions_when_other_tabs_have_selections(

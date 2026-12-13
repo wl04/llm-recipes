@@ -83,15 +83,29 @@ def source_identity(source: Path) -> BuildSource:
     return BuildSource(checkout, git_common_directory(checkout), commit)
 
 
+def _read_installation_stamp(application: Path) -> bytes:
+    stamp = application / "VERSION"
+    if stamp.resolve() != stamp or not stamp.is_file():
+        raise ValueError("Missing or redirected VERSION")
+    return stamp.read_bytes()
+
+
+def installed_source_checkout(application: Path) -> Path | None:
+    """Suggest the recorded checkout without authorizing a build or invoking Git."""
+    try:
+        values = _object(_read_installation_stamp(application))
+        checkout = _canonical(values.get("source_checkout"))
+        return checkout if (checkout / ".git").exists() else None
+    except OSError, RuntimeError, ValueError:
+        return None
+
+
 def _installation_stamp(prefix: Path, source: BuildSource) -> str | None:
     app = prefix / "app"
     if not app.exists() and not app.is_symlink():
         return None
-    stamp = app / "VERSION"
     try:
-        if stamp.resolve() != stamp or not stamp.is_file():
-            raise ValueError("Missing or redirected VERSION")
-        contents = stamp.read_bytes()
+        contents = _read_installation_stamp(app)
         values = _object(contents)
         if (
             values.get("repo_dirty") is not False
