@@ -105,6 +105,17 @@ def test_reconcile_uses_worker_exit_and_image_identity_without_running_again(
     assert len(fake.commands) == 1
 
 
+def test_execute_omits_apt_refresh_for_non_apt_runtime(runtime_checkout: Path) -> None:
+    scope = jobs.BuildScope(runtime_checkout, runtime_checkout.parent / "prefix")
+    plan = plan_exact_build(scope.checkout, scope.prefix, "comfyui", "default")
+    pending = jobs.approve_runtime_build(plan)
+    fake = DockerBuild()
+
+    jobs.run_runtime_build(scope, pending.identifier, run=fake.run, capture=fake.capture)
+
+    assert not any(arg.startswith("APT_REFRESH=") for arg in fake.commands[0])
+
+
 def test_retry_builds_saved_latest_bytes_without_resolving_again(
     runtime_checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -137,6 +148,10 @@ def test_retry_builds_saved_latest_bytes_without_resolving_again(
     assert completed.plan_sha256 == failed.plan_sha256 == plan.fingerprint
     assert completed.attempt != failed.attempt
     assert resolver.call_count == 1
+    refresh_args = [
+        arg for command in fake.commands for arg in command if arg.startswith("APT_REFRESH=")
+    ]
+    assert len(set(refresh_args)) == len(refresh_args) == 2
 
 
 def test_active_build_holds_writer_lease_until_cancelled(runtime_checkout: Path) -> None:

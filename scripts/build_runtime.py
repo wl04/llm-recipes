@@ -24,12 +24,20 @@ from recipe_ids import canonical_recipe_id
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build_command(context: Path, base: str, image: str | None, max_jobs: int) -> list[str]:
-    """Validate the build arguments and construct the Docker build command."""
+def build_command(
+    context: Path, base: str, image: str | None, max_jobs: int, *, attempt_id: str | None = None
+) -> list[str]:
+    """Construct Docker argv; an execution attempt refreshes opt-in APT layers."""
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}", base):
         raise ValueError("base_image must be pinned by SHA-256")
     if max_jobs < 1:
         raise ValueError("--max-jobs must be positive")
+    refresh = []
+    if (
+        attempt_id is not None
+        and "ARG APT_REFRESH" in (context / "Dockerfile").read_text().splitlines()
+    ):
+        refresh = ["--build-arg", f"APT_REFRESH={attempt_id}"]
     return [
         "sudo",
         "docker",
@@ -39,6 +47,7 @@ def build_command(context: Path, base: str, image: str | None, max_jobs: int) ->
         f"BASE_IMAGE={base}",
         "--build-arg",
         f"MAX_JOBS={max_jobs}",
+        *refresh,
         *(["--tag", image_reference(image)] if image is not None else []),
         str(context),
     ]
@@ -296,7 +305,8 @@ def execute_build(
     with build_guard(prefix, plan.image) as descriptors:
         _verify_plan(plan)
         checkout = revision if revision is not None else repository_revision(ROOT)
-        temporary_image = f"llm-recipes-build:{uuid.uuid4().hex}"
+        attempt_id = uuid.uuid4().hex
+        temporary_image = f"llm-recipes-build:{attempt_id}"
         with tempfile.TemporaryDirectory(prefix="llm-recipes-build-") as temporary:
             context = Path(temporary) / "container"
             _snapshot_context(plan, context)
@@ -307,6 +317,7 @@ def execute_build(
                 _required_string(lock, "base_image", "runtime lock"),
                 temporary_image,
                 plan.max_jobs,
+                attempt_id=attempt_id,
             )
             command[3:3] = [
                 "--iidfile",

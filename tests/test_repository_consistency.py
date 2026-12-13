@@ -1,6 +1,7 @@
 """Check contracts between checked-in recipes, runtimes, and authoring templates."""
 
 import json
+import re
 import shutil
 import tomllib
 from pathlib import Path
@@ -91,6 +92,44 @@ def test_build_matches_locked_base_image_for_runtime(runtime: Path) -> None:
 
     assert "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n" in dockerfile
     assert f"BASE_IMAGE={lock['base_image']}" in command
+
+
+@pytest.mark.parametrize(
+    "dockerfile",
+    sorted((ROOT / "runtimes").rglob("Dockerfile*")),
+    ids=lambda path: path.relative_to(ROOT).as_posix(),
+)
+def test_dockerfile_uses_live_sources_when_installing_apt_packages(dockerfile: Path) -> None:
+    instructions = dockerfile.read_text()
+
+    assert "snapshot.ubuntu.com" not in instructions.lower()
+    assert "snapshot.debian.org" not in instructions.lower()
+    assert not re.search(
+        r"(?:\bdeb(?:-src)?(?:\s+\[[^\]\n]+\])?|\bURIs:)\s+"
+        r"https?://[^\s'\"]*/\d{8}(?:T\d{6}Z)?\b",
+        instructions,
+        re.IGNORECASE,
+    )
+    if any(command in instructions for command in ("apt-get ", "apt install ")):
+        assert "ARG APT_REFRESH" in instructions.splitlines()
+
+
+def test_strata_apt_uses_live_noble_indexes_and_fails_on_fetch_errors() -> None:
+    dockerfile = (ROOT / "runtimes/strata/container/Dockerfile").read_text()
+    apt_layer = next(
+        line
+        for line in dockerfile.replace("\\\n", " ").splitlines()
+        if line.startswith("RUN ") and "apt-get" in line
+    )
+
+    assert "https://archive.ubuntu.com/ubuntu noble main universe" in apt_layer
+    assert "https://archive.ubuntu.com/ubuntu noble-updates main universe" in apt_layer
+    assert "https://security.ubuntu.com/ubuntu noble-security main universe" in apt_layer
+    assert "check-valid-until=no" not in apt_layer
+    assert apt_layer.count("Acquire::Retries=3") == 2
+    assert "update --error-on=any" in apt_layer
+    assert "install -y --no-install-recommends" in apt_layer
+    assert "/usr/local/share/llm-recipes/apt-packages.tsv" in apt_layer
 
 
 def test_templates_generate_current_guides_for_new_recipe(tmp_path: Path) -> None:

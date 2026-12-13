@@ -10,17 +10,27 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ROCM_PATH=/opt/rocm \
     HIP_PATH=/opt/rocm
 
-# A dated Ubuntu snapshot locks the distribution build dependencies.
-RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ARG APT_REFRESH
+RUN : "${APT_REFRESH:?Pass a fresh APT_REFRESH build argument}" \
+    && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
     && printf '%s\n' \
-       'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261111T000000Z noble main universe' \
-       'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261111T000000Z noble-updates main universe' \
-       'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261111T000000Z noble-security main universe' \
+       'deb https://archive.ubuntu.com/ubuntu noble main universe' \
+       'deb https://archive.ubuntu.com/ubuntu noble-updates main universe' \
+       'deb https://security.ubuntu.com/ubuntu noble-security main universe' \
        > /etc/apt/sources.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential ca-certificates git \
-       python3 python3-venv libnuma-dev libgomp1 libatomic1 libcurl4-openssl-dev \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get -o Acquire::Retries=3 update --error-on=any \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+       build-essential ca-certificates git python3 python3-venv libnuma-dev libgomp1 libatomic1 \
+       libcurl4-openssl-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && inventory=/usr/local/share/llm-recipes/apt-packages.tsv \
+    && mkdir -p "${inventory%/*}" \
+    && dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Architecture}\t${Version}\n' \
+       > "$inventory.status" \
+    && awk -F '\t' '$1 == "installed" { print $2 "\t" $3 "\t" $4 }' "$inventory.status" \
+       > "$inventory" \
+    && LC_ALL=C sort -o "$inventory" "$inventory" \
+    && rm "$inventory.status"
 
 COPY versions.lock.json requirements.lock build-requirements.lock fetch_sources.py check_image.py check_hip.cpp /opt/build/
 RUN python3 -m venv /opt/venv \

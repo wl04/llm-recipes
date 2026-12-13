@@ -84,7 +84,33 @@ def test_execute_build_records_immutable_identity_from_iidfile(tmp_path: Path) -
     assert len(commands) == 5
 
 
-@pytest.mark.parametrize("change", ["helper", "descriptor", "lock", "new-file"])
+@pytest.mark.parametrize("uses_apt", [False, True])
+def test_execute_build_refreshes_apt_only_for_images_that_use_it(
+    tmp_path: Path, uses_apt: bool
+) -> None:
+    runtime, pins = runtime_inputs(tmp_path)
+    if uses_apt:
+        (runtime / "container/Dockerfile").write_text(
+            "FROM ubuntu:24.04\nARG APT_REFRESH\nRUN apt-get update && apt-get install -y git\n"
+        )
+    plan = build_runtime.plan_build(runtime, pins)
+    refresh_args: list[str] = []
+
+    def fail_build(command: list[str], *, pass_fds: tuple[int, ...]) -> int:
+        assert command[:3] == ["sudo", "docker", "build"]
+        refresh_args.extend(arg for arg in command if arg.startswith("APT_REFRESH="))
+        return 1
+
+    for _ in range(2):
+        with pytest.raises(build_runtime.BuildFailed):
+            build_runtime.execute_build(
+                plan, run=fail_build, prefix=tmp_path / "prefix", revision={"commit": "test"}
+            )
+
+    assert len(set(refresh_args)) == len(refresh_args) == (2 if uses_apt else 0)
+
+
+@pytest.mark.parametrize("change", ["helper", "descriptor", "lock", "new-file", "dockerfile"])
 def test_execute_build_refuses_changed_inputs_before_execution(tmp_path: Path, change: str) -> None:
     runtime, pins = runtime_inputs(tmp_path)
     plan = build_runtime.plan_build(runtime, pins)
@@ -93,6 +119,7 @@ def test_execute_build_refuses_changed_inputs_before_execution(tmp_path: Path, c
         "descriptor": pins / "runtime.json",
         "lock": pins / "container/versions.lock.json",
         "new-file": runtime / "container/extra.py",
+        "dockerfile": runtime / "container/Dockerfile",
     }[change]
     if change == "descriptor":
         target.write_text('{"image":"example:other","engine":"example"}')

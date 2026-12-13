@@ -366,12 +366,15 @@ def run_runtime_build(
             )
         with build_guard(plan.prefix, plan.image) as guards:
             validate_runtime_build(plan)
-            job = replace(job, state="running", attempt=uuid4().hex, returncode=None)
+            attempt_id = uuid4().hex
+            job = replace(job, state="running", attempt=attempt_id, returncode=None)
             attempt = job.attempt_directory(scope)
             _mkdir(attempt, exist_ok=False)
             context = attempt / "container"
             write_build_context(plan.inputs, context)
-            command = build_command(context, plan.base_image, None, plan.max_jobs)
+            command = build_command(
+                context, plan.base_image, None, plan.max_jobs, attempt_id=attempt_id
+            )
             command[3:3] = ["--platform", "linux/amd64", "--iidfile", str(attempt / "image-id")]
             for key, value in _labels(job).items():
                 command[3:3] = ["--label", f"{key}={value}"]

@@ -17,6 +17,10 @@ Docker needs access to `/dev/kfd` and `/dev/dri`. The recipe's build command rea
 
 The builder chooses the source layout from the runtime lock. CMake uses the physical upstream directories; `/opt/src/strata` is the runtime path. Vision configures before the HIP engine build, so an unsupported source layout or missing CMake dependency fails before compilation.
 
+Strata builds install the latest available versions of the required APT packages from Ubuntu 24.04 (`noble`, `noble-updates`, and `noble-security`). The ROCm base image digest, source revisions, and Python dependency hashes remain pinned. Each build attempt refreshes the APT indexes; the resulting image records installed package names, architectures, and versions in `/usr/local/share/llm-recipes/apt-packages.tsv`.
+
+The installer refuses to replace a snapshot if an installed adoption or its rollback baseline is bound to a different build context. If it refuses, keep the existing selection and image intact and validate the candidate under a separate user or home directory with its own installation prefix and shims.
+
 ## Preparation
 
 Set `LLM_RECIPES_HOME` before preparation and launch to select the data root (default `~/llm-recipes`). Put restored GGUF shards in `<data-root>/models/<model-id>/`, keeping the relative paths in `config/models.lock.json`. Preparation checks their size and SHA-256, downloads only missing locked shards, and never replaces conflicting source files. Recipes with the same `model_id` use the same source bundle. Packs, tokenizer outputs, MTP conversions, and receipts live in the recipe's `prepared/` directory.
