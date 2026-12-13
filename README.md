@@ -28,7 +28,7 @@ The launcher uses [service-first recipe identifiers](docs/launcher.md#recipe-ide
    llm-recipes list
    ```
 
-2. Open the chosen recipe's `setup.md` (table below). It covers building the container image and preparing model weights — multi-gigabyte downloads with tens of gigabytes of free disk. Prepared models live under `~/llm-recipes/recipes/<recipe-id>/`. For downloads with an expected SHA-256, the preparers can reuse matching files from other recipes or shared projectors in the same data root.
+2. Open the chosen recipe's `setup.md` (table below). It covers building the container image and preparing model weights — multi-gigabyte downloads with tens of gigabytes of free disk. Model files live under the data root (`~/llm-recipes` by default), either in `models/` for shared inputs or in `recipes/<recipe-id>/` for recipe-owned outputs. For downloads with an expected SHA-256, the preparers can reuse matching files from other recipes or shared projectors in the same data root.
 
 3. Serve the prepared model on localhost. This example uses the ExLlamaV3 recipe.
 
@@ -41,7 +41,7 @@ The launcher uses [service-first recipe identifiers](docs/launcher.md#recipe-ide
    llm-recipes stop "$recipe"
    ```
 
-   The text-generation API is OpenAI-compatible at `http://127.0.0.1:<port>/v1` (port per recipe: 8080 Strata, 5000 TabbyAPI). Connect [Pi](docs/clients/pi.md) from the recipe's `config/pi.models.json` or any OpenAI client.
+   The text-generation API is OpenAI-compatible at `http://127.0.0.1:<port>/v1` (port per recipe: 8080 Strata, 5000 TabbyAPI, 8090 Radiance). Use an OpenAI client or, where the recipe supplies `config/pi.models.json`, [Pi](docs/clients/pi.md).
    [ComfyUI](recipes/comfyui/setup.md) instead serves its browser app at <http://127.0.0.1:8188/> and has a separate image-generation check.
 
 4. For an ExLlamaV3 baseline, run `llm-recipes-baseline run tabbyapi-qwen3.8-27b-exl3`. Published measurements live in each recipe's dated experiment folders.
@@ -62,6 +62,7 @@ After installation, open `llm-recipes tui`, choose **Prepare** for a recipe, the
 | Qwen3.8-Flash-Next · ISTA IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/strata-qwen3.8-flash-next-ista-iq3-xxs/recipe.md) |
 | Qwen3.8-Flash-Next · Unsloth UD-IQ3_XXS GGUF | Strata · ROCm | [Open recipe](recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/recipe.md) |
 | Qwen3.8-Flash-Next · Unsloth UD-IQ4_XS GGUF | Strata · ROCm | [Open recipe](recipes/strata-qwen3.8-flash-next-unsloth-ud-iq4-xs/recipe.md) |
+| Qwen4-35B-A3B · IQ4R v4 RAD | Radiance · ROCm (qualification pending) | [Open recipe](recipes/radiance-qwen4-35b-a3b-iq4r-v4/recipe.md) |
 | Stable Diffusion v1.5 (smoke workflow) | ComfyUI · ROCm | [Open recipe](recipes/comfyui/recipe.md) |
 
 For example, the same Unsloth recipe has baselines on the [RX 9070 XT (006)](recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/006-2026-11-29-baseline/summary.md) and the [Radeon AI PRO R9700 (007)](recipes/strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs/007-2026-12-07-baseline/summary.md).

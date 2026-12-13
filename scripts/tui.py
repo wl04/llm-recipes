@@ -33,6 +33,7 @@ from launcher import (
     validate_options,
 )
 from preparation_tui import PreparationJobsScreen, PreparationScreen
+from radiance_gpu import radiance_device
 from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe, require_ready
 from removal_tui import RemovalScreen
 from rich.text import Text
@@ -240,10 +241,12 @@ def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
                 "and reopen it"
             )
         require_ready(selected, options)
+        device = radiance_device() if selected.adapter == "radiance" else None
         command = start_command(
             selected,
             options,
-            groups=gpu_groups(),
+            groups=[] if device else gpu_groups(),
+            radiance_gpu=device,
             uid=os.getuid(),
             gid=os.getgid(),
             warn=warnings.append,
@@ -369,9 +372,11 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
                     with Horizontal(classes="launch-row"):
                         yield Label("Context tokens")
                         yield ContextField(recipe.context)
+                if len(capabilities.draft_modes) > 1:
                     with Horizontal(classes="launch-row"):
                         yield Label("Drafting")
                         yield Switch(recipe.draft == "on", id="launch-draft")
+                if len(capabilities.vision_modes) > 1:
                     with Horizontal(classes="launch-row"):
                         yield Label("Vision")
                         yield Select(
@@ -414,7 +419,9 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
         context = None
         if capabilities.llm_options:
             context = self._number("context", "Context")
+        if len(capabilities.draft_modes) > 1:
             draft = "on" if self.query_one("#launch-draft", Switch).value else "off"
+        if len(capabilities.vision_modes) > 1:
             vision = str(self.query_one("#launch-vision", Select).value)
         options = resolve_launch_options(
             self.recipe,
@@ -466,7 +473,9 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
             capabilities = ADAPTER_CAPABILITIES[recipe.adapter]
             if capabilities.llm_options:
                 self._field("context").value = str(recipe.context)
+            if len(capabilities.draft_modes) > 1:
                 self.query_one("#launch-draft", Switch).value = recipe.draft == "on"
+            if len(capabilities.vision_modes) > 1:
                 self.query_one("#launch-vision", Select).value = recipe.vision
             if capabilities.api_monitor:
                 self.query_one("#launch-api-monitor", Checkbox).value = False

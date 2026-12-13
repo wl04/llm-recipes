@@ -300,6 +300,24 @@ def test_configure_launch_uses_recipe_defaults_independently_of_prepare(
     ]
 
 
+@pytest.mark.parametrize(("key", "prefix"), [("p", "prep"), ("s", "launch")])
+def test_recipe_form_hides_unsupported_controls_for_radiance(key: str, prefix: str) -> None:
+    recipe = replace(RECIPE, adapter="radiance", engine="radiance", draft="off")
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            app._fill_recipes({recipe.name: recipe})
+            await pilot.press(key)
+
+            assert app.screen.query(f"#{prefix}-{'root' if key == 'p' else 'context'}")
+            assert not app.screen.query(f"#{prefix}-draft")
+            assert not app.screen.query(f"#{prefix}-vision")
+            assert not app.screen.query(f"#{prefix}-api-monitor")
+
+    asyncio.run(scenario())
+
+
 def test_removal_keys_open_the_matching_preview_flow() -> None:
     async def scenario() -> None:
         app = make_app()

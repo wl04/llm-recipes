@@ -396,7 +396,7 @@ def recipe(roots: tuple[Path, Path], tmp_path: Path) -> Recipe:
     runtime = tmp_path / "runtimes/radiance/releases/v2.9.0"
     (runtime / "container").mkdir(parents=True)
     (runtime / "runtime.json").write_text('{"image": "test/radiance:2.9.0"}')
-    (runtime / "container/versions.lock.json").write_text('{"gpu_arch": "gfx1201"}')
+    (runtime / "container/versions.lock.json").write_text('{"architecture": "gfx1201"}')
     scripts = runtime.parents[1] / "scripts"
     scripts.mkdir()
     (scripts / "serve.sh").write_text("#!/bin/sh\n")
@@ -428,14 +428,13 @@ def mock_host(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(
         doctor,
-        "inspect_command",
+        "check_radiance_image",
         lambda *args: doctor.Finding(
             "Image",
             "PASS",
             "sha256:" + "a" * 64,
         ),
     )
-    monkeypatch.setattr(recipe_preparation, "_build_label", lambda _: None)
     monkeypatch.setattr(
         doctor,
         "radiance_device",

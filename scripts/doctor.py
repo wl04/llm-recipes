@@ -9,8 +9,10 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit
 
+from build_runtime import verified_radiance_image
 from check_comfyui import load_checkpoint, read_object
 from command_hints import command_hint
+from docker_endpoint import DockerEngine
 from exl3_artifacts import (
     check_conversion,
     check_locked_file,
@@ -84,6 +86,23 @@ def inspect_command(name: str, arguments: list[str], fix: str) -> Finding:
         return Finding(name, "PASS", result.stdout.strip())
     except (OSError, subprocess.TimeoutExpired) as error:
         return Finding(name, "FAIL", f"{error}. {fix}", code="unavailable")
+
+
+def check_radiance_image(recipe: Recipe) -> Finding:
+    """Observe the pinned build without starting a container or refreshing credentials."""
+    try:
+        engine = DockerEngine.current(interactive=False)
+        identity = verified_radiance_image(recipe.runtime_source, recipe.runtime_directory, engine)
+    except subprocess.CalledProcessError as error:
+        detail = str(error.stderr or "Docker image inspection failed").strip()
+        if "no such image:" in detail.lower():
+            return Finding("Image", "FAIL", detail, code="missing")
+        return Finding("Image", "FAIL", detail, code="unavailable")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return Finding("Image", "FAIL", str(error), code="unavailable")
+    except ValueError as error:
+        return Finding("Image", "FAIL", str(error), code="invalid")
+    return Finding("Image", "PASS", identity)
 
 
 def failure_code(error: BaseException) -> str:
@@ -490,7 +509,9 @@ def diagnose(recipe: Recipe, models: Path, *, devices: Path = Path("/dev")) -> l
     findings = [docker]
     if docker.status == "PASS":
         findings.append(
-            inspect_command(
+            check_radiance_image(recipe)
+            if recipe.adapter == "radiance"
+            else inspect_command(
                 "Image",
                 ["image", "inspect", recipe.image, "--format", "{{.Id}}"],
                 "Build the image using the runtime guide.",

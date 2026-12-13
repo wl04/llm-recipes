@@ -212,10 +212,14 @@ def inspect_recipe(
         _runtime(effective),
     ]
     if host.docker.status == "PASS":
-        image = doctor.inspect_command(
-            "Image",
-            ["image", "inspect", recipe.image, "--format", "{{.Id}}"],
-            "Use explicit preparation if the selected image is missing.",
+        image = (
+            doctor.check_radiance_image(recipe)
+            if recipe.adapter == "radiance"
+            else doctor.inspect_command(
+                "Image",
+                ["image", "inspect", recipe.image, "--format", "{{.Id}}"],
+                "Use explicit preparation if the selected image is missing.",
+            )
         )
         if image.status == "PASS" and (
             not image.detail or (recipe.selection is not None and image.detail != recipe.image)
@@ -232,7 +236,7 @@ def inspect_recipe(
                 "image",
                 image,
                 failure="blocked"
-                if pinned_missing
+                if pinned_missing or image.code == "invalid"
                 else ("needs-preparation" if image.code == "missing" else "unknown"),
                 actions=("refresh",)
                 if pinned_missing
@@ -263,7 +267,9 @@ def inspect_recipe(
             ReadinessFinding(
                 "verification",
                 "skipped",
-                "GPU execution, image build-lock verification, "
+                "GPU execution and weight rehashing were not performed."
+                if recipe.adapter == "radiance"
+                else "GPU execution, image build-lock verification, "
                 "and weight rehashing were not performed.",
                 required=False,
             ),

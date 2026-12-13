@@ -35,6 +35,7 @@ from launcher import (
     status_query_command,
 )
 from preparation_cli import operation_command, prepare_command
+from radiance_gpu import radiance_device
 from readiness import NotReadyError, inspect_recipe, require_ready
 from recipe_ids import canonical_recipe_id
 from removal_cli import recover_command, removal_command
@@ -395,7 +396,15 @@ def _start(recipe: Recipe, args: argparse.Namespace) -> int:
 def _launch_ready(recipe: Recipe, options: LaunchOptions) -> int:
     name = options.name
     uid, gid = os.getuid(), os.getgid()
-    command = start_command(recipe, options, groups=gpu_groups(), uid=uid, gid=gid)
+    device = radiance_device() if recipe.adapter == "radiance" else None
+    command = start_command(
+        recipe,
+        options,
+        groups=[] if device else gpu_groups(),
+        uid=uid,
+        gid=gid,
+        radiance_gpu=device,
+    )
     prepare_start(recipe, options)
     print(f"Instance: {name}\nPersistent logs: {options.logs}", flush=True)
     if ADAPTER_CAPABILITIES[recipe.adapter].llm_options:

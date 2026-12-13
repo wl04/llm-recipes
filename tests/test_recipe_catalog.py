@@ -16,7 +16,11 @@ RENAMED = (
 
 
 def test_discover_recipes_lists_only_canonical_catalog_entries() -> None:
-    assert set(discover_recipes(ROOT / "recipes")) == {"comfyui", *(new for _, new in RENAMED)}
+    assert set(discover_recipes(ROOT / "recipes")) == {
+        "comfyui",
+        "radiance-qwen4-35b-a3b-iq4r-v4",
+        *(new for _, new in RENAMED),
+    }
 
 
 @pytest.mark.parametrize(("old", "new"), RENAMED)

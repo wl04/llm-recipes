@@ -16,10 +16,13 @@ from pathlib import Path
 from typing import Protocol
 
 from baseline.host import repository_revision
+from docker_endpoint import DockerEngine
 from launcher import discover_recipes, file_sha256, gpu_access_args, gpu_groups, image_reference
 from lifecycle_locks import build_guard, run_with_guard
 from paths import runtime_prefix
+from radiance_gpu import radiance_device, radiance_gpu_args
 from recipe_ids import canonical_recipe_id
+from serving_start import create_serving_container
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,6 +67,51 @@ def image_check_command(image_id: str, groups: list[int]) -> list[str]:
         *gpu_access_args(groups),
         image_reference(image_id),
     ]
+
+
+def radiance_image_check_command(image_id: str, *, uid: int, gid: int) -> list[str]:
+    """Build the offline probe command for one gfx1201 and an immutable image."""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        raise ValueError("Radiance image check requires an immutable image ID")
+    return [
+        "sudo",
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--init",
+        "--user",
+        f"{uid}:{gid}",
+        *radiance_gpu_args(radiance_device()),
+        image_id,
+    ]
+
+
+def run_radiance_image_check(image_id: str) -> int:
+    """Bound the model-free probe on the host even if the in-image deadline stalls."""
+    probe = radiance_image_check_command(image_id, uid=os.getuid(), gid=os.getgid())
+    name = f"llm-recipes-radiance-check-{uuid.uuid4().hex}"
+    engine = DockerEngine.current(interactive=True)
+    probe[3:3] = ["--name", name]
+    container = create_serving_container(probe, engine)
+    command = container.start_command(attached=True)
+    try:
+        return subprocess.run(command, check=False, timeout=65).returncode
+    except (KeyboardInterrupt, subprocess.TimeoutExpired) as error:
+        cleanup_engine = DockerEngine(engine.endpoint, interactive=False)
+        cleanup = subprocess.run(
+            cleanup_engine.argv("container", "rm", "--force", container.identity),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if cleanup.returncode and f"No such container: {container.identity}" not in cleanup.stderr:
+            raise ValueError(
+                f"Radiance probe cleanup failed; inspect container {container.identity}"
+            ) from error
+        raise
 
 
 def comfyui_build_fingerprint(context: Path) -> str:
@@ -226,6 +274,25 @@ def build_fingerprint(
             sort_keys=True,
         ).encode()
     ).hexdigest()
+
+
+def verified_radiance_image(runtime: Path, pins: Path, engine: DockerEngine) -> str:
+    """Resolve the exact managed build on the daemon that will run it."""
+    plan = plan_build(runtime, pins)
+    data = engine.observe("image", "inspect", "--format", "{{json .}}", plan.image)
+    metadata = _json_object(data.encode(), "Docker image inspection")
+    identity = metadata.get("Id")
+    config = metadata.get("Config")
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    if (
+        not isinstance(identity, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity)
+        or not isinstance(labels, dict)
+        or labels.get("io.llm-recipes.build-inputs") != plan.fingerprint
+        or labels.get("io.llm-recipes.build-target") != plan.image
+    ):
+        raise ValueError(f"Radiance image {plan.image} lacks matching managed build provenance")
+    return identity
 
 
 def _verify_plan(plan: BuildPlan) -> None:
@@ -418,6 +485,8 @@ def main(argv: list[str] | None = None) -> int:
         image_id = str(result["image_id"])
         print(json.dumps(result, indent=2), flush=True)
         if args.check:
+            if runtime.name == "radiance":
+                return run_radiance_image_check(image_id)
             return subprocess.run(
                 image_check_command(image_id, gpu_groups()),
                 check=False,

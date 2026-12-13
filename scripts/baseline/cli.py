@@ -531,6 +531,8 @@ def _run_scoped(
         )
     if recipe.adapter == "comfyui":
         return _usage("ComfyUI does not expose an OpenAI API; use scripts/check_comfyui.py")
+    if recipe.adapter == "radiance":
+        return _usage("Radiance is not supported by the baseline harness")
     try:
         recipe = select_image(recipe, args.runtime_image)
     except ValueError as error:

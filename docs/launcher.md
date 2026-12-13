@@ -306,6 +306,7 @@ On the Recipes tab, select a recipe and press **p** to open **Prepare**. Choose 
 On the Recipes tab, select a recipe and press **s** to open **Configure launch**. The form starts with the recipe defaults, independently of Prepare. Press **Enter** on **Start** to accept them, or use **Tab** and **Shift+Tab** to edit the instance name, context, drafting, vision, and host port. Type a value in **Context tokens**. Click its arrow or press **Down** to choose a preset from 32,768 to 262,144 in steps of 32,768. Strata recipes also offer an **Enable API request monitor** checkbox. The form shows the effective data root and release, the API address, and the log directory. **Start** checks readiness afresh and starts the service without building or preparing anything. **Reset defaults** restores the form, and **Esc** cancels before launch. Overrides apply to this instance.
 
 The ComfyUI form shows only the instance name and port, with a preview of its browser address.
+The [Radiance](runtimes/radiance.md) form offers instance name, context, and port only. Its recipe uses a pinned image and shared `.rad` file; drafting and vision are off, and no Pi preset is generated.
 
 If readiness or Docker rejects the start, the form keeps your values and shows the error. After Docker accepts it, the dashboard switches to Instances and selects the new instance when it appears. The status shows its API address while the model loads. Select a running instance and open its dashboard link. Strata opens its web app with the Monitor tab, and TabbyAPI opens its status page. Use **l** to follow logs, **x** to stop the selected instance, **r** to refresh, and **q** to quit. **Esc** closes the log view. Closing the dashboard leaves running instances active.
 
@@ -338,18 +339,19 @@ The launcher discovers `recipes/*/config/launch.json`. The recipe directory supp
 | `runtime` | Directory identifier under `runtimes/`, such as `strata` or `exllamav3-tabbyapi` |
 | `port` | Container API port and default host port |
 | `context` | Default context capacity |
-| `draft` | Default `on` or `off` |
-| `vision` | TabbyAPI: `on/off`; Strata: `cpu/off` |
+| `draft` | Default `on` or `off`; Radiance: `off` only |
+| `vision` | TabbyAPI: `on/off`; Strata: `cpu/off`; Radiance: `off` |
 
-Container recipes can select `<runtime>/releases/<build-key>` to use release-specific pins with the shared serving scripts. Installed commands honor the recipe’s [locally adopted release](#upgrade-a-container-runtime). The selected runtime's `runtime.json` defines `adapter`, `engine`, and `image`. Set `engine_version` to the engine’s reported version. Use `engine_source_version` when the source tag or distance from that tag adds detail, such as `v0.2.13 + 95 commits`. `start`, `doctor`, and `readiness` accept `--runtime-image` for a candidate image with the selected runtime lock when using an unadopted recipe. The launcher validates the runtime identifier and serving entry point before constructing a command. The recipe's data folder is `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name and not configurable. Native server settings remain recipe-local. Keep the native server port equal to the manifest port; `--port` changes only the host mapping. The [container recipe template](../templates/container/config/launch.json) selects the shared ExLlamaV3/TabbyAPI runtime.
+Container recipes can select `<runtime>/releases/<build-key>` to use release-specific pins with the shared serving scripts. Installed commands honor the recipe’s [locally adopted release](#upgrade-a-container-runtime). The selected runtime's `runtime.json` defines `adapter`, `engine`, and `image`. Set `engine_version` to the engine’s reported version. Use `engine_source_version` when the source tag or distance from that tag adds detail, such as `v0.2.13 + 95 commits`. `start`, `doctor`, and `readiness` accept `--runtime-image` for a candidate image with the selected runtime lock on supported unadopted recipes. Radiance only accepts the pinned recipe image. The launcher validates the runtime identifier and serving entry point before constructing a command. The recipe's data folder is `<data home>/recipes/<recipe-id>/`, derived from the recipe folder name and not configurable. Native server settings remain recipe-local. Keep the native server port equal to the manifest port; `--port` changes only the host mapping. The [container recipe template](../templates/container/config/launch.json) selects the shared ExLlamaV3/TabbyAPI runtime.
 
 ## Shared runtimes
 
 [ExLlamaV3 / TabbyAPI](runtimes/exllamav3-tabbyapi.md) and [Strata](runtimes/strata.md) each own a container build, dependency locks, preparation helpers, serving integration, and API checks. Multiple recipes can select one runtime while keeping their model locks, native configuration, data directories, and results independent. Select a recipe directly; model variants use separate recipe identifiers.
 
 [ComfyUI](runtimes/comfyui.md) provides a local browser service and a native image workflow check.
+[Radiance](runtimes/radiance.md) provides a pinned native text service for one AMD `gfx1201` device.
 
-The launcher mounts the selected recipe at `/recipes/<recipe-id>`, runtime at `/runtime`, shared helpers at `/repo-scripts`, and prepared models at `/models`, all read-only. It mounts `/cache` and `/logs` writable, then calls the runtime's `scripts/serve.py` with the adapter's options. ComfyUI also mounts its recipe's `input/`, `output/`, and `user/` folders writable.
+The launcher mounts the selected recipe at `/recipes/<recipe-id>`, runtime at `/runtime`, shared helpers at `/repo-scripts`, and prepared models at `/models`, all read-only. It mounts `/cache` and `/logs` writable, then calls the runtime's serving script with the adapter's options. ComfyUI also mounts its recipe's `input/`, `output/`, and `user/` folders writable.
 
 [`scripts/launch.py`](../scripts/launch.py) handles CLI presentation. [`scripts/launcher.py`](../scripts/launcher.py) handles discovery, validation, command planning, and lifecycle operations. Docker labels record instance, recipe, runtime, API-server adapter, and engine. API-server integrations remain distinct from inference engines.
 

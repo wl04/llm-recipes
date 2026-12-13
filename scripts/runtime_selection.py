@@ -14,7 +14,7 @@ def runtime_identifier(value: object) -> str:
     """Validate a runtime name or release path relative to the runtimes directory."""
     if not isinstance(value, str) or not re.fullmatch(
         r"(?:[a-z0-9][a-z0-9-]*|"
-        r"(?:strata|exllamav3-tabbyapi|comfyui)/releases/v[0-9][A-Za-z0-9.-]*)",
+        r"(?:strata|exllamav3-tabbyapi|comfyui|radiance)/releases/v[0-9][A-Za-z0-9.-]*)",
         value,
     ):
         raise ValueError("invalid runtime identifier")

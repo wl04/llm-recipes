@@ -62,10 +62,11 @@ class PreparationScreen(ModalScreen[str]):
             with Horizontal(classes="prep-row"):
                 yield Label("Data root")
                 yield Input(str(self.models), id="prep-root", compact=True)
-            if capabilities.llm_options:
+            if len(capabilities.draft_modes) > 1:
                 with Horizontal(classes="prep-row"):
                     yield Label("Drafting")
                     yield Switch(recipe.draft == "on", id="prep-draft")
+            if len(capabilities.vision_modes) > 1:
                 with Horizontal(classes="prep-row"):
                     yield Label("Vision")
                     yield Select(
@@ -75,7 +76,7 @@ class PreparationScreen(ModalScreen[str]):
                         id="prep-vision",
                         compact=True,
                     )
-            elif recipe.adapter == "comfyui":
+            if recipe.adapter == "comfyui":
                 locks = recipe.directory / "config/workflows"
                 workflows = sorted(
                     path.name.removesuffix(".lock.json") for path in locks.glob("*.lock.json")
@@ -193,10 +194,12 @@ class PreparationScreen(ModalScreen[str]):
     def _read_inputs(self) -> _PreparationInputs:
         root = self.query_one("#prep-root", Input).value.strip()
         draft = vision = asset = None
-        if ADAPTER_CAPABILITIES[self.recipe.adapter].llm_options:
+        capabilities = ADAPTER_CAPABILITIES[self.recipe.adapter]
+        if len(capabilities.draft_modes) > 1:
             draft = "on" if self.query_one("#prep-draft", Switch).value else "off"
+        if len(capabilities.vision_modes) > 1:
             vision = str(self.query_one("#prep-vision", Select).value)
-        elif self.recipe.adapter == "comfyui":
+        if self.recipe.adapter == "comfyui":
             selected = str(self.query_one("#prep-asset", Select).value)
             asset = None if selected == "service" else selected
         return _PreparationInputs(root, draft, vision, asset)

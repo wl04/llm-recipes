@@ -16,6 +16,7 @@ from baseline_data import sample_results
 from check_comfyui import load_checkpoint
 from install import RUNTIME_REQUIREMENTS
 from launcher import discover_recipes
+from radiance_settings import load_radiance_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPES = discover_recipes(ROOT / "recipes")
@@ -45,6 +46,12 @@ def test_recipe_matches_preparation_and_client_with_native_configuration(name: s
         assert recipe.port == 8188
         return
     config = recipe.directory / "config"
+    if recipe.adapter == "radiance":
+        native = load_radiance_settings(recipe.directory)
+        assert native["server"]["port"] == recipe.port
+        assert native["models"]["qwen4-35b-a3b"]["max-model-len"] == recipe.context
+        assert not (config / "pi.models.json").exists()
+        return
     lock = json.loads((config / "models.lock.json").read_text())
     root = Path("/models") / "recipes" / recipe.name
     if recipe.adapter == "strata":

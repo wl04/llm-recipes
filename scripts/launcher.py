@@ -22,6 +22,8 @@ from local_artifacts import reserve_output
 from model_artifacts import artifact_path
 from prepare_comfyui_models import serving_checkpoints, verify_checkpoint_for_use
 from private_records import read_bounded_record
+from radiance_gpu import RadianceDevice, radiance_gpu_args
+from radiance_settings import MAX_RADIANCE_CONTEXT, render_radiance_settings
 from runtime_selection import (
     RuntimePin,
     SelectionStack,
@@ -76,7 +78,7 @@ class Recipe:
             lock = json.loads(path.read_text())
         except (OSError, ValueError) as error:
             raise ValueError(f"Cannot read GPU architecture from {path}: {error}") from error
-        key = "architecture" if self.adapter == "strata" else "gpu_arch"
+        key = "architecture" if self.adapter in {"strata", "radiance"} else "gpu_arch"
         arch = lock.get(key) if isinstance(lock, dict) else None
         if not isinstance(arch, str) or not arch:
             raise ValueError(f"{path}: missing GPU architecture")
@@ -114,12 +116,19 @@ class AdapterCapabilities:
     dashboard_path: str
     api_monitor: bool = False
     llm_options: bool = True
+    draft_modes: tuple[str, ...] = ("on", "off")
+    sync_pi: bool = True
 
 
 ADAPTER_CAPABILITIES = {
     "tabbyapi": AdapterCapabilities(("on", "off"), dashboard_path="/ui/status"),
     "strata": AdapterCapabilities(("cpu", "off"), dashboard_path="/", api_monitor=True),
-    "comfyui": AdapterCapabilities((), dashboard_path="/", llm_options=False),
+    "comfyui": AdapterCapabilities(
+        (), dashboard_path="/", llm_options=False, draft_modes=(), sync_pi=False
+    ),
+    "radiance": AdapterCapabilities(
+        ("off",), dashboard_path="/", draft_modes=("off",), sync_pi=False
+    ),
 }
 
 
@@ -144,9 +153,15 @@ def validate_options(options: LaunchOptions, adapter: str = "tabbyapi") -> None:
         return
     if options.context < 1024 or options.context > 999999999 or options.context % 256:
         raise ValueError("context must be at least 1024 and a multiple of 256 (at most 9 digits)")
-    if options.draft not in ("on", "off") or options.vision not in capabilities.vision_modes:
+    if adapter == "radiance" and options.context > MAX_RADIANCE_CONTEXT:
+        raise ValueError(f"Radiance context cannot exceed {MAX_RADIANCE_CONTEXT}")
+    if (
+        options.draft not in capabilities.draft_modes
+        or options.vision not in capabilities.vision_modes
+    ):
         raise ValueError(
-            f"{adapter}: draft must be on/off; vision must be {capabilities.vision_modes}"
+            f"{adapter}: draft must be {'/'.join(capabilities.draft_modes)}; "
+            f"vision must be {capabilities.vision_modes}"
         )
 
 
@@ -192,6 +207,10 @@ def select_image(recipe: Recipe, override: str | None) -> Recipe:
     """Select an image for this invocation without editing the runtime descriptor."""
     if override is None:
         return recipe
+    if recipe.adapter == "radiance":
+        if override != recipe.image:
+            raise ValueError(f"{recipe.name}: requires the pinned Radiance image {recipe.image}")
+        return recipe
     if recipe.selection is not None and override != recipe.image:
         raise ValueError(f"{recipe.name}: image override disagrees with verified runtime")
     image = image_reference(override)
@@ -216,6 +235,7 @@ def runtime_settings(runtime: Path, *, bounded: bool = False) -> dict[str, str]:
         ("tabbyapi", "exllamav3"),
         ("strata", "strata"),
         ("comfyui", "comfyui"),
+        ("radiance", "radiance"),
     }:
         raise ValueError("Unsupported adapter/engine combination")
     image_reference(settings["image"])
@@ -224,6 +244,8 @@ def runtime_settings(runtime: Path, *, bounded: bool = False) -> dict[str, str]:
 
 def apply_runtime_pin(canonical: Recipe, snapshot: Path, pin: RuntimePin) -> Recipe:
     """Apply only a verified runtime closure to the canonical recipe."""
+    if canonical.adapter == "radiance":
+        raise ValueError(f"{canonical.name}: Radiance does not support runtime adoption")
     runtime = pin.directory(snapshot)
     source = runtime.parents[1] if "/" in pin.runtime else runtime
     if pin.runtime.split("/")[0] != canonical.runtime.split("/")[0]:
@@ -322,7 +344,7 @@ def discover_recipes(
                 data.update(context=0, draft="off", vision="off")
             image_reference(settings["image"])
             source = runtime.parents[1] if "/" in data["runtime"] else runtime
-            if not (source / "scripts/serve.py").is_file():
+            if not (source / "scripts" / serving_script(settings["adapter"])).is_file():
                 raise ValueError("runtime serving entry point is missing")
             folder = manifest.parent.parent.resolve()
             recipe = Recipe(
@@ -372,10 +394,17 @@ def mount(source: Path, destination: str, readonly: bool = False) -> list[str]:
 COMFYUI_MODELS = "/opt/src/ComfyUI/models"
 
 
+def serving_script(adapter: str) -> str:
+    """Return the runtime-side serving entry point for an adapter."""
+    return "serve.sh" if adapter == "radiance" else "serve.py"
+
+
 def engine_command(recipe: Recipe, options: LaunchOptions) -> list[str]:
     """Translate launch options into the recipe's native entry point."""
     if recipe.adapter not in ADAPTER_CAPABILITIES:
         raise ValueError(f"No serving adapter for {recipe.name}")
+    if recipe.adapter == "radiance":
+        return ["/bin/sh", f"/runtime/scripts/{serving_script(recipe.adapter)}"]
     if recipe.adapter == "comfyui":
         return [
             "python3",
@@ -417,6 +446,7 @@ def start_command(
     gid: int,
     repo_scripts: Path | None = None,
     warn: Callable[[str], None] | None = None,
+    radiance_gpu: RadianceDevice | None = None,
 ) -> list[str]:
     """Build Docker argv without changing files; report optional assets omitted for safety."""
     validate_options(options, recipe.adapter)
@@ -455,7 +485,14 @@ def start_command(
             "120",
         ]
     command += ["--user", f"{uid}:{gid}"]
-    command += gpu_access_args(groups)
+    if recipe.adapter == "radiance":
+        command += radiance_gpu_args(radiance_gpu)
+        config = render_radiance_settings(
+            recipe.directory, port=recipe.port, context=options.context
+        )
+        command += ["--env", f"LLM_RECIPES_RADIANCE_CONFIG={config}"]
+    else:
+        command += gpu_access_args(groups)
     command += [
         "--publish",
         f"127.0.0.1:{port}:{recipe.port}",
@@ -553,7 +590,7 @@ def prepare_start(recipe: Recipe, options: LaunchOptions) -> None:
             paths.create_managed_directory(source)
     if not options.models.is_dir():
         raise ValueError(f"Model directory does not exist: {options.models}")
-    if not (recipe.runtime_source / "scripts/serve.py").is_file():
+    if not (recipe.runtime_source / "scripts" / serving_script(recipe.adapter)).is_file():
         raise ValueError(f"Missing serving entry point in {recipe.directory}")
     if recipe.adapter != "comfyui":
         paths.create_managed_directory(artifact_path(writable_root, ".cache"))
@@ -699,7 +736,9 @@ def recipe_config_files(recipe: Recipe) -> list[Path]:
     """Recipe configuration files that pin the served behaviour, in stable order."""
     if recipe.adapter == "comfyui":
         return [recipe.directory / "config" / name for name in ("launch.json", "models.lock.json")]
-    engine_file = "tabby.yml" if recipe.adapter == "tabbyapi" else "strata.json"
+    engine_file = {"tabbyapi": "tabby.yml", "strata": "strata.json", "radiance": "radiance.yaml"}[
+        recipe.adapter
+    ]
     names = ("launch.json", engine_file, "models.lock.json")
     return [recipe.directory / "config" / name for name in names]
 
@@ -855,7 +894,20 @@ def start_with_facts(
     """Publish facts once Docker starts the particular container created by this command."""
     try:
         engine = DockerEngine.current(interactive=interactive)
-        container = create_serving_container(command, engine)
+        if recipe.adapter == "radiance":
+            from build_runtime import verified_radiance_image
+
+            position = len(command) - len(engine_command(recipe, options)) - 1
+            if position < 3 or command[position] != recipe.image:
+                raise ValueError("Unexpected Radiance serving image argument")
+            daemon = engine.identity()
+            identity = verified_radiance_image(
+                recipe.runtime_source, recipe.runtime_directory, engine
+            )
+            command = [*command[:position], identity, *command[position + 1 :]]
+            container = create_serving_container(command, engine, expected_daemon=daemon)
+        else:
+            container = create_serving_container(command, engine)
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or "").strip() or "Docker could not create the container"
         return error.returncode, detail
@@ -887,7 +939,7 @@ def start_with_facts(
             failure = str(error)
             return True
 
-        if ADAPTER_CAPABILITIES[recipe.adapter].llm_options:
+        if ADAPTER_CAPABILITIES[recipe.adapter].sync_pi:
             try:
                 pi_config.sync_recipe(
                     recipe.directory / "config/pi.models.json",

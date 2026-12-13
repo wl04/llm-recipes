@@ -232,7 +232,8 @@ def plan_recipe_preparation(
         if finding.id == "image" and finding.status == "ready":
             if re.fullmatch(r"sha256:[a-f0-9]{64}", finding.detail):
                 image_id = finding.detail
-                _check_provenance(recipe, image_id, blockers, warnings)
+                if recipe.adapter != "radiance":
+                    _check_provenance(recipe, image_id, blockers, warnings)
             else:
                 blockers.append("Docker did not report a valid immutable image ID")
         elif finding.id == "image" and finding.status == "needs-preparation":
@@ -609,6 +610,11 @@ def prepare_recipe(
                 else:
                     if image is None:
                         raise ValueError("Preparation lacks a verified selected image identity")
-                    _require_image_id(plan.recipe.image, image)
+                    if plan.recipe.adapter == "radiance":
+                        observed = doctor.check_radiance_image(plan.recipe)
+                        if observed.status != "PASS" or observed.detail != image:
+                            raise ValueError("The verified Radiance image changed; preview again")
+                    else:
+                        _require_image_id(plan.recipe.image, image)
                     _prepare_artifacts(plan, step, image, job, guards, progress)
             return job.record, inspect_recipe(plan.recipe, models).state
