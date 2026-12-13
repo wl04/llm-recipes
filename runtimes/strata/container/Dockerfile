@@ -75,7 +75,7 @@ RUN set -eux; hipcc --offload-arch=gfx1201 /opt/build/check_hip.cpp -o /opt/stra
 
 RUN python3 -c 'import serve.server'
 
-RUN set -eux; ldd /opt/strata/bin/strata; /opt/strata/bin/strata --help
+RUN set -eux; ldd /opt/strata/bin/strata; /opt/strata/bin/strata --version
 
 RUN set -eux; ldd /opt/strata/bin/strata-vision; /opt/strata/bin/strata-vision --version
 

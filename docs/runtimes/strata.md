@@ -12,7 +12,7 @@ Strata serves GGUF models through its own API on Ubuntu x86_64 with Docker and a
 
 To test a newer engine or ROCm image, follow [Upgrade a container runtime](../launcher.md#upgrade-a-container-runtime).
 
-Docker needs access to `/dev/kfd` and `/dev/dri`. The recipe's build command reads its selected release lock and checks binary startup, API imports and a HIP kernel. If the compiler runs short of RAM, add `--max-jobs 2`.
+Docker needs access to `/dev/kfd` and `/dev/dri`. The recipe's build command reads its selected release lock and checks binary startup with `--version`, API imports and a HIP kernel. If the compiler runs short of RAM, add `--max-jobs 2`.
 `--check` does not load a model.
 
 The builder chooses the source layout from the runtime lock. CMake uses the physical upstream directories; `/opt/src/strata` is the runtime path. Vision configures before the HIP engine build, so an unsupported source layout or missing CMake dependency fails before compilation.
