@@ -18,8 +18,18 @@ from runtime_build_tui import RuntimeJobsScreen
 from test_runtime_build_jobs import IMAGE_ID, DockerBuild
 from test_runtime_build_plan import runtime_checkout as runtime_checkout
 from test_tui import INSTANCE_RECORD, RECIPE, SilentApp
+from textual import events
 from textual.containers import VerticalScroll
-from textual.widgets import Button, DataTable, Input, RichLog, Select, Static, TabbedContent
+from textual.widgets import (
+    Button,
+    Collapsible,
+    DataTable,
+    Input,
+    RichLog,
+    Select,
+    Static,
+    TabbedContent,
+)
 
 
 @pytest.fixture
@@ -141,8 +151,10 @@ def test_runtime_approval_builds_exact_reviewed_release_without_a_recipe(
             assert app.query_one("#recipe-table", DataTable).row_count == 0
             app.query_one("#runtime-release", Select).value = release
             await pilot.click("#runtime-preview-build")
-            review = app.query_one("#runtime-review", Static)
-            await until(lambda: "held_components" in str(review.content))
+            await until(lambda: app.screen is not app.screen_stack[0])
+            summary = app.screen.query_one("#runtime-preview-summary", Static)
+            review = app.screen.query_one("#runtime-review", Static)
+            assert f"Candidate: comfyui/{release}" in str(summary.content)
             assert release in str(review.content)
             assert "@sha256:" in str(review.content)
             assert "requires_gpu_or_models" in str(review.content)
@@ -181,22 +193,112 @@ def test_runtime_setup_keeps_preview_and_jobs_reachable_in_a_small_terminal(
         async with app.run_test(size=size) as pilot:
             enter_runtimes(app)
             await pilot.pause()
-            preview = app.query_one("#runtime-preview", VerticalScroll)
-            assert preview.size.height >= 6
+            dashboard = app.screen
+            trigger = app.query_one("#runtime-preview-build", Button)
+            assert trigger.variant == "primary"
+            assert trigger.size.width > 0
+            trigger.focus()
 
-            assert await pilot.click("#runtime-preview-build")
-            review = app.query_one("#runtime-review", Static)
-            await until(lambda: "plan_sha256" in str(review.content))
+            await pilot.press("enter")
+            await until(lambda: app.screen is not dashboard)
             await pilot.pause()
+            review = app.screen
+            scroll = review.query_one("#runtime-preview", VerticalScroll)
+            assert scroll.size.height >= 10
+            assert scroll.has_focus
+            await pilot.press("enter")
+            assert app.screen is review
+            review.query_one("#runtime-preview-details", Collapsible).collapsed = False
+            await pilot.pause()
+            assert scroll.max_scroll_y > 0
             assert await pilot.click("#runtime-build")
-            assert await pilot.click("#runtime-confirm-cancel")
+            assert app.screen.query_one("#runtime-confirm-cancel", Button).has_focus
+            await pilot.press("enter")
+            assert app.screen is review
+            assert await pilot.click("#runtime-review-back")
+            await until(lambda: app.screen is dashboard)
+            assert trigger.has_focus
+
             assert await pilot.click("#runtime-jobs")
             assert isinstance(app.screen, RuntimeJobsScreen)
 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("phase", ["lookup", "confirmation"])
+def test_runtime_preview_does_not_interrupt_build_jobs_when_it_finishes_in_background(
+    app: SilentApp, runtime_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = builds.plan_exact_build(
+        runtime_checkout, runtime_checkout.parent / "prefix", "comfyui", "default"
+    )
+    started, finish = threading.Event(), threading.Event()
+
+    def preview(*_: object) -> builds.RuntimeBuildPlan:
+        started.set()
+        assert finish.wait(timeout=5)
+        return plan
+
+    monkeypatch.setattr(builds, "plan_exact_build", preview)
+
+    async def scenario() -> None:
+        async with app.run_test(size=(60, 20)) as pilot:
+            enter_runtimes(app)
+            await pilot.pause()
+            try:
+                assert await pilot.click("#runtime-preview-build")
+                await until(started.is_set)
+                assert await pilot.click("#runtime-jobs")
+                history = app.screen
+                assert isinstance(history, RuntimeJobsScreen)
+            finally:
+                finish.set()
+            await app.workers.wait_for_complete()
+
+            assert app.screen is history
+            await pilot.press("escape")
+            assert not app.query_one("#runtime-preview-build", Button).disabled
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("preview_while_blurred", [True, False])
+def test_runtime_review_restores_keyboard_focus_when_the_terminal_regains_focus(
+    app: SilentApp, preview_while_blurred: bool
+) -> None:
+    async def scenario() -> None:
+        async with app.run_test(size=(60, 20)) as pilot:
+            enter_runtimes(app)
+            await pilot.pause()
+            dashboard = app.screen
+
+            async def blur() -> None:
+                app.post_message(events.AppBlur())
+                await until(lambda: not app.app_focus)
+
+            if preview_while_blurred:
+                await blur()
+            assert await pilot.click("#runtime-preview-build")
+            await until(lambda: app.screen is not dashboard)
+            await pilot.pause()
+            target: Button | VerticalScroll
+            if preview_while_blurred:
+                target = app.screen.query_one("#runtime-preview", VerticalScroll)
+            else:
+                target = app.screen.query_one("#runtime-review-back", Button)
+                target.focus()
+                await until(lambda: target.has_focus)
+                await blur()
+            assert not target.has_focus
+
+            app.post_message(events.AppFocus())
+            await pilot.pause()
+
+            assert target.has_focus
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phase", ["lookup", "review", "confirmation"])
 def test_runtime_approval_rejects_a_changed_source_even_when_changed_back(
     app: SilentApp, runtime_checkout: Path, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
@@ -229,20 +331,22 @@ def test_runtime_approval_rejects_a_changed_source_even_when_changed_back(
             lookup.assert_called_once_with(
                 runtime_checkout, runtime_checkout.parent / "prefix", "comfyui", "default"
             )
-            if phase == "confirmation":
+            if phase != "lookup":
                 release.set()
-                await app.workers.wait_for_complete()
+                await until(lambda: app.screen is not app.screen_stack[0])
                 await pilot.pause()
-                assert await pilot.click("#runtime-build")
+                if phase == "confirmation":
+                    assert await pilot.click("#runtime-build")
             source.value = str(runtime_checkout.parent)
             source.value = str(runtime_checkout)
             if phase == "confirmation":
                 await pilot.click("#runtime-confirm-build")
+            elif phase == "review":
+                await pilot.click("#runtime-build")
             else:
                 release.set()
                 await app.workers.wait_for_complete()
-                assert not app.query_one("#runtime-build", Button).display
-                assert len(app.screen_stack) == 1
+            assert len(app.screen_stack) == 1
             approve.assert_not_called()
 
     try:
@@ -294,9 +398,18 @@ def test_runtime_jobs_only_show_and_act_on_jobs_in_the_selected_checkout(
             reconcile.assert_called_once_with(scope, pending.identifier)
             await pilot.press("escape")
             app.query_one("#runtime-source", Input).value = str(other_source)
-            await pilot.click("#runtime-jobs")
+            await pilot.pause()
+            assert await pilot.click("#runtime-jobs")
             status = app.screen.query_one("#runtime-job-status", Static)
             await until(lambda: "No runtime build jobs" in str(status.content))
+            scope_details = app.screen.query_one("#runtime-job-scope", Collapsible)
+            scope_details.collapsed = False
+            await pilot.pause()
+
+            scope_paths = app.screen.query_one("#runtime-job-scope-paths", Static)
+            assert scope_paths.visible
+            assert f"Checkout: {other_source}" in str(scope_paths.content)
+            assert f"Installation: {prefix}" in str(scope_paths.content)
 
     asyncio.run(scenario())
 

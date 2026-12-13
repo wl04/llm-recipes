@@ -297,13 +297,13 @@ Queries (`list`, `ps`, `status`, `readiness`) accept `--json` for machine-readab
 
 The first-run path is **install → Prepare → Start**. After the normal installation, run `llm-recipes tui`. It asks for Docker credentials before opening. Select your recipe on **Recipes**, preview and approve **Prepare**, then open **Configure launch** and select **Start**.
 
-On **Recipes**, readiness appears before recipe metadata and is independent of whether an instance is running. Select a recipe to see its next action. Use **Readiness** or **Enter** on the row for the complete report, including warnings, observation times, and follow-up actions. **Esc** returns to the dashboard; **r** starts a fresh inspection. Docker and device observations are shared within each refresh.
+On **Recipes**, readiness appears before recipe metadata and is independent of whether an instance is running. Select a recipe to see its next action. Use **Readiness** or **Enter** on the row for the complete report, including the exact model, warnings, observation times, and follow-up actions. **Esc** returns to the dashboard; **r** starts a fresh inspection. Docker and device observations are shared within each refresh.
 
 ![Recipes tab showing readiness and the selected recipe's launch action](../assets/tui/recipes.svg)
 
-Use **Tab** and **Shift+Tab** to move between controls and **?** for shortcuts. **Jobs** opens **Preparation** or **Runtime builds** from any tab. The **j** shortcut opens preparation jobs on Recipes, runtime builds on Runtimes, and the Jobs chooser on Instances.
+Use **Tab** and **Shift+Tab** to move between controls and **?** for shortcuts. Use **Preparation jobs** on Recipes for preparation progress and logs. Use **Build jobs** on Runtimes for standalone build progress, logs, and verification. Press **j** in either tab to open its job list.
 
-Select **Prepare** (or press **p**) on Recipes. If **Prepare** is not the next action, find it under **More**. Choose the data root and, for text-generation recipes, drafting and vision. These settings start from the recipe defaults and do not carry over to Configure launch. For ComfyUI, select the service image, smoke assets, or a workflow. Choose **Preview** to see the effective data root, release, image, and stages. Choose **Prepare** to approve the displayed plan; it does not start a service. Changing an input requires a fresh preview and approval. **Authenticate** refreshes sudo access without previewing or running anything; choose **Preview** again afterward. Choose **Cancel job** or wait before closing an active job. **j** on Recipes opens retained preparation job details and logs, with cancellation and reconciliation actions.
+Select **Prepare** (or press **p**) on Recipes. If **Prepare** is not the next action, find it under **More**. Choose the data root and, for text-generation recipes, drafting and vision. These settings start from the recipe defaults and do not carry over to Configure launch. For ComfyUI, select the service image, smoke assets, or a workflow. Choose **Preview** to see the effective data root, release, image, and stages. Choose **Prepare** to approve the displayed plan; it does not start a service. Changing an input requires a fresh preview and approval. **Authenticate** refreshes sudo access without previewing or running anything; choose **Preview** again afterward. Choose **Cancel job** or wait before closing an active job. The preparation job list retains job details and logs and offers cancellation and reconciliation.
 
 ![Preparation plan in the terminal dashboard](../assets/tui/preparation.svg)
 
@@ -318,9 +318,13 @@ If readiness or Docker rejects the start, the form keeps your values and shows t
 
 Use **Runtimes** to build a standalone image without choosing a recipe. Expand **Build source** to see or edit the checkout recorded by the installer. When running directly from source, the field starts with the current checkout. The build preview checks the checkout against the installation.
 
-1. Choose a runtime family and release (`default` is the family base). Choose **Exact pinned release** to read local tracked inputs or **Latest compatible (upstream)** to use the selected release as the baseline variant. Only **Preview build** runs the selected lookup. Changing a setting, opening a tab, or previewing does not start a build.
-2. Review the resolved candidate, engine source, held components, base image, and requirements. Expand **Pinned inputs and fingerprints** for the full plan. Choose **Build image…**, then **Confirm build** to approve that preview. Editing a selection or leaving Runtimes discards the preview.
-3. The job view shows the selected build. Choose **Runtime jobs** to return to it later. **Refresh jobs** reloads the list, **Cancel job** requests cancellation, and **Reconcile** checks an interrupted attempt for durable completion evidence. None of these actions retries a build. Use the [standalone build CLI](#build-a-standalone-runtime) for explicit retries. **Build details** includes the immutable image ID for a successful job.
+1. Choose a runtime family and build mode. **Exact pinned release** reads local tracked inputs for the selected release. **Latest compatible (upstream)** uses the selected baseline variant to check upstream. `default` is the family base. Only **Preview build** runs the lookup; it does not start a build.
+2. In **Review build**, check the resolved candidate, engine source, held components, base image, and requirements. Expand **Pinned inputs and fingerprints** for the full plan. Choose **Build image…**, then **Confirm build** to approve the preview. **Back** returns to setup with the same inputs. Preview again after leaving the review or changing a setting.
+3. Approval opens the exact build job. Use **Build jobs** to return to it later. Expand the list heading to see the checkout and installation it covers. **Refresh jobs** reloads the list, **Cancel job** requests cancellation, and **Reconcile** checks an interrupted attempt for durable completion evidence. None of these actions retries a build. Use the [standalone build CLI](#build-a-standalone-runtime) for explicit retries. **Build details** includes the immutable image ID for a successful job.
+
+![Runtime build setup with Preview build as the primary action](../assets/tui/runtime-build-setup.svg)
+
+![Runtime build review with the resolved candidate and separate approval action](../assets/tui/runtime-build-review.svg)
 
 #### Verify a runtime build with a recipe
 

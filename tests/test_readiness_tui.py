@@ -149,7 +149,7 @@ def test_check_readiness_updates_report_when_worker_completes(
             worker = app._check_readiness(RECIPE, HOST, app._recipe_generation)
             await asyncio.wait_for(worker.wait(), timeout=5)
 
-            assert app._readiness_reports[RECIPE.name] == observation
+            assert app._readiness_reports[RECIPE.name].report == observation
             assert (
                 str(app.query_one("#recipe-table", DataTable).get_cell(RECIPE.name, "readiness"))
                 == "unknown"

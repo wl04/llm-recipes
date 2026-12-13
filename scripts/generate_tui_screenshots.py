@@ -7,6 +7,7 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import runtime_trial_tui
@@ -20,9 +21,10 @@ from removal_safety import RemovalPlan, RemovalSpace
 from removal_tui import RemovalScreen
 from runtime_build_jobs import BuildJob, BuildScope
 from runtime_build_plan import BuildInstallationError
-from runtime_build_tui import RuntimeJobsScreen
+from runtime_build_tui import RuntimeBuildReview, RuntimeJobsScreen
 from runtime_trial_status import TrialHandoff
-from textual.widgets import DataTable, Static, TabbedContent
+from textual.pilot import Pilot
+from textual.widgets import DataTable, Input, Select, Static, TabbedContent
 from tui import LaunchScreen, LlmRecipesApp, load_recipes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +67,39 @@ def _removal_plan(recipe: str) -> RemovalPlan:
         (),
         RemovalSpace(32_212_254_720, 28_991_029_248),
     )
+
+
+async def _capture_runtime_build(app: ScreenshotApp, pilot: Pilot[None]) -> tuple[str, str]:
+    release = "v0.2.28-rocm10.2.0-dec8d4292541"
+    plan = Mock(
+        family="strata",
+        release=release,
+        fingerprint="a" * 64,
+        held_components=("base_image", "ROCm", "PyTorch"),
+        base_image="rocm/pytorch@sha256:" + "b" * 64,
+        max_jobs=4,
+    )
+    plan.review.return_value = {"upstream_ref": "v0.2.28"}
+    with TemporaryDirectory() as directory:
+        checkout = Path(directory) / "llm-recipes"
+        checkout.mkdir()
+        (checkout / "runtimes").symlink_to(ROOT / "runtimes", target_is_directory=True)
+        app.query_one("#runtime-source", Input).value = str(checkout)
+        app.query_one("#runtime-family", Select).value = "strata"
+        await pilot.pause()
+        app.query_one("#runtime-release", Select).value = release
+        await pilot.pause()
+        setup = app.export_screenshot(title="llm-recipes runtime build setup")
+        with patch("runtime_build_plan.plan_exact_build", return_value=plan):
+            if not await pilot.click("#runtime-preview-build"):
+                raise RuntimeError("Runtime build preview is not reachable")
+            async with asyncio.timeout(5):
+                while not isinstance(app.screen, RuntimeBuildReview):
+                    await pilot.pause()
+            await pilot.pause()
+            review = app.export_screenshot(title="llm-recipes runtime build review")
+            await app.pop_screen()
+    return setup, review
 
 
 async def capture() -> dict[str, str]:
@@ -157,6 +192,7 @@ async def capture() -> dict[str, str]:
 
         await app.pop_screen()
         tabs.active = "runtimes"
+        setup, build_review = await _capture_runtime_build(app, pilot)
         recipe_id = "strata-qwen3.8-flash-next-unsloth-ud-iq4-xs"
         prefix = Path("/home/user/.llm-recipes")
         scope = BuildScope(Path("/home/user/src/llm-recipes"), prefix)
@@ -212,6 +248,8 @@ async def capture() -> dict[str, str]:
         "preparation.svg": preparation,
         "removal.svg": removal_preview,
         "runtime-trial.svg": verification,
+        "runtime-build-setup.svg": setup,
+        "runtime-build-review.svg": build_review,
         "runtime-trial-blocked.svg": blocked,
     }
 

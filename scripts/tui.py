@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import ClassVar, Literal
@@ -37,7 +38,7 @@ from radiance_gpu import radiance_device
 from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe, require_ready
 from removal_tui import RemovalScreen
 from rich.text import Text
-from runtime_build_tui import RuntimeBuildView, RuntimeJobsScreen
+from runtime_build_tui import RuntimeBuildReview, RuntimeBuildView, RuntimeJobsScreen
 from terminal_output import STATUS_STYLES
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -144,6 +145,12 @@ async def start_log_process(instance: str) -> asyncio.subprocess.Process:
     )
 
 
+@dataclass(frozen=True)
+class _RecipeObservation:
+    report: ReadinessReport
+    model: str
+
+
 class ReadinessScreen(ModalScreen[None]):
     """A snapshot of every required and optional readiness observation."""
 
@@ -154,15 +161,16 @@ class ReadinessScreen(ModalScreen[None]):
     """
     BINDINGS: ClassVar = [("escape", "dismiss()", "Close")]
 
-    def __init__(self, report: ReadinessReport) -> None:
+    def __init__(self, report: ReadinessReport, model: str) -> None:
         super().__init__()
         self.report = report
+        self.model = model
 
     def compose(self) -> ComposeResult:
         report = self.report
         content = Text(f"{report.recipe}: {report.state}\n", style="bold")
         content.append(
-            f"Data root: {report.models}\nImage: {report.image}\n"
+            f"Model: {self.model}\nData root: {report.models}\nImage: {report.image}\n"
             f"Observed: {report.observed_at}\nHost observed: {report.host_observed_at}\n"
             f"Context: {report.context}  Draft: {report.draft}  Vision: {report.vision}\n",
             style="default",
@@ -600,8 +608,8 @@ class LlmRecipesApp(App[None]):
     #status { height: auto; min-height: 1; max-height: 3; }
     #dashboard-tabs { height: 1fr; }
     Footer { dock: none; }
-    #dashboard-tools, #recipe-actions, #instance-actions { height: 1; }
-    #dashboard-tools Button, #recipe-actions Button, #instance-actions Button {
+    #recipe-jobs, #recipe-actions, #instance-actions { height: 1; }
+    #recipe-jobs Button, #recipe-actions Button, #instance-actions Button {
         min-width: 0; margin-right: 1;
     }
     #recipe-summary, #instance-observation { height: auto; max-height: 3; }
@@ -610,7 +618,7 @@ class LlmRecipesApp(App[None]):
         Binding("s", "start_selected", "Configure launch", show=False),
         Binding("d", "show_readiness", "Readiness details", show=False),
         Binding("p", "prepare_selected", "Prepare", show=False),
-        Binding("j", "show_jobs", "Jobs"),
+        Binding("j", "show_jobs", "Jobs in this tab", show=False),
         Binding("R", "remove_selected", "Remove recipe", show=False),
         Binding("c", "clean_selected", "Clean artifacts", show=False),
         Binding("x", "stop_selected", "Stop instance", show=False),
@@ -624,7 +632,7 @@ class LlmRecipesApp(App[None]):
         super().__init__()
         self._recipes: dict[str, Recipe] = {}
         self._recipe_generation = 0
-        self._readiness_reports: dict[str, ReadinessReport] = {}
+        self._readiness_reports: dict[str, _RecipeObservation] = {}
         self._readiness_errors: dict[str, str] = {}
         self._instance_to_select: str | None = None
         self._instance_listing_error = ""
@@ -636,8 +644,6 @@ class LlmRecipesApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with Horizontal(id="dashboard-tools"):
-            yield Button("Jobs", id="dashboard-jobs", classes="dashboard-action", compact=True)
         with TabbedContent(id="dashboard-tabs") as tabs:
             with TabPane("Recipes", id="recipes"):
                 yield DataTable(id="recipe-table")
@@ -654,6 +660,13 @@ class LlmRecipesApp(App[None]):
                         "Readiness", id="recipe-readiness", classes="dashboard-action", compact=True
                     )
                     yield Button("More", id="recipe-more", classes="dashboard-action", compact=True)
+                with Horizontal(id="recipe-jobs"):
+                    yield Button(
+                        "Preparation jobs",
+                        id="recipe-preparation-jobs",
+                        classes="dashboard-action",
+                        compact=True,
+                    )
             with TabPane("Instances", id="instances"):
                 yield DataTable(id="instance-table")
                 yield Static("Reading instances…", id="instance-observation", markup=False)
@@ -684,11 +697,14 @@ class LlmRecipesApp(App[None]):
     def on_app_focus(self, _event: events.AppFocus) -> None:
         if isinstance(self.screen, RuntimeJobsScreen):
             self.screen.refresh_after_terminal()
+        elif isinstance(self.screen, RuntimeBuildReview):
+            # Let Textual restore focus before choosing a fallback.
+            self.call_next(self.screen.focus_review)
 
     def _setup_tables(self) -> None:
         recipes = self.query_one("#recipe-table", DataTable)
         recipes.add_column("Readiness", key="readiness")
-        recipes.add_columns("Recipe", "Service", "Model", "Effective release", "Port")
+        recipes.add_columns("Name", "Service", "Effective release", "Port")
         instances = self.query_one("#instance-table", DataTable)
         instances.add_columns("Instance", "Recipe", "Status", "Ports")
         for table in (recipes, instances):
@@ -755,7 +771,6 @@ class LlmRecipesApp(App[None]):
                 "checking…",
                 recipe.name,
                 recipe.adapter,
-                _recipe_model_label(recipe),
                 recipe.runtime,
                 str(recipe.port),
                 key=recipe.name,
@@ -770,13 +785,22 @@ class LlmRecipesApp(App[None]):
     def _check_readiness(self, recipe: Recipe, host: HostChecks, generation: int) -> None:
         try:
             report = load_readiness(recipe, host)
+            model = _recipe_model_label(recipe)
         except Exception as error:  # noqa: BLE001 - retain the failed observation for this refresh
             self.call_from_thread(self._apply_readiness, recipe.name, generation, None, str(error))
         else:
-            self.call_from_thread(self._apply_readiness, recipe.name, generation, report)
+            self.call_from_thread(
+                self._apply_readiness, recipe.name, generation, report, model=model
+            )
 
     def _apply_readiness(
-        self, name: str, generation: int, report: ReadinessReport | None, error: str = ""
+        self,
+        name: str,
+        generation: int,
+        report: ReadinessReport | None,
+        error: str = "",
+        *,
+        model: str = "Unavailable",
     ) -> None:
         if generation != self._recipe_generation or name not in self._recipes:
             return
@@ -788,7 +812,7 @@ class LlmRecipesApp(App[None]):
             self._status(f"Readiness failed for {name}: {error}")
         else:
             self._readiness_errors.pop(name, None)
-            self._readiness_reports[name] = report
+            self._readiness_reports[name] = _RecipeObservation(report, model)
             table.update_cell(name, "readiness", readiness_badge(report))
         if name == self._selected_name("#recipe-table"):
             self._update_recipe_actions()
@@ -804,7 +828,8 @@ class LlmRecipesApp(App[None]):
         if name is None:
             summary.update(self._recipe_catalog_status)
             return
-        report = self._readiness_reports.get(name)
+        observation = self._readiness_reports.get(name)
+        report = observation.report if observation else None
         primary = self.query_one("#recipe-primary", Button)
         if report is not None and report.ready:
             self._recipe_action = "launch"
@@ -823,8 +848,7 @@ class LlmRecipesApp(App[None]):
             report is not None and self._recipe_action != "details"
         )
         if report is not None:
-            _, _, service, model, release, port = table.get_row(name)
-            summary.update(f"{service} · {model} · {release} · Port {port}")
+            summary.update(f"{name} · {report.state.replace('-', ' ')}")
         elif name in self._readiness_errors:
             summary.update(f"Readiness unavailable: {self._readiness_errors[name]}")
         else:
@@ -926,8 +950,8 @@ class LlmRecipesApp(App[None]):
     @on(Button.Pressed, ".dashboard-action")
     def _handle_dashboard_button(self, event: Button.Pressed) -> None:
         match event.button.id:
-            case "dashboard-jobs":
-                self._open_jobs_menu()
+            case "recipe-preparation-jobs":
+                self.action_show_jobs()
             case "recipe-primary":
                 self._use_recipe_primary_action()
             case "recipe-readiness":
@@ -974,22 +998,6 @@ class LlmRecipesApp(App[None]):
             case "menu-remove":
                 self.action_remove_selected()
 
-    def _open_jobs_menu(self) -> None:
-        self.push_screen(
-            DashboardMenu(
-                "Jobs",
-                (("jobs-open-preparation", "Preparation"), ("jobs-open-runtime", "Runtime builds")),
-                "Inspect progress and logs, or recover interrupted work.",
-            ),
-            self._jobs_menu_closed,
-        )
-
-    def _jobs_menu_closed(self, result: str | None) -> None:
-        if result == "jobs-open-preparation":
-            self.push_screen(PreparationJobsScreen())
-        elif result == "jobs-open-runtime":
-            self.query_one(RuntimeBuildView).show_jobs()
-
     def action_show_help(self) -> None:
         if len(self.screen_stack) != 1:
             return
@@ -998,7 +1006,7 @@ class LlmRecipesApp(App[None]):
             "Enter: open details or activate the focused control. Esc: go back.\n\n"
             "Recipes: d Readiness, p Prepare, s Configure launch, c Clean, R Remove.\n"
             "Instances: l Logs, x Stop.\n"
-            "j Jobs (current workspace), r Refresh, q Quit."
+            "j Preparation jobs (Recipes) or Build jobs (Runtimes). r Refresh, q Quit."
         )
         self.push_screen(DashboardMenu("Dashboard keys", (), help_text))
 
@@ -1020,11 +1028,11 @@ class LlmRecipesApp(App[None]):
         name = self._selected_name("#recipe-table")
         if name is None:
             return
-        report = self._readiness_reports.get(name)
-        if report is None:
+        observation = self._readiness_reports.get(name)
+        if observation is None:
             self._status(self._readiness_errors.get(name, "Readiness inspection is in progress."))
         else:
-            self.push_screen(ReadinessScreen(report))
+            self.push_screen(ReadinessScreen(observation.report, observation.model))
 
     def action_prepare_selected(self) -> None:
         if self.query_one(TabbedContent).active != "recipes":
@@ -1044,8 +1052,6 @@ class LlmRecipesApp(App[None]):
                 self.push_screen(PreparationJobsScreen())
             case "runtimes":
                 self.query_one(RuntimeBuildView).show_jobs()
-            case "instances":
-                self._open_jobs_menu()
 
     def action_remove_selected(self) -> None:
         self._removal_flow(clean=False)

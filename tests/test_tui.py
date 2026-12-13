@@ -9,6 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import launcher
 import pi_config
@@ -16,7 +17,8 @@ import pytest
 import tui
 from docker_endpoint import DockerEngine
 from launcher import LaunchOptions, Recipe
-from preparation_tui import PreparationScreen
+from preparation_tui import PreparationJobsScreen, PreparationScreen
+from readiness import HostChecks, ReadinessReport
 from removal_tui import RemovalScreen
 from serving_start import ServingContainer
 from textual.widgets import (
@@ -95,19 +97,32 @@ def test_recipe_refresh_retains_selection_when_recipe_order_changes() -> None:
     asyncio.run(scenario())
 
 
-def test_jobs_entry_offers_preparation_and_runtime_history_from_instances() -> None:
+def test_preparation_jobs_are_accessible_without_a_selected_recipe() -> None:
     async def scenario() -> None:
         app = make_app()
         async with app.run_test(size=(60, 20)) as pilot:
+            assert app.query_one("#recipe-table", DataTable).row_count == 0
+
+            assert await pilot.click("#recipe-preparation-jobs")
+            assert isinstance(app.screen, PreparationJobsScreen)
+            await pilot.press("escape", "j")
+            assert isinstance(app.screen, PreparationJobsScreen)
+
+    asyncio.run(scenario())
+
+
+def test_instance_workspace_has_no_jobs_entry() -> None:
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test(size=(60, 20)) as pilot:
+            dashboard = app.screen
             app.query_one(TabbedContent).active = "instances"
             await pilot.pause()
 
-            assert await pilot.click("#dashboard-jobs")
+            await pilot.press("j")
 
-            assert app.screen.query_one("#jobs-open-preparation", Button).display
-            assert app.screen.query_one("#jobs-open-runtime", Button).display
-            await pilot.press("escape")
-            assert app.query_one(TabbedContent).active == "instances"
+            assert app.screen is dashboard
+            assert not app.query("#dashboard-jobs")
 
     asyncio.run(scenario())
 
@@ -141,7 +156,6 @@ def test_instances_explains_listing_failure_instead_of_showing_an_empty_result(
 def test_instance_poll_preserves_a_slow_observation_when_another_tick_arrives(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from unittest.mock import Mock
 
     started, finish = threading.Event(), threading.Event()
 
@@ -170,7 +184,7 @@ def test_instance_poll_preserves_a_slow_observation_when_another_tick_arrives(
     asyncio.run(scenario())
 
 
-def test_fill_recipes_lists_service_model_and_effective_release_from_recipe_config(
+def test_recipe_table_lists_name_without_repeating_model_metadata(
     tmp_path: Path,
 ) -> None:
     config = tmp_path / "config"
@@ -184,12 +198,18 @@ def test_fill_recipes_lists_service_model_and_effective_release_from_recipe_conf
             await pilot.pause()
             app._fill_recipes({"alpha": recipe})
             table = app.query_one("#recipe-table", DataTable)
+            assert [str(column.label) for column in table.ordered_columns] == [
+                "Readiness",
+                "Name",
+                "Service",
+                "Effective release",
+                "Port",
+            ]
             assert table.row_count == 1
             assert table.get_row_at(0) == [
                 "checking…",
                 "alpha",
                 "tabbyapi",
-                "publisher-model-3bpw",
                 "exllamav3-tabbyapi/releases/v1-effective",
                 "5000",
             ]
@@ -201,8 +221,8 @@ def test_fill_recipes_lists_service_model_and_effective_release_from_recipe_conf
     ("model_id", "label"),
     [(None, "publisher/target-gguf · IQ4_XS"), ("target-iq4-xs", "target-iq4-xs")],
 )
-def test_fill_recipes_uses_the_strata_target_model_when_projector_precedes_its_shards(
-    tmp_path: Path, model_id: str | None, label: str
+def test_readiness_keeps_the_observed_strata_model_when_the_lock_changes(
+    tmp_path: Path, model_id: str | None, label: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = tmp_path / "config"
     config.mkdir()
@@ -216,14 +236,35 @@ def test_fill_recipes_uses_the_strata_target_model_when_projector_precedes_its_s
     }
     if model_id is not None:
         lock["model_id"] = model_id
-    (config / "models.lock.json").write_text(json.dumps(lock))
+    lock_path = config / "models.lock.json"
+    lock_path.write_text(json.dumps(lock))
     recipe = replace(RECIPE, directory=tmp_path, adapter="strata")
 
     async def scenario() -> None:
         app = make_app()
-        async with app.run_test():
+        async with app.run_test() as pilot:
             app._fill_recipes({recipe.name: recipe})
-            assert app.query_one("#recipe-table", DataTable).get_row_at(0)[3] == label
+            observation = ReadinessReport(
+                recipe.name,
+                "/models",
+                recipe.runtime,
+                recipe.image,
+                recipe.context,
+                recipe.draft,
+                recipe.vision,
+                "2026-01-01",
+                "2026-01-01",
+                (),
+            )
+            monkeypatch.setattr(tui, "load_readiness", lambda *_: observation)
+            worker = app._check_readiness(recipe, Mock(spec=HostChecks), app._recipe_generation)
+            await asyncio.wait_for(worker.wait(), timeout=5)
+            lock_path.write_text('{"model_id": "replacement-model"}')
+
+            await pilot.press("d")
+
+            details = app.screen.query_one("#readiness-details", Static)
+            assert f"Model: {label}" in str(details.render())
 
     asyncio.run(scenario())
 
