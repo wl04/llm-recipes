@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -97,17 +99,56 @@ def test_trial_recipes_rejects_job_when_build_failed(
         trial_recipes(candidate.prefix / "app", scope, result.identifier)
 
 
-def test_trial_recipes_rejects_installation_when_stamp_changed(
+@pytest.mark.parametrize("redirect_temp", [False, True])
+def test_trial_handoff_offers_fresh_verification_when_installation_stamp_changes(
     candidate: InstalledCandidate,
+    prohibit_trial_execution: None,
+    monkeypatch: pytest.MonkeyPatch,
+    redirect_temp: bool,
 ) -> None:
     app = candidate.prefix / "app"
+    scope = jobs.BuildScope(candidate.source, candidate.prefix)
     stamp = app / "VERSION"
     stamp.write_bytes(stamp.read_bytes() + b"\n")
+    if redirect_temp:
+        actual_temp = candidate.source.parent / "temp"
+        actual_temp.mkdir()
+        alias = candidate.source.parent / "temp alias"
+        alias.symlink_to(actual_temp, target_is_directory=True)
+        monkeypatch.setattr(tempfile, "tempdir", str(alias))
 
-    with pytest.raises(ValueError, match="installed snapshot differs"):
-        trial_recipes(
-            app, jobs.BuildScope(candidate.source, candidate.prefix), candidate.result.identifier
-        )
+    report = handoff(candidate)
+
+    assert trial_recipes(app, scope, candidate.result.identifier) == RECIPES
+    assert report.adopt_command is None
+    assert report.verify_command is not None
+    assert report.verify_command[-3:-1] == (
+        "--verification-stamp",
+        hashlib.sha256(stamp.read_bytes()).hexdigest(),
+    )
+    assert report.verify_command[-1] == "attach"
+    assert "fresh verification" in report.status.lower()
+    assert candidate.states() == {}
+
+
+@pytest.mark.parametrize("candidate", ["checkout-only"], indirect=True)
+def test_trial_handoff_starts_fresh_after_reinstall_of_a_checkout_only_build(
+    candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+    stamp = candidate.prefix / "app/VERSION"
+    stamp.write_bytes(stamp.read_bytes() + b"\n")
+    scope = ["--source", str(candidate.source), "--prefix", str(candidate.prefix)]
+    assert launch.main(["build-runtime", *scope, "status", candidate.result.identifier]) == 0
+    assert "open Runtimes → Build jobs" in capsys.readouterr().err
+
+    report = handoff(candidate)
+
+    assert report.verify_command is not None
+    assert report.verify_command[-1] == "attach"
+    assert report.existing_image is not None
+    assert report.existing_image.image_id == candidate.result.image_id
+    assert report.adopt_command is None
 
 
 def test_trial_recipes_rejects_a_non_regular_installed_descriptor_without_waiting(

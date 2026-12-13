@@ -1,6 +1,7 @@
 """Read-only verification controls for a completed runtime build."""
 
 import shlex
+from dataclasses import dataclass
 from pathlib import Path
 from subprocess import SubprocessError
 from tarfile import TarError
@@ -9,12 +10,18 @@ from typing import Literal
 from paths import data_home
 from runtime_build_jobs import BuildScope
 from runtime_build_plan import BuildInstallationError
-from runtime_trial_status import TrialHandoff, inspect_trial_handoff, trial_recipes
+from runtime_trial_run_tui import TrialOperation
+from runtime_trial_status import (
+    TrialHandoff,
+    TrialImageReview,
+    inspect_trial_handoff,
+    trial_recipes,
+)
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
-from textual.widgets import Button, Collapsible, Input, Select, Static
+from textual.widgets import Button, Collapsible, Input, Label, Select, Static
 
 _HANDOFF_ERRORS = (
     OSError,
@@ -29,18 +36,35 @@ _Recovery = Literal["build", "recipes"]
 _Inputs = tuple[str, str]
 
 
-def _next_command(report: TrialHandoff) -> tuple[str, tuple[str, ...]] | None:
+@dataclass(frozen=True)
+class TrialAction:
+    kind: Literal["prepare"] | TrialOperation
+    data_root: Path
+    argv: tuple[str, ...]
+    existing_image: TrialImageReview | None = None
+
+    @property
+    def label(self) -> str:
+        if self.kind == "attach" and self.existing_image is not None:
+            return "Verify existing image"
+        return {
+            "prepare": "Review preparation",
+            "attach": "Verify recipe",
+            "resume": "Resume verification",
+            "adopt": "Use for this recipe",
+        }[self.kind]
+
+
+def _next_action(report: TrialHandoff) -> TrialAction | None:
+    if report.data_root is None:
+        return None
     if report.prepare_command:
-        return "Copy preparation preview", report.prepare_command
+        return TrialAction("prepare", report.data_root, report.prepare_command)
     if report.adopt_command:
-        return "Copy adoption command", report.adopt_command
+        return TrialAction("adopt", report.data_root, report.adopt_command, report.existing_image)
     if report.verify_command:
-        label = (
-            "Copy resume command"
-            if report.verify_command[-1] == "resume"
-            else "Copy verification command"
-        )
-        return label, report.verify_command
+        kind: TrialOperation = "resume" if report.verify_command[-1] == "resume" else "attach"
+        return TrialAction(kind, report.data_root, report.verify_command, report.existing_image)
     return None
 
 
@@ -49,10 +73,13 @@ class RuntimeTrialView(Vertical):
 
     DEFAULT_CSS = """
     RuntimeTrialView { height: auto; }
-    #runtime-trial-scope, #runtime-trial-actions { height: 1; }
-    #runtime-trial-actions Button, #runtime-trial-scope Button { margin-right: 1; }
-    #runtime-trial-root-summary { width: 1fr; height: 1; }
-    #runtime-trial-status, #runtime-trial-recipe-name, #runtime-trial-detail { height: auto; }
+    #runtime-trial-heading { text-style: bold; color: $accent; }
+    #runtime-trial-status { text-style: bold; }
+    .trial-row, #runtime-trial-actions { height: 1; }
+    .trial-row Label { width: 11; }
+    .trial-row Select, .trial-row Static, .trial-row Input { width: 1fr; }
+    #runtime-trial-actions Button, #runtime-trial-scope Button { min-width: 0; margin-right: 1; }
+    #runtime-trial-diagnostics { border: none; padding: 0; }
     """
 
     class Recover(Message):
@@ -60,6 +87,13 @@ class RuntimeTrialView(Vertical):
             super().__init__()
             self.identifier = identifier
             self.target: _Recovery = target
+
+    class Perform(Message):
+        def __init__(self, identifier: str, inputs: _Inputs, action: TrialAction) -> None:
+            super().__init__()
+            self.identifier = identifier
+            self.recipe, self.requested_root = inputs
+            self.action = action
 
     def __init__(self, scope: BuildScope) -> None:
         super().__init__()
@@ -71,24 +105,29 @@ class RuntimeTrialView(Vertical):
         self._catalog_revision = 0
         self._revision = 0
         self._inspected_inputs: _Inputs | None = None
-        self._command: tuple[str, tuple[str, ...]] | None = None
+        self._action: TrialAction | None = None
+        self._preparation: TrialAction | None = None
         self._recovery: _Recovery | None = None
-        self._refresh_on_return = False
 
     def compose(self) -> ComposeResult:
-        yield Static("", id="runtime-trial-recipe-name", markup=False)
-        yield Select[str]([], prompt="Choose a recipe", id="runtime-trial-recipe", compact=True)
-        with Horizontal(id="runtime-trial-scope"):
+        yield Static("Recipe verification", id="runtime-trial-heading")
+        with Horizontal(id="runtime-trial-recipe-row", classes="trial-row"):
+            yield Label("Recipe")
+            yield Static("", id="runtime-trial-recipe-name", markup=False)
+            yield Select[str]([], prompt="Choose a recipe", id="runtime-trial-recipe", compact=True)
+        with Horizontal(id="runtime-trial-scope", classes="trial-row"):
+            yield Label("Data root")
             yield Static("", id="runtime-trial-root-summary", markup=False)
-            yield Button("Change data root", id="runtime-trial-change-root", compact=True)
-        yield Input(self._root, id="runtime-trial-root", compact=True)
+            yield Input(self._root, id="runtime-trial-root", compact=True)
+            yield Button("Change", id="runtime-trial-change-root", compact=True)
         yield Static("", id="runtime-trial-status", markup=False)
+        yield Static("", id="runtime-trial-blockers", markup=False)
         with Horizontal(id="runtime-trial-actions"):
             primary = Button("", id="runtime-trial-primary", compact=True, variant="primary")
             primary.display = False
             yield primary
+            yield Button("Preparation…", id="runtime-trial-prepare", compact=True)
             yield Button("Refresh check", id="runtime-trial-refresh", compact=True)
-        yield Static("", id="runtime-trial-detail", markup=False)
         with Collapsible(title="Verification details", id="runtime-trial-diagnostics"):
             yield Static("", id="runtime-trial-error", markup=False)
 
@@ -98,13 +137,11 @@ class RuntimeTrialView(Vertical):
         self._identifier = identifier
         self.display = identifier is not None
         self._recipe_options = ()
-        self._refresh_on_return = False
         self.query_one("#runtime-trial-recipe", Select).set_options([])
         self._root = str(data_home())
         self.refresh_check()
 
     def refresh_check(self) -> None:
-        self._refresh_on_return = False
         self._catalog_revision += 1
         self._revision += 1
         self._inspected_inputs = None
@@ -114,13 +151,9 @@ class RuntimeTrialView(Vertical):
         if self._identifier is not None:
             self._load_recipes(self._identifier, self._catalog_revision)
 
-    def refresh_after_terminal(self) -> None:
-        if self._refresh_on_return and self.display and not self._editing_root():
-            self.refresh_check()
-
     def _hide_recipe_inputs(self) -> None:
         for selector in (
-            "#runtime-trial-recipe-name",
+            "#runtime-trial-recipe-row",
             "#runtime-trial-recipe",
             "#runtime-trial-scope",
             "#runtime-trial-root",
@@ -166,7 +199,9 @@ class RuntimeTrialView(Vertical):
         selected = self.query_one("#runtime-trial-recipe-name", Static)
         selected.display = not recipe.display
         if selected.display:
-            selected.update(f"Recipe: {recipes[0]}")
+            selected.update(recipes[0])
+            selected.tooltip = recipes[0]
+        self.query_one("#runtime-trial-recipe-row").display = True
         self._update_root_summary()
         self.query_one("#runtime-trial-scope").display = True
         self._check()
@@ -183,10 +218,17 @@ class RuntimeTrialView(Vertical):
             recovery="build" if error.can_review_build else None,
         )
 
-    def _update_root_summary(self) -> None:
+    def _update_root_summary(self, resolved: Path | None = None) -> None:
         root = self.query_one("#runtime-trial-root-summary", Static)
-        root.update(f"Data root: {self._root}")
-        root.tooltip = self._root
+        display_root = self._root if resolved is None else str(resolved)
+        root.update(display_root)
+        root.tooltip = display_root
+
+    def _show_root_editor(self, editing: bool) -> None:
+        self.query_one("#runtime-trial-root", Input).display = editing
+        self.query_one("#runtime-trial-root-summary", Static).display = not editing
+        button = self.query_one("#runtime-trial-change-root", Button)
+        button.label = "Cancel" if editing else "Change"
 
     def _editing_root(self) -> bool:
         return self.query_one("#runtime-trial-root", Input).display
@@ -210,7 +252,7 @@ class RuntimeTrialView(Vertical):
             self._show("Enter a data root, then press Enter.")
             return
         self._root = event.value.strip()
-        event.input.display = False
+        self._show_root_editor(False)
         self._update_root_summary()
         self.query_one("#runtime-trial-change-root", Button).focus()
         self._check()
@@ -219,13 +261,13 @@ class RuntimeTrialView(Vertical):
     def _edit_root(self) -> None:
         editor = self.query_one("#runtime-trial-root", Input)
         if editor.display:
-            editor.display = False
+            self._show_root_editor(False)
             self._check()
             return
         self._revision += 1
         self._inspected_inputs = None
         editor.value = self._root
-        editor.display = True
+        self._show_root_editor(True)
         editor.focus()
         self._show("Press Enter to check the new data root.")
 
@@ -235,12 +277,41 @@ class RuntimeTrialView(Vertical):
 
     @on(Button.Pressed, "#runtime-trial-primary")
     def _perform_next_action(self) -> None:
-        if self._recovery is not None and self._identifier is not None:
-            self.post_message(self.Recover(self._identifier, self._recovery))
-        elif self._command is not None and self._inputs() == self._inspected_inputs:
-            self.app.copy_to_clipboard(shlex.join(self._command[1]))
-            self._refresh_on_return = True
-            self.notify("Command copied. Run it in your terminal.")
+        if (identifier := self._identifier) is None:
+            return
+        if self._recovery is not None:
+            self.post_message(self.Recover(identifier, self._recovery))
+        elif self._action is not None:
+            self._request_action(self._action)
+
+    @on(Button.Pressed, "#runtime-trial-prepare")
+    def _review_preparation(self) -> None:
+        if self._preparation is not None:
+            self._request_action(self._preparation)
+
+    def _request_action(self, action: TrialAction) -> None:
+        if self._identifier is None or (inputs := self._inputs()) is None:
+            return
+        request = self.Perform(self._identifier, inputs, action)
+        if not self.is_current_action(request):
+            self.refresh_check()
+            self.notify("The data root changed. Review the fresh check before continuing.")
+            return
+        self.post_message(request)
+
+    def is_current_action(self, request: Perform) -> bool:
+        if (
+            self._identifier != request.identifier
+            or self._inputs() != (request.recipe, request.requested_root)
+            or self._inputs() != self._inspected_inputs
+            or request.action not in (self._action, self._preparation)
+        ):
+            return False
+        try:
+            resolved = Path(request.requested_root).expanduser().resolve(strict=True)
+        except OSError, ValueError, RuntimeError:
+            return False
+        return resolved == request.action.data_root
 
     def _check(self) -> None:
         if self._editing_root():
@@ -248,7 +319,6 @@ class RuntimeTrialView(Vertical):
         key = self._inputs()
         if key is not None and key == self._inspected_inputs:
             return
-        self._refresh_on_return = False
         self._revision += 1
         self._inspected_inputs = key
         if key is None or self._identifier is None:
@@ -280,6 +350,7 @@ class RuntimeTrialView(Vertical):
         if report.installation_error is not None:
             self._show_installation_blocker(report.installation_error)
             return
+        self._update_root_summary(report.data_root)
         self._show(report.status, report=report)
 
     def _show(
@@ -290,29 +361,41 @@ class RuntimeTrialView(Vertical):
         diagnostics: str = "",
         recovery: _Recovery | None = None,
     ) -> None:
-        self._command = _next_command(report) if report is not None else None
+        self._action = _next_action(report) if report is not None else None
+        self._preparation = (
+            TrialAction("prepare", self._action.data_root, ())
+            if self._action is not None and self._action.kind in {"attach", "resume"}
+            else None
+        )
+        self.query_one("#runtime-trial-prepare", Button).display = self._preparation is not None
         self._recovery = recovery
+        if self._action is not None and self._action.kind == "prepare":
+            status = "Preparation required before verification."
+            if report is not None and report.existing_image is not None:
+                status = "Preparation required before fresh verification."
         self.query_one("#runtime-trial-status", Static).update(status)
+        blockers = self.query_one("#runtime-trial-blockers", Static)
+        summaries = report.blockers if report is not None else ()
+        summary = "; ".join(summaries[:2])
+        if len(summaries) > 2:
+            summary += f"; {len(summaries) - 2} more in details"
+        blockers.update(summary)
+        blockers.display = bool(summary)
         primary = self.query_one("#runtime-trial-primary", Button)
         if recovery:
             primary.label = "Open build setup" if recovery == "build" else "Browse recipes"
-        elif self._command is not None:
-            primary.label = self._command[0]
-        primary.display = self._command is not None or recovery is not None
+        elif self._action is not None:
+            primary.label = self._action.label
+        primary.display = self._action is not None or recovery is not None
         self.query_one("#runtime-trial-refresh", Button).disabled = self._loading
-        self.query_one("#runtime-trial-diagnostics", Collapsible).display = bool(diagnostics)
-        self.query_one("#runtime-trial-error", Static).update(diagnostics)
 
-        detail: list[str] = []
+        detail: list[str] = [diagnostics] if diagnostics else []
         if report is not None:
             detail.extend(report.prerequisites)
-        if self._command is not None:
-            label, argv = self._command
-            if label == "Copy adoption command":
-                detail.append("Adoption switches only this recipe's local runtime selection.")
-            detail.extend(
-                ("Run in your terminal. This button only copies the command.", shlex.join(argv))
-            )
-        contents = self.query_one("#runtime-trial-detail", Static)
-        contents.display = bool(detail)
-        contents.update("\n\n".join(detail))
+            if report.existing_image is not None:
+                detail.append(f"Recorded image: {report.existing_image.image_id}")
+        if self._action is not None:
+            detail.append("Command for this scope:\n" + shlex.join(self._action.argv))
+        panel = self.query_one("#runtime-trial-diagnostics", Collapsible)
+        panel.display = bool(detail)
+        self.query_one("#runtime-trial-error", Static).update("\n\n".join(detail))

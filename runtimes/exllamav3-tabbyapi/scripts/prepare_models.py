@@ -381,6 +381,7 @@ def _prepare_on_host(args: argparse.Namespace, recipe: Path, pins: Path) -> int:
             allow_copy=args.allow_copy,
             verify=args.verify,
             operation_id=operation,
+            noninteractive=args.non_interactive,
             approved_files=None if args.approved_files is None else tuple(args.approved_files),
             model_lock_sha256=lock_sha256,
         )
@@ -395,6 +396,7 @@ def cli() -> None:
     parser.add_argument("action", choices=("download", "quantize-draft", "upgrade-local"))
     parser.add_argument("--models", type=Path)
     parser.add_argument("--host", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--non-interactive", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--donor", default="base")
     parser.add_argument("--allow-copy", action="store_true")
     parser.add_argument("--verify", action="store_true")
@@ -406,6 +408,8 @@ def cli() -> None:
     )
     parser.add_argument("--model-lock-sha256", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.non_interactive and (not args.host or args.action != "upgrade-local"):
+        parser.error("--non-interactive requires host upgrade-local")
     if args.no_draft and args.action == "quantize-draft":
         parser.error("--no-draft cannot be used with quantize-draft")
     recipe = args.recipe.resolve()

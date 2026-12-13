@@ -10,7 +10,10 @@ from typing import ClassVar, Literal
 
 import runtime_build_jobs as jobs
 import runtime_build_plan as builds
+from launcher import Recipe, discover_recipes
+from preparation_tui import PreparationScreen
 from rich.text import Text
+from runtime_trial_run_tui import RuntimeTrialRunScreen
 from runtime_trial_tui import RuntimeTrialView
 from textual import on, work
 from textual.app import ComposeResult
@@ -484,10 +487,16 @@ class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"]
     BINDINGS: ClassVar = [("escape", "close", "Close")]
     CSS = """
     RuntimeJobsScreen { align: center middle; }
-    #runtime-jobs-dialog { width: 96%; height: 92%; border: round $accent; padding: 0 1; }
+    #runtime-jobs-dialog { width: 96%; max-width: 108; height: 92%; max-height: 34;
+        border: round $accent; padding: 0 1; }
     #runtime-job-scope { border: none; padding: 0; }
     #runtime-job-log, #runtime-job-review { height: 1fr; }
-    #runtime-job-status { height: auto; max-height: 4; }
+    #runtime-job-status { height: auto; max-height: 4; text-style: bold; }
+    #runtime-job-review { margin-top: 1; }
+    #runtime-job-picker { height: 1; }
+    #runtime-job-picker Label { width: 11; }
+    #runtime-job-picker Select { width: 1fr; }
+    #runtime-job-provenance { border: none; padding: 0; }
     #runtime-job-actions { height: 1; }
     #runtime-job-actions Button { margin-right: 1; min-width: 0; }
     """
@@ -497,6 +506,7 @@ class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"]
         self.scope = scope
         self.preferred = preferred
         self.busy = False
+        self._opening_preparation = False
         self._reading = False
         self._built: tuple[str, builds.RuntimeBuildPlan] | None = None
         self._showing_logs = False
@@ -512,7 +522,9 @@ class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"]
                     id="runtime-job-scope-paths",
                     markup=False,
                 )
-            yield Select[str]([], id="runtime-jobs-list", prompt="Choose a build job", compact=True)
+            with Horizontal(id="runtime-job-picker"):
+                yield Label("Job")
+                yield Select[str]([], id="runtime-jobs-list", prompt="Choose a build", compact=True)
             yield Static("Reading runtime jobs…", id="runtime-job-status", markup=False)
             with VerticalScroll(id="runtime-job-review"):
                 trial = RuntimeTrialView(self.scope)
@@ -523,7 +535,7 @@ class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"]
             yield RichLog(id="runtime-job-log", max_lines=100, min_width=8, wrap=True)
             with Horizontal(id="runtime-job-actions"):
                 yield Button("Refresh jobs", id="runtime-job-refresh", compact=True)
-                yield Button("Logs", id="runtime-job-toggle-logs", compact=True)
+                yield Button("Build log", id="runtime-job-toggle-logs", compact=True)
                 yield Button("Cancel job", id="runtime-job-cancel", variant="warning", compact=True)
                 yield Button("Reconcile", id="runtime-job-reconcile", compact=True)
                 yield Button("Close", id="runtime-job-close", compact=True)
@@ -537,8 +549,69 @@ class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"]
         if not self.busy:
             self.dismiss()
 
-    def refresh_after_terminal(self) -> None:
-        self.query_one(RuntimeTrialView).refresh_after_terminal()
+    @on(RuntimeTrialView.Perform)
+    def _perform_trial_action(self, request: RuntimeTrialView.Perform) -> None:
+        request.stop()
+        if not self._can_use_trial_action(request):
+            return
+        if request.action.kind == "prepare":
+            self._opening_preparation = True
+            self._find_preparation_recipe(request)
+        elif self._built is not None:
+            _, plan = self._built
+            self.app.push_screen(
+                RuntimeTrialRunScreen(
+                    request.action.kind,
+                    request.action.argv,
+                    f"{plan.family}/{plan.release}",
+                    request.recipe,
+                    str(request.action.data_root),
+                    lambda: self._can_use_trial_action(request, require_visible=False),
+                    existing_image=request.action.existing_image,
+                ),
+                self._trial_closed,
+            )
+
+    def _can_use_trial_action(
+        self, request: RuntimeTrialView.Perform, *, require_visible: bool = True
+    ) -> bool:
+        return (
+            self.is_mounted
+            and not self.busy
+            and not self._opening_preparation
+            and self.query_one("#runtime-jobs-list", Select).value == request.identifier
+            and (not require_visible or self.app.screen is self)
+            and self.query_one(RuntimeTrialView).is_current_action(request)
+        )
+
+    @work(thread=True)
+    def _find_preparation_recipe(self, request: RuntimeTrialView.Perform) -> None:
+        try:
+            recipe = discover_recipes(
+                self.scope.prefix / "app/recipes", name=request.recipe, prefix=self.scope.prefix
+            )[request.recipe]
+        except BUILD_ERRORS as error:
+            self.app.call_from_thread(self._preparation_ready, request, None, str(error))
+        else:
+            self.app.call_from_thread(self._preparation_ready, request, recipe)
+
+    def _preparation_ready(
+        self, request: RuntimeTrialView.Perform, recipe: Recipe | None, error: str = ""
+    ) -> None:
+        self._opening_preparation = False
+        if not self._can_use_trial_action(request):
+            return
+        if recipe is None:
+            self.notify(f"Could not open preparation: {error}", severity="error")
+            return
+        self.app.push_screen(
+            PreparationScreen(recipe, request.action.data_root, for_verification=True),
+            lambda _: self._trial_closed(True),
+        )
+
+    def _trial_closed(self, attempted: bool | None) -> None:
+        if attempted and self.is_mounted:
+            self.query_one(RuntimeTrialView).refresh_check()
 
     @on(RuntimeTrialView.Recover)
     def _recover_verification(self, event: RuntimeTrialView.Recover) -> None:
@@ -593,10 +666,7 @@ class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"]
         current = self.preferred or select.value
         self.preferred = None
         select.set_options(
-            [
-                (f"{job.state} · {job.identifier[:8]} · {label}", job.identifier)
-                for label, job in records
-            ]
+            [(f"{label} · {job.identifier[:8]}", job.identifier) for label, job in records]
         )
         if not records:
             self._display(
@@ -634,8 +704,10 @@ class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"]
                 jobs.reconcile_runtime_build(self.scope, identifier)
             plan, job = jobs.read_runtime_build(self.scope, identifier)
             candidate = plan if job.state == "succeeded" and job.image_id is not None else None
-            state = "Image built" if candidate is not None else job.state
-            status = f"{plan.family}/{plan.release} · {state}"
+            state = {"succeeded": "Image built", "approved": "Approved, waiting to start"}.get(
+                job.state, job.state
+            )
+            status = f"Build: {state}"
             details = [f"Job: {identifier}"]
             if job.image_id is not None:
                 details.append(f"Image: {job.image_id}")
@@ -703,4 +775,4 @@ class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"]
         self.query_one("#runtime-job-review").display = has_trial and not self._showing_logs
         logs = self.query_one("#runtime-job-toggle-logs", Button)
         logs.display = has_trial
-        logs.label = "Verification" if self._showing_logs else "Logs"
+        logs.label = "Verification" if self._showing_logs else "Build log"

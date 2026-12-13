@@ -1,4 +1,4 @@
-"""Keep operation guards held by trial subprocesses that may outlive their frontend."""
+"""Scope sudo policy and retain operation guards across trial subprocesses."""
 
 from __future__ import annotations
 
@@ -11,6 +11,26 @@ from pathlib import Path
 from lifecycle_locks import run_with_guard
 
 _guard_descriptors: ContextVar[tuple[int, ...]] = ContextVar("trial_guard_descriptors", default=())
+_sudo_noninteractive: ContextVar[bool] = ContextVar("trial_sudo_noninteractive", default=False)
+
+
+@contextmanager
+def trial_sudo_mode(*, noninteractive: bool) -> Iterator[None]:
+    token = _sudo_noninteractive.set(noninteractive)
+    try:
+        yield
+    finally:
+        _sudo_noninteractive.reset(token)
+
+
+def trial_sudo_interactive() -> bool:
+    return not _sudo_noninteractive.get()
+
+
+def trial_sudo_argv(command: list[str]) -> list[str]:
+    if not trial_sudo_interactive() and command[:1] == ["sudo"] and command[1:2] != ["-n"]:
+        return ["sudo", "-n", *command[1:]]
+    return command
 
 
 @contextmanager
@@ -25,6 +45,7 @@ def retain_trial_guards(*descriptors: int) -> Iterator[None]:
 def run_trial_process(
     command: list[str], *, cwd: Path | None = None, env: Mapping[str, str] | None = None
 ) -> None:
+    command = trial_sudo_argv(command)
     if not (guards := _guard_descriptors.get()):
         subprocess.run(command, cwd=cwd, env=env, check=True)
         return

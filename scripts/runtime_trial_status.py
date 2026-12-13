@@ -2,14 +2,21 @@
 
 import stat
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from tarfile import TarError
 from typing import Any
 
 from check_comfyui import load_checkpoint
 from doctor import read_json
 from exl3_artifacts import check_locked_file, locked_files, source_path
-from launcher import apply_runtime_pin, discover_recipes, instance_name, validate_selection
+from launcher import (
+    Recipe,
+    apply_runtime_pin,
+    discover_recipes,
+    instance_name,
+    validate_selection,
+)
 from lifecycle_locks import conflicting_flock
 from model_artifacts import artifact_path, file_info, strata_mtp_cache, strata_weight_sources
 from preparation_recovery import require_no_interrupted_jobs
@@ -18,7 +25,8 @@ from runtime_build_jobs import BuildJob, BuildScope, read_successful_runtime_bui
 from runtime_build_plan import (
     BuildInstallationError,
     RuntimeBuildPlan,
-    bind_trial_installation,
+    TrialInstallation,
+    review_trial_installation,
     validate_runtime_build,
 )
 from runtime_selection import Adoption, read_selection, runtime_inputs
@@ -26,11 +34,25 @@ from runtime_trial_cli import AttachedTrial, canonical_trial_config
 from upgrade_runtime import check_model_smoke_evidence, validated_model_lock
 from upgrade_strata import check_trial_worktree, manifest_path
 
-_SCOPE_ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError)
+_SCOPE_ERRORS = (
+    OSError,
+    ValueError,
+    RuntimeError,
+    KeyError,
+    TypeError,
+    TarError,
+    subprocess.SubprocessError,
+)
 _RECHECK = (
     "Local observation only. The CLI checks live Docker access, the immutable image, "
     "GPU suitability, and preparation or adoption requirements."
 )
+
+
+@dataclass(frozen=True)
+class TrialImageReview:
+    image_id: str
+    launcher_commit: str
 
 
 @dataclass(frozen=True)
@@ -41,26 +63,39 @@ class TrialHandoff:
     adopt_command: tuple[str, ...] | None = None
     prepare_command: tuple[str, ...] | None = None
     installation_error: BuildInstallationError | None = None
+    blockers: tuple[str, ...] = ()
+    data_root: Path | None = None
+    existing_image: TrialImageReview | None = None
+
+
+@dataclass(frozen=True)
+class _Prerequisite:
+    summary: str
+    detail: str
 
 
 def _successful_build(
     application: Path, scope: BuildScope, identifier: str
-) -> tuple[RuntimeBuildPlan, BuildJob]:
+) -> tuple[RuntimeBuildPlan, BuildJob, TrialInstallation]:
     if application != scope.prefix / "app":
         raise ValueError("Open the launcher installed at the build's prefix")
     plan, job = read_successful_runtime_build(scope, identifier)
-    plan = bind_trial_installation(plan)
-    validate_runtime_build(plan)
-    return plan, job
+    installed = review_trial_installation(plan)
+    if installed.matches_build(plan):
+        validate_runtime_build(replace(plan, installation_stamp=installed.stamp))
+    else:
+        validate_runtime_build(plan, verification=installed)
+    return plan, job, installed
 
 
 def trial_recipes(application: Path, scope: BuildScope, identifier: str) -> tuple[str, ...]:
     """List canonical recipes of the built family after checking the persisted build and install."""
-    plan, _ = _successful_build(application, scope, identifier)
+    plan, _, installed = _successful_build(application, scope, identifier)
+    verification = None if installed.matches_build(plan) else installed
     compatible = []
     for recipe in discover_recipes(application / "recipes", local=False, bounded=True).values():
         if recipe.runtime_source.name == plan.family:
-            canonical_trial_config(plan, recipe)
+            canonical_trial_config(plan, recipe, verification=verification)
             compatible.append(recipe.name)
     return tuple(compatible)
 
@@ -70,7 +105,7 @@ def inspect_trial_handoff(
 ) -> TrialHandoff:
     """Report scoped evidence and commands for explicit execution in the installed CLI."""
     try:
-        plan, job = _successful_build(application, scope, identifier)
+        plan, job, installed = _successful_build(application, scope, identifier)
         if not (application / manifest_path(instance_name(recipe))).is_file():
             raise ValueError(f"Choose a canonical recipe for {plan.family}")
         recipes = discover_recipes(application / "recipes", name=recipe, local=False, bounded=True)
@@ -80,14 +115,44 @@ def inspect_trial_handoff(
         models = models.expanduser().resolve(strict=True)
         if not models.is_dir():
             raise ValueError("--models must name the selected data directory")
-        attached = AttachedTrial(
-            plan, job, selected, models, canonical_trial_config(plan, selected)
-        )
-        return _inspect_attachment(application, attached)
+        attached = _installed_attachment(plan, job, selected, models, installed)
+        report = _inspect_attachment(application, attached)
+        image_review = None
+        if attached.verification is not None and job.image_id is not None:
+            image_review = TrialImageReview(job.image_id, attached.verification.commit)
+        return replace(report, data_root=models, existing_image=image_review)
     except BuildInstallationError as error:
         return TrialHandoff(f"Trial handoff unavailable: {error}", installation_error=error)
     except _SCOPE_ERRORS as error:
         return TrialHandoff(f"Trial handoff unavailable: {error}")
+
+
+def _installed_attachment(
+    plan: RuntimeBuildPlan,
+    job: BuildJob,
+    recipe: Recipe,
+    models: Path,
+    installed: TrialInstallation,
+) -> AttachedTrial:
+    if installed.matches_build(plan):
+        config = canonical_trial_config(plan, recipe)
+        legacy = AttachedTrial(
+            replace(plan, installation_stamp=installed.stamp), job, recipe, models, config
+        )
+        if plan.installation_stamp is not None or not _prior_first_install(legacy):
+            return legacy
+    config = canonical_trial_config(plan, recipe, verification=installed)
+    return AttachedTrial(plan, job, recipe, models, config, installed)
+
+
+def _prior_first_install(legacy: AttachedTrial) -> bool:
+    if not _path_exists(legacy.record):
+        return False
+    recorded = read_json(legacy.record, bounded=True).get("build_attachment")
+    if not isinstance(recorded, dict) or not isinstance(stamp := recorded.get("installation"), str):
+        return False
+    current = legacy.scope()
+    return stamp != current["installation"] and recorded == {**current, "installation": stamp}
 
 
 def _path_exists(path: Path) -> bool:
@@ -153,7 +218,8 @@ def _inspect_attachment(application: Path, attached: AttachedTrial) -> TrialHand
     require_no_interrupted_jobs(plan.prefix, models)
     adoption, superseded = _selection(application, attached)
     issues = _local_prerequisites(attached, validated_model_lock(recipe))
-    prerequisites = (*issues, _RECHECK)
+    prerequisites = (*(issue.detail for issue in issues), _RECHECK)
+    blockers = tuple(dict.fromkeys(issue.summary for issue in issues))
     prepare = None
     if issues:
         prerequisites += (
@@ -174,10 +240,13 @@ def _inspect_attachment(application: Path, attached: AttachedTrial) -> TrialHand
         if adoption is not None:
             raise ValueError("Local selection refers to a missing attached trial record")
         return TrialHandoff(
-            "Image built; not attached or verified with this recipe.",
+            "Launcher installation changed. Fresh verification is required."
+            if attached.verification is not None
+            else "Image built; not attached or verified with this recipe.",
             prerequisites,
             tuple(attached.command("attach")),
             prepare_command=prepare,
+            blockers=blockers,
         )
     resume = tuple(attached.command("resume"))
     evidence = _smoke_status(attached, state, complete, adoption)
@@ -188,15 +257,22 @@ def _inspect_attachment(application: Path, attached: AttachedTrial) -> TrialHand
             else f"Adopted locally; {evidence}"
         )
         return TrialHandoff(
-            status, prerequisites, resume if evidence else None, prepare_command=prepare
+            status,
+            prerequisites,
+            resume if evidence else None,
+            prepare_command=prepare,
+            blockers=blockers,
         )
     if evidence is not None:
-        return TrialHandoff(evidence, prerequisites, resume, prepare_command=prepare)
+        return TrialHandoff(
+            evidence, prerequisites, resume, prepare_command=prepare, blockers=blockers
+        )
     return TrialHandoff(
         "Verified for this recipe and data root; not adopted.",
         prerequisites,
         adopt_command=None if issues else tuple(attached.command("adopt")),
         prepare_command=prepare,
+        blockers=blockers,
     )
 
 
@@ -231,7 +307,9 @@ def _smoke_status(
     return None
 
 
-def _local_prerequisites(attached: AttachedTrial, lock: dict[str, Any]) -> tuple[str, ...]:
+def _local_prerequisites(
+    attached: AttachedTrial, lock: dict[str, Any]
+) -> tuple[_Prerequisite, ...]:
     recipe, models = attached.recipe, attached.models
     if recipe.adapter == "strata":
         root = models / recipe.data_subpath
@@ -257,7 +335,11 @@ def _local_prerequisites(attached: AttachedTrial, lock: dict[str, Any]) -> tuple
             cache = strata_mtp_cache(models, mtp["repository"], mtp["revision"])
             if not cache.exists():
                 issues.append(
-                    f"Missing local MTP cache: {cache}; no candidate or donor preparation found."
+                    _Prerequisite(
+                        "Missing local MTP cache",
+                        f"Missing local MTP cache: {cache}; "
+                        "no candidate or donor preparation found.",
+                    )
                 )
         return tuple(issues)
     try:
@@ -273,19 +355,26 @@ def _local_prerequisites(attached: AttachedTrial, lock: dict[str, Any]) -> tuple
                 try:
                     check_locked_file(path, spec, verify=False)
                 except FileNotFoundError:
-                    missing.append(f"Missing locked EXL3 source: {path}")
+                    missing.append(
+                        _Prerequisite(
+                            "Missing locked EXL3 source", f"Missing locked EXL3 source: {path}"
+                        )
+                    )
             return tuple(missing)
     except (OSError, ValueError) as error:
-        return (f"Check the locally locked model inputs: {error}",)
+        return (_Prerequisite("Check locked model inputs", str(error)),)
     return ()
 
 
-def _locked_file_issue(path: Path, spec: dict[str, Any], label: str) -> str | None:
+def _locked_file_issue(path: Path, spec: dict[str, Any], label: str) -> _Prerequisite | None:
     try:
         if file_info(path).st_size != spec["size_bytes"]:
-            return f"Size differs from the lock for {label}: {path}"
+            summary = f"Size differs from the lock for {label}"
+            return _Prerequisite(summary, f"{summary}: {path}")
     except FileNotFoundError:
-        return f"Missing {label}: {path}"
+        summary = f"Missing {label}"
+        return _Prerequisite(summary, f"{summary}: {path}")
     except (OSError, ValueError) as error:
-        return f"Cannot check {label}: {error}"
+        summary = f"Cannot check {label}"
+        return _Prerequisite(summary, f"{summary}: {error}")
     return None

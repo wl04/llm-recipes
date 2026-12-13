@@ -439,9 +439,12 @@ def main() -> int:
         help="Authorize one missing source; use llm-recipes prepare for a reviewed list",
     )
     parser.add_argument("--model-lock-sha256", help=argparse.SUPPRESS)
+    parser.add_argument("--non-interactive", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.local_only and args.allow_download:
         parser.error("--local-only cannot be combined with --allow-download")
+    if args.non_interactive and (args.inside_container or not args.local_only):
+        parser.error("--non-interactive requires host --local-only preparation")
     recipe = args.recipe.expanduser().resolve()
     try:
         config, folder = recipe_paths(recipe, args.runtime_pin)
@@ -496,6 +499,7 @@ def main() -> int:
                 approved_downloads=tuple(args.allow_download),
                 model_lock_sha256=lock_sha256,
                 operation_id=operation,
+                noninteractive=args.non_interactive,
             )
 
         return run_direct_writer(models, recipe.name, command)

@@ -44,10 +44,11 @@ class PreparationScreen(ModalScreen[str]):
     #prep-buttons Button { margin-right: 1; min-width: 8; }
     """
 
-    def __init__(self, recipe: Recipe, models: Path) -> None:
+    def __init__(self, recipe: Recipe, models: Path, *, for_verification: bool = False) -> None:
         super().__init__()
         self.recipe = recipe
         self.models = models
+        self.for_verification = for_verification
         self._displayed_preview: tuple[_PreparationInputs, RecipePreparationPlan] | None = None
         self.busy = False
         self._job: Path | None = None
@@ -90,7 +91,7 @@ class PreparationScreen(ModalScreen[str]):
                             *((name, f"workflow:{name}") for name in workflows),
                         ],
                         allow_blank=False,
-                        value="service",
+                        value="smoke" if self.for_verification else "service",
                         id="prep-asset",
                         compact=True,
                     )
@@ -107,6 +108,10 @@ class PreparationScreen(ModalScreen[str]):
 
     def on_mount(self) -> None:
         self.set_interval(0.5, self._show_job)
+        if self.for_verification:
+            self._begin_preview()
+        else:
+            self._enable_buttons()
 
     def _status(self, message: str, style: str = "step") -> None:
         self.query_one("#prep-status", Static).update(Text(message, style=STATUS_STYLES[style]))
@@ -119,10 +124,17 @@ class PreparationScreen(ModalScreen[str]):
         return preview if not plan.blockers and plan.stages else None
 
     def _enable_buttons(self) -> None:
-        for widget in self.query("Input, Select, Switch, #prep-preview, #prep-auth"):
-            widget.disabled = self.busy
-        self.query_one("#prep-confirm", Button).disabled = self._approvable_preview() is None
-        self.query_one("#prep-cancel", Button).disabled = not self.busy or self._job is None
+        for widget in self.query("Input, Select, Switch"):
+            widget.disabled = self.busy or self.for_verification
+        for button in self.query("#prep-preview, #prep-auth"):
+            button.disabled = self.busy
+            button.display = not self.busy
+        prepare = self.query_one("#prep-confirm", Button)
+        prepare.display = not self.busy
+        prepare.disabled = self._approvable_preview() is None
+        cancel = self.query_one("#prep-cancel", Button)
+        cancel.display = self.busy and self._job is not None
+        cancel.disabled = not cancel.display
 
     def _clear_preview(self) -> None:
         self._displayed_preview = None

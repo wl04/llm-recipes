@@ -4,8 +4,10 @@ import hashlib
 import json
 import re
 import subprocess
+import tarfile
 import tempfile
 from dataclasses import dataclass, replace
+from io import BytesIO
 from pathlib import Path
 
 import upgrade_runtime
@@ -31,7 +33,10 @@ def _json(contents: object) -> bytes:
 
 
 def _object(contents: bytes) -> dict[str, object]:
-    value = json.loads(contents)
+    try:
+        value = json.loads(contents)
+    except (json.JSONDecodeError, UnicodeError) as error:
+        raise ValueError("Invalid JSON in runtime build inputs") from error
     if not isinstance(value, dict):
         raise ValueError("Expected a JSON object in runtime build inputs")
     return value
@@ -109,7 +114,18 @@ class BuildInstallationError(ValueError):
         self.can_review_build = can_review_build
 
 
-def _installation_stamp(prefix: Path, source: BuildSource) -> str | None:
+@dataclass(frozen=True)
+class TrialInstallation:
+    commit: str
+    stamp: str
+
+    def matches_build(self, plan: RuntimeBuildPlan) -> bool:
+        return self.commit == plan.source.commit and plan.installation_stamp in (None, self.stamp)
+
+
+def _installed_snapshot(
+    prefix: Path, source: BuildSource, *, allow_updated_commit: bool = False
+) -> TrialInstallation | None:
     app = prefix / "app"
     if not app.exists() and not app.is_symlink():
         return None
@@ -121,24 +137,32 @@ def _installation_stamp(prefix: Path, source: BuildSource) -> str | None:
             f"Cannot verify installed source at {app}: {error}",
             "The installation record could not be read. Check or repair the installation.",
         ) from error
+    commit = values.get("repo_commit")
     if values.get("repo_dirty") is not False:
         reason = "The launcher was installed from a source checkout that was not clean."
     elif values.get("source_checkout") != str(source.checkout):
         reason = "The launcher was installed from a different checkout."
     elif values.get("trial_registry") != str(source.registry):
         reason = "The launcher was installed with a different Git registry."
-    elif values.get("repo_commit") != source.commit:
+    elif not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", commit):
+        reason = "The installation has no valid source commit."
+    elif commit != source.commit and not allow_updated_commit:
         reason = "The installed launcher is from a different source commit."
     else:
-        return _digest(contents)
+        return TrialInstallation(commit, _digest(contents))
     raise BuildInstallationError(
         f"Cannot verify installed source at {app}: {reason} "
         f"Approved source: {source.commit} ({source.checkout}); "
-        f"installed source: {values.get('repo_commit')} ({values.get('source_checkout')}). "
+        f"installed source: {commit} ({values.get('source_checkout')}). "
         f"Approved Git registry: {source.registry}; installed: {values.get('trial_registry')}.",
         reason,
         can_review_build=values.get("repo_dirty") is False,
     )
+
+
+def _installation_stamp(prefix: Path, source: BuildSource) -> str | None:
+    snapshot = _installed_snapshot(prefix, source)
+    return snapshot.stamp if snapshot is not None else None
 
 
 def verify_build_source(plan: RuntimeBuildPlan) -> None:
@@ -164,6 +188,33 @@ def bind_trial_installation(plan: RuntimeBuildPlan) -> RuntimeBuildPlan:
             can_review_build=True,
         )
     return replace(plan, installation_stamp=stamp)
+
+
+def review_trial_installation(plan: RuntimeBuildPlan) -> TrialInstallation:
+    """Read the current clean installation without assigning it build approval."""
+    if source_identity(plan.source.checkout).registry != plan.source.registry:
+        raise ValueError("Runtime build Git registry changed")
+    installed = _installed_snapshot(plan.prefix, plan.source, allow_updated_commit=True)
+    if installed is None:
+        raise BuildInstallationError(
+            "Install the approved source checkout into this prefix before attaching",
+            "The build has no launcher installation at its prefix.",
+        )
+    try:
+        _require_commit(plan.source.checkout, installed.commit)
+    except (ValueError, subprocess.CalledProcessError) as error:
+        raise BuildInstallationError(
+            f"Installed revision {installed.commit} is not a commit in the build's Git registry",
+            "The installed source commit is unavailable. Check or repair the installation.",
+        ) from error
+    return installed
+
+
+def _require_commit(checkout: Path, commit: str) -> None:
+    if not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", commit):
+        raise ValueError("Invalid source commit")
+    if _git(checkout, "rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip() != commit:
+        raise ValueError("Source identity does not name a commit")
 
 
 @dataclass(frozen=True)
@@ -382,20 +433,28 @@ def _inputs(value: object) -> tuple[FrozenBuildInput, ...]:
     return tuple(result)
 
 
-def _tracked_plan(source: BuildSource, family: str, variant: str, max_jobs: int) -> BuildPlan:
+def _runtime_paths(family: str, variant: str) -> tuple[Path, Path, list[str]]:
     if family not in FAMILIES:
         raise ValueError(f"Unknown runtime family: {family}")
-    runtime = source.checkout / "runtimes" / family
+    runtime = Path("runtimes") / family
     pins = runtime if _variant(variant) == "default" else runtime / "releases" / variant
-    selected = [runtime / "container", pins / "runtime.json", pins / "container"]
-    paths = sorted({str(path.relative_to(source.checkout)) for path in selected})
+    selected = {runtime / "container", pins / "runtime.json", pins / "container"}
+    return runtime, pins, sorted(map(str, selected))
+
+
+def _tracked_plan(
+    source: BuildSource, family: str, variant: str, max_jobs: int, *, tree_root: Path | None = None
+) -> BuildPlan:
+    tree_root = source.checkout if tree_root is None else tree_root
+    runtime_path, pins_path, paths = _runtime_paths(family, variant)
+    runtime, pins = tree_root / runtime_path, tree_root / pins_path
     tree = _git(source.checkout, "ls-tree", "-rz", source.commit, "--", *paths)
     tracked = {}
     for line in tree.rstrip(b"\0").split(b"\0") if tree else ():
         header, _, name = line.partition(b"\t")
         mode, kind, blob = header.split()
         if kind == b"blob" and mode in {b"100644", b"100755"}:
-            tracked[source.checkout / name.decode()] = (mode, blob.decode())
+            tracked[tree_root / name.decode()] = (mode, blob.decode())
     plan = plan_build(runtime, pins, max_jobs=max_jobs)
     sources = {i.source for i in plan.inputs if not i.directory} | {pins / "runtime.json"}
     # Include dependency recipe inputs used by lookup even when the release uses the shared lock.
@@ -536,13 +595,38 @@ def plan_latest_build(
     return plan
 
 
-def validate_runtime_build(plan: RuntimeBuildPlan) -> None:
-    """Revalidate the preview against local scope and tracked bytes, without re-resolving."""
-    verify_build_source(plan)
-    baseline = _tracked_plan(plan.source, plan.family, plan.variant, plan.max_jobs)
-    if baseline.fingerprint != plan.source_inputs or plan.held_components != _held(
-        baseline, plan.versions
-    ):
+def _approved_commit_baseline(plan: RuntimeBuildPlan) -> BuildPlan:
+    checkout, commit = plan.source.checkout, plan.source.commit
+    _require_commit(checkout, commit)
+    _, _, paths = _runtime_paths(plan.family, plan.variant)
+    # Use the reviewed Git tree, not build inputs from the current launcher checkout.
+    archived = _git(checkout, "archive", "--format=tar", commit, "--", *paths)
+    with tempfile.TemporaryDirectory(prefix="llm-recipes-build-inputs-") as directory:
+        with tarfile.open(fileobj=BytesIO(archived), mode="r:") as archive:
+            archive.extractall(directory, filter="data")
+        return _tracked_plan(
+            plan.source,
+            plan.family,
+            plan.variant,
+            plan.max_jobs,
+            tree_root=Path(directory).resolve(),
+        )
+
+
+def validate_runtime_build(
+    plan: RuntimeBuildPlan, *, verification: TrialInstallation | None = None
+) -> None:
+    """Revalidate the approved closure without resolving new build inputs."""
+    if verification is None:
+        verify_build_source(plan)
+        baseline = _tracked_plan(plan.source, plan.family, plan.variant, plan.max_jobs)
+    else:
+        if review_trial_installation(plan) != verification:
+            raise ValueError("Installation changed since verification was reviewed")
+        baseline = _approved_commit_baseline(plan)
+    if verification is None and baseline.fingerprint != plan.source_inputs:
+        raise ValueError("Runtime build inputs changed; inspect a fresh plan")
+    if plan.held_components != _held(baseline, plan.versions):
         raise ValueError("Runtime build inputs changed; inspect a fresh plan")
     mutable = {VERSIONS} if plan.latest else set()
     if plan.latest and plan.family == "comfyui":
@@ -556,13 +640,21 @@ def validate_runtime_build(plan: RuntimeBuildPlan) -> None:
             if contents is None or _digest(contents) != lock.get(key):
                 raise ValueError(f"Approved dependency digest differs for {name}")
     reviewed = {i.relative: i for i in plan.inputs}
+
+    # Git retains the executable bit, not the original checkout permissions.
+    def tracked_mode(mode: int, *, directory: bool) -> int:
+        if verification is None:
+            return mode
+        return 0 if directory or not mode & 0o111 else 1
+
     if (
         reviewed.keys() != {i.relative for i in baseline.inputs}
         or any(
             i.relative not in mutable
             and (
                 i.sha256 != reviewed[i.relative].digest
-                or i.mode != reviewed[i.relative].mode
+                or tracked_mode(i.mode, directory=i.directory)
+                != tracked_mode(reviewed[i.relative].mode, directory=i.directory)
                 or i.directory != (reviewed[i.relative].contents is None)
             )
             for i in baseline.inputs

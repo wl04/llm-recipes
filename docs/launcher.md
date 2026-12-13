@@ -98,6 +98,8 @@ Builds that install APT packages refresh the official repositories for the base 
 
 With a matching installation, a successful job prints a `runtime-trial` command on stderr without changing the JSON result. Replace `RECIPE` with one canonical recipe ID from `llm-recipes list` and `DATA_ROOT` with the model data directory to verify. Use the installed executable at the prefix named in the command. For a checkout-only build, install the same clean checkout into that prefix, then run the printed scoped `build-runtime status` command to get the handoff. The trial binds the installed snapshot, Git registry, reviewed build closure and immutable image ID to the selected recipe, its model lock and launch defaults, and the data root.
 
+An updated or reinstalled launcher at the same prefix, checkout, and Git registry can verify the existing image without rebuilding it. Run `build-runtime status` again and use the handoff with `--verification-stamp` for that installation. Set `DATA_ROOT` to its absolute path with symlinks resolved. If a checkout-only build was attached before a same-commit reinstall, open **Runtimes → Build jobs** and select a recipe to review fresh verification. The trial checks the approved Git build inputs and Docker attempt labels, then tests the recorded immutable image against the current installation and selected recipe. It does not reuse smoke evidence from a different installation. If the image has been pruned, the trial stops instead of pulling a replacement or starting a build.
+
 For example, to verify a Strata build with the family base selected:
 
 ```bash
@@ -328,15 +330,19 @@ Use **Runtimes** to build a standalone image without choosing a recipe. Expand *
 
 #### Verify a runtime build with a recipe
 
-A successful build is not verified for a recipe and does not switch any recipe's runtime. The completed job shows verification next to **Logs**. If more than one installed recipe matches, select one; if there is only one, the dashboard selects it. The dashboard uses the default data root unless you choose **Change data root** and submit a different directory with **Enter**. It checks local prerequisites and recorded trial state for those inputs without running any trial action.
+**Build: Image built** confirms that a job recorded the image. The separate **Recipe verification** section shows whether that image is verified for the selected recipe and data root. If only one installed recipe matches, the dashboard selects it. Choose **Change** beside **Data root** to edit the path, then press **Enter**. The local check reports missing inputs without starting verification. Expand **Verification details** for paths and diagnostics, or open **Build log** for the build output.
 
-- If required inputs are missing, **Copy preparation preview** supplies a command to preview preparation of the installed recipe, not the candidate. Run it in a terminal, then rerun without `--dry-run` and approve the plan if it is suitable.
-- **Copy verification command** and **Copy resume command** supply the scoped CLI command. Verification uses local inputs and requires working Docker access and a compatible GPU.
-- After running a command, return to the job and use **Refresh check** if the terminal does not report focus changes. **Copy adoption command** appears only when the current checks permit adoption. Running it switches only the selected recipe's local runtime. Verification alone never adopts the candidate.
+1. Choose **Review preparation** if the check reports missing inputs. The preview targets the installed recipe and selected data root, not the candidate. Review the plan and approve **Prepare**. Return to the job to recheck those inputs. **Preparation…** also opens this review from a job that offers **Verify recipe**, **Verify existing image**, or **Resume verification**.
+2. Choose **Verify recipe**, **Verify existing image**, or **Resume verification**, then **Run verification**. Verification prepares candidate artifacts from local inputs and runs a GPU smoke test. The dashboard shows live output and stays open until the process exits. Choose **Authenticate** from the review if sudo credentials need renewal. After a failure, read the output and return to the job for a fresh check before retrying.
+3. Choose **Use for this recipe**, then **Confirm adoption** to switch that recipe's local runtime. Verification alone never adopts the candidate. Adoption does not launch an instance or change other recipes.
 
 ![Completed runtime build showing a missing recipe prerequisite](../assets/tui/runtime-trial.svg)
 
-If an installation change blocks verification, the job shows **Verification blocked** rather than an empty recipe picker. Open **Verification details** for the specific mismatch. **Open build setup** carries the family, build mode, and available release selection into a fresh review; it does not build, install, or migrate anything. Confirm the resolved candidate before building: a new latest-compatible lookup can return a different release. If the check succeeds but no installed recipe uses the runtime family, use **Browse recipes**.
+When the launcher has changed within the same installation scope, choose **Verify existing image**. Review the exact image ID and launcher revision, then choose **Run verification**. This starts a separate trial with fresh smoke evidence. It does not rebuild the image or change the selected runtime.
+
+![Verification review showing the selected build, recipe, data root, and confirmation](../assets/tui/runtime-trial-review.svg)
+
+If the installation belongs to a different checkout or cannot be verified, the job shows **Verification blocked** rather than an empty recipe picker. Open **Verification details** for the specific mismatch. **Open build setup** carries the family, build mode, and available release selection into a fresh review; it does not build, install, or migrate anything. Confirm the resolved candidate before building: a new latest-compatible lookup can return a different release. If the check succeeds but no installed recipe uses the runtime family, use **Browse recipes**.
 
 ![Completed runtime build with verification blocked by an installation mismatch](../assets/tui/runtime-trial-blocked.svg)
 

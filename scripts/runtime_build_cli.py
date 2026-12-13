@@ -24,9 +24,9 @@ from runtime_build_plan import (
     FAMILIES,
     MAX_PLAN_BYTES,
     RuntimeBuildPlan,
-    bind_trial_installation,
     plan_exact_build,
     plan_latest_build,
+    review_trial_installation,
 )
 from runtime_trial_cli import runtime_trial_command_line
 
@@ -120,8 +120,8 @@ def _show_trial_handoff(scope: BuildScope, job: BuildJob) -> None:
         return
     try:
         plan, _ = read_runtime_build(scope, job.identifier)
-        plan = bind_trial_installation(plan)
-    except (OSError, ValueError) as error:
+        installed = review_trial_installation(plan)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Runtime trial prerequisite: {error}", file=sys.stderr)
         application = scope.prefix / "app"
         if not application.exists() and not application.is_symlink():
@@ -143,14 +143,28 @@ def _show_trial_handoff(scope: BuildScope, job: BuildJob) -> None:
                 file=sys.stderr,
             )
         return
+    verification = None if installed.matches_build(plan) else installed
+    message = (
+        "Choose RECIPE and DATA_ROOT, then verify this build for that recipe"
+        if verification is None
+        else "Choose RECIPE and DATA_ROOT, then run fresh verification of the existing image"
+    )
     print(
         command_hint(
-            "Choose RECIPE and DATA_ROOT, then verify this build for that recipe",
-            runtime_trial_command_line(plan, job, "attach", recipe="RECIPE", models="DATA_ROOT"),
+            message,
+            runtime_trial_command_line(
+                plan, job, "attach", recipe="RECIPE", models="DATA_ROOT", verification=verification
+            ),
             stream=sys.stderr,
         ),
         file=sys.stderr,
     )
+    if verification is None and plan.installation_stamp is None:
+        print(
+            "If this build was attached before a reinstall, open Runtimes → Build jobs "
+            "and review the recipe to start fresh verification.",
+            file=sys.stderr,
+        )
 
 
 def _progress(chunk: str) -> None:

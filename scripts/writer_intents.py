@@ -125,10 +125,12 @@ def run_direct_writer(models: Path, recipe: str, build: Callable[[str], list[str
         require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
         operation = f"{uuid4().hex}-direct"
         command = build(operation)
-        if command[:4] != ["sudo", "docker", "run", "--rm"]:
+        noninteractive = command[:2] == ["sudo", "-n"]
+        prefix = ["sudo", *(["-n"] if noninteractive else []), "docker", "run", "--rm"]
+        if command[: len(prefix)] != prefix:
             raise ValueError("Unexpected direct preparation command")
         try:
-            engine = DockerEngine.current(interactive=True)
+            engine = DockerEngine.current(interactive=not noninteractive)
             daemon = engine.identity()
         except subprocess.CalledProcessError as error:
             if error.stderr:
@@ -137,7 +139,10 @@ def run_direct_writer(models: Path, recipe: str, build: Callable[[str], list[str
         intent = _record(models, operation, recipe, daemon, engine.endpoint)
         try:
             created = subprocess.run(
-                engine.argv("create", *command[4:]), stdout=subprocess.PIPE, text=True, check=False
+                engine.argv("create", *command[len(prefix) :]),
+                stdout=subprocess.PIPE,
+                text=True,
+                check=False,
             )
         except OSError:
             _clear(intent)

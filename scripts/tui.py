@@ -39,6 +39,7 @@ from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe,
 from removal_tui import RemovalScreen
 from rich.text import Text
 from runtime_build_tui import RuntimeBuildReview, RuntimeBuildView, RuntimeJobsScreen
+from runtime_trial_run_tui import RuntimeTrialRunScreen
 from terminal_output import STATUS_STYLES
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -695,9 +696,7 @@ class LlmRecipesApp(App[None]):
         self.set_interval(10, self._tick)
 
     def on_app_focus(self, _event: events.AppFocus) -> None:
-        if isinstance(self.screen, RuntimeJobsScreen):
-            self.screen.refresh_after_terminal()
-        elif isinstance(self.screen, RuntimeBuildReview):
+        if isinstance(self.screen, RuntimeBuildReview):
             # Let Textual restore focus before choosing a fallback.
             self.call_next(self.screen.focus_review)
 
@@ -1078,7 +1077,13 @@ class LlmRecipesApp(App[None]):
         if (
             isinstance(
                 self.screen,
-                (PreparationScreen, PreparationJobsScreen, RemovalScreen, RuntimeJobsScreen),
+                (
+                    PreparationScreen,
+                    PreparationJobsScreen,
+                    RemovalScreen,
+                    RuntimeJobsScreen,
+                    RuntimeTrialRunScreen,
+                ),
             )
             and self.screen.busy
         ):

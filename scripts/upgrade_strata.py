@@ -53,7 +53,12 @@ from runtime_selection import (
     runtime_inputs,
     selection_path,
 )
-from trial_process import retain_trial_guards, run_trial_process
+from trial_process import (
+    retain_trial_guards,
+    run_trial_process,
+    trial_sudo_argv,
+    trial_sudo_interactive,
+)
 from upstream_release import IncompatibleRelease
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,7 +77,7 @@ def output(*cmd: str, cwd: Path | None = None) -> str:
 
 
 def docker_query(*arguments: str) -> str:
-    return output("sudo", "docker", *arguments)
+    return output(*trial_sudo_argv(["sudo", "docker", *arguments]))
 
 
 def check_trial_worktree(root: Path, path: Path, branch: str) -> None:
@@ -103,6 +108,7 @@ def worktree(
     runtime: str = "strata",
     *,
     update_reference: bool = True,
+    start_commit: str | None = None,
 ) -> Path:
     """Create a sibling trial or resume the matching worktree of this repository."""
     branch = f"{runtime}-{key}"
@@ -135,7 +141,10 @@ def worktree(
         if output("git", "branch", "--list", branch, cwd=root):
             run_trial_process(["git", "worktree", "add", str(path), branch], cwd=root)
         else:
-            run_trial_process(["git", "worktree", "add", "-b", branch, str(path), "HEAD"], cwd=root)
+            run_trial_process(
+                ["git", "worktree", "add", "-b", branch, str(path), start_commit or "HEAD"],
+                cwd=root,
+            )
     return path
 
 
@@ -314,9 +323,7 @@ def check_candidate_image(
     if runtime == "comfyui":
         verify_comfyui_image_lock(image_id, (pins / "container/versions.lock.json").read_bytes())
     else:
-        saved = output(
-            "sudo",
-            "docker",
+        saved = docker_query(
             "run",
             "--rm",
             "--pull=never",
@@ -935,7 +942,7 @@ def manage_trial(
     if attachment is not None:
         if not active:
             raise ValueError("The attached trial is not selected for this recipe")
-        engine = DockerEngine.current(interactive=True)
+        engine = DockerEngine.current(interactive=trial_sudo_interactive())
         daemon = engine.identity()
         prepared = models / manifest_path(names[0]).parents[1] / "prepared" / key
         scopes = tuple(path for path in (candidate, prepared) if _directory_exists(path))

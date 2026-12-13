@@ -34,7 +34,7 @@ from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
 from private_records import read_bounded_record
 from recipe_ids import canonical_recipe_id
-from trial_process import retain_trial_guards, run_trial_process
+from trial_process import retain_trial_guards, run_trial_process, trial_sudo_interactive
 from upstream_release import IncompatibleRelease
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
@@ -379,6 +379,8 @@ def prepare_models(
         ]
         if recipe.draft == "off":
             command.append("--no-draft")
+    if not trial_sudo_interactive():
+        command.append("--non-interactive")
     try:
         run_trial_process(
             command,
@@ -615,8 +617,8 @@ def check_adoption(
                 stream=sys.stderr,
             )
         )
-    current_id = verified_image or trials.output(
-        "sudo", "docker", "image", "inspect", "--format", "{{.Id}}", image
+    current_id = verified_image or trials.docker_query(
+        "image", "inspect", "--format", "{{.Id}}", image
     )
     if current_id != state["image_id"]:
         raise ValueError(
@@ -826,9 +828,7 @@ def run_trial(
     else:
         image_id = immutable_id
         trials.check_candidate_image(image_id, lock, candidate / pins, runtime)
-    container_python = trials.output(
-        "sudo",
-        "docker",
+    container_python = trials.docker_query(
         "run",
         "--rm",
         "--pull=never",

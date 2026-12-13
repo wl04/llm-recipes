@@ -28,23 +28,21 @@ Primary implementation areas: [dashboard](../../scripts/tui.py), [runtime build 
 
 Keep three workspaces: **Recipes**, **Instances**, and **Runtimes**. Give preparation and runtime builds one visible job entry each, in their own workspace. Keep shortcuts as accelerators. A selected item has a short summary, one primary action, and a few relevant secondary actions. For example, a recipe missing required files offers **Prepare**; a ready recipe offers **Configure launch**. **Readiness details** remains available. If readiness is unknown, say why and offer an appropriate check or recovery; do not treat a previous observation as authorization to start. Keep cleanup and removal secondary.
 
-After a runtime build succeeds, keep the completed job selected and show the next action immediately. Use the same summary when reopening the job from history. **Verify with a recipe** opens the recipe choice and verification state in the job view, without a second full-screen modal. Preselect a sole compatible recipe; show the choice when there are several. Show the effective data root and offer **Change** without requiring input on the common path. Recheck read-only status after selection or return from the terminal; keep **Refresh** for explicit retry. Ignore late results after scope changes.
+After a runtime build succeeds, keep the completed job selected and show the next action immediately. Use the same summary when reopening the job from history. **Verify with a recipe** opens the recipe choice and verification state in the job view, without a second full-screen modal. Preselect a sole compatible recipe; show the choice when there are several. Show the effective data root and offer **Change** without requiring input on the common path. Recheck read-only status after selection or return from preparation, verification, or adoption; keep **Refresh check** for explicit retry. Ignore late results after scope changes.
 
 ```text
 Strata v0.2.30 · Image built · Not verified
 Recipe: <selected recipe> ▾       Data root: ~/llm-recipes [Change]
 Local prerequisites look ready. Verification still checks Docker and the GPU.
-[Copy verification command]       Details · Logs
+[Verify recipe]       Details · Logs
 ```
 
-Use copy like this when the job cannot be used from the current installation:
+When the launcher has changed but the installation scope still matches, offer explicit verification of the recorded image. Show its image ID and the current launcher revision before confirmation. Require fresh smoke evidence before adoption.
 
 ```text
 Strata v0.2.30 · Image built
-Verification blocked: this build belongs to an older installation.
-Build source: 885dc71fa293   Installed source: b8cb252acc3c
-Start a fresh build review for this installation. This does not start a build.
-[Open build setup]                Details · Logs
+Launcher installation changed. Fresh verification is required.
+[Verify existing image]             Details · Logs
 ```
 
 **Open build setup** carries forward known inputs, not approval. Do not promise that the older candidate is still selectable: looking up a latest-compatible candidate again can return a different release. Always show the resolved release before approval. Do not automatically reinstall, retry, or migrate an old job.
@@ -53,18 +51,19 @@ Start a fresh build review for this installation. This does not start a build.
 | --- | --- |
 | Checking | **Checking local prerequisites…** with visible progress; no action runs yet. |
 | Installation mismatch, busy scope, or inspection failure | Explain the specific blocker and show a relevant recovery action. Show technical paths, exact identities, and error text under **Details**. |
+| Launcher changed within the same scope | **Verify existing image**. Confirm the same immutable image and the current launcher; run a fresh trial without rebuilding or reusing earlier smoke evidence. |
 | No matching recipes after successful inspection | **No installed recipes use this runtime family.** Offer **Browse recipes**. If one recipe's configuration fails validation, show its reason instead of calling it a true empty state. |
-| Required preparation is missing | **Preview preparation** for the selected recipe and root, with a separate **Prepare** approval. Identify that this prepares the installed recipe, not the candidate. |
-| Ready to verify / interrupted verification | **Copy verification command** / **Copy resume command** in the first release. Show the exact command on screen as a clipboard fallback and state that copying does not run it. |
-| Verified but not selected | **Use for this recipe** with an explicit explanation that it switches only that recipe's local runtime. Label the action **Copy adoption command** if it only copies. |
+| Required preparation is missing | **Review preparation** for the selected recipe and root, with a separate **Prepare** approval. Identify that this prepares the installed recipe, not the candidate. |
+| Ready to verify / interrupted verification | **Verify recipe** / **Resume verification**. Review the scope, run the existing verifier, and stream its output. Keep the dashboard open until the operation exits. Use **Preparation…** to review missing inputs if a run fails. |
+| Verified but not selected | **Use for this recipe** with an explicit explanation that it switches only that recipe's local runtime. Require **Confirm adoption** after displaying the scope. |
 | Selected | Show **In use for this recipe** and the active runtime. Keep rollback separate. Never present stale verification evidence as current. |
 
 ## Delivery order
 
 1. **Fix the misleading blocker.** Return explicit discovery outcomes instead of passing an error as an empty list. Show **Verification blocked** on the completed job for an installation mismatch; put **Open build setup** there and retain **Logs**. Treat missing installation, changed stamp, checkout/registry mismatch, true no-match, and inspection error as distinct outcomes. Cover the actual upgrade-after-build case first. Do not change the CLI guard or weaken what can be verified.
-2. **Simplify verification in place.** Move the handoff onto the completed job view. Auto-select a sole result; auto-inspect on stable scope; show one next action and use the correct prepare/resume/adopt labels. Where possible, route to the existing preparation preview under the same recipe/root. Keep scoped CLI commands available instead of introducing a second trial executor. Fit the Runtimes editor, review, and Jobs controls into 80×24 and make controls reachable without horizontal scrolling at 60×20. Ship these two steps before redesigning the rest of the dashboard.
+2. **Simplify verification in place.** Move the handoff onto the completed job view. Auto-select a sole result; auto-inspect on stable scope; show one next action and use the correct prepare/resume/adopt labels. Where possible, route to the existing preparation preview under the same recipe/root. Reuse the guarded CLI for in-dashboard verification and adoption instead of introducing a second trial executor. Fit the Runtimes editor, review, and Jobs controls into 80×24 and make controls reachable without horizontal scrolling at 60×20. Ship these two steps before redesigning the rest of the dashboard.
 3. **Make daily flows visible.** Add contextual Recipes and Instances actions and a small footer for keys that work in the current view. Use **Enter** to open details or review, not to stop, delete, or adopt from a table. Use **Esc** to go back, restore focus by object ID, and expose `?` help. Keep existing keys where they work today; never intercept typing in editable fields. Clarify instance loading/empty/error states and improve logs. Give each job view one contextual entry and clear scope; retain operation-specific approval and recovery.
-4. **Polish after observation.** Add a local recipe-name/model filter with no rerun of host probes; add job filters only if history warrants them. Observe users doing the walkthroughs below before deciding whether to run verification in the dashboard. If leaving the TUI is still a material problem, reuse the existing CLI/execution boundary with explicit credentials, immutable scope, durable progress, cancellation/reconciliation, resume, and a separate adoption confirmation. Do not hide those requirements behind a button that shells out. Reusing an image already built against a different installation is a separate provenance design, not a workaround for this UI issue.
+4. **Polish after observation.** Add a local recipe-name/model filter with no rerun of host probes; add job filters only if history warrants them. Verification stays attached to the dashboard until the verifier exits. Closing the dashboard during verification, durable cancellation, and uncertain Docker cleanup require a separate recovery design. Reusing an image already built against a different installation is a separate provenance design, not a workaround for this UI issue.
 
 ## UX references
 

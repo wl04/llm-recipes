@@ -22,7 +22,8 @@ from removal_tui import RemovalScreen
 from runtime_build_jobs import BuildJob, BuildScope
 from runtime_build_plan import BuildInstallationError
 from runtime_build_tui import RuntimeBuildReview, RuntimeJobsScreen
-from runtime_trial_status import TrialHandoff
+from runtime_trial_run_tui import RuntimeTrialRunScreen
+from runtime_trial_status import TrialHandoff, TrialImageReview
 from textual.pilot import Pilot
 from textual.widgets import DataTable, Input, Select, Static, TabbedContent
 from tui import LaunchScreen, LlmRecipesApp, load_recipes
@@ -207,6 +208,8 @@ async def capture() -> dict[str, str]:
                 str(DEMO_MODELS),
                 "--dry-run",
             ),
+            blockers=("Missing CPU projector source", "Missing local MTP cache"),
+            data_root=DEMO_MODELS,
         )
         job = BuildJob("a" * 32, "b" * 64, "succeeded", "c" * 32, "sha256:" + "d" * 64, 0)
         plan = Mock(family="strata", release="v0.2.30")
@@ -230,12 +233,27 @@ async def capture() -> dict[str, str]:
                         await pilot.pause()
                 await pilot.pause()
 
-            await show_trial(report.status)
+            await show_trial("Preparation required")
             verification = app.export_screenshot(title="llm-recipes runtime trial")
             await app.pop_screen()
+            await app.push_screen(
+                RuntimeTrialRunScreen(
+                    "attach",
+                    (),
+                    "strata/v0.2.30",
+                    recipe_id,
+                    str(DEMO_MODELS),
+                    lambda: False,
+                    existing_image=TrialImageReview("sha256:" + "d" * 64, "b" * 40),
+                )
+            )
+            await pilot.pause()
+            verify_review = app.export_screenshot(title="llm-recipes verification review")
+            await app.pop_screen()
             recipes_fixture.side_effect = BuildInstallationError(
-                "Approved source: aaaaaaaaaaaa; installed source: bbbbbbbbbbbb.",
-                "The installed launcher is from a different source commit.",
+                "Approved checkout: /home/user/src/llm-recipes; "
+                "installed checkout: /home/user/archive",
+                "The launcher was installed from a different checkout.",
                 can_review_build=True,
             )
             await show_trial("Verification blocked")
@@ -248,6 +266,7 @@ async def capture() -> dict[str, str]:
         "preparation.svg": preparation,
         "removal.svg": removal_preview,
         "runtime-trial.svg": verification,
+        "runtime-trial-review.svg": verify_review,
         "runtime-build-setup.svg": setup,
         "runtime-build-review.svg": build_review,
         "runtime-trial-blocked.svg": blocked,

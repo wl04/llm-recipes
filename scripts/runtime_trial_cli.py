@@ -26,8 +26,14 @@ from runtime_build_jobs import (
     inspect_runtime_build_result,
     read_successful_runtime_build,
 )
-from runtime_build_plan import RuntimeBuildPlan, bind_trial_installation, validate_runtime_build
-from trial_process import retain_trial_guards
+from runtime_build_plan import (
+    RuntimeBuildPlan,
+    TrialInstallation,
+    bind_trial_installation,
+    review_trial_installation,
+    validate_runtime_build,
+)
+from trial_process import retain_trial_guards, trial_sudo_interactive, trial_sudo_mode
 
 
 def add_runtime_trial_arguments(parser: argparse.ArgumentParser) -> None:
@@ -39,11 +45,26 @@ def add_runtime_trial_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--job", required=True, help="Successful build job ID")
     parser.add_argument("--recipe", required=True, help="One canonical recipe ID")
     parser.add_argument("--models", type=Path, required=True, help="Exact data root to verify")
+    parser.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="Require cached sudo credentials; never prompt",
+    )
+    parser.add_argument(
+        "--verification-stamp",
+        help="Approve a separate verification against this exact installation stamp",
+    )
     parser.add_argument("trial_action", choices=("attach", "resume", "adopt", "rollback"))
 
 
 def runtime_trial_command_line(
-    plan: RuntimeBuildPlan, job: BuildJob, action: str, *, recipe: str, models: str
+    plan: RuntimeBuildPlan,
+    job: BuildJob,
+    action: str,
+    *,
+    recipe: str,
+    models: str,
+    verification: TrialInstallation | None = None,
 ) -> list[str]:
     return [
         str(plan.prefix / "bin/llm-recipes"),
@@ -60,12 +81,16 @@ def runtime_trial_command_line(
         recipe,
         "--models",
         models,
+        *(["--verification-stamp", verification.stamp] if verification is not None else []),
         action,
     ]
 
 
-def canonical_trial_config(plan: RuntimeBuildPlan, recipe: Recipe) -> dict[str, str]:
-    """Compare the installed config with the job's committed source, not editing state."""
+def canonical_trial_config(
+    plan: RuntimeBuildPlan, recipe: Recipe, *, verification: TrialInstallation | None = None
+) -> dict[str, str]:
+    """Match the recipe configuration to the committed source used to run the trial."""
+    commit = plan.source.commit if verification is None else verification.commit
     application = plan.prefix / "app"
     if (
         recipe.directory != application / "recipes" / recipe.name
@@ -82,7 +107,7 @@ def canonical_trial_config(plan: RuntimeBuildPlan, recipe: Recipe) -> dict[str, 
             "-r",
             "--name-only",
             "-z",
-            plan.source.commit,
+            commit,
             "--",
             str(relative),
         ],
@@ -93,11 +118,14 @@ def canonical_trial_config(plan: RuntimeBuildPlan, recipe: Recipe) -> dict[str, 
         if not path or not Path(path).is_relative_to(relative):
             raise ValueError(f"{recipe.name}: invalid committed recipe configuration")
         committed = subprocess.check_output(
-            ["git", "-C", str(plan.source.checkout), "show", f"{plan.source.commit}:{path}"],
+            ["git", "-C", str(plan.source.checkout), "show", f"{commit}:{path}"],
             timeout=15,
         )
         config[str(Path(path).relative_to(relative))] = hashlib.sha256(committed).hexdigest()
-    for directory in (recipe.directory / "config", plan.source.checkout / relative):
+    directories = [recipe.directory / "config"]
+    if verification is None:
+        directories.append(plan.source.checkout / relative)
+    for directory in directories:
         if _config_hashes(directory) != config:
             raise ValueError(
                 f"{recipe.name}: recipe configuration differs from the approved source"
@@ -125,10 +153,13 @@ class AttachedTrial:
     recipe: Recipe
     models: Path
     config: dict[str, str]
+    verification: TrialInstallation | None = None
 
     @property
     def key(self) -> str:
         recipe_hash = hashlib.sha256(self.recipe.name.encode()).hexdigest()[:16]
+        if self.verification is not None:
+            return f"v0-build-{self.job.identifier}-{recipe_hash}-{self.verification.stamp[:24]}"
         return f"v0-build-{self.job.identifier}-{recipe_hash}"
 
     @property
@@ -144,11 +175,19 @@ class AttachedTrial:
     def pins(self) -> Path:
         return Path("runtimes") / self.plan.family / "releases" / self.key
 
+    @property
+    def verification_commit(self) -> str:
+        return self.plan.source.commit if self.verification is None else self.verification.commit
+
     def scope(self) -> dict[str, object]:
         return {
             "job": self.job.identifier,
             "plan_sha256": self.job.plan_sha256,
-            "installation": self.plan.installation_stamp,
+            "installation": (
+                self.plan.installation_stamp
+                if self.verification is None
+                else self.verification.stamp
+            ),
             "image_id": self.job.image_id,
             "recipe": self.recipe.name,
             "config": self.config,
@@ -201,6 +240,10 @@ class AttachedTrial:
             raise ValueError(f"Redirected candidate checkout: {candidate}")
         excluded = [f":(exclude){name}" for name in files]
         git = ["git", "--no-optional-locks", "-C", str(candidate)]
+        if self.verification is not None:
+            head = subprocess.check_output([*git, "rev-parse", "HEAD"], timeout=15).decode().strip()
+            if head != self.verification.commit:
+                raise ValueError("Candidate checkout is not at the reviewed installation commit")
         changed = subprocess.check_output(
             [
                 *git,
@@ -208,7 +251,7 @@ class AttachedTrial:
                 "--no-ext-diff",
                 "--no-textconv",
                 "--name-only",
-                self.plan.source.commit,
+                self.verification_commit,
                 "--",
                 ".",
                 *excluded,
@@ -233,7 +276,7 @@ class AttachedTrial:
         for name, value in files.items():
             path = candidate / name
             original = (
-                read_bounded_record(self.plan.source.checkout / name)
+                read_bounded_record(self.plan.prefix / "app" / name)
                 if not complete and Path(name) == trials.manifest_path(self.recipe.name)
                 else None
             )
@@ -289,7 +332,12 @@ class AttachedTrial:
 
     def command(self, action: str) -> list[str]:
         return runtime_trial_command_line(
-            self.plan, self.job, action, recipe=self.recipe.name, models=str(self.models)
+            self.plan,
+            self.job,
+            action,
+            recipe=self.recipe.name,
+            models=str(self.models),
+            verification=self.verification,
         )
 
     def verify(self, action: str) -> None:
@@ -319,7 +367,7 @@ class AttachedTrial:
                 self.models,
                 [self.recipe.name],
                 metadata=self.metadata(),
-                source=self.plan.source.checkout,
+                source=self.plan.prefix / "app",
             )
             self.check_worktree(files)
             upgrade_runtime.run_trial(
@@ -357,7 +405,18 @@ class AttachedTrial:
             (self.recipe.name,),
             self.plan.family,
             update_reference=False,
+            start_commit=self.verification_commit,
         )
+
+
+def _trial_data_root(path: Path, *, reviewed: bool) -> Path:
+    requested = path.expanduser()
+    models = requested.resolve(strict=True)
+    if reviewed and models != requested:
+        raise ValueError("Reviewed data root is no longer canonical; review verification again")
+    if not models.is_dir():
+        raise ValueError("--models must name the selected data directory")
+    return models
 
 
 def runtime_trial_cli(args: argparse.Namespace, *, application: Path) -> int:
@@ -367,12 +426,26 @@ def runtime_trial_cli(args: argparse.Namespace, *, application: Path) -> int:
         )
         if application != scope.prefix / "app" or not (application / "VERSION").is_file():
             raise ValueError("Run the llm-recipes installed at the specified prefix")
-        models = args.models.expanduser().resolve(strict=True)
-        if not models.is_dir():
-            raise ValueError("--models must name the selected data directory")
+        models = _trial_data_root(args.models, reviewed=args.verification_stamp is not None)
         action = args.trial_action
         managing = action in ("adopt", "rollback")
-        with trial_guard(scope.prefix, exclusive=False) as trial_guard_fd:
+        if (
+            args.non_interactive
+            and subprocess.run(
+                ["sudo", "-n", "-v"], stdin=subprocess.DEVNULL, check=False
+            ).returncode
+        ):
+            raise ValueError(
+                command_hint(
+                    "Authenticate from the calling terminal before starting the trial",
+                    [str(scope.prefix / "bin/llm-recipes"), "authenticate"],
+                    stream=sys.stderr,
+                )
+            )
+        with (
+            trial_sudo_mode(noninteractive=args.non_interactive),
+            trial_guard(scope.prefix, exclusive=False) as trial_guard_fd,
+        ):
             plan, job = read_successful_runtime_build(scope, args.job)
             if args.candidate != plan.release:
                 raise ValueError("Candidate does not match the approved build release")
@@ -407,17 +480,29 @@ def _run_scoped_trial(
     installation: int,
 ) -> None:
     action = args.trial_action
+    verification = None
+    if args.verification_stamp is not None:
+        verification = review_trial_installation(plan)
+        if args.verification_stamp != verification.stamp:
+            raise ValueError("Installation changed since verification was reviewed")
     if action == "rollback":
         # Pruning the candidate image must not force a build just to restore the predecessor.
-        plan = bind_trial_installation(plan)
-        validate_runtime_build(plan)
+        if verification is None:
+            plan = bind_trial_installation(plan)
+        validate_runtime_build(plan, verification=verification)
     else:
-        refresh_sudo_ticket()
-        plan, job = inspect_runtime_build_result(scope, job.identifier, for_trial=True)
+        if trial_sudo_interactive():
+            refresh_sudo_ticket()
+        plan, job = inspect_runtime_build_result(
+            scope, job.identifier, for_trial=True, verification=verification
+        )
     catalog = discover_recipes(application / "recipes", name=args.recipe, local=False)
     if (recipe := catalog.get(args.recipe)) is None or recipe.runtime_source.name != plan.family:
         raise ValueError(f"Choose a canonical recipe for {plan.family}")
-    attached = AttachedTrial(plan, job, recipe, models, canonical_trial_config(plan, recipe))
+    config = canonical_trial_config(plan, recipe, verification=verification)
+    if verification is not None:
+        _trial_data_root(models, reviewed=True)
+    attached = AttachedTrial(plan, job, recipe, models, config, verification)
     if action in ("adopt", "rollback"):
         attached.manage(action, installation)
         if action == "adopt":

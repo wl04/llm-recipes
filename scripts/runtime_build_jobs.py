@@ -26,6 +26,7 @@ from private_records import read_private_record, replace_private_record
 from runtime_build_plan import (
     MAX_PLAN_BYTES,
     RuntimeBuildPlan,
+    TrialInstallation,
     bind_trial_installation,
     validate_runtime_build,
 )
@@ -288,15 +289,16 @@ def inspect_runtime_build_result(
     *,
     capture: DockerCapture = _docker_capture,
     for_trial: bool = False,
+    verification: TrialInstallation | None = None,
 ) -> tuple[RuntimeBuildPlan, BuildJob]:
     """Read and verify a completed build against local inputs and its current Docker image.
 
     This observation does not authorize attachment or select the image for any recipe.
     """
     plan, job = read_successful_runtime_build(scope, identifier)
-    if for_trial:
+    if for_trial and verification is None:
         plan = bind_trial_installation(plan)
-    validate_runtime_build(plan)
+    validate_runtime_build(plan, verification=verification)
     assert job.image_id is not None
     _inspect_result(job.image_id, job, capture)
     return plan, job

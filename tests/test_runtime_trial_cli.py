@@ -4,6 +4,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import Mock
 import comfyui_smoke
 import install
 import launch
+import launcher
 import model_smoke
 import pytest
 import runtime_build_jobs as jobs
@@ -20,8 +22,10 @@ import upgrade_runtime
 import upgrade_strata
 from comfyui_upgrade import DEPENDENCY_FILES
 from docker_endpoint import DockerEngine
+from doctor import Finding
 from launcher import Recipe, discover_recipes
 from runtime_build_plan import plan_exact_build, plan_latest_build
+from runtime_trial_status import inspect_trial_handoff
 from test_docker_bindings import IDENTITY, FakeMountObserver, bind
 from test_runtime_build_jobs import IMAGE_ID, DockerBuild
 from test_runtime_build_plan import runtime_checkout as runtime_checkout
@@ -36,6 +40,7 @@ def recipe_fingerprint(recipe: Recipe, _: Path) -> str:
 
 
 ORIGINAL_INSPECT_RESULT = jobs._inspect_result
+ORIGINAL_TRIAL_OUTPUT = upgrade_strata.output
 RECIPES = (
     "strata-qwen3.8-flash-next-ista-iq3-xxs",
     "strata-qwen3.8-flash-next-unsloth-ud-iq4-xs",
@@ -313,6 +318,370 @@ def test_attach_authenticates_once_before_inspection_when_sudo_ticket_is_missing
         assert not candidate.states()
 
 
+@pytest.fixture
+def sudo_sentinel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    sentinel = tmp_path / "sudo"
+    responses = tmp_path / "sudo-responses.json"
+    calls = tmp_path / "sudo-calls.jsonl"
+    responses.write_text("[]")
+    sentinel.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "argv = sys.argv[1:]\n"
+        f"with Path({str(calls)!r}).open('a') as log:\n"
+        "    print(json.dumps(argv), file=log)\n"
+        f"assert os.getsid(0) == {os.getsid(0)}, 'lost the calling session'\n"
+        f"for prefix, stdout, status in json.loads(Path({str(responses)!r}).read_text()):\n"
+        "    if argv == prefix or (prefix[-1] == 'create' and argv[:len(prefix)] == prefix):\n"
+        "        print(stdout)\n"
+        "        sys.exit(status)\n"
+        "sys.exit('Unexpected sudo argv: ' + repr(argv))\n"
+    )
+    sentinel.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    return responses, calls
+
+
+@pytest.mark.parametrize("action", ["attach", "resume", "adopt", "rollback"])
+def test_runtime_trial_rejects_missing_credentials_before_mutation_in_noninteractive_mode(
+    candidate: InstalledCandidate,
+    sudo_sentinel: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+) -> None:
+    responses, calls = sudo_sentinel
+    responses.write_text(json.dumps([(["-n", "-v"], "", 1)]))
+    monkeypatch.setattr(runtime_trial_cli, "refresh_sudo_ticket", launcher.refresh_sudo_ticket)
+    command = candidate.command(RECIPES[0], action)
+    command.insert(-1, "--non-interactive")
+
+    assert launch.main(command) == 1
+
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [["-n", "-v"]]
+    assert "authenticate" in capsys.readouterr().err
+    assert not candidate.states()
+    assert not list(candidate.source.parent.glob(f"{candidate.source.name}-strata-v0-build-*"))
+    candidate.verification.assert_not_called()
+
+
+@pytest.mark.parametrize("candidate", ["installed", "comfyui"], indirect=True)
+@pytest.mark.parametrize("noninteractive", [True, False])
+def test_attach_preserves_exact_image_check_argv_with_selected_auth_policy(
+    candidate: InstalledCandidate,
+    sudo_sentinel: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    noninteractive: bool,
+) -> None:
+    responses, calls = sudo_sentinel
+    monkeypatch.setattr(runtime_trial_cli, "refresh_sudo_ticket", launcher.refresh_sudo_ticket)
+    monkeypatch.setattr(jobs, "_inspect_result", ORIGINAL_INSPECT_RESULT)
+    monkeypatch.setattr(upgrade_strata, "output", ORIGINAL_TRIAL_OUTPUT)
+    monkeypatch.setattr(upgrade_strata, "run_trial_process", run_trial_process)
+    plan, job = jobs.read_successful_runtime_build(
+        jobs.BuildScope(candidate.source, candidate.prefix), candidate.result.identifier
+    )
+    comfyui = plan.family == "comfyui"
+    name = "comfyui" if comfyui else RECIPES[0]
+    auth = ["-n"] if noninteractive else []
+    docker = [*auth, "docker"]
+    lock = plan.versions.decode()
+    if comfyui:
+        lock = hashlib.sha256(plan.versions).hexdigest() + "  versions.lock.json"
+    inspect_argv = ["-n", "docker", "image", "inspect", IMAGE_ID]
+    embedded_argv = [
+        *docker, "run", "--rm", "--pull=never", "--network=none", "--entrypoint",
+        "sha256sum" if comfyui else "cat", IMAGE_ID, "/opt/build/versions.lock.json",
+    ]  # fmt: skip
+    probe_argv = [
+        *docker,
+        "run",
+        "--rm",
+        "--pull=never",
+        "--device=/dev/kfd",
+        "--device=/dev/dri",
+        IMAGE_ID,
+    ]
+    version_argv = [
+        *docker, "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "python3",
+        IMAGE_ID, "--version",
+    ]  # fmt: skip
+    inspection = json.dumps([{"Id": IMAGE_ID, "Config": {"Labels": jobs._labels(job)}}])
+    expected = [
+        ([*auth, "-v"], "", 0),
+        (inspect_argv, inspection, 0),
+        (embedded_argv, lock, 0),
+        (probe_argv, "", 0),
+        (version_argv, "Python 3.14.0", 0),
+    ]
+    responses.write_text(json.dumps(expected))
+    command = candidate.command(name, "attach", candidate=plan.release)
+    if noninteractive:
+        command.insert(-1, "--non-interactive")
+
+    assert launch.main(command) == 0
+
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [
+        argv for argv, _, _ in expected
+    ]
+    assert "model_smoke" in candidate.states(plan.family)[name]
+
+
+def test_resume_invalidates_smoke_when_sudo_expires_during_noninteractive_verification(
+    candidate: InstalledCandidate,
+    sudo_sentinel: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responses, calls = sudo_sentinel
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+    assert "model_smoke" in candidate.states()[RECIPES[0]]
+    monkeypatch.setattr(upgrade_strata, "output", ORIGINAL_TRIAL_OUTPUT)
+    embedded = [
+        "-n", "docker", "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "cat",
+        IMAGE_ID, "/opt/build/versions.lock.json",
+    ]  # fmt: skip
+    responses.write_text(json.dumps([(["-n", "-v"], "", 0), (embedded, "", 1)]))
+    command = candidate.command(RECIPES[0], "resume")
+    command.insert(-1, "--non-interactive")
+
+    assert launch.main(command) == 1
+
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [["-n", "-v"], embedded]
+    assert "model_smoke" not in candidate.states()[RECIPES[0]]
+    candidate.verification.assert_called_once()
+
+
+def test_adopt_does_not_publish_when_sudo_expires_during_noninteractive_readiness_check(
+    candidate: InstalledCandidate,
+    sudo_sentinel: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responses, calls = sudo_sentinel
+    assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+    app = candidate.prefix / "app"
+    original = discover_recipes(app / "recipes", name=RECIPES[0], prefix=candidate.prefix)[
+        RECIPES[0]
+    ]
+    monkeypatch.setattr(upgrade_strata, "output", ORIGINAL_TRIAL_OUTPUT)
+    monkeypatch.setattr(
+        upgrade_strata, "check_prepared", Mock(return_value=Finding("", "PASS", ""))
+    )
+    predecessor = ["-n", "docker", "image", "inspect", "--format", "{{.Id}}", original.image]
+    readiness = [
+        "-n", "docker", "run", "--pull=never", "--rm", "--network=none", "--entrypoint", "cat",
+        IMAGE_ID, "/opt/build/versions.lock.json",
+    ]  # fmt: skip
+    responses.write_text(
+        json.dumps([(["-n", "-v"], "", 0), (predecessor, BASE_IMAGE, 0), (readiness, "", 1)])
+    )
+    command = candidate.command(RECIPES[0], "adopt")
+    command.insert(-1, "--non-interactive")
+
+    assert launch.main(command) == 1
+
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [
+        ["-n", "-v"],
+        predecessor,
+        readiness,
+    ]
+    assert (
+        discover_recipes(app / "recipes", name=RECIPES[0], prefix=candidate.prefix)[RECIPES[0]]
+        == original
+    )
+    assert "model_smoke" in candidate.states()[RECIPES[0]]
+
+
+def test_upgrade_local_uses_noninteractive_docker_through_shell_writer(
+    tmp_path: Path, sudo_sentinel: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    responses, calls = sudo_sentinel
+    root = launch.ROOT
+    recipe = root / "recipes/tabbyapi-qwen3.8-27b-exl3"
+    wrapper = root / "runtimes/exllamav3-tabbyapi/scripts/prepare-models.sh"
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path / "prefix"))
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME_IMAGE", IMAGE_ID)
+    monkeypatch.setenv("LLM_RECIPES_PYTHON", sys.executable)
+    endpoint = "unix:///sentinel.sock"
+    docker = ["-n", "docker", "--host", endpoint]
+    identity = "c" * 64
+    context = ["-n", "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
+    daemon = [*docker, "info", "--format", "{{.ID}}"]
+    create = [*docker, "create"]
+    start = [*docker, "container", "start", "--attach", identity]
+    listed = [
+        *docker, "container", "ls", "--all", "--no-trunc", "--format",
+        '{{.ID}}\t{{.Names}}\t{{.Label "io.llm-recipes.operation"}}',
+    ]  # fmt: skip
+    responses.write_text(
+        json.dumps(
+            [
+                (context, endpoint, 0),
+                (daemon, "fake-daemon", 0),
+                (create, identity, 0),
+                (start, "", 0),
+                (listed, "", 0),
+            ]
+        )
+    )
+
+    result = subprocess.run(
+        [
+            "bash",
+            wrapper,
+            recipe,
+            "upgrade-local",
+            models,
+            "--no-draft",
+            "--verify",
+            "--non-interactive",
+        ],
+        check=False,
+    )
+
+    assert result.returncode == 0
+    executed = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert executed[:2] == [context, daemon]
+    assert executed[2][: len(create)] == create
+    assert "--network=none" in executed[2]
+    assert "--pull=never" in executed[2]
+    assert executed[2][-10:] == [
+        IMAGE_ID, "python3", "/runtime/scripts/prepare_models.py", "--recipe",
+        f"/recipes/{recipe.name}", "upgrade-local", "--donor", "base", "--verify", "--no-draft",
+    ]  # fmt: skip
+    assert executed[3:] == [daemon, start, daemon, listed, daemon]
+
+
+def test_strata_local_preparation_uses_noninteractive_docker_through_writer(
+    tmp_path: Path, sudo_sentinel: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    responses, calls = sudo_sentinel
+    root = launch.ROOT
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path / "prefix"))
+    context = ["-n", "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
+    endpoint = "unix:///sentinel.sock"
+    daemon = ["-n", "docker", "--host", endpoint, "info", "--format", "{{.ID}}"]
+    responses.write_text(json.dumps([(context, endpoint, 0), (daemon, "", 7)]))
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            root / "runtimes/strata/scripts/prepare_models.py",
+            "--recipe",
+            root / "recipes" / RECIPES[0],
+            "--models",
+            models,
+            "--local-only",
+            "--runtime-image",
+            IMAGE_ID,
+            "--non-interactive",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 7, result.stderr
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [context, daemon]
+
+
+def test_verify_existing_image_requires_new_smoke_after_launcher_upgrade(
+    candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = RECIPES[0]
+    assert launch.main(candidate.command(recipe, "attach")) == 0
+    records = candidate.source / ".git/strata-trials"
+    (old_record,) = records.glob("*.json")
+    previous_evidence = old_record.read_bytes()
+    scope = jobs.BuildScope(candidate.source, candidate.prefix)
+    plan_file = scope.job_directory(candidate.result.identifier) / "plan.json"
+    previous_plan = plan_file.read_bytes()
+    dockerfile = candidate.source / "runtimes/strata/container/Dockerfile"
+    dockerfile.write_text(dockerfile.read_text() + "\n# Later build inputs\n")
+    subprocess.run(
+        ["git", "-C", str(candidate.source), "commit", "-qam", "update runtime build inputs"],
+        check=True,
+    )
+    assert (
+        install.install(candidate.source, candidate.prefix, force=True, with_dependencies=False)
+        == 0
+    )
+    stamp = candidate.prefix / "app/VERSION"
+    approval = {"verification-stamp": hashlib.sha256(stamp.read_bytes()).hexdigest()}
+    failed_smoke = Mock(side_effect=ValueError("fresh smoke failed"))
+    monkeypatch.setattr(model_smoke, "run", failed_smoke)
+
+    assert launch.main(candidate.command(recipe, "adopt", **approval)) == 1
+    assert launch.main(candidate.command(recipe, "attach", **approval)) == 1
+
+    failed_smoke.assert_called_once()
+    assert failed_smoke.call_args.args[2] == IMAGE_ID
+    (new_record,) = set(records.glob("*.json")) - {old_record}
+    assert "model_smoke" not in json.loads(new_record.read_bytes())
+    assert old_record.read_bytes() == previous_evidence
+    assert plan_file.read_bytes() == previous_plan
+    assert launch.main(candidate.command(recipe, "adopt", **approval)) == 1
+    monkeypatch.setattr(model_smoke, "run", candidate.verification)
+    assert launch.main(candidate.command(recipe, "resume", **approval)) == 0
+    assert json.loads(new_record.read_bytes())["model_smoke"]["image_id"] == IMAGE_ID
+    catalog = candidate.prefix / "app/recipes"
+    assert discover_recipes(catalog, name=recipe, prefix=candidate.prefix)[recipe].image != IMAGE_ID
+    predecessor = discover_recipes(catalog, name=recipe, prefix=candidate.prefix)[recipe].image
+    output = upgrade_strata.output
+
+    def query(*command: str, cwd: Path | None = None) -> str:
+        if command[:4] == ("sudo", "docker", "image", "inspect"):
+            assert command[-1] == predecessor
+            return BASE_IMAGE
+        return output(*command, cwd=cwd)
+
+    monkeypatch.setattr(upgrade_strata, "output", query)
+    monkeypatch.setattr(upgrade_strata, "check_ready_recipe", Mock())
+    assert launch.main(candidate.command(recipe, "adopt", **approval)) == 0
+    assert discover_recipes(catalog, name=recipe, prefix=candidate.prefix)[recipe].image == IMAGE_ID
+
+
+def test_verify_existing_image_rejects_a_redirected_reviewed_data_root(
+    candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = candidate.prefix / "app"
+    stamp = app / "VERSION"
+    stamp.write_bytes(stamp.read_bytes() + b"\n")
+    scope = jobs.BuildScope(candidate.source, candidate.prefix)
+    root = candidate.models
+    report = inspect_trial_handoff(app, scope, candidate.result.identifier, RECIPES[0], root)
+    command = report.verify_command
+    assert command is not None
+    replacement = root.with_name("replacement models")
+    root.rename(replacement)
+    root.symlink_to(replacement, target_is_directory=True)
+
+    assert launch.main(list(command[1:])) == 1
+
+    assert "Reviewed data root is no longer canonical" in capsys.readouterr().err
+    assert candidate.states() == {}
+    candidate.verification.assert_not_called()
+
+
+def test_verify_existing_image_rejects_a_stale_review_before_creating_a_trial(
+    candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stamp = candidate.prefix / "app/VERSION"
+    stamp.write_bytes(stamp.read_bytes() + b"\n")
+    approval = {"verification-stamp": hashlib.sha256(stamp.read_bytes()).hexdigest()}
+    stamp.write_bytes(stamp.read_bytes() + b"\n")
+
+    assert launch.main(candidate.command(RECIPES[0], "attach", **approval)) == 1
+
+    assert "Installation changed since verification was reviewed" in capsys.readouterr().err
+    assert candidate.states() == {}
+    candidate.verification.assert_not_called()
+
+
 def test_attach_records_independent_acceptance_when_consumers_diverge(
     candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -517,10 +886,12 @@ def test_resume_rechecks_image_and_model_when_scope_is_unchanged(
     assert candidate.verification.call_count == 2
 
 
+@pytest.mark.parametrize("updated_installation", [False, True])
 def test_attach_rejects_unrelated_image_before_creating_trial(
     candidate: InstalledCandidate,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    updated_installation: bool,
 ) -> None:
     unrelated = DockerBuild()
     monkeypatch.setattr(
@@ -529,7 +900,14 @@ def test_attach_rejects_unrelated_image_before_creating_trial(
         lambda image, job, _: ORIGINAL_INSPECT_RESULT(image, job, unrelated.capture),
     )
 
-    assert launch.main(candidate.command(RECIPES[0], "attach")) == 1
+    options = {}
+    if updated_installation:
+        stamp = candidate.prefix / "app/VERSION"
+        changed = stamp.read_bytes() + b"\n"
+        stamp.write_bytes(changed)
+        options["verification-stamp"] = hashlib.sha256(changed).hexdigest()
+
+    assert launch.main(candidate.command(RECIPES[0], "attach", **options)) == 1
 
     assert "does not belong to the approved attempt" in capsys.readouterr().err
     assert not candidate.states()
