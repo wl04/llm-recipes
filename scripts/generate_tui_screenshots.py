@@ -7,19 +7,22 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import runtime_trial_tui
 from command_hints import command_hint
 from local_artifacts import LocalArtifact, RemovalInventory
 from preparation_jobs import capture_selection
 from preparation_tui import PreparationScreen
+from readiness import ReadinessFinding, ReadinessReport
 from recipe_preparation import PreparationStep, RecipePreparationPlan
 from removal_safety import RemovalPlan, RemovalSpace
 from removal_tui import RemovalScreen
-from runtime_build_jobs import BuildScope
+from runtime_build_jobs import BuildJob, BuildScope
+from runtime_build_plan import BuildInstallationError
+from runtime_build_tui import RuntimeJobsScreen
 from runtime_trial_status import TrialHandoff
-from textual.widgets import Button, TabbedContent
+from textual.widgets import DataTable, Static, TabbedContent
 from tui import LaunchScreen, LlmRecipesApp, load_recipes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +93,30 @@ async def capture() -> dict[str, str]:
         instances = app.export_screenshot(title="llm-recipes dashboard")
 
         tabs.active = "recipes"
+        for recipe in recipes.values():
+            finding = (
+                ReadinessFinding("image", "ready", "Image is available")
+                if recipe == example
+                else ReadinessFinding("image", "needs-preparation", "Image is missing")
+            )
+            observation = ReadinessReport(
+                recipe.name,
+                str(DEMO_MODELS),
+                recipe.runtime,
+                recipe.image,
+                recipe.context,
+                recipe.draft,
+                recipe.vision,
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+                (finding,),
+            )
+            app._apply_readiness(recipe.name, app._recipe_generation, observation)
+        table = app.query_one("#recipe-table", DataTable)
+        table.move_cursor(row=table.get_row_index(example.name))
+        table.focus()
+        await pilot.pause()
+        recipe_overview = app.export_screenshot(title="llm-recipes recipe readiness")
         await pilot.pause()
         await app.push_screen(LaunchScreen(strata, DEMO_MODELS))
         await pilot.pause()
@@ -145,27 +172,47 @@ async def capture() -> dict[str, str]:
                 "--dry-run",
             ),
         )
+        job = BuildJob("a" * 32, "b" * 64, "succeeded", "c" * 32, "sha256:" + "d" * 64, 0)
+        plan = Mock(family="strata", release="v0.2.30")
         with (
             patch.object(runtime_trial_tui, "data_home", return_value=DEMO_MODELS),
-            patch.object(runtime_trial_tui, "trial_recipes", return_value=(recipe_id,)),
+            patch.object(
+                runtime_trial_tui, "trial_recipes", return_value=(recipe_id,)
+            ) as recipes_fixture,
             patch.object(runtime_trial_tui, "inspect_trial_handoff", return_value=report),
+            patch("runtime_build_jobs.list_runtime_builds", return_value=[("strata/v0.2.30", job)]),
+            patch("runtime_build_jobs.read_runtime_build", return_value=(plan, job)),
+            patch("runtime_build_jobs.runtime_build_log_tail", return_value=""),
         ):
-            trial = runtime_trial_tui.RuntimeTrialScreen(scope, "a" * 32, "strata/v0.2.30")
-            await app.push_screen(trial)
-            await app.workers.wait_for_complete()
-            await pilot.pause()
-            trial.query_one("#runtime-trial-check", Button).active_effect_duration = 0
-            await pilot.click("#runtime-trial-check")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+
+            async def show_trial(expected: str) -> None:
+                jobs = RuntimeJobsScreen(scope, job.identifier)
+                await app.push_screen(jobs)
+                status = jobs.query_one("#runtime-trial-status", Static)
+                async with asyncio.timeout(5):
+                    while expected not in str(status.content):
+                        await pilot.pause()
+                await pilot.pause()
+
+            await show_trial(report.status)
             verification = app.export_screenshot(title="llm-recipes runtime trial")
+            await app.pop_screen()
+            recipes_fixture.side_effect = BuildInstallationError(
+                "Approved source: aaaaaaaaaaaa; installed source: bbbbbbbbbbbb.",
+                "The installed launcher is from a different source commit.",
+                can_review_build=True,
+            )
+            await show_trial("Verification blocked")
+            blocked = app.export_screenshot(title="llm-recipes verification blocked")
 
     return {
         "dashboard.svg": instances,
+        "recipes.svg": recipe_overview,
         "launch-settings.svg": launch,
         "preparation.svg": preparation,
         "removal.svg": removal_preview,
         "runtime-trial.svg": verification,
+        "runtime-trial-blocked.svg": blocked,
     }
 
 

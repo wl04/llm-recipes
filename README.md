@@ -50,7 +50,7 @@ More detail: [launcher guide](docs/launcher.md) · [machine roots](docs/project-
 
 ## Launcher
 
-After installation, open `llm-recipes tui`, choose **Prepare** for a recipe, then use **Configure launch → Start**. The **Runtimes** tab previews and builds images independently of recipes. [Dashboard guide](docs/launcher.md#terminal-dashboard)
+After installation, open `llm-recipes tui`, choose **Prepare** for a recipe, then use **Configure launch → Start**. The **Runtimes** tab previews and builds images independently of recipes. Finished builds show the next step for recipe verification in **Jobs**. [Dashboard guide](docs/launcher.md#terminal-dashboard)
 
 ![Terminal dashboard launch form with context, drafting, vision, and port settings](assets/tui/launch-settings.svg)
 

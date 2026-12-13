@@ -10,6 +10,7 @@ import pytest
 import readiness
 import tui
 from launcher import discover_recipes, resolve_launch_options
+from preparation_tui import PreparationScreen
 from textual.widgets import DataTable, Static
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,6 +94,32 @@ def test_apply_readiness_discards_result_when_recipe_generation_has_changed() ->
                 == "checking…"
             )
             assert not app._readiness_reports
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_recipe_primary_action_opens_the_appropriate_review_when_observed(prepared: bool) -> None:
+    finding = (
+        readiness.ReadinessFinding("model", "ready", "Prepared")
+        if prepared
+        else readiness.ReadinessFinding(
+            "model", "needs-preparation", "Missing model", actions=("prepare",)
+        )
+    )
+    observation = replace(report(), findings=(finding,))
+
+    async def scenario() -> None:
+        app = SilentApp()
+        async with app.run_test(size=(60, 20)) as pilot:
+            app._fill_recipes({RECIPE.name: RECIPE})
+            app._apply_readiness(RECIPE.name, app._recipe_generation, observation)
+            await pilot.pause()
+
+            assert await pilot.click("#recipe-primary")
+
+            expected = tui.LaunchScreen if prepared else PreparationScreen
+            assert isinstance(app.screen, expected)
 
     asyncio.run(scenario())
 

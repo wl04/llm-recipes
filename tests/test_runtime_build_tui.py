@@ -14,9 +14,11 @@ import pytest
 import runtime_build_jobs as jobs
 import runtime_build_plan as builds
 import tui
+from runtime_build_tui import RuntimeJobsScreen
 from test_runtime_build_jobs import IMAGE_ID, DockerBuild
 from test_runtime_build_plan import runtime_checkout as runtime_checkout
 from test_tui import INSTANCE_RECORD, RECIPE, SilentApp
+from textual.containers import VerticalScroll
 from textual.widgets import Button, DataTable, Input, RichLog, Select, Static, TabbedContent
 
 
@@ -138,7 +140,7 @@ def test_runtime_approval_builds_exact_reviewed_release_without_a_recipe(
             await pilot.pause()
             assert app.query_one("#recipe-table", DataTable).row_count == 0
             app.query_one("#runtime-release", Select).value = release
-            await pilot.click("#runtime-exact")
+            await pilot.click("#runtime-preview-build")
             review = app.query_one("#runtime-review", Static)
             await until(lambda: "held_components" in str(review.content))
             assert release in str(review.content)
@@ -161,10 +163,35 @@ def test_runtime_approval_builds_exact_reviewed_release_without_a_recipe(
             assert not plan.latest
             assert job.image_id == IMAGE_ID
             status = app.screen.query_one("#runtime-job-status", Static)
-            await until(lambda: IMAGE_ID in str(status.content))
-            assert "Image built" in str(status.content)
-            assert "not verified" in str(status.content)
-            assert not app.screen.query_one("#runtime-job-verify", Button).disabled
+            await until(lambda: "Image built" in str(status.content))
+            details = app.screen.query_one("#runtime-job-details", Static)
+            assert IMAGE_ID in str(details.content)
+            verification = app.screen.query_one("#runtime-trial-status", Static)
+            await until(lambda: "Verification blocked" in str(verification.content))
+            assert "no launcher installation" in str(verification.content)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("size", [(60, 20), (80, 24)])
+def test_runtime_setup_keeps_preview_and_jobs_reachable_in_a_small_terminal(
+    app: SilentApp, size: tuple[int, int]
+) -> None:
+    async def scenario() -> None:
+        async with app.run_test(size=size) as pilot:
+            enter_runtimes(app)
+            await pilot.pause()
+            preview = app.query_one("#runtime-preview", VerticalScroll)
+            assert preview.size.height >= 6
+
+            assert await pilot.click("#runtime-preview-build")
+            review = app.query_one("#runtime-review", Static)
+            await until(lambda: "plan_sha256" in str(review.content))
+            await pilot.pause()
+            assert await pilot.click("#runtime-build")
+            assert await pilot.click("#runtime-confirm-cancel")
+            assert await pilot.click("#runtime-jobs")
+            assert isinstance(app.screen, RuntimeJobsScreen)
 
     asyncio.run(scenario())
 
@@ -194,7 +221,10 @@ def test_runtime_approval_rejects_a_changed_source_even_when_changed_back(
             await pilot.pause()
             source = app.query_one("#runtime-source", Input)
             lookup.assert_not_called()
-            await pilot.click("#runtime-latest")
+            app.query_one("#runtime-mode", Select).value = "latest"
+            await pilot.pause()
+            lookup.assert_not_called()
+            await pilot.click("#runtime-preview-build")
             await until(started.is_set)
             lookup.assert_called_once_with(
                 runtime_checkout, runtime_checkout.parent / "prefix", "comfyui", "default"
@@ -202,7 +232,8 @@ def test_runtime_approval_rejects_a_changed_source_even_when_changed_back(
             if phase == "confirmation":
                 release.set()
                 await app.workers.wait_for_complete()
-                await pilot.click("#runtime-build")
+                await pilot.pause()
+                assert await pilot.click("#runtime-build")
             source.value = str(runtime_checkout.parent)
             source.value = str(runtime_checkout)
             if phase == "confirmation":
@@ -210,7 +241,7 @@ def test_runtime_approval_rejects_a_changed_source_even_when_changed_back(
             else:
                 release.set()
                 await app.workers.wait_for_complete()
-                await pilot.click("#runtime-build")
+                assert not app.query_one("#runtime-build", Button).display
                 assert len(app.screen_stack) == 1
             approve.assert_not_called()
 
@@ -249,7 +280,7 @@ def test_runtime_jobs_only_show_and_act_on_jobs_in_the_selected_checkout(
             current = app.screen.query_one("#runtime-jobs-list", Select)
             status = app.screen.query_one("#runtime-job-status", Static)
             await until(lambda: "running" in str(status.content))
-            assert app.screen.query_one("#runtime-job-verify", Button).disabled
+            assert not app.screen.query_one("#runtime-trial-primary", Button).display
             assert current.value == pending.identifier
             log = app.screen.query_one(RichLog)
             assert any("builder stopped" in line.text for line in log.lines)

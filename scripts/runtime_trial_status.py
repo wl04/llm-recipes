@@ -15,7 +15,12 @@ from model_artifacts import artifact_path, file_info, strata_mtp_cache, strata_w
 from preparation_recovery import require_no_interrupted_jobs
 from prepare_comfyui_models import CheckpointVerificationUnconfirmed, verify_checkpoint
 from runtime_build_jobs import BuildJob, BuildScope, read_successful_runtime_build
-from runtime_build_plan import RuntimeBuildPlan, bind_trial_installation, validate_runtime_build
+from runtime_build_plan import (
+    BuildInstallationError,
+    RuntimeBuildPlan,
+    bind_trial_installation,
+    validate_runtime_build,
+)
 from runtime_selection import Adoption, read_selection, runtime_inputs
 from runtime_trial_cli import AttachedTrial, canonical_trial_config
 from upgrade_runtime import check_model_smoke_evidence, validated_model_lock
@@ -35,6 +40,7 @@ class TrialHandoff:
     verify_command: tuple[str, ...] | None = None
     adopt_command: tuple[str, ...] | None = None
     prepare_command: tuple[str, ...] | None = None
+    installation_error: BuildInstallationError | None = None
 
 
 def _successful_build(
@@ -78,6 +84,8 @@ def inspect_trial_handoff(
             plan, job, selected, models, canonical_trial_config(plan, selected)
         )
         return _inspect_attachment(application, attached)
+    except BuildInstallationError as error:
+        return TrialHandoff(f"Trial handoff unavailable: {error}", installation_error=error)
     except _SCOPE_ERRORS as error:
         return TrialHandoff(f"Trial handoff unavailable: {error}")
 

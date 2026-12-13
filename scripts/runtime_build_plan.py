@@ -100,6 +100,15 @@ def installed_source_checkout(application: Path) -> Path | None:
         return None
 
 
+class BuildInstallationError(ValueError):
+    """Describe an unusable installation without exposing command authority."""
+
+    def __init__(self, message: str, summary: str, *, can_review_build: bool = False) -> None:
+        super().__init__(message)
+        self.summary = summary
+        self.can_review_build = can_review_build
+
+
 def _installation_stamp(prefix: Path, source: BuildSource) -> str | None:
     app = prefix / "app"
     if not app.exists() and not app.is_symlink():
@@ -107,18 +116,29 @@ def _installation_stamp(prefix: Path, source: BuildSource) -> str | None:
     try:
         contents = _read_installation_stamp(app)
         values = _object(contents)
-        if (
-            values.get("repo_dirty") is not False
-            or values.get("repo_commit") != source.commit
-            or values.get("trial_registry") != str(source.registry)
-            or values.get("source_checkout") != str(source.checkout)
-        ):
-            raise ValueError("VERSION does not name this clean checkout and registry")
     except (OSError, ValueError) as error:
-        raise ValueError(
-            f"Cannot verify installed source at {app}: {error}; install from the selected checkout"
+        raise BuildInstallationError(
+            f"Cannot verify installed source at {app}: {error}",
+            "The installation record could not be read. Check or repair the installation.",
         ) from error
-    return _digest(contents)
+    if values.get("repo_dirty") is not False:
+        reason = "The launcher was installed from a source checkout that was not clean."
+    elif values.get("source_checkout") != str(source.checkout):
+        reason = "The launcher was installed from a different checkout."
+    elif values.get("trial_registry") != str(source.registry):
+        reason = "The launcher was installed with a different Git registry."
+    elif values.get("repo_commit") != source.commit:
+        reason = "The installed launcher is from a different source commit."
+    else:
+        return _digest(contents)
+    raise BuildInstallationError(
+        f"Cannot verify installed source at {app}: {reason} "
+        f"Approved source: {source.commit} ({source.checkout}); "
+        f"installed source: {values.get('repo_commit')} ({values.get('source_checkout')}). "
+        f"Approved Git registry: {source.registry}; installed: {values.get('trial_registry')}.",
+        reason,
+        can_review_build=values.get("repo_dirty") is False,
+    )
 
 
 def verify_build_source(plan: RuntimeBuildPlan) -> None:
@@ -133,9 +153,16 @@ def bind_trial_installation(plan: RuntimeBuildPlan) -> RuntimeBuildPlan:
     """Allow first installation for handoff, but never substitute an existing reviewed snapshot."""
     stamp = _installation_stamp(plan.prefix, plan.source)
     if stamp is None:
-        raise ValueError("Install the approved source checkout into this prefix before attaching")
+        raise BuildInstallationError(
+            "Install the approved source checkout into this prefix before attaching",
+            "The build has no launcher installation at its prefix.",
+        )
     if plan.installation_stamp not in (None, stamp):
-        raise ValueError("The installed snapshot differs from the approved build")
+        raise BuildInstallationError(
+            "The installed snapshot differs from the approved build",
+            "The launcher has been reinstalled since this build was approved.",
+            can_review_build=True,
+        )
     return replace(plan, installation_stamp=stamp)
 
 

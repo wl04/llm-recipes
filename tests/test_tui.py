@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from textual.widgets import (
     Input,
     Link,
     OptionList,
+    RichLog,
     Select,
     Static,
     Switch,
@@ -77,6 +80,96 @@ def make_app() -> SilentApp:
     return SilentApp()
 
 
+def test_recipe_refresh_retains_selection_when_recipe_order_changes() -> None:
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test():
+            app._fill_recipes({RECIPE.name: RECIPE, OTHER_RECIPE.name: OTHER_RECIPE})
+            table = app.query_one("#recipe-table", DataTable)
+            table.move_cursor(row=1)
+
+            app._fill_recipes({OTHER_RECIPE.name: OTHER_RECIPE, RECIPE.name: RECIPE})
+
+            assert table.get_row_index(OTHER_RECIPE.name) == table.cursor_row
+
+    asyncio.run(scenario())
+
+
+def test_jobs_entry_offers_preparation_and_runtime_history_from_instances() -> None:
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test(size=(60, 20)) as pilot:
+            app.query_one(TabbedContent).active = "instances"
+            await pilot.pause()
+
+            assert await pilot.click("#dashboard-jobs")
+
+            assert app.screen.query_one("#jobs-open-preparation", Button).display
+            assert app.screen.query_one("#jobs-open-runtime", Button).display
+            await pilot.press("escape")
+            assert app.query_one(TabbedContent).active == "instances"
+
+    asyncio.run(scenario())
+
+
+def test_instances_explains_listing_failure_instead_of_showing_an_empty_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail() -> list[dict[str, str]]:
+        raise RuntimeError("daemon unavailable")
+
+    monkeypatch.setattr(tui, "load_instances", fail)
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            app.query_one(TabbedContent).active = "instances"
+            app._fill_instances([])
+            status = app.query_one("#instance-observation", Static)
+            assert "No running instances" in str(status.content)
+
+            app.load_instances()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "daemon unavailable" in str(status.content)
+            assert "No running instances" not in str(status.content)
+
+    asyncio.run(scenario())
+
+
+def test_instance_poll_preserves_a_slow_observation_when_another_tick_arrives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    started, finish = threading.Event(), threading.Event()
+
+    def slow_listing() -> list[dict[str, str]]:
+        started.set()
+        assert finish.wait(timeout=5)
+        return [INSTANCE_RECORD]
+
+    listing = Mock(side_effect=slow_listing)
+    monkeypatch.setattr(tui, "load_instances", listing)
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test():
+            try:
+                app._tick()
+                assert await asyncio.to_thread(started.wait, 5)
+                app._tick()
+            finally:
+                finish.set()
+            await app.workers.wait_for_complete()
+
+            listing.assert_called_once_with()
+            assert app.query_one("#instance-table", DataTable).row_count == 1
+
+    asyncio.run(scenario())
+
+
 def test_fill_recipes_lists_service_model_and_effective_release_from_recipe_config(
     tmp_path: Path,
 ) -> None:
@@ -93,12 +186,12 @@ def test_fill_recipes_lists_service_model_and_effective_release_from_recipe_conf
             table = app.query_one("#recipe-table", DataTable)
             assert table.row_count == 1
             assert table.get_row_at(0) == [
+                "checking…",
                 "alpha",
                 "tabbyapi",
                 "publisher-model-3bpw",
                 "exllamav3-tabbyapi/releases/v1-effective",
                 "5000",
-                "checking…",
             ]
 
     asyncio.run(scenario())
@@ -130,7 +223,7 @@ def test_fill_recipes_uses_the_strata_target_model_when_projector_precedes_its_s
         app = make_app()
         async with app.run_test():
             app._fill_recipes({recipe.name: recipe})
-            assert app.query_one("#recipe-table", DataTable).get_row_at(0)[2] == label
+            assert app.query_one("#recipe-table", DataTable).get_row_at(0)[3] == label
 
     asyncio.run(scenario())
 
@@ -469,6 +562,123 @@ def test_logs_reaps_quiet_process_when_closed(
                     await asyncio.wait_for(process.wait(), timeout=5)
             await asyncio.wait_for(process.wait(), timeout=5)
             assert process.returncode is not None
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+
+    asyncio.run(scenario())
+
+
+def test_closing_logs_keeps_a_queued_instance_observation_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    async def start(_instance: str) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
+            sys.executable, "-c", "import time; time.sleep(60)", stdout=asyncio.subprocess.PIPE
+        )
+
+    monkeypatch.setattr(tui, "start_log_process", start)
+    monkeypatch.setattr(tui, "load_instances", lambda: [INSTANCE_RECORD])
+
+    async def scenario() -> None:
+        finish = threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            asyncio.get_running_loop().set_default_executor(executor)
+            executor.submit(finish.wait, 5)
+            app = make_app()
+            async with app.run_test() as pilot:
+                try:
+                    screen = tui.LogStreamScreen("alpha")
+                    await app.push_screen(screen)
+                    app.load_instances()
+                    await pilot.pause()
+                    await pilot.press("escape")
+                    await pilot.pause()
+                    assert app.screen is not screen
+                finally:
+                    finish.set()
+
+                await app.workers.wait_for_complete()
+                assert app.query_one("#instance-table", DataTable).row_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_log_view_explains_when_a_quiet_stream_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    async def start(_instance: str) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
+            sys.executable, "-c", "raise SystemExit(7)", stdout=asyncio.subprocess.PIPE
+        )
+
+    monkeypatch.setattr(tui, "start_log_process", start)
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            screen = tui.LogStreamScreen("alpha")
+            await app.push_screen(screen)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            status = str(screen.query_one("#log-status", Static).content)
+            assert "alpha" in status
+            assert "exit code 7" in status
+
+    asyncio.run(scenario())
+
+
+def test_log_view_keeps_scroll_position_when_new_lines_arrive_while_paused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    async def scenario() -> None:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-u",
+            "-c",
+            "import sys; print('\\n'.join(str(n) for n in range(100))); "
+            "[print(line.strip()) for line in sys.stdin]",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        assert process.stdin is not None
+
+        async def start(_instance: str) -> asyncio.subprocess.Process:
+            return process
+
+        monkeypatch.setattr(tui, "start_log_process", start)
+        try:
+            async with make_app().run_test(size=(60, 20)) as pilot:
+                app = pilot.app
+                screen = tui.LogStreamScreen("alpha")
+                await app.push_screen(screen)
+                log = screen.query_one(RichLog)
+                follow = screen.query_one("#log-follow", Button)
+                follow.active_effect_duration = 0
+                async with asyncio.timeout(5):
+                    while len(log.lines) < 100:
+                        await pilot.pause()
+                assert await pilot.click("#log-follow")
+                log.scroll_home(animate=False)
+                await pilot.pause()
+                position = log.scroll_y
+
+                process.stdin.write(b"new line\n")
+                await process.stdin.drain()
+                async with asyncio.timeout(5):
+                    while len(log.lines) < 101:
+                        await pilot.pause()
+
+                assert log.scroll_y == position
+                assert await pilot.click("#log-follow")
+                await pilot.pause()
+                assert log.scroll_y > position
         finally:
             if process.returncode is None:
                 process.kill()

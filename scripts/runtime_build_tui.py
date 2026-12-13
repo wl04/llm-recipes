@@ -5,17 +5,27 @@ from dataclasses import dataclass
 from pathlib import Path
 from subprocess import SubprocessError
 from tarfile import TarError
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import runtime_build_jobs as jobs
 import runtime_build_plan as builds
 from rich.text import Text
-from runtime_trial_tui import RuntimeTrialScreen
+from runtime_trial_tui import RuntimeTrialView
 from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, RichLog, Select, Static, TabbedContent
+from textual.widgets import (
+    Button,
+    Collapsible,
+    Input,
+    Label,
+    RichLog,
+    Select,
+    Static,
+    TabbedContent,
+)
+from textual.widgets.select import InvalidSelectValueError
 
 BUILD_ERRORS = (OSError, ValueError, RuntimeError, SubprocessError, TarError, TypeError, KeyError)
 
@@ -25,6 +35,7 @@ class _Selection:
     scope: jobs.BuildScope
     family: str
     release: str
+    latest: bool
 
 
 @dataclass(frozen=True)
@@ -38,9 +49,10 @@ class RuntimeBuildConfirmation(ModalScreen[bool]):
     BINDINGS: ClassVar = [("escape", "close", "Back")]
     CSS = """
     RuntimeBuildConfirmation { align: center middle; }
-    #runtime-confirm-dialog { width: 76; height: auto; border: round $accent; padding: 1; }
-    #runtime-confirm-dialog Horizontal { height: 3; }
-    #runtime-confirm-dialog Button { margin-right: 1; }
+    #runtime-confirm-dialog { width: 94%; max-width: 76; height: auto; max-height: 95%;
+                              border: round $accent; padding: 0 1; }
+    #runtime-confirm-dialog Horizontal { height: 1; }
+    #runtime-confirm-dialog Button { margin-right: 1; min-width: 0; }
     """
 
     def __init__(self, plan: builds.RuntimeBuildPlan) -> None:
@@ -48,7 +60,7 @@ class RuntimeBuildConfirmation(ModalScreen[bool]):
         self.plan = plan
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="runtime-confirm-dialog"):
+        with VerticalScroll(id="runtime-confirm-dialog"):
             yield Static(
                 f"Build {self.plan.family}/{self.plan.release}?\n"
                 f"Preview: {self.plan.fingerprint}\n"
@@ -56,8 +68,10 @@ class RuntimeBuildConfirmation(ModalScreen[bool]):
                 markup=False,
             )
             with Horizontal():
-                yield Button("Back", id="runtime-confirm-cancel")
-                yield Button("Confirm build", id="runtime-confirm-build", variant="warning")
+                yield Button("Back", id="runtime-confirm-cancel", compact=True)
+                yield Button(
+                    "Confirm build", id="runtime-confirm-build", variant="warning", compact=True
+                )
 
     def action_close(self) -> None:
         self.dismiss(False)
@@ -71,9 +85,11 @@ class RuntimeBuildView(Vertical):
 
     DEFAULT_CSS = """
     RuntimeBuildView { height: 1fr; }
-    #runtime-prefix, #runtime-status { height: auto; }
-    #runtime-actions { height: 3; }
-    #runtime-actions Button { margin-right: 1; }
+    #runtime-fields { grid-size: 2; grid-columns: 16 1fr; grid-rows: 1; height: auto; }
+    #runtime-prefix { height: auto; }
+    #runtime-status { height: auto; max-height: 3; }
+    #runtime-actions { height: 1; }
+    #runtime-actions Button { margin-right: 1; min-width: 0; }
     #runtime-preview { height: 1fr; padding: 0 1; }
     """
 
@@ -101,28 +117,55 @@ class RuntimeBuildView(Vertical):
         self.building = False
 
     def compose(self) -> ComposeResult:
-        yield Label("Source checkout")
-        yield Input(
-            self.checkout, placeholder="Absolute path to the source checkout", id="runtime-source"
-        )
-        prefix = (
-            f"Installation prefix: {self.prefix}" if self.prefix else "Runtime builds unavailable"
-        )
-        yield Static(prefix, id="runtime-prefix", markup=False)
-        yield Label("Runtime family")
-        yield Select(
-            [(family, family) for family in builds.FAMILIES], allow_blank=False, id="runtime-family"
-        )
-        yield Label("Exact release / baseline variant")
-        yield Select[str]([], id="runtime-release")
+        with Collapsible(
+            title="Build source" if self.checkout else "Set build source",
+            collapsed=bool(self.checkout),
+            id="runtime-source-details",
+        ):
+            yield Label("Source checkout")
+            yield Input(
+                self.checkout,
+                placeholder="Absolute path to the source checkout",
+                id="runtime-source",
+                compact=True,
+            )
+            prefix = self.prefix if self.prefix else "Runtime builds unavailable"
+            yield Static(f"Installation: {prefix}", id="runtime-prefix", markup=False)
+        with Grid(id="runtime-fields"):
+            yield Label("Runtime family")
+            yield Select(
+                [(family, family) for family in builds.FAMILIES],
+                allow_blank=False,
+                id="runtime-family",
+                compact=True,
+            )
+            yield Label("Pinned release", id="runtime-release-label")
+            yield Select[str]([], id="runtime-release", compact=True)
+            yield Label("Build mode")
+            yield Select(
+                [("Exact pinned release", "exact"), ("Latest compatible (upstream)", "latest")],
+                value="exact",
+                allow_blank=False,
+                id="runtime-mode",
+                compact=True,
+            )
         with Horizontal(id="runtime-actions"):
-            yield Button("Preview exact", id="runtime-exact", disabled=True)
-            yield Button("Check latest compatible", id="runtime-latest", disabled=True)
-            yield Button("Build image…", id="runtime-build", variant="warning", disabled=True)
-            yield Button("Runtime jobs", id="runtime-jobs", disabled=self.prefix is None)
+            yield Button("Preview build", id="runtime-preview-build", compact=True, disabled=True)
+            yield Button(
+                "Runtime jobs", id="runtime-jobs", compact=True, disabled=self.prefix is None
+            )
+            build = Button("Build image…", id="runtime-build", variant="warning", compact=True)
+            build.display = False
+            yield build
         yield Static("", id="runtime-status", markup=False)
         with VerticalScroll(id="runtime-preview"):
-            yield Static("", id="runtime-review", markup=False)
+            yield Static("", id="runtime-preview-summary", markup=False)
+            details = Collapsible(
+                title="Pinned inputs and fingerprints", id="runtime-preview-details"
+            )
+            details.display = False
+            with details:
+                yield Static("", id="runtime-review", markup=False)
 
     def on_mount(self) -> None:
         self.watch(
@@ -134,6 +177,7 @@ class RuntimeBuildView(Vertical):
         self.watch(
             self.query_one("#runtime-release", Select), "value", self._invalidate, init=False
         )
+        self.watch(self.query_one("#runtime-mode", Select), "value", self._mode_changed, init=False)
         self.watch(self.tabs, "active", self._tab_changed, init=False)
         self._reload_releases()
 
@@ -152,11 +196,16 @@ class RuntimeBuildView(Vertical):
         release = self.query_one("#runtime-release", Select).value
         if not isinstance(family, str) or not isinstance(release, str):
             raise ValueError("Select a runtime family and release or baseline variant.")
-        return _Selection(scope, family, release)
+        latest = self.query_one("#runtime-mode", Select).value == "latest"
+        return _Selection(scope, family, release, latest)
 
     def _reload_releases(self) -> None:
         release = self.query_one("#runtime-release", Select)
         family = self.query_one("#runtime-family", Select).value
+        raw = self.query_one("#runtime-source", Input).value.strip()
+        source = self.query_one("#runtime-source-details", Collapsible)
+        source.title = f"Build source: {Path(raw).name}" if raw else "Set build source"
+        source.tooltip = raw or None
         names: list[str] = []
         try:
             scope = self._scope()
@@ -181,6 +230,14 @@ class RuntimeBuildView(Vertical):
         self._invalidate()
         self._status(status)
 
+    def _mode_changed(self) -> None:
+        latest = self.query_one("#runtime-mode", Select).value == "latest"
+        self.query_one("#runtime-release-label", Label).update(
+            "Baseline variant" if latest else "Pinned release"
+        )
+        self._invalidate()
+        self._status("Preview to check upstream." if latest else "Preview the pinned release.")
+
     def _tab_changed(self, active: str) -> None:
         if active != "runtimes":
             self._invalidate()
@@ -191,6 +248,8 @@ class RuntimeBuildView(Vertical):
             self._status("Selection changed. Preview again to build.")
         self._reviewed = None
         self.query_one("#runtime-review", Static).update("")
+        self.query_one("#runtime-preview-summary", Static).update("")
+        self.query_one("#runtime-preview-details", Collapsible).display = False
         self._enable_buttons()
 
     def _status(self, message: str) -> None:
@@ -199,9 +258,10 @@ class RuntimeBuildView(Vertical):
     def _enable_buttons(self) -> None:
         selected = isinstance(self.query_one("#runtime-release", Select).value, str)
         unavailable = self._previewing or self.building
-        for button in self.query("#runtime-exact, #runtime-latest").results(Button):
-            button.disabled = unavailable or not selected
-        self.query_one("#runtime-build", Button).disabled = unavailable or self._reviewed is None
+        self.query_one("#runtime-preview-build", Button).disabled = unavailable or not selected
+        build = self.query_one("#runtime-build", Button)
+        build.disabled = unavailable or self._reviewed is None
+        build.display = self._reviewed is not None
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if self.tabs.active != "runtimes":
@@ -210,8 +270,8 @@ class RuntimeBuildView(Vertical):
         if action == "runtime-jobs":
             self.show_jobs()
         elif not self._previewing and not self.building:
-            if action in {"runtime-exact", "runtime-latest"}:
-                self._begin_preview(latest=action == "runtime-latest")
+            if action == "runtime-preview-build":
+                self._begin_preview()
             elif action == "runtime-build" and (preview := self._reviewed) is not None:
                 if not self._matches(preview.selection, preview.revision):
                     self._invalidate()
@@ -221,7 +281,7 @@ class RuntimeBuildView(Vertical):
                     lambda confirmed: self._confirm(confirmed, preview),
                 )
 
-    def _begin_preview(self, *, latest: bool) -> None:
+    def _begin_preview(self) -> None:
         self._invalidate()
         try:
             selection = self._selection()
@@ -230,12 +290,12 @@ class RuntimeBuildView(Vertical):
             return
         self._previewing = True
         self._enable_buttons()
-        self._status("Checking upstream…" if latest else "Reading exact build inputs…")
-        self._preview(selection, self._revision, latest=latest)
+        self._status("Checking upstream…" if selection.latest else "Reading exact build inputs…")
+        self._preview(selection, self._revision)
 
     @work(thread=True)
-    def _preview(self, selection: _Selection, revision: int, *, latest: bool) -> None:
-        planner = builds.plan_latest_build if latest else builds.plan_exact_build
+    def _preview(self, selection: _Selection, revision: int) -> None:
+        planner = builds.plan_latest_build if selection.latest else builds.plan_exact_build
         try:
             plan = planner(
                 selection.scope.checkout,
@@ -243,11 +303,21 @@ class RuntimeBuildView(Vertical):
                 selection.family,
                 selection.release,
             )
-            review = json.dumps({"plan_sha256": plan.fingerprint, **plan.review()}, indent=2)
+            review = plan.review()
+            raw = json.dumps({"plan_sha256": plan.fingerprint, **review}, indent=2)
+            held = ", ".join(plan.held_components) or "none"
+            summary = (
+                f"Candidate: {plan.family}/{plan.release}\n"
+                f"Engine source: {review['upstream_ref'] or 'see pinned inputs'}\n"
+                f"Held components: {held}\n"
+                f"Base image: {plan.base_image}\n"
+                f"Build: Docker, network, disk and RAM · up to {plan.max_jobs} parallel jobs\n"
+                "No GPU or model files required. Building does not switch any recipe."
+            )
         except BUILD_ERRORS as error:
             self.app.call_from_thread(self._previewed, selection, revision, None, str(error))
         else:
-            self.app.call_from_thread(self._previewed, selection, revision, plan, review)
+            self.app.call_from_thread(self._previewed, selection, revision, plan, raw, summary)
 
     def _matches(self, selection: _Selection, revision: int) -> bool:
         if self.tabs.active != "runtimes" or revision != self._revision:
@@ -258,7 +328,12 @@ class RuntimeBuildView(Vertical):
             return False
 
     def _previewed(
-        self, selection: _Selection, revision: int, plan: builds.RuntimeBuildPlan | None, text: str
+        self,
+        selection: _Selection,
+        revision: int,
+        plan: builds.RuntimeBuildPlan | None,
+        text: str,
+        summary: str = "",
     ) -> None:
         self._previewing = False
         if self._matches(selection, revision):
@@ -266,6 +341,10 @@ class RuntimeBuildView(Vertical):
             self._status("Review the preview before building." if plan else text)
             if plan is not None:
                 self.query_one("#runtime-review", Static).update(text)
+                self.query_one("#runtime-preview-summary", Static).update(summary)
+                details = self.query_one("#runtime-preview-details", Collapsible)
+                details.collapsed = True
+                details.display = True
                 self.query_one("#runtime-preview", VerticalScroll).scroll_home(animate=False)
         self._enable_buttons()
 
@@ -307,7 +386,7 @@ class RuntimeBuildView(Vertical):
             and self.tabs.active == "runtimes"
             and self.screen is self.app.screen
         ):
-            self.app.push_screen(RuntimeJobsScreen(scope, identifier))
+            self.app.push_screen(RuntimeJobsScreen(scope, identifier), self._jobs_closed)
 
     def _finished(self, message: str) -> None:
         self.building = False
@@ -318,20 +397,44 @@ class RuntimeBuildView(Vertical):
         try:
             scope = self._scope()
         except (OSError, ValueError, RuntimeError) as error:
+            self.tabs.active = "runtimes"
+            self.query_one("#runtime-source-details", Collapsible).collapsed = False
             self._status(str(error))
         else:
-            self.app.push_screen(RuntimeJobsScreen(scope))
+            self.app.push_screen(RuntimeJobsScreen(scope), self._jobs_closed)
+
+    def _jobs_closed(self, result: builds.RuntimeBuildPlan | Literal["recipes"] | None) -> None:
+        if result == "recipes":
+            self.tabs.active = "recipes"
+        elif isinstance(result, builds.RuntimeBuildPlan):
+            self.tabs.active = "runtimes"
+            assert self.prefix is not None
+            installed = builds.installed_source_checkout(self.prefix / "app")
+            source = self.query_one("#runtime-source", Input)
+            source.value = str(installed) if installed is not None else ""
+            family = self.query_one("#runtime-family", Select)
+            self.query_one("#runtime-source-details", Collapsible).collapsed = bool(source.value)
+            self.query_one("#runtime-mode", Select).value = "latest" if result.latest else "exact"
+            family.value = result.family
+            self._reload_releases()
+            release = self.query_one("#runtime-release", Select)
+            try:
+                release.value = result.variant
+            except InvalidSelectValueError:
+                release.clear()
+            self._invalidate()
+            self._status("Review a fresh build for this installation. No build has started.")
 
 
-class RuntimeJobsScreen(ModalScreen[None]):
+class RuntimeJobsScreen(ModalScreen[builds.RuntimeBuildPlan | Literal["recipes"] | None]):
     BINDINGS: ClassVar = [("escape", "close", "Close")]
     CSS = """
     RuntimeJobsScreen { align: center middle; }
-    #runtime-jobs-dialog { width: 94%; height: 90%; border: round $accent; padding: 0 1; }
-    #runtime-job-log { height: 1fr; }
-    #runtime-job-status { height: auto; max-height: 8; }
-    #runtime-job-actions { height: 3; }
-    #runtime-job-actions Button { margin-right: 1; }
+    #runtime-jobs-dialog { width: 96%; height: 92%; border: round $accent; padding: 0 1; }
+    #runtime-job-log, #runtime-job-review { height: 1fr; }
+    #runtime-job-status { height: auto; max-height: 4; }
+    #runtime-job-actions { height: 1; }
+    #runtime-job-actions Button { margin-right: 1; min-width: 0; }
     """
 
     def __init__(self, scope: jobs.BuildScope, preferred: str | None = None) -> None:
@@ -340,26 +443,33 @@ class RuntimeJobsScreen(ModalScreen[None]):
         self.preferred = preferred
         self.busy = False
         self._reading = False
-        self._built: tuple[str, str] | None = None
+        self._built: tuple[str, builds.RuntimeBuildPlan] | None = None
+        self._showing_logs = False
+        self._log: str | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="runtime-jobs-dialog"):
-            yield Static(
-                f"Runtime build jobs · {self.scope.checkout}\n{self.scope.prefix}", markup=False
-            )
-            yield Select[str]([], id="runtime-jobs-list", compact=True)
+            title = Static("Runtime build jobs", markup=False)
+            title.tooltip = f"Checkout: {self.scope.checkout}\nInstallation: {self.scope.prefix}"
+            yield title
+            yield Select[str]([], id="runtime-jobs-list", prompt="Choose a build job", compact=True)
             yield Static("Reading runtime jobs…", id="runtime-job-status", markup=False)
-            yield Button("Verify with a recipe…", id="runtime-job-verify", disabled=True)
+            with VerticalScroll(id="runtime-job-review"):
+                trial = RuntimeTrialView(self.scope)
+                trial.display = False
+                yield trial
+                with Collapsible(title="Build details", id="runtime-job-provenance"):
+                    yield Static("", id="runtime-job-details", markup=False)
             yield RichLog(id="runtime-job-log", max_lines=100, min_width=8, wrap=True)
             with Horizontal(id="runtime-job-actions"):
-                yield Button("Refresh", id="runtime-job-refresh")
-                yield Button(
-                    "Cancel job", id="runtime-job-cancel", variant="warning", disabled=True
-                )
-                yield Button("Reconcile", id="runtime-job-reconcile", disabled=True)
-                yield Button("Close", id="runtime-job-close")
+                yield Button("Refresh jobs", id="runtime-job-refresh", compact=True)
+                yield Button("Logs", id="runtime-job-toggle-logs", compact=True)
+                yield Button("Cancel job", id="runtime-job-cancel", variant="warning", compact=True)
+                yield Button("Reconcile", id="runtime-job-reconcile", compact=True)
+                yield Button("Close", id="runtime-job-close", compact=True)
 
     def on_mount(self) -> None:
+        self._display(None, "Reading runtime jobs…", "", False)
         self._refresh()
         self.set_interval(2, self._observe)
 
@@ -367,22 +477,35 @@ class RuntimeJobsScreen(ModalScreen[None]):
         if not self.busy:
             self.dismiss()
 
-    @on(Select.Changed, "#runtime-jobs-list")
-    def _selection_changed(self) -> None:
+    def refresh_after_terminal(self) -> None:
+        self.query_one(RuntimeTrialView).refresh_after_terminal()
+
+    @on(RuntimeTrialView.Recover)
+    def _recover_verification(self, event: RuntimeTrialView.Recover) -> None:
+        event.stop()
         current = self.query_one("#runtime-jobs-list", Select).value
+        if self.busy or self._built is None or current != event.identifier:
+            return
+        identifier, plan = self._built
+        if identifier == current:
+            self.dismiss(plan if event.target == "build" else "recipes")
+
+    @on(Select.Changed, "#runtime-jobs-list")
+    def _selection_changed(self, event: Select.Changed) -> None:
+        current = event.select.value
+        if event.value != current:
+            return
         if self._built is not None and self._built[0] != current:
-            self._built = None
-            self.query_one("#runtime-job-verify", Button).disabled = True
+            self._display(None, "Reading selected build job…", "", False)
         self._observe()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
         if action == "runtime-job-close":
             self.action_close()
-        elif action == "runtime-job-verify" and self._built is not None and not self.busy:
-            identifier, candidate = self._built
-            if self.query_one("#runtime-jobs-list", Select).value == identifier:
-                self.app.push_screen(RuntimeTrialScreen(self.scope, identifier, candidate))
+        elif action == "runtime-job-toggle-logs" and self._built is not None:
+            self._showing_logs = not self._showing_logs
+            self._update_panels()
         elif not self.busy and not self._reading:
             if action == "runtime-job-refresh":
                 self._refresh()
@@ -410,16 +533,25 @@ class RuntimeJobsScreen(ModalScreen[None]):
         current = self.preferred or select.value
         self.preferred = None
         select.set_options(
-            [(f"{label} · {job.identifier}", job.identifier) for label, job in records]
+            [
+                (f"{job.state} · {job.identifier[:8]} · {label}", job.identifier)
+                for label, job in records
+            ]
         )
-        self._display(None, error or "No runtime build jobs in this scope.", "", False)
-        if records:
-            select.value = (
-                current
-                if any(current == job.identifier for _, job in records)
-                else records[0][1].identifier
+        if not records:
+            self._display(
+                None,
+                error or "No runtime build jobs for this checkout and installation.",
+                "",
+                False,
             )
-            self._observe()
+            return
+        select.value = (
+            current
+            if any(current == job.identifier for _, job in records)
+            else records[0][1].identifier
+        )
+        self._observe()
 
     def _observe(self) -> None:
         if not self.busy and not self._reading:
@@ -441,27 +573,35 @@ class RuntimeJobsScreen(ModalScreen[None]):
             elif action == "runtime-job-reconcile":
                 jobs.reconcile_runtime_build(self.scope, identifier)
             plan, job = jobs.read_runtime_build(self.scope, identifier)
-            status = f"{plan.family}/{plan.release} · {job.state} · {identifier}"
-            candidate = (
-                f"{plan.family}/{plan.release}"
-                if job.state == "succeeded" and job.image_id is not None
-                else None
-            )
-            if candidate is not None:
-                status += "\nImage built — not verified with a recipe by this job."
+            candidate = plan if job.state == "succeeded" and job.image_id is not None else None
+            state = "Image built" if candidate is not None else job.state
+            status = f"{plan.family}/{plan.release} · {state}"
+            details = [
+                f"Job: {identifier}",
+                f"Checkout: {self.scope.checkout}",
+                f"Installation: {self.scope.prefix}",
+            ]
             if job.image_id is not None:
-                status += f"\nImage: {job.image_id}"
+                details.append(f"Image: {job.image_id}")
             if job.attempt is not None:
-                status += f"\nLog: {job.attempt_directory(self.scope) / 'build.log'}"
+                details.append(f"Log: {job.attempt_directory(self.scope) / 'build.log'}")
             if action == "runtime-job-cancel":
                 status += "\nCancellation requested. Reconcile if the attempt was interrupted."
-            log = jobs.runtime_build_log_tail(self.scope, job)
+            log = self._load_log(job)
         except BUILD_ERRORS as error:
-            status, log, running = str(error), "", False
-            candidate = None
+            status, log, running = f"Could not read build job: {error}", "", False
+            details, candidate = [], None
         else:
             running = job.state == "running"
-        self.app.call_from_thread(self._display, identifier, status, log, running, candidate)
+        self.app.call_from_thread(
+            self._display, identifier, status, log, running, candidate, "\n".join(details)
+        )
+
+    def _load_log(self, job: jobs.BuildJob) -> str:
+        try:
+            return jobs.runtime_build_log_tail(self.scope, job)
+        except BUILD_ERRORS as error:
+            return f"Build log unavailable: {error}"
 
     def _display(
         self,
@@ -469,22 +609,42 @@ class RuntimeJobsScreen(ModalScreen[None]):
         status: str,
         log: str,
         running: bool,
-        candidate: str | None = None,
+        candidate: builds.RuntimeBuildPlan | None = None,
+        details: str = "",
     ) -> None:
         if not self.is_mounted:
             return
-        self._reading = self.busy = False
+        if identifier is not None:
+            self._reading = self.busy = False
         select = self.query_one("#runtime-jobs-list", Select)
-        select.disabled = False
+        select.disabled = self.busy
         if identifier is not None and select.value != identifier:
             self._observe()
             return
         self.query_one("#runtime-job-status", Static).update(status)
-        widget = self.query_one("#runtime-job-log", RichLog)
-        widget.clear()
-        if log:
-            widget.write(Text(log))
-        self.query_one("#runtime-job-cancel", Button).disabled = not running
-        self.query_one("#runtime-job-reconcile", Button).disabled = not running
-        self._built = (identifier, candidate) if identifier and candidate else None
-        self.query_one("#runtime-job-verify", Button).disabled = self._built is None
+        self.query_one("#runtime-job-details", Static).update(details)
+        self.query_one("#runtime-job-provenance").display = bool(details)
+        if log != self._log:
+            self._log = log
+            widget = self.query_one("#runtime-job-log", RichLog)
+            widget.clear()
+            if log:
+                widget.write(Text(log))
+        for selector in ("#runtime-job-cancel", "#runtime-job-reconcile"):
+            self.query_one(selector, Button).display = running
+        previous = self._built[0] if self._built is not None else None
+        self._built = (identifier, candidate) if identifier is not None and candidate else None
+        built = self._built[0] if self._built is not None else None
+        if built != previous:
+            self._showing_logs = False
+            self.query_one("#runtime-job-review", VerticalScroll).scroll_home(animate=False)
+        self.query_one(RuntimeTrialView).set_build(built)
+        self._update_panels()
+
+    def _update_panels(self) -> None:
+        has_trial = self._built is not None
+        self.query_one("#runtime-job-log").display = not has_trial or self._showing_logs
+        self.query_one("#runtime-job-review").display = has_trial and not self._showing_logs
+        logs = self.query_one("#runtime-job-toggle-logs", Button)
+        logs.display = has_trial
+        logs.label = "Verification" if self._showing_logs else "Logs"

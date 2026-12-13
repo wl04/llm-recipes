@@ -7,10 +7,10 @@ import os
 import re
 import subprocess
 import sys
-from collections import deque
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import paths
 from launcher import (
@@ -41,6 +41,7 @@ from runtime_build_tui import RuntimeBuildView, RuntimeJobsScreen
 from terminal_output import STATUS_STYLES
 from textual import events, on, work
 from textual.app import App, ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -53,12 +54,14 @@ from textual.widgets import (
     Label,
     Link,
     OptionList,
+    RichLog,
     Select,
     Static,
     Switch,
     TabbedContent,
     TabPane,
 )
+from textual.worker import Worker
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODELS = paths.data_home()
@@ -180,53 +183,100 @@ class ReadinessScreen(ModalScreen[None]):
 
 
 class LogStreamScreen(ModalScreen[None]):
-    """Live instance log output; closes on Escape."""
+    """Show bounded instance logs with a pauseable follow mode."""
 
     CSS = """
     LogStreamScreen { align: center middle; }
-    #log-frame { width: 95%; height: 90%; border: thick $panel; }
+    #log-frame { width: 95%; height: 90%; border: round $panel; padding: 0 1; }
     #log-box { height: 1fr; }
+    #log-status { height: auto; max-height: 3; }
+    #log-actions { height: 1; }
+    #log-actions Button { min-width: 0; margin-right: 1; }
     """
     BINDINGS: ClassVar = [("escape", "dismiss()", "Close")]
 
     def __init__(self, instance: str) -> None:
         super().__init__()
         self.instance = instance
-        self._lines: deque[str] = deque(maxlen=LOG_HISTORY)
+        self._following = True
+        self._received_output = False
+        self._ended = False
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll(id="log-frame"):
-            yield Static("", id="log-box", markup=False)
+        with Vertical(id="log-frame"):
+            yield Static(f"{self.instance} · Connecting to logs…", id="log-status", markup=False)
+            yield RichLog(id="log-box", max_lines=LOG_HISTORY, min_width=8, wrap=True)
+            with Horizontal(id="log-actions"):
+                yield Button("Pause follow", id="log-follow", compact=True)
+                yield Button("Close (Esc)", id="log-close", compact=True)
 
     def on_mount(self) -> None:
         self.stream_logs()
 
+    @on(Button.Pressed, "#log-close")
+    def _close(self) -> None:
+        self.dismiss()
+
+    @on(Button.Pressed, "#log-follow")
+    def _toggle_follow(self, event: Button.Pressed) -> None:
+        self._following = not self._following
+        event.button.label = "Pause follow" if self._following else "Follow latest"
+        log = self.query_one(RichLog)
+        if self._following:
+            log.scroll_end(animate=False, immediate=True, x_axis=False)
+        else:
+            log.scroll_to(y=log.scroll_y, animate=False, force=True)
+        if not self._ended:
+            self._show_follow_status()
+
+    def _show_follow_status(self) -> None:
+        if not self._following:
+            self._status("Follow paused · new lines are still recorded")
+        elif not self._received_output:
+            self._status("Following · waiting for log output…")
+        else:
+            self._status("Following logs")
+
+    def _status(self, message: str) -> None:
+        if self.is_mounted:
+            self.query_one("#log-status", Static).update(f"{self.instance} · {message}")
+
     @work(exclusive=True)
     async def stream_logs(self) -> None:
-        process = await start_log_process(self.instance)
+        try:
+            process = await start_log_process(self.instance)
+        except (OSError, RuntimeError) as error:
+            self._ended = True
+            self._status(f"Could not open logs: {error}")
+            return
         try:
             if process.stdout is None:
-                return
+                raise RuntimeError("Log process did not provide a stream.")
+            self._show_follow_status()
+            log = self.query_one(RichLog)
             while line := await process.stdout.readline():
-                self._lines.append(line.decode(errors="replace").rstrip())
-                self._redraw()
+                if not self._received_output:
+                    self._received_output = True
+                    self._show_follow_status()
+                log.write(Text(line.decode(errors="replace").rstrip()), scroll_end=self._following)
+            code = await process.wait()
+        except (OSError, ValueError, RuntimeError) as error:
+            self._ended = True
+            self._status(f"Could not read logs: {error}")
+        else:
+            self._ended = True
+            message = "Log stream ended" if code == 0 else f"Log stream failed (exit code {code})"
+            self._status(message)
         finally:
             if process.returncode is None:
-                process.terminate()
+                with suppress(ProcessLookupError):
+                    process.terminate()
                 try:
                     await asyncio.wait_for(process.wait(), timeout=2)
                 except TimeoutError:
-                    process.kill()
+                    with suppress(ProcessLookupError):
+                        process.kill()
                     await asyncio.wait_for(process.wait(), timeout=2)
-            else:
-                await process.wait()
-
-    def _redraw(self) -> None:
-        self.query_one("#log-box", Static).update("\n".join(self._lines))
-        self.query_one("#log-frame", VerticalScroll).scroll_end(animate=False)
-
-    def on_unmount(self) -> None:
-        self.workers.cancel_all()
 
 
 def launch_recipe(recipe: Recipe, options: LaunchOptions) -> str | None:
@@ -512,24 +562,62 @@ class LaunchScreen(ModalScreen[tuple[LaunchOptions, str | None]]):
             self.dismiss((options, warning))
 
 
+class DashboardMenu(ModalScreen[str | None]):
+    """Show a short action list without changing the selected dashboard row."""
+
+    BINDINGS: ClassVar = [("escape", "dismiss()", "Close")]
+    CSS = """
+    DashboardMenu { align: center middle; }
+    #dashboard-menu { width: 94%; max-width: 64; height: auto; max-height: 94%;
+                      border: round $accent; padding: 0 1; }
+    #dashboard-menu Button { margin-top: 1; width: 100%; }
+    """
+
+    def __init__(self, title: str, options: tuple[tuple[str, str], ...], detail: str = "") -> None:
+        super().__init__()
+        self.menu_title = title
+        self.options = options
+        self.detail = detail
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="dashboard-menu"):
+            yield Static(self.menu_title, markup=False)
+            if self.detail:
+                yield Static(self.detail, markup=False)
+            for action, label in self.options:
+                yield Button(label, id=action, compact=True)
+            yield Button("Close (Esc)", id="menu-close", compact=True)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None if event.button.id == "menu-close" else event.button.id)
+
+
 class LlmRecipesApp(App[None]):
     """Keep recipe, runtime build, and instance operations separate."""
 
     CSS = """
-    #instance-table { height: 1fr; }
-    #status { height: auto; min-height: 1; max-height: 3; dock: bottom; }
+    #recipe-table, #instance-table { height: 1fr; }
+    #status { height: auto; min-height: 1; max-height: 3; }
+    #dashboard-tabs { height: 1fr; }
+    Footer { dock: none; }
+    #dashboard-tools, #recipe-actions, #instance-actions { height: 1; }
+    #dashboard-tools Button, #recipe-actions Button, #instance-actions Button {
+        min-width: 0; margin-right: 1;
+    }
+    #recipe-summary, #instance-observation { height: auto; max-height: 3; }
     """
     BINDINGS: ClassVar = [
-        ("s", "start_selected", "Configure launch"),
-        ("d", "show_readiness", "Readiness details"),
-        ("p", "prepare_selected", "Prepare"),
-        ("j", "show_jobs", "Jobs"),
-        ("R", "remove_selected", "Remove recipe"),
-        ("c", "clean_selected", "Clean artifacts"),
-        ("x", "stop_selected", "Stop instance"),
-        ("l", "show_logs", "Show logs"),
-        ("r", "refresh_all", "Refresh"),
-        ("q", "quit", "Quit"),
+        Binding("s", "start_selected", "Configure launch", show=False),
+        Binding("d", "show_readiness", "Readiness details", show=False),
+        Binding("p", "prepare_selected", "Prepare", show=False),
+        Binding("j", "show_jobs", "Jobs"),
+        Binding("R", "remove_selected", "Remove recipe", show=False),
+        Binding("c", "clean_selected", "Clean artifacts", show=False),
+        Binding("x", "stop_selected", "Stop instance", show=False),
+        Binding("l", "show_logs", "Show logs", show=False),
+        Binding("?", "show_help", "Help"),
+        Binding("r", "refresh_all", "Refresh"),
+        Binding("q", "quit", "Quit"),
     ]
 
     def __init__(self) -> None:
@@ -539,36 +627,77 @@ class LlmRecipesApp(App[None]):
         self._readiness_reports: dict[str, ReadinessReport] = {}
         self._readiness_errors: dict[str, str] = {}
         self._instance_to_select: str | None = None
+        self._instance_listing_error = ""
+        self._instance_generation = 0
+        self._instance_worker: Worker[None] | None = None
+        self._instances_observed = False
+        self._recipe_catalog_status = "Reading recipes…"
+        self._recipe_action: Literal["launch", "prepare", "details", "refresh"] = "details"
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Static("", id="status", markup=False)
-        with TabbedContent() as tabs:
+        with Horizontal(id="dashboard-tools"):
+            yield Button("Jobs", id="dashboard-jobs", classes="dashboard-action", compact=True)
+        with TabbedContent(id="dashboard-tabs") as tabs:
             with TabPane("Recipes", id="recipes"):
                 yield DataTable(id="recipe-table")
-            with TabPane("Runtimes", id="runtimes"):
-                yield RuntimeBuildView(ROOT, tabs)
+                yield Static("Reading recipes…", id="recipe-summary", markup=False)
+                with Horizontal(id="recipe-actions"):
+                    yield Button(
+                        "",
+                        id="recipe-primary",
+                        classes="dashboard-action",
+                        variant="primary",
+                        compact=True,
+                    )
+                    yield Button(
+                        "Readiness", id="recipe-readiness", classes="dashboard-action", compact=True
+                    )
+                    yield Button("More", id="recipe-more", classes="dashboard-action", compact=True)
             with TabPane("Instances", id="instances"):
                 yield DataTable(id="instance-table")
+                yield Static("Reading instances…", id="instance-observation", markup=False)
+                with Horizontal(id="instance-actions"):
+                    yield Button(
+                        "Logs",
+                        id="instance-logs",
+                        classes="dashboard-action",
+                        variant="primary",
+                        compact=True,
+                    )
+                    yield Button(
+                        "Stop", id="instance-stop", classes="dashboard-action", compact=True
+                    )
                 yield Link("", id="instance-dashboard")
+            with TabPane("Runtimes", id="runtimes"):
+                yield RuntimeBuildView(ROOT, tabs)
+        yield Static("", id="status", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
         self._setup_tables()
+        self._update_recipe_actions()
+        self._update_dashboard_link()
         self.refresh_all()
         self.set_interval(10, self._tick)
 
+    def on_app_focus(self, _event: events.AppFocus) -> None:
+        if isinstance(self.screen, RuntimeJobsScreen):
+            self.screen.refresh_after_terminal()
+
     def _setup_tables(self) -> None:
         recipes = self.query_one("#recipe-table", DataTable)
-        recipes.add_columns("Recipe", "Service", "Model", "Effective release", "Port")
         recipes.add_column("Readiness", key="readiness")
+        recipes.add_columns("Recipe", "Service", "Model", "Effective release", "Port")
         instances = self.query_one("#instance-table", DataTable)
         instances.add_columns("Instance", "Recipe", "Status", "Ports")
         for table in (recipes, instances):
             table.cursor_type = "row"
 
     def _tick(self) -> None:
-        self.load_instances()
+        worker = self._instance_worker
+        if worker is None or worker.is_finished or worker.is_cancelled:
+            self.load_instances()
 
     def refresh_all(self) -> None:
         self._recipe_generation += 1
@@ -599,12 +728,15 @@ class LlmRecipesApp(App[None]):
         table = self.query_one("#recipe-table", DataTable)
         for name in table.rows:
             table.update_cell(name, "readiness", "checking…")
+        self._update_recipe_actions()
 
     def _discovery_error(self, generation: int, message: str) -> None:
         if generation == self._recipe_generation:
             for name in self._recipes:
                 self._apply_readiness(name, generation, None, message)
             self._status(f"Recipe inspection failed: {message}")
+            self._recipe_catalog_status = f"Could not inspect recipes: {message}"
+            self._update_recipe_actions()
 
     def _fill_recipes(self, recipes: dict[str, Recipe], generation: int | None = None) -> None:
         if generation is None:
@@ -612,23 +744,27 @@ class LlmRecipesApp(App[None]):
         elif generation != self._recipe_generation:
             return
         self._recipes = recipes
+        self._recipe_catalog_status = "" if recipes else "No recipes in this installation."
         self._reset_readiness()
         self._update_dashboard_link()
         table = self.query_one("#recipe-table", DataTable)
-        selected = table.cursor_row
+        selected = self._selected_name("#recipe-table")
         table.clear(columns=False)
         for recipe in recipes.values():
             table.add_row(
+                "checking…",
                 recipe.name,
                 recipe.adapter,
                 _recipe_model_label(recipe),
                 recipe.runtime,
                 str(recipe.port),
-                "checking…",
                 key=recipe.name,
             )
-        if selected is not None and selected < table.row_count:
-            table.move_cursor(row=selected)
+        if selected is not None and selected in table.rows:
+            table.move_cursor(row=table.get_row_index(selected))
+        else:
+            table.move_cursor(row=0, column=0)
+        self._update_recipe_actions()
 
     @work(thread=True)
     def _check_readiness(self, recipe: Recipe, host: HostChecks, generation: int) -> None:
@@ -654,17 +790,75 @@ class LlmRecipesApp(App[None]):
             self._readiness_errors.pop(name, None)
             self._readiness_reports[name] = report
             table.update_cell(name, "readiness", readiness_badge(report))
+        if name == self._selected_name("#recipe-table"):
+            self._update_recipe_actions()
+
+    @on(DataTable.RowHighlighted, "#recipe-table")
+    def _update_recipe_actions(self) -> None:
+        name = self._selected_name("#recipe-table")
+        table = self.query_one("#recipe-table", DataTable)
+        actions = self.query_one("#recipe-actions", Horizontal)
+        summary = self.query_one("#recipe-summary", Static)
+        table.display = table.row_count > 0
+        actions.display = name is not None
+        if name is None:
+            summary.update(self._recipe_catalog_status)
+            return
+        report = self._readiness_reports.get(name)
+        primary = self.query_one("#recipe-primary", Button)
+        if report is not None and report.ready:
+            self._recipe_action = "launch"
+            primary.label = "Configure launch"
+        elif report is not None and report.state == "needs-preparation":
+            self._recipe_action = "prepare"
+            primary.label = "Prepare"
+        elif name in self._readiness_errors:
+            self._recipe_action = "refresh"
+            primary.label = "Refresh readiness"
+        else:
+            self._recipe_action = "details"
+            primary.label = "Readiness details"
+        primary.disabled = report is None and self._recipe_action == "details"
+        self.query_one("#recipe-readiness", Button).display = (
+            report is not None and self._recipe_action != "details"
+        )
+        if report is not None:
+            _, _, service, model, release, port = table.get_row(name)
+            summary.update(f"{service} · {model} · {release} · Port {port}")
+        elif name in self._readiness_errors:
+            summary.update(f"Readiness unavailable: {self._readiness_errors[name]}")
+        else:
+            summary.update("Checking recipe readiness…")
+
+    @on(DataTable.RowSelected, "#recipe-table")
+    def _inspect_selected_recipe(self) -> None:
+        self.action_show_readiness()
+
+    def load_instances(self) -> None:
+        self._instance_generation += 1
+        self._instance_worker = self._observe_instances(self._instance_generation)
 
     @work(thread=True, exclusive=True, group="load_instances")
-    def load_instances(self) -> None:
+    def _observe_instances(self, generation: int) -> None:
         try:
             instances = load_instances()
-        except Exception as error:  # noqa: BLE001 - the status bar reports worker failures
-            self.call_from_thread(self._status, f"Instance listing failed: {error}")
+        except Exception as error:  # noqa: BLE001 - the Instances view reports worker failures
+            self.call_from_thread(self._instance_listing_failed, generation, str(error))
             return
-        self.call_from_thread(self._fill_instances, instances)
+        self.call_from_thread(self._fill_instances, instances, generation)
 
-    def _fill_instances(self, instances: list[dict[str, str]]) -> None:
+    def _instance_listing_failed(self, generation: int, message: str) -> None:
+        if generation == self._instance_generation:
+            self._instance_listing_error = message
+            self._update_dashboard_link()
+
+    def _fill_instances(
+        self, instances: list[dict[str, str]], generation: int | None = None
+    ) -> None:
+        if generation is not None and generation != self._instance_generation:
+            return
+        self._instances_observed = True
+        self._instance_listing_error = ""
         table = self.query_one("#instance-table", DataTable)
         selected = self._selected_name("#instance-table")
         preferred = self._instance_to_select
@@ -690,6 +884,25 @@ class LlmRecipesApp(App[None]):
         table = self.query_one("#instance-table", DataTable)
         link = self.query_one("#instance-dashboard", Link)
         url = ""
+        observation = self.query_one("#instance-observation", Static)
+        table.display = table.row_count > 0
+        self.query_one("#instance-actions", Horizontal).display = table.display
+        self.query_one("#instance-stop", Button).disabled = bool(self._instance_listing_error)
+        if self._instance_listing_error:
+            context = "Last known instances may be stale. " if table.row_count else ""
+            observation.update(
+                f"Instance listing unavailable. {context}{self._instance_listing_error}"
+            )
+            observation.display = True
+        elif not table.row_count:
+            observation.update(
+                "No running instances. Open Recipes to prepare or start one."
+                if self._instances_observed
+                else "Reading instances…"
+            )
+            observation.display = True
+        else:
+            observation.display = False
         if table.cursor_row < table.row_count:
             _, recipe_name, _, ports = table.get_row_at(table.cursor_row)
             recipe = self._recipes.get(str(recipe_name))
@@ -709,6 +922,97 @@ class LlmRecipesApp(App[None]):
         if table.cursor_row is None or table.cursor_row >= table.row_count:
             return None
         return table.ordered_rows[table.cursor_row].key.value
+
+    @on(Button.Pressed, ".dashboard-action")
+    def _handle_dashboard_button(self, event: Button.Pressed) -> None:
+        match event.button.id:
+            case "dashboard-jobs":
+                self._open_jobs_menu()
+            case "recipe-primary":
+                self._use_recipe_primary_action()
+            case "recipe-readiness":
+                self.action_show_readiness()
+            case "recipe-more":
+                self._open_recipe_menu()
+            case "instance-logs":
+                self.action_show_logs()
+            case "instance-stop":
+                self.action_stop_selected()
+
+    def _use_recipe_primary_action(self) -> None:
+        match self._recipe_action:
+            case "launch":
+                self.action_start_selected()
+            case "prepare":
+                self.action_prepare_selected()
+            case "refresh":
+                self.refresh_all()
+            case "details":
+                self.action_show_readiness()
+
+    def _open_recipe_menu(self) -> None:
+        if (name := self._selected_name("#recipe-table")) is None:
+            return
+        options = (
+            ("menu-prepare", "Prepare"),
+            ("menu-launch", "Configure launch"),
+            ("menu-clean", "Clean artifacts…"),
+            ("menu-remove", "Remove recipe…"),
+        )
+        self.push_screen(DashboardMenu(name, options), partial(self._recipe_menu_closed, name))
+
+    def _recipe_menu_closed(self, name: str, result: str | None) -> None:
+        if result is None or self._selected_name("#recipe-table") != name:
+            return
+        match result:
+            case "menu-prepare":
+                self.action_prepare_selected()
+            case "menu-launch":
+                self.action_start_selected()
+            case "menu-clean":
+                self.action_clean_selected()
+            case "menu-remove":
+                self.action_remove_selected()
+
+    def _open_jobs_menu(self) -> None:
+        self.push_screen(
+            DashboardMenu(
+                "Jobs",
+                (("jobs-open-preparation", "Preparation"), ("jobs-open-runtime", "Runtime builds")),
+                "Inspect progress and logs, or recover interrupted work.",
+            ),
+            self._jobs_menu_closed,
+        )
+
+    def _jobs_menu_closed(self, result: str | None) -> None:
+        if result == "jobs-open-preparation":
+            self.push_screen(PreparationJobsScreen())
+        elif result == "jobs-open-runtime":
+            self.query_one(RuntimeBuildView).show_jobs()
+
+    def action_show_help(self) -> None:
+        if len(self.screen_stack) != 1:
+            return
+        help_text = (
+            "Tab / Shift+Tab: move focus. Arrow keys: move within a list.\n"
+            "Enter: open details or activate the focused control. Esc: go back.\n\n"
+            "Recipes: d Readiness, p Prepare, s Configure launch, c Clean, R Remove.\n"
+            "Instances: l Logs, x Stop.\n"
+            "j Jobs (current workspace), r Refresh, q Quit."
+        )
+        self.push_screen(DashboardMenu("Dashboard keys", (), help_text))
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if (
+            len(self.screen_stack) != 1
+            and action != "quit"
+            and any(
+                isinstance(binding, Binding) and binding.action == action
+                for binding in LlmRecipesApp.BINDINGS
+            )
+        ):
+            return False
+        return super().check_action(action, parameters)
 
     def action_show_readiness(self) -> None:
         if self.query_one(TabbedContent).active != "recipes":
@@ -740,6 +1044,8 @@ class LlmRecipesApp(App[None]):
                 self.push_screen(PreparationJobsScreen())
             case "runtimes":
                 self.query_one(RuntimeBuildView).show_jobs()
+            case "instances":
+                self._open_jobs_menu()
 
     def action_remove_selected(self) -> None:
         self._removal_flow(clean=False)
@@ -809,7 +1115,7 @@ class LlmRecipesApp(App[None]):
         self.load_instances()
 
     def action_stop_selected(self) -> None:
-        if self.query_one(TabbedContent).active != "instances":
+        if self.query_one(TabbedContent).active != "instances" or self._instance_listing_error:
             return
         name = self._selected_name("#instance-table")
         if name is not None:
@@ -825,6 +1131,10 @@ class LlmRecipesApp(App[None]):
         result = f"Stopped {name}" if status == 0 else f"Stop {name} exited with {status}"
         self.call_from_thread(self._status, result)
         self.call_from_thread(self.load_instances)
+
+    @on(DataTable.RowSelected, "#instance-table")
+    def _open_selected_instance_logs(self) -> None:
+        self.action_show_logs()
 
     def action_show_logs(self) -> None:
         if self.query_one(TabbedContent).active != "instances":

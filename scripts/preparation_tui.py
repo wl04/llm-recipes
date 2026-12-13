@@ -356,8 +356,8 @@ class PreparationJobsScreen(ModalScreen[None]):
     PreparationJobsScreen { align: center middle; }
     #jobs-dialog { width: 94%; height: 90%; border: round $accent; padding: 0 1; }
     #jobs-log { height: 1fr; }
-    #jobs-actions { height: 3; }
-    #jobs-actions Button { margin-right: 1; }
+    #jobs-actions { height: 1; }
+    #jobs-actions Button { margin-right: 1; min-width: 0; }
     """
 
     def __init__(self) -> None:
@@ -368,15 +368,21 @@ class PreparationJobsScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="jobs-dialog"):
-            yield Static("Preparation jobs", markup=False)
-            yield Select[str]([], id="jobs-list", compact=True)
-            yield Static("", id="jobs-status", markup=False)
+            title = Static("Preparation jobs", markup=False)
+            title.tooltip = f"Installation prefix: {self.prefix}"
+            yield title
+            yield Select[str]([], id="jobs-list", prompt="Choose a preparation job", compact=True)
+            yield Static("Reading preparation jobs…", id="jobs-status", markup=False)
             yield RichLog(id="jobs-log", max_lines=100, min_width=8, wrap=True)
             with Horizontal(id="jobs-actions"):
-                yield Button("Refresh", id="jobs-refresh")
-                yield Button("Cancel job", id="jobs-cancel", variant="warning")
-                yield Button("Reconcile", id="jobs-recover")
-                yield Button("Close", id="jobs-close")
+                yield Button("Refresh", id="jobs-refresh", compact=True)
+                yield Button(
+                    "Cancel job", id="jobs-cancel", variant="warning", compact=True, disabled=True
+                )
+                reconcile = Button("Reconcile", id="jobs-recover", compact=True, disabled=True)
+                reconcile.tooltip = "Recover an interrupted job without starting preparation again."
+                yield reconcile
+                yield Button("Close", id="jobs-close", compact=True)
 
     def on_mount(self) -> None:
         self._refresh(self._revision)
@@ -386,7 +392,10 @@ class PreparationJobsScreen(ModalScreen[None]):
             self.dismiss()
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if not self.busy and isinstance(event.value, str):
+        if self.busy or event.value != event.select.value:
+            return
+        self._update_job_actions()
+        if isinstance(event.value, str):
             self._inspect(event.value, "show")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -439,13 +448,19 @@ class PreparationJobsScreen(ModalScreen[None]):
             if widget.value == current and isinstance(current, str):
                 self._inspect(current, "show")
         else:
-            self._display("No preparation jobs.", "")
+            self._display("No preparation jobs in this installation.", "")
 
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         self.query_one("#jobs-list", Select).disabled = busy
-        for button in self.query("#jobs-actions Button").results(Button):
-            button.disabled = busy
+        for selector in ("#jobs-refresh", "#jobs-close"):
+            self.query_one(selector, Button).disabled = busy
+        self._update_job_actions()
+
+    def _update_job_actions(self) -> None:
+        selected = isinstance(self.query_one("#jobs-list", Select).value, str)
+        for selector in ("#jobs-cancel", "#jobs-recover"):
+            self.query_one(selector, Button).disabled = self.busy or not selected
 
     def _inspect(self, identifier: str, action: str) -> None:
         self._revision += 1
