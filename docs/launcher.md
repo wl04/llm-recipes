@@ -364,6 +364,8 @@ Choose **Build & test** to approve the build and the displayed tests together. T
 
 To reuse an image, choose **Test existing image…** in **Runtimes** and select a successful build. **New tests…** starts another selection on the same image and data root. **Revise tests…** replaces pending targets only after approval. **Review failed** limits the review to confirmed failures. Choose **Test** to approve without rebuilding. For a current pass, select the verified recipe and choose **Use for this recipe…** to review adoption separately.
 
+After reinstalling the launcher from the same clean checkout, use **Revise tests…** to review an unrun batch against the current installation. Approval archives the old batch and keeps the same build image and data root. A batch with test outcomes from another installation is not replaceable. Reconcile any outstanding execution before revising tests.
+
 Use **Reconcile** after an interruption to restore an unstarted test or recover a recorded outcome without running tests. If the evidence is inconclusive, the job stays unresolved. **Authenticate** refreshes credentials without running tests; review unapproved work again afterward.
 
 #### Recover an earlier single-recipe trial

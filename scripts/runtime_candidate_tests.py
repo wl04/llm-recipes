@@ -241,14 +241,17 @@ def review_candidate_tests(
         raise ValueError("Candidate test batch is stale; reopen the saved approval")
     previous = replace_batch.review
     if (
-        previous.installation != review.installation
-        or previous.data_root != review.data_root
+        previous.data_root != review.data_root
         or previous.data_root_identity != review.data_root_identity
         or (replace_batch.attempt is not None and replace_batch.attempt != review.attempt)
     ):
         raise ValueError("Candidate test scope changed; leave the approved results intact")
     if candidate_recovery_pending(replace_batch):
         raise _CandidateStop(_Stop.RECONCILE)
+    if previous.installation != review.installation and any(
+        item.status != "unrun" for item in replace_batch.outcomes
+    ):
+        raise ValueError("Candidate test scope changed; leave the approved results intact")
     digest = hashlib.sha256(_batch_payload(replace_batch)).hexdigest()
     return replace(review, replace_sha256=digest)
 

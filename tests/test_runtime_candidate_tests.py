@@ -586,6 +586,80 @@ def replacement_review(previous: CandidateTestBatch, *recipes: str) -> Candidate
     )
 
 
+def reinstall_launcher(candidate: InstalledCandidate) -> None:
+    subprocess.run(
+        ["git", "-C", str(candidate.source), "commit", "--allow-empty", "-qm", "refresh launcher"],
+        check=True,
+    )
+    assert (
+        install.install(candidate.source, candidate.prefix, force=True, with_dependencies=False)
+        == 0
+    )
+
+
+def test_approve_candidate_tests_replaces_unrun_batch_when_launcher_is_reinstalled(
+    candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reviewed = review(candidate, RECIPES[0])
+    repair = Mock(side_effect=OSError("fetch"))
+    monkeypatch.setattr(runtime_candidate_tests, "_repair_source", repair)
+    result = execute_review(reviewed)
+    assert result.outcomes == (CandidateTestOutcome(RECIPES[0], "unrun"),)
+    assert "approved download could not be completed" in (result.stopped or "")
+    repair.assert_called_once()
+    prior = runtime_candidate_tests.read_candidate_tests(
+        reviewed.scope, candidate.result.identifier
+    )
+    reinstall_launcher(candidate)
+    supply_local_inputs(candidate)
+
+    revised = replacement_review(prior, RECIPES[0])
+    assert runtime_candidate_tests.read_candidate_tests(reviewed.scope, prior.identifier) == prior
+    approved = approve_candidate_tests(revised)
+
+    assert approved.review.installation.commit != prior.review.installation.commit
+    assert approved.generation != prior.generation
+    assert prior.attempt is not None
+    assert approved.attempt == prior.attempt
+    assert approved.pending == prior.pending
+    directory = reviewed.scope.job_directory(prior.identifier)
+    archive = read_json(directory / f"candidate-tests-{prior.generation}.json")
+    assert archive["generation"] == prior.generation
+    assert archive["outcomes"][0]["status"] == "unrun"
+
+    result = run_candidate_tests(approved)
+
+    assert result.outcomes == (CandidateTestOutcome(RECIPES[0], "passed"),)
+    candidate.verification.assert_called_once()
+    _, data_root, image_id, _ = candidate.verification.call_args.args
+    assert data_root == prior.review.data_root
+    assert image_id == prior.attempt.image_id
+    attachment = candidate.states()[RECIPES[0]]["build_attachment"]
+    assert isinstance(attachment, dict)
+    assert attachment["installation"] == approved.review.installation.stamp
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_review_candidate_tests_preserves_completed_outcomes_when_launcher_is_reinstalled(
+    candidate: InstalledCandidate, failed: bool
+) -> None:
+    supply_local_inputs(candidate)
+    reviewed = review(candidate, RECIPES[0])
+    if failed:
+        candidate.verification.side_effect = StoppedTrialFailure("failed")
+    result = execute_review(reviewed)
+    assert [item.status for item in result.outcomes] == ["failed" if failed else "passed"]
+    prior = runtime_candidate_tests.read_candidate_tests(
+        reviewed.scope, candidate.result.identifier
+    )
+    reinstall_launcher(candidate)
+
+    with pytest.raises(ValueError, match="leave the approved results intact"):
+        replacement_review(prior, RECIPES[1])
+
+    assert runtime_candidate_tests.read_candidate_tests(reviewed.scope, prior.identifier) == prior
+
+
 def test_approve_candidate_tests_keeps_evidence_when_another_recipe_is_selected(
     candidate: InstalledCandidate,
 ) -> None:
@@ -630,14 +704,18 @@ def test_approve_candidate_tests_refuses_stale_revision_when_pending_targets_fin
     assert finished.outcomes == (CandidateTestOutcome(RECIPES[0], "passed"),)
 
 
+@pytest.mark.parametrize("launcher_reinstalled", [False, True])
 def test_review_candidate_tests_blocks_revision_when_stop_is_uncertain(
     candidate: InstalledCandidate,
+    launcher_reinstalled: bool,
 ) -> None:
     supply_local_inputs(candidate)
     prior = approve_candidate_tests(review(candidate, RECIPES[0]))
     candidate.verification.side_effect = ValueError("unknown")
     run_candidate_tests(prior)
     running = runtime_candidate_tests.read_candidate_tests(prior.review.scope, prior.identifier)
+    if launcher_reinstalled:
+        reinstall_launcher(candidate)
 
     with pytest.raises(ValueError, match=r"[Rr]econcile"):
         replacement_review(running, RECIPES[1])
@@ -890,9 +968,14 @@ def test_reconcile_candidate_tests_requires_exact_proof_after_outcome_write_fail
     candidate.verification.assert_called_once()
 
 
-@pytest.mark.parametrize("after_write", [False, True])
+@pytest.mark.parametrize(
+    ("after_write", "launcher_reinstalled"), [(False, False), (True, False), (False, True)]
+)
 def test_reconcile_candidate_tests_restores_unrun_intent_when_launch_never_began(
-    candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch, after_write: bool
+    candidate: InstalledCandidate,
+    monkeypatch: pytest.MonkeyPatch,
+    after_write: bool,
+    launcher_reinstalled: bool,
 ) -> None:
     supply_local_inputs(candidate)
     approved = approve_candidate_tests(review(candidate, *RECIPES))
@@ -918,6 +1001,11 @@ def test_reconcile_candidate_tests_restores_unrun_intent_when_launch_never_began
     )
 
     assert runtime_candidate_tests.candidate_recovery_pending(interrupted)
+    if launcher_reinstalled:
+        assert all(item.status == "unrun" for item in interrupted.outcomes)
+        reinstall_launcher(candidate)
+        with pytest.raises(ValueError, match=r"[Rr]econcile"):
+            replacement_review(interrupted, *RECIPES)
     reconciled = runtime_candidate_tests.reconcile_candidate_tests(interrupted)
 
     assert not reconciled.reconcile_required
@@ -926,6 +1014,9 @@ def test_reconcile_candidate_tests_restores_unrun_intent_when_launch_never_began
     assert [item.status for item in reconciled.outcomes] == ["unrun", "unrun"]
     assert not (candidate.models / ".candidate-test-execution.json").exists()
     candidate.verification.assert_not_called()
+    if launcher_reinstalled:
+        revised = replacement_review(reconciled, *RECIPES)
+        assert revised.installation != reconciled.review.installation
 
 
 def test_approve_candidate_retry_preserves_generation_until_old_proof_is_retired(
