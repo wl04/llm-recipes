@@ -14,6 +14,10 @@ addopts = "--strict-markers"
 line-length = 100
 target-version = "py314"
 
+[tool.ruff.per-file-target-version]
+# Strata preparation imports this module inside the Python 3.12 image.
+"scripts/paths.py" = "py312"
+
 [tool.ruff.lint]
 # The families beyond the defaults each keep one written convention checkable:
 # PT states pytest style, BLE001 requires a reason for a blind except, ARG002 and PLW2901
