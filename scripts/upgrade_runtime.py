@@ -28,14 +28,21 @@ from doctor import check_configuration, check_prepared, read_json
 from exl3_artifacts import locked_files as locked_exl3_files
 from exllamav3_release import inspect_source_archive
 from launcher import Recipe, discover_recipes
-from lifecycle_locks import data_guard, trial_guard
+from lifecycle_locks import data_guard, require_data_root, trial_guard
 from model_artifacts import artifact_path
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
 from private_records import read_bounded_record
 from recipe_ids import canonical_recipe_id
-from trial_process import retain_trial_guards, run_trial_process, trial_sudo_interactive
+from trial_process import (
+    StoppedTrialFailure,
+    TrialPreflightRefusal,
+    retain_trial_guards,
+    run_trial_process,
+    trial_sudo_interactive,
+)
 from upstream_release import IncompatibleRelease
+from writer_intents import require_no_writer_intents
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 HUB = "https://hub.docker.com/v2/repositories/"
@@ -357,7 +364,17 @@ def preparation_commands(recipe: Recipe, models: Path) -> list[list[str]]:
 
 
 def prepare_models(
-    recipe: Recipe, models: Path, donor: str, image_id: str, *, allow_copy: bool, verify: bool
+    recipe: Recipe,
+    models: Path,
+    donor: str,
+    image_id: str,
+    *,
+    allow_copy: bool,
+    verify: bool,
+    data_descriptor: int | None = None,
+    data_identity: tuple[int, int] | None = None,
+    prefix: Path | None = None,
+    candidate_batch: bool = False,
 ) -> None:
     commands = preparation_commands(recipe, models)
     options = ["--donor", donor]
@@ -381,26 +398,55 @@ def prepare_models(
             command.append("--no-draft")
     if not trial_sudo_interactive():
         command.append("--non-interactive")
-    try:
-        run_trial_process(
-            command,
-            env={
-                **os.environ,
-                "LLM_RECIPES_RUNTIME_IMAGE": image_id,
-                "LLM_RECIPES_PYTHON": sys.executable,
-            },
+    environment = {
+        **os.environ,
+        "LLM_RECIPES_RUNTIME_IMAGE": image_id,
+        "LLM_RECIPES_PYTHON": sys.executable,
+    }
+    if data_descriptor is not None and data_identity is not None and prefix is not None:
+        require_data_root(models, data_identity)
+        environment["LLM_RECIPES_TRIAL_DATA_GUARD"] = ":".join(
+            str(value) for value in (data_descriptor, *data_identity)
         )
+        environment["LLM_RECIPES_RUNTIME"] = str(prefix)
+    try:
+        if data_descriptor is None:
+            run_trial_process(command, env=environment)
+        else:
+            run_trial_process(command, env=environment, child_fds=(data_descriptor,))
+    except subprocess.CalledProcessError as error:
+        if candidate_batch:
+            # A returned direct writer is safe to retry only after it retired its intent.
+            if data_identity is None or data_descriptor is None:
+                raise ValueError(
+                    "Candidate model preparation requires a retained data guard"
+                ) from error
+            require_data_root(models, data_identity)
+            require_no_writer_intents(models)
+            raise StoppedTrialFailure(
+                f"{recipe.name}: candidate model preparation failed"
+            ) from error
+        raise ValueError(_preparation_hint(recipe, models, error)) from error
+    except (OSError, ValueError) as error:
+        raise ValueError(_preparation_hint(recipe, models, error)) from error
+    try:
         finding = check_prepared(recipe, models)
         if finding.status != "PASS":
+            if candidate_batch:
+                raise StoppedTrialFailure(finding.detail)
             raise ValueError(finding.detail)
+    except StoppedTrialFailure:
+        raise
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        raise ValueError(
-            command_hint(
-                f"{recipe.name}: {error}\nFor missing or damaged inputs, explicitly prepare them",
-                ["llm-recipes", "prepare", recipe.name, "--models", str(models)],
-                stream=sys.stderr,
-            )
-        ) from error
+        raise ValueError(_preparation_hint(recipe, models, error)) from error
+
+
+def _preparation_hint(recipe: Recipe, models: Path, error: Exception) -> str:
+    return command_hint(
+        f"{recipe.name}: {error}\nFor missing or damaged inputs, explicitly prepare them",
+        ["llm-recipes", "prepare", recipe.name, "--models", str(models)],
+        stream=sys.stderr,
+    )
 
 
 def select_recipes(
@@ -646,9 +692,15 @@ def check_model_smoke_evidence(
     report = state.get("model_smoke")
     if isinstance(report, dict) and report.get("image_id") == image_id:
         names = trials.trial_names(state["files"])
-        selected = discover_recipes(
-            candidate / "recipes", local=False, bounded=observation_prefix is not None
-        )
+        selected = {
+            name: discover_recipes(
+                candidate / "recipes",
+                local=False,
+                name=name,
+                bounded=observation_prefix is not None,
+            )[name]
+            for name in names
+        }
         models = Path(state["models"])
         is_comfyui = all(selected[name].adapter == "comfyui" for name in names)
         if is_comfyui:
@@ -803,7 +855,14 @@ def run_trial(
     record: Path | None = None,
     prefix: Path | None = None,
     immutable_id: str | None = None,
+    data_descriptor: int | None = None,
+    data_identity: tuple[int, int] | None = None,
 ) -> None:
+    def check_root() -> None:
+        if data_identity is not None:
+            require_data_root(models, data_identity)
+
+    check_root()
     record = record or trials.trial_record(key, runtime)
     prefix = prefix or runtime_prefix().expanduser().resolve()
     state = read_json(record)
@@ -816,11 +875,19 @@ def run_trial(
     descriptor = trials.trial_json(files[str(pins / "runtime.json")])
     candidate = Path(state["candidate"])
     names = trials.trial_names(files)
-    selected = discover_recipes(candidate / "recipes", local=False)
+    candidate_batch = getattr(args, "candidate_batch", False)
+    selected = discover_recipes(
+        candidate / "recipes",
+        local=False,
+        name=names[0] if candidate_batch else None,
+    )
     donor_keys = state.get("donors", {})
     model_locks = state.get("model_locks", {})
     if runtime == "comfyui" and not args.image_only:
-        comfyui_smoke.check_gpu_idle(lock["gpu_arch"])
+        try:
+            comfyui_smoke.check_gpu_idle(lock["gpu_arch"])
+        except (ValueError, OSError) as error:
+            raise TrialPreflightRefusal(str(error)) from error
     if immutable_id is None:
         image_id = trials.build_or_check(
             candidate, descriptor["image"], lock, args.max_jobs, runtime
@@ -839,6 +906,7 @@ def run_trial(
         "--version",
     )
     print(f"Verified image: {image_id} ({container_python})", flush=True)
+    check_root()
     if state.get("image_id") != image_id:
         state.pop("model_smoke", None)
     state.update(image_id=image_id, container_python=container_python)
@@ -846,7 +914,8 @@ def run_trial(
     if args.image_only:
         return
     if runtime == "comfyui":
-        with data_guard(models, exclusive=False):
+        with data_guard(models, exclusive=data_descriptor is not None, inherited=data_descriptor):
+            check_root()
             require_no_interrupted_jobs(prefix, models)
             verify_comfyui_trial(record, state, selected, names, models, image_id, key)
         return
@@ -861,6 +930,7 @@ def run_trial(
             ):
                 print(f"{name}: reusing the existing trial preparation")
             else:
+                check_root()
                 prepare_models(
                     recipe,
                     models,
@@ -868,7 +938,13 @@ def run_trial(
                     image_id,
                     allow_copy=args.allow_copy,
                     verify=args.verify,
+                    data_descriptor=data_descriptor,
+                    data_identity=data_identity,
+                    prefix=prefix,
+                    candidate_batch=candidate_batch,
                 )
+        except StoppedTrialFailure:
+            raise
         except ValueError as error:
             failures.append(str(error))
     if failures:
@@ -879,7 +955,8 @@ def run_trial(
         recipe = selected[name]
         logs = models / "logs" / f"model-smoke-{runtime}-{key}" / name
         print(f"Model smoke [{index}/{len(names)}]: {name}", flush=True)
-        with data_guard(models, exclusive=False):
+        with data_guard(models, exclusive=data_descriptor is not None, inherited=data_descriptor):
+            check_root()
             require_no_interrupted_jobs(prefix, models)
             before = model_smoke.fingerprint(recipe, models)
             model_smoke.run(recipe, models, image_id, logs)
@@ -887,6 +964,7 @@ def run_trial(
                 raise ValueError(f"{name}: model smoke inputs changed while the server was running")
         fingerprints[name] = before
         print(f"{name}: model smoke PASS", flush=True)
+    check_root()
     state["model_smoke"] = {"image_id": image_id, "recipes": fingerprints}
     trials.save(record, state)
     print(f"Model smoke test: PASS ({len(names)}/{len(names)} recipes)", flush=True)

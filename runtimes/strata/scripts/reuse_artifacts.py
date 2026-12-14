@@ -26,6 +26,16 @@ from model_artifacts import (
     strata_pack_inputs as pack_inputs,
 )
 from mtp_source import cache_path, validate
+from strata_mtp_pin import (
+    MTP_CONVERTERS,
+    MTP_PACK_CONVERTERS,
+    Q2_EXPERT_BYTES,
+    donor_mtp_tensor_source,
+    legacy_tools_match,
+    mtp_artifact_matches,
+    mtp_gguf_inventory,
+    validate_draft_layout,
+)
 
 MTP = Path("mtp/rt")
 VOCAB = "draft_vocab.bin"
@@ -39,12 +49,6 @@ PACK_FILES = {
     "tokenizer/tokenizer.json",
 }
 MTP_FILES = {"experts.bin", "dense.bin", "dense.txt", VOCAB}
-Q2_EXPERT_BYTES = 512 * 3 * (2560 * 640 * 18 // 64)
-# These releases share the converters, tokenizer helper, GGUF helpers and vocabulary.
-LEGACY_EQUIVALENT = {
-    "d46f5f268f8ed797e83a5c63a69bffbd7a581cf6",  # v0.2.21
-    "4560d03793482ef367294cfbd86a4df8d5679e72",  # v0.2.23
-}
 
 
 def validate_pack(folder: Path, inputs: dict[str, Any]) -> None:
@@ -101,29 +105,7 @@ def validate_pack(folder: Path, inputs: dict[str, Any]) -> None:
 
 
 def validate_mtp(folder: Path, quantization: str) -> None:
-    dense_bytes = (folder / "dense.bin").stat().st_size
-    names: set[str] = set()
-    index = folder / "dense.txt"
-    for line in index.read_text().splitlines():
-        name, kind, rows, cols, offset, size = line.split()
-        begin, length = int(offset), int(size)
-        if (
-            name in names
-            or kind not in {"q8_0", "bf16", "f32"}
-            or min(int(rows), int(cols), length) <= 0
-            or begin < 0
-            or begin + length > dense_bytes
-        ):
-            raise ValueError(f"Invalid MTP dense tensor: {index}: {line}")
-        names.add(name)
-    if not names:
-        raise ValueError(f"Empty MTP dense index: {index}")
-    experts = folder / "experts.bin"
-    if quantization == "q2_0":
-        if experts.stat().st_size != Q2_EXPERT_BYTES:
-            raise ValueError(f"Incorrect Q2_0 expert data size: {experts}")
-    elif not (folder / "experts.txt").is_file():
-        raise ValueError(f"Missing native MTP expert layout: {folder / 'experts.txt'}")
+    validate_draft_layout(folder, quantization, q2_expert_bytes=Q2_EXPERT_BYTES)
 
 
 def donor_root(root: Path, key: str) -> Path:
@@ -132,14 +114,6 @@ def donor_root(root: Path, key: str) -> Path:
     if not re.fullmatch(r"v[0-9][A-Za-z0-9.-]{0,126}", key):
         raise ValueError("Invalid donor preparation key")
     return root / "prepared" / key
-
-
-def legacy_tools_match(donor: dict[str, Any], build: dict[str, Any]) -> bool:
-    old, new = donor["sources"], build["sources"]
-    old_rev, new_rev = old["strata"]["revision"], new["strata"]["revision"]
-    return old.get("llama_cpp") == new.get("llama_cpp") and (
-        old_rev == new_rev or {old_rev, new_rev} <= LEGACY_EQUIVALENT
-    )
 
 
 def read_metadata(path: Path) -> dict[str, Any]:
@@ -356,8 +330,8 @@ class LocalPreparation:
 
     def prepare_mtp(self, stage: Path, run: Callable[..., None]) -> dict[str, Any]:
         inputs = {**self.mtp, "tensors": self.tensors}
-        pack_tools = self.tool_hashes("mtp_pack.py", "_paths.py")
-        tools = {**pack_tools, **self.tool_hashes("mtp_rt.py", "_paths.py")}
+        tools = self.tool_hashes(*MTP_CONVERTERS)
+        pack_tools = {name: tools[name] for name in ("llama_cpp", *MTP_PACK_CONVERTERS)}
         dest = stage / MTP
         vocab_digest = sha256(self.vocab)
         intermediate = None
@@ -368,11 +342,12 @@ class LocalPreparation:
             record = records.get("mtp")
             if (
                 record is None
+                and artifact_path(donor, MTP.as_posix()).exists()
                 and legacy_tools_match(old["image"], self.build)
                 and mtp_inputs(old["models"]) == self.mtp
             ):
                 record = {"inputs": inputs, "tools": tools, "producer": old["image"]}
-            if record and record["inputs"] == inputs and record["tools"] == tools:
+            if record and mtp_artifact_matches(record, inputs, tools):
                 source = donor / MTP
                 source_files = output_inventory(
                     source, MTP_FILES, record.get("files"), verify=self.verify
@@ -392,7 +367,7 @@ class LocalPreparation:
                 )
                 return {"mtp": {**record, "files": files, "vocabulary": vocab_digest}}
             gguf = records.get("mtp_gguf")
-            if gguf and gguf["inputs"] == inputs and gguf["tools"] == pack_tools:
+            if gguf and mtp_artifact_matches(gguf, inputs, pack_tools):
                 intermediate = (donor, gguf)
         return self.rebuild_mtp(stage, run, inputs, pack_tools, tools, vocab_digest, intermediate)
 
@@ -403,12 +378,10 @@ class LocalPreparation:
         if cached.exists():
             validate(cached, url, self.tensors)
             return cached
-        source = self.donor / "mtp"
-        if (source / "mtp-manifest.json").is_file() and source.resolve() == source:
-            old = (receipt(self.donor) or {}).get("models", {}).get("mtp", {})
-            if old.get("repository") == repo and old.get("revision") == revision:
-                validate(source, url, self.tensors)
-                return source
+        models = (receipt(self.donor) or {}).get("models", {})
+        source = donor_mtp_tensor_source(self.donor, models, repo, revision, self.tensors)
+        if source is not None:
+            return source
         raise ValueError(f"Missing local MTP tensors: {cached}")
 
     def rebuild_mtp(
@@ -428,10 +401,9 @@ class LocalPreparation:
         name = f"mtp-{quant}.gguf"
         if intermediate:
             donor, old = intermediate
-            verify_inventory(donor / "mtp", old["files"], verify=self.verify)
-            gguf_files = stage_files(
-                donor / "mtp", folder, old["files"], allow_copy=self.allow_copy
-            )
+            files = mtp_gguf_inventory(old, quant)
+            verify_inventory(donor / "mtp", files, verify=self.verify)
+            gguf_files = stage_files(donor / "mtp", folder, files, allow_copy=self.allow_copy)
             producer = old["producer"]
             print(
                 f"{self.root.name}: rebuilding MTP runtime from the existing quantized GGUF",

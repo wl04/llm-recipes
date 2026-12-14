@@ -20,8 +20,8 @@ from exl3_artifacts import (
     conversion_matches,
     conversion_path,
     locked_files,
-    prepared_root,
     receipt_path,
+    recipe_prepared_root,
     source_path,
 )
 from launcher import Recipe
@@ -179,7 +179,9 @@ def check_prepared(
                 lock, versions, root, recipe, verify=verify, recorded_metadata=recorded_metadata
             )
         else:
-            prepared = _exl3_prepared(recipe, models)
+            prepared = recipe_prepared_root(
+                models / recipe.data_subpath, recipe.runtime, recipe.runtime_directory.name
+            )
             if recorded_metadata:
                 _check_exl3_metadata(recipe, models, prepared, lock, versions)
             else:
@@ -265,11 +267,6 @@ def _check_strata_preparation(
         require_file(prepared / filename)
 
 
-def _exl3_prepared(recipe: Recipe, models: Path) -> Path:
-    key = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
-    return prepared_root(models / recipe.data_subpath, key)
-
-
 def _check_strata_metadata(
     recipe: Recipe, lock: dict[str, Any], root: Path, prepared: Path
 ) -> None:
@@ -335,7 +332,10 @@ def check_exl3_draft(recipe: Recipe, models: Path) -> Finding:
     try:
         lock = read_json(recipe.directory / "config/models.lock.json")
         versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
-        check_conversion(_exl3_prepared(recipe, models), lock, versions)
+        prepared = recipe_prepared_root(
+            models / recipe.data_subpath, recipe.runtime, recipe.runtime_directory.name
+        )
+        check_conversion(prepared, lock, versions)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return Finding("Converted draft", "FAIL", str(error), code=failure_code(error))
     return Finding("Converted draft", "PASS", "Conversion metadata and files are present")

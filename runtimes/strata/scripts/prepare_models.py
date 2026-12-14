@@ -8,11 +8,9 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -37,69 +35,6 @@ def read_metadata(path: Path, *, expected_sha256: str | None = None) -> dict[str
     if not isinstance(payload, dict):
         raise ValueError(f"Strata metadata is not an object: {path}")
     return payload
-
-
-def verify(path: Path, size: int, digest: str) -> None:
-    """Check both the expected size and SHA-256; preserve invalid files for inspection."""
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size != size:
-        raise ValueError(f"Size mismatch: {path}; expected {size} bytes")
-    print(f"Verifying {path.name}…", flush=True)
-    with path.open("rb") as source:
-        actual = hashlib.file_digest(source, "sha256").hexdigest()
-    if actual != digest:
-        raise ValueError(f"SHA-256 checksum mismatch: {path}; move the file aside before retrying")
-
-
-def download(url: str, path: Path, size: int, digest: str, *, allow_download: bool = True) -> None:
-    """Resume a staged download and publish only verified bytes."""
-    from model_artifacts import artifact_path
-
-    path = artifact_path(path.parent, path.name)
-    if path.exists():
-        verify(path, size, digest)
-        return
-    if not allow_download:
-        raise ValueError(f"Unapproved download {path}; preview again")
-
-    partial = artifact_path(path.parent, path.name + ".part")
-    try:
-        info = partial.lstat()
-    except FileNotFoundError:
-        offset = 0
-    else:
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError(f"Unsafe partial download: {partial}")
-        offset = info.st_size
-    if offset > size:
-        raise ValueError(f"Oversized partial download: {partial}")
-    if offset < size:
-        headers = {"Range": f"bytes={offset}-"} if offset else {}
-        request = urllib.request.Request(url, headers=headers)
-        print(f"Downloading {path.name}: {offset:,}/{size:,} bytes", flush=True)
-        # The lock supplies only the path segment; scheme and host stay literal.
-        with urllib.request.urlopen(request, timeout=120) as response:
-            if offset and (
-                response.status != 206
-                or response.headers.get("Content-Range") != f"bytes {offset}-{size - 1}/{size}"
-            ):
-                raise ValueError(f"Server did not honor the resume range for {path.name}")
-            with partial.open("ab" if offset else "wb") as output:
-                reported = offset
-                while block := response.read(8 * 1024 * 1024):
-                    if offset + len(block) > size:
-                        raise ValueError(f"Response exceeds locked file size: {path.name}")
-                    output.write(block)
-                    offset += len(block)
-                    if offset - reported >= 1024**3:
-                        print(f"{path.name}: {offset:,}/{size:,} bytes", flush=True)
-                        reported = offset
-    verify(partial, size, digest)
-    try:
-        path.hardlink_to(partial)
-    except FileExistsError:
-        verify(path, size, digest)
-    partial.unlink()
 
 
 def pinned_mtp_revision(source: Path) -> str:
@@ -165,6 +100,7 @@ def prepare_projector(projector: dict[str, Any], root: Path) -> None:
     """Publish the recipe's CPU projector from the shared locked BF16 source."""
     from model_artifacts import artifact_path, source_bundle
     from paths import create_managed_directory
+    from strata_downloads import verify
 
     target = artifact_path(root / "prepared", projector["path"])
     bundle = source_bundle(root.parents[1], projector["model_id"])
@@ -193,6 +129,7 @@ def prepare_weights(
     """Verify existing GGUF files and fetch only authorized missing inputs."""
     from model_artifacts import strata_weight_sources
     from paths import create_managed_directory
+    from strata_downloads import download
 
     data_root = root.parents[1]
     for path, item in strata_weight_sources(root, lock, projector, use_vision=use_vision):
@@ -213,6 +150,29 @@ def prepare_weights(
             os.close(directory)
 
 
+def fetch_candidate_mtp(
+    models: Path,
+    lock: dict[str, Any],
+    image_versions: dict[str, Any],
+    strata_source_sha256: str,
+    tool: Path,
+) -> None:
+    """Fetch locked tensors without executing the source tool from the reviewed image."""
+    from strata_mtp_fetch import fetch_mtp_tensors
+    from strata_mtp_pin import reviewed_tensor_hashes
+
+    source = lock["mtp"]
+    repo, revision = source["repository"], source["revision"]
+    if image_versions["sources"]["strata"]["sha256"] != strata_source_sha256:
+        raise ValueError("MTP fetch tool source differs from the candidate build")
+    hashes = reviewed_tensor_hashes(tool.read_text(), repo, revision)
+
+    def fetch(stage: Path) -> None:
+        fetch_mtp_tensors(stage, repo, revision, hashes)
+
+    shared_source(models, repo, revision, hashes, fetch, stage_pin=strata_source_sha256)
+
+
 def _prepare_mtp(
     mtp: Path,
     root: Path,
@@ -227,21 +187,30 @@ def _prepare_mtp(
     data_root = root.parents[1]
     cache = strata_mtp_cache(data_root, lock["repository"], lock["revision"])
 
-    def fetch(partial: Path) -> None:
-        if (
-            approved_downloads is not None
-            and cache.relative_to(data_root).as_posix() not in approved_downloads
-        ):
-            raise ValueError(f"Unapproved MTP tensor download {cache}; preview again")
-        run("mtp_fetch.py", "fetch", "--out", str(partial))
-
-    source = shared_source(
-        root.parents[1],
-        lock["repository"],
-        lock["revision"],
-        tensor_hashes(tools / "mtp_fetch.py"),
-        fetch,
+    tool = tools / "mtp_fetch.py"
+    repository, revision = lock["repository"], lock["revision"]
+    download_approved = (
+        approved_downloads is not None
+        and cache.relative_to(data_root).as_posix() in approved_downloads
     )
+    if download_approved:
+        from strata_mtp_pin import reviewed_tensor_hashes
+
+        hashes = reviewed_tensor_hashes(tool.read_text(), repository, revision)
+    else:
+        hashes = tensor_hashes(tool)
+
+    def fetch(partial: Path) -> None:
+        if approved_downloads is None:
+            run("mtp_fetch.py", "fetch", "--out", str(partial))
+            return
+        if not download_approved:
+            raise ValueError(f"Unapproved MTP tensor download {cache}; preview again")
+        from strata_mtp_fetch import fetch_mtp_tensors
+
+        fetch_mtp_tensors(partial, repository, revision, hashes)
+
+    source = shared_source(data_root, repository, revision, hashes, fetch)
     mtp.mkdir(exist_ok=True)
     intermediate = mtp / "mtp-q2_0.gguf"
     run(
@@ -439,11 +408,20 @@ def main() -> int:
         help="Authorize one missing source; use llm-recipes prepare for a reviewed list",
     )
     parser.add_argument("--model-lock-sha256", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--fetch-mtp-source", metavar="STRATA_SOURCE_SHA256", help=argparse.SUPPRESS
+    )
     parser.add_argument("--non-interactive", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.local_only and args.allow_download:
         parser.error("--local-only cannot be combined with --allow-download")
-    if args.non_interactive and (args.inside_container or not args.local_only):
+    if args.fetch_mtp_source and (
+        args.allow_download or args.local_only or args.no_draft or not args.model_lock_sha256
+    ):
+        parser.error("MTP source repair requires only the reviewed model lock and source pin")
+    if args.non_interactive and (
+        args.inside_container or not (args.local_only or args.fetch_mtp_source)
+    ):
         parser.error("--non-interactive requires host --local-only preparation")
     recipe = args.recipe.expanduser().resolve()
     try:
@@ -452,6 +430,17 @@ def main() -> int:
             if args.allow_download and not args.model_lock_sha256:
                 raise ValueError("Missing approved model lock digest")
             sys.path.append("/repo-scripts")
+            if args.fetch_mtp_source:
+                fetch_candidate_mtp(
+                    Path("/models"),
+                    read_metadata(
+                        config / "models.lock.json", expected_sha256=args.model_lock_sha256
+                    ),
+                    read_metadata(Path("/opt/build/versions.lock.json")),
+                    args.fetch_mtp_source,
+                    Path("/opt/src/strata/tools/mtp_fetch.py"),
+                )
+                return 0
             prepare(
                 recipe,
                 Path("/models") / folder,
@@ -468,20 +457,44 @@ def main() -> int:
         sys.path.insert(0, str(RUNTIME.parents[1] / "scripts"))
         from model_artifacts import artifact_path
         from paths import create_managed_directory
-        from preparation_commands import PreparationTarget, strata_command
+        from preparation_commands import (
+            PreparationTarget,
+            strata_command,
+            strata_mtp_source_command,
+        )
         from writer_intents import run_direct_writer
 
         models = args.models.expanduser().resolve()
         key = release_key(config, args.runtime_pin)
         pins = RUNTIME / "releases" / key if key else RUNTIME
-        manifest = json.loads((pins / "runtime.json").read_text())
-        image = manifest["image"] if args.runtime_image is None else args.runtime_image
+        image = args.runtime_image
+        if image is None:
+            image = json.loads((pins / "runtime.json").read_text())["image"]
         target = PreparationTarget(
             recipe, RUNTIME, models, RUNTIME.parents[1] / "scripts", image, args.runtime_pin
         )
         lock_sha256 = hashlib.sha256((config / "models.lock.json").read_bytes()).hexdigest()
 
         def command(operation: str) -> list[str]:
+            if args.fetch_mtp_source:
+                from model_artifacts import strata_mtp_cache
+
+                lock = read_metadata(
+                    config / "models.lock.json", expected_sha256=args.model_lock_sha256
+                )
+                mtp = lock["mtp"]
+                cache_parent = strata_mtp_cache(models, mtp["repository"], mtp["revision"]).parent
+                create_managed_directory(cache_parent)
+                return strata_mtp_source_command(
+                    target,
+                    uid=os.getuid(),
+                    gid=os.getgid(),
+                    cache_parent=cache_parent,
+                    model_lock_sha256=args.model_lock_sha256,
+                    strata_source_sha256=args.fetch_mtp_source,
+                    operation_id=operation,
+                    noninteractive=args.non_interactive,
+                )
             create_managed_directory(artifact_path(models, ".cache"))
             create_managed_directory(artifact_path(models, folder.as_posix()))
             if any(path.startswith("models/") for path in args.allow_download):

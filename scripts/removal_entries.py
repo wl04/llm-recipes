@@ -71,13 +71,19 @@ def pin_removal_entry(
         return entry
 
 
-def remove_entry(entry: RemovalEntry, *, record: Callable[[RemovalEntry], None]) -> None:
+def remove_entry(
+    entry: RemovalEntry,
+    *,
+    record: Callable[[RemovalEntry], None],
+    check_child: Callable[[Path, EntryIdentity], None] | None = None,
+) -> None:
     """Continue an approved entry; sync each transition before advancing the journal.
 
     The caller excluded all writers to the approved scope and its quarantine, including
     uncoordinated processes using this user ID or open directory handles, and checked
     mounts and surviving references to both names. The journal callback must persist
     synchronously. Ambiguous observations never authorize deletion.
+    If supplied, check_child must reject unapproved descendants before removal.
     """
     with _open_directory(entry.path.parent) as descriptor:
         _check_parent(entry, descriptor)
@@ -87,7 +93,7 @@ def remove_entry(entry: RemovalEntry, *, record: Callable[[RemovalEntry], None])
             record(entry)
         if entry.state == "detached":
             _check_parent(entry, descriptor)
-            _remove_quarantine(entry, descriptor)
+            _remove_quarantine(entry, descriptor, check_child)
             os.fsync(descriptor)
             _check_absent(entry, descriptor)
             entry = replace(entry, state="completed")
@@ -116,16 +122,27 @@ def _detach(entry: RemovalEntry, descriptor: int) -> None:
         raise ValueError(f"Cannot establish removal detachment: {entry.path}")
 
 
-def _remove_quarantine(entry: RemovalEntry, descriptor: int) -> None:
+def _remove_quarantine(
+    entry: RemovalEntry,
+    descriptor: int,
+    check_child: Callable[[Path, EntryIdentity], None] | None,
+) -> None:
     quarantine = _observe(descriptor, entry.quarantine.name)
     if _observe(descriptor, entry.path.name) is not None or quarantine not in {None, entry.target}:
         raise ValueError(f"Removal entry changed: {entry.path}")
     if quarantine is not None:
-        _remove_child(descriptor, entry.quarantine, quarantine)
+        _remove_child(descriptor, entry.quarantine, quarantine, check_child)
 
 
-def _remove_child(parent: int, path: Path, identity: EntryIdentity) -> None:
+def _remove_child(
+    parent: int,
+    path: Path,
+    identity: EntryIdentity,
+    check_child: Callable[[Path, EntryIdentity], None] | None,
+) -> None:
     name = path.name
+    if check_child is not None:
+        check_child(path, identity)
     _check_named_directory(parent, path.parent)
     if _observe(parent, name) != identity:
         raise ValueError(f"Removal entry changed: {path}")
@@ -145,7 +162,7 @@ def _remove_child(parent: int, path: Path, identity: EntryIdentity) -> None:
             observed = _observe(directory, child)
             if observed is None or observed.device != identity.device:
                 raise ValueError(f"Unavailable or mounted removal entry: {path / child}")
-            _remove_child(directory, path / child, observed)
+            _remove_child(directory, path / child, observed, check_child)
         os.fsync(directory)
         _check_target_directory(directory, path, identity)
         _check_named_directory(parent, path.parent)

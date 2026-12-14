@@ -39,6 +39,7 @@ def test_prepare_waits_for_approval_and_stays_open_while_cancelling_comfyui_job(
     def execute(
         selected: RecipePreparationPlan,
         *,
+        prefix: Path | None,
         started: Callable[[Path], None],
         progress: Callable[[str], None],
     ) -> tuple[JobRecord | None, str]:
@@ -81,6 +82,57 @@ def test_prepare_waits_for_approval_and_stays_open_while_cancelling_comfyui_job(
             await asyncio.wait_for(app.workers.wait_for_complete(), 5)
             status = app.screen.query_one("#prep-status", Static)
             assert "Cancellation confirmed" in str(status.content)
+
+    asyncio.run(scenario())
+
+
+def test_prepare_finishes_without_screen_when_progress_is_hidden_before_its_id_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = discover_recipes(Path(__file__).resolve().parents[1] / "recipes")["comfyui"]
+    plan = _plan(recipe, tmp_path)
+    preparing = threading.Event()
+    finish = threading.Event()
+    completed = threading.Event()
+
+    def execute(
+        selected: RecipePreparationPlan,
+        *,
+        started: Callable[[Path], None],
+        progress: Callable[[str], None],
+        prefix: Path | None,
+    ) -> tuple[None, str]:
+        assert selected == plan
+        preparing.set()
+        assert finish.wait(5)
+        started(tmp_path / "job")
+        progress("Stage log output")
+        completed.set()
+        return None, "ready"
+
+    monkeypatch.setattr(preparation_tui, "plan_recipe_preparation", lambda *_a, **_k: plan)
+    monkeypatch.setattr(preparation_tui, "prepare_recipe", execute)
+
+    async def scenario() -> None:
+        app: App[None] = App()
+        async with app.run_test(size=(60, 20)) as pilot:
+            screen = PreparationScreen(recipe, tmp_path)
+            await app.push_screen(screen)
+            await pilot.pause()
+            assert await pilot.click("#prep-preview")
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+
+            try:
+                assert await pilot.click("#prep-confirm")
+                assert await asyncio.to_thread(preparing.wait, 5)
+                assert await pilot.click("#prep-hide")
+                assert app.screen is app.screen_stack[0]
+                assert not completed.is_set()
+            finally:
+                finish.set()
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            assert completed.is_set()
+            assert app.screen is app.screen_stack[0]
 
     asyncio.run(scenario())
 
@@ -413,13 +465,12 @@ def test_jobs_screen_keeps_mutation_active_when_observation_finishes(
         recover_running.set()
         assert recover_release.wait(5)
 
-    monkeypatch.setattr(preparation_tui, "runtime_prefix", lambda: prefix)
     monkeypatch.setattr(preparation_tui, "read_job", read)
     monkeypatch.setattr(preparation_tui, "reconcile_job", reconcile)
 
     class JobsApp(App[None]):
         def on_mount(self) -> None:
-            self.push_screen(PreparationJobsScreen())
+            self.push_screen(PreparationJobsScreen(prefix=prefix, selected=record.identifier))
 
     async def scenario() -> None:
         app = JobsApp()
@@ -441,12 +492,71 @@ def test_jobs_screen_keeps_mutation_active_when_observation_finishes(
                 assert app.screen is screen
                 assert isinstance(screen, PreparationJobsScreen)
                 assert screen.busy
-                assert screen.query_one("#jobs-list", Select).disabled
+                assert screen.query_one("#jobs-recover", Button).disabled
             finally:
                 show_release.set()
                 recover_release.set()
                 await asyncio.wait_for(app.workers.wait_for_complete(), 5)
             assert not screen.busy
-            assert not screen.query_one("#jobs-list", Select).disabled
+            assert not screen.query_one("#jobs-recover", Button).disabled
+
+    asyncio.run(scenario())
+
+
+def test_preparation_retry_previews_saved_scope_without_starting_another_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from preparation_jobs import create_job, job_directory, read_job
+    from preparation_tui import PreparationJobsScreen
+
+    recipe = discover_recipes(Path(__file__).resolve().parents[1] / "recipes")["comfyui"]
+    models = tmp_path / "pinned-models"
+    prefix = tmp_path / "prefix"
+    plan = _plan(recipe, models, asset="smoke")
+    with create_job(prefix, plan.selection, ("assets",)) as job:
+        job.finish_interrupted(execution_stopped=True, cancelled=True, detail="Cancelled")
+        previous = job.record
+    reads: list[tuple[Path, str, Path]] = []
+    inspections: list[tuple[Path, object]] = []
+
+    def discover(application: Path, *, name: str, prefix: Path, bounded: bool) -> dict[str, Recipe]:
+        assert bounded
+        reads.append((application, name, prefix))
+        return {recipe.name: recipe}
+
+    def preview(_recipe: Recipe, root: Path, **options: object) -> RecipePreparationPlan:
+        inspections.append((root, options.get("asset")))
+        return plan
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Opening a new preparation preview must not start a job")
+
+    monkeypatch.setattr(preparation_tui, "discover_recipes", discover)
+    monkeypatch.setattr(preparation_tui, "plan_recipe_preparation", preview)
+    monkeypatch.setattr(preparation_tui, "prepare_recipe", forbidden)
+
+    async def scenario() -> None:
+        app: App[None] = App()
+        async with app.run_test(size=(60, 20)) as pilot:
+            previous_screen = PreparationJobsScreen(prefix=prefix, selected=previous.identifier)
+            await app.push_screen(previous_screen)
+            retry = previous_screen.query_one("#jobs-retry", Button)
+            async with asyncio.timeout(5):
+                while not retry.display or retry.disabled:
+                    await pilot.pause()
+            assert not inspections
+
+            assert await pilot.click(retry)
+            async with asyncio.timeout(5):
+                while app.screen is previous_screen:
+                    await pilot.pause()
+                approve = app.screen.query_one("#prep-confirm", Button)
+                while approve.disabled:
+                    await pilot.pause()
+
+            assert reads == [(prefix / "app/recipes", recipe.name, prefix)]
+            assert inspections == [(models, "smoke")]
+            directory = job_directory(prefix, previous.identifier)
+            assert read_job(directory) == previous
 
     asyncio.run(scenario())

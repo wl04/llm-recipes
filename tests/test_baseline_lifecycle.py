@@ -33,6 +33,7 @@ class FakeDocker:
         self.running = True
         self.present = True
         self.creation_operation = ""
+        self.daemon = "fixture-daemon"
         self.stop_result = done()
         self.inspect_error: str | None = None
 
@@ -46,7 +47,7 @@ class FakeDocker:
                 return done(CONTAINER_ID + "\n" if visible else "")
             return done(self.managed)
         if "info" in command:
-            return done("fixture-daemon")
+            return done(self.daemon)
         if "create" in command:
             label = next(arg for arg in command if arg.startswith("io.llm-recipes.serve-creation="))
             self.creation_operation = label.split("=", 1)[1]
@@ -283,6 +284,19 @@ def test_stop_does_not_touch_an_unowned_container_after_start_failure(tmp_path: 
         control.start()
 
     control.stop()
+
+    assert docker.running
+    assert not any("stop" in command for command in docker.commands)
+
+
+def test_stop_refuses_to_confirm_cleanup_when_docker_daemon_changes(tmp_path: Path) -> None:
+    docker = FakeDocker()
+    control = make_control(tmp_path, docker)
+    control.start()
+    docker.daemon = "replacement-daemon"
+
+    with pytest.raises(lifecycle.LifecycleError, match="daemon changed"):
+        control.stop()
 
     assert docker.running
     assert not any("stop" in command for command in docker.commands)

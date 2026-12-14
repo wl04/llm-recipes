@@ -85,6 +85,7 @@ def test_completed_build_shows_one_scoped_next_action_as_verification_progresses
         async with app.run_test(size=size) as pilot:
             screen = RuntimeJobsScreen(scope, candidate.result.identifier)
             await app.push_screen(screen)
+            await open_recovery(screen)
             primary = screen.query_one("#runtime-trial-primary", Button)
             await until(lambda: str(primary.label) == "Review preparation")
             await pilot.pause()
@@ -114,7 +115,8 @@ def test_completed_build_shows_one_scoped_next_action_as_verification_progresses
             await pilot.pause()
 
             assert await pilot.click(primary)
-            assert app.screen is not screen
+            await until(lambda: isinstance(app.screen, RuntimeTrialRunScreen))
+            await pilot.pause()
             assert started == []
             if image is not None:
                 review = app.screen.query_one("#runtime-trial-run-image", Static)
@@ -130,10 +132,15 @@ def test_completed_build_shows_one_scoped_next_action_as_verification_progresses
             await pilot.pause()
 
             assert await pilot.click(primary)
+            await until(lambda: isinstance(app.screen, RuntimeTrialRunScreen))
+            await pilot.pause()
             await pilot.press("enter")
             assert started == [verify]
-            assert app.screen is screen
+            await until(lambda: app.screen is screen)
+            await pilot.pause()
             assert await pilot.click(primary)
+            await until(lambda: isinstance(app.screen, RuntimeTrialRunScreen))
+            await pilot.pause()
             assert await pilot.click("#runtime-trial-run-confirm")
             status = app.screen.query_one("#runtime-trial-run-status", Static)
             await until(lambda: "Finished" in str(status.content))
@@ -245,6 +252,7 @@ def test_preparation_rechecks_scope_when_the_selected_root_alias_moves(
             scope = jobs.BuildScope(candidate.source, candidate.prefix)
             screen = RuntimeJobsScreen(scope, candidate.result.identifier)
             await app.push_screen(screen)
+            await open_recovery(screen)
             root_label = screen.query_one("#runtime-trial-root-summary", Static)
             secondary = screen.query_one("#runtime-trial-prepare", Button)
             secondary.active_effect_duration = 0
@@ -267,6 +275,33 @@ def test_preparation_rechecks_scope_when_the_selected_root_alias_moves(
     asyncio.run(scenario())
 
 
+async def open_recovery(screen: RuntimeJobsScreen) -> None:
+    await until(lambda: screen.query_one("#runtime-job-recovery").is_on_screen)
+    screen.query_one("#runtime-job-recovery", Button).press()
+
+
+def test_open_build_skips_trial_discovery_until_explicit_recovery(
+    candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scope = jobs.BuildScope(candidate.source, candidate.prefix)
+    discover = Mock(return_value=())
+    monkeypatch.setattr(trial_ui, "trial_recipes", discover)
+
+    async def scenario() -> None:
+        app = SilentApp()
+        async with app.run_test(size=(60, 20)) as pilot:
+            screen = RuntimeJobsScreen(scope, candidate.result.identifier)
+            await app.push_screen(screen)
+            await until(lambda: screen.query_one("#runtime-job-candidate-tests").is_on_screen)
+            await pilot.pause()
+            discover.assert_not_called()
+
+            assert await pilot.click("#runtime-job-recovery")
+            await until(lambda: discover.called)
+
+    asyncio.run(scenario())
+
+
 def test_completed_build_checks_only_the_recipe_selected_from_multiple_matches(
     candidate: InstalledCandidate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -281,6 +316,7 @@ def test_completed_build_checks_only_the_recipe_selected_from_multiple_matches(
         async with app.run_test(size=(60, 20)):
             screen = RuntimeJobsScreen(scope, candidate.result.identifier)
             await app.push_screen(screen)
+            await open_recovery(screen)
             chooser = screen.query_one("#runtime-trial-recipe", Select)
             status = screen.query_one("#runtime-trial-status", Static)
             await until(lambda: "Choose a recipe" in str(status.content))
@@ -316,6 +352,7 @@ def test_completed_build_offers_fresh_setup_when_installation_uses_another_check
         async with app.run_test(size=(60, 20)) as pilot:
             screen = RuntimeJobsScreen(scope, candidate.result.identifier)
             await app.push_screen(screen, returned)
+            await open_recovery(screen)
             detail = screen.query_one("#runtime-trial-status", Static)
             if after_discovery:
                 await until(lambda: "Choose a recipe" in str(detail.content))
@@ -349,6 +386,7 @@ def test_completed_build_distinguishes_no_matches_from_inspection_failure(
         async with app.run_test(size=(60, 20)) as pilot:
             screen = RuntimeJobsScreen(scope, candidate.result.identifier)
             await app.push_screen(screen)
+            await open_recovery(screen)
             detail = screen.query_one("#runtime-trial-status", Static)
             expected = "Verification blocked" if error else "No installed recipes use"
             await until(lambda: expected in str(detail.content))
@@ -391,6 +429,7 @@ def test_completed_build_ignores_inspection_for_a_data_root_changed_during_the_c
         async with app.run_test(size=(60, 20)) as pilot:
             screen = RuntimeJobsScreen(scope, candidate.result.identifier)
             await app.push_screen(screen)
+            await open_recovery(screen)
             try:
                 await until(started.is_set)
                 await pilot.pause()
@@ -429,6 +468,7 @@ def test_returning_to_dashboard_does_not_discard_an_unsubmitted_data_root(
         async with app.run_test(size=(60, 20)) as pilot:
             screen = RuntimeJobsScreen(scope, candidate.result.identifier)
             await app.push_screen(screen)
+            await open_recovery(screen)
             primary = screen.query_one("#runtime-trial-primary", Button)
             await until(lambda: primary.display)
             await pilot.pause()

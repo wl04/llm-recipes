@@ -3,21 +3,23 @@
 import argparse
 import fcntl
 import hashlib
+import os
 import subprocess
 import sys
 import tarfile
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import upgrade_runtime
 import upgrade_strata as trials
+from candidate_admission import require_candidate_admission
 from comfyui_upgrade import DEPENDENCY_FILES
 from command_hints import command_hint
 from doctor import read_json
 from launcher import Recipe, discover_recipes, refresh_sudo_ticket
-from lifecycle_locks import file_guard, trial_guard
+from lifecycle_locks import data_guard, file_guard, require_data_root, trial_guard
 from preparation_recovery import require_no_interrupted_jobs
 from private_records import read_bounded_record
 from runtime_build_jobs import (
@@ -53,6 +55,12 @@ def add_runtime_trial_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--verification-stamp",
         help="Approve a separate verification against this exact installation stamp",
+    )
+    parser.add_argument(
+        "--adoption-scope",
+        nargs=4,
+        metavar=("ATTEMPT", "INSTALLATION", "DEVICE", "INODE"),
+        help="Bind adoption to the build attempt, installation, and data directory reviewed",
     )
     parser.add_argument("trial_action", choices=("attach", "resume", "adopt", "rollback"))
 
@@ -154,6 +162,8 @@ class AttachedTrial:
     models: Path
     config: dict[str, str]
     verification: TrialInstallation | None = None
+    data_identity: tuple[int, int] | None = None
+    candidate_batch: bool = False
 
     @property
     def key(self) -> str:
@@ -302,6 +312,7 @@ class AttachedTrial:
         def verify_adoption(current: dict[str, Any], image: str) -> None:
             if self.job.image_id is None:
                 raise ValueError("Attached adoption requires an immutable build result")
+            self.require_data_root()
             self.check_state(current, files)
             self.check_worktree(files)
             upgrade_runtime.check_adoption(
@@ -327,6 +338,7 @@ class AttachedTrial:
                     self.models,
                     self.record,
                     installation,
+                    self.data_identity,
                 ),
             )
 
@@ -340,7 +352,26 @@ class AttachedTrial:
             verification=self.verification,
         )
 
-    def verify(self, action: str) -> None:
+    def verify(self, action: str, *, data: int | None = None) -> None:
+        scope = BuildScope(self.plan.source.checkout, self.plan.prefix)
+        require_candidate_admission(scope, self.job)
+        if self.data_identity is None:
+            self._verify(action)
+            return
+        self.require_data_root()
+        with data_guard(
+            self.models, exclusive=True, inherited=data, expected_identity=self.data_identity
+        ) as descriptor:
+            self.require_data_root()
+            require_no_interrupted_jobs(self.plan.prefix, self.models)
+            with retain_trial_guards(descriptor) if data is None else nullcontext():
+                self._verify(action, data=descriptor)
+
+    def require_data_root(self) -> None:
+        if self.data_identity is not None:
+            require_data_root(self.models, self.data_identity)
+
+    def _verify(self, action: str, *, data: int | None = None) -> None:
         if (image_id := self.job.image_id) is None:
             raise ValueError("Attached verification requires an immutable build image")
         record, candidate = self.record, self.candidate
@@ -356,9 +387,15 @@ class AttachedTrial:
             self.check_state(state, files)
             if not candidate.is_dir():
                 raise ValueError(f"Attached trial checkout is missing: {candidate}")
+        self.require_data_root()
+        from candidate_trial_retirement import capture_trial_creation, seal_trial_record
+
+        created = action == "attach" and not os.path.lexists(candidate)
+        evidence = None if created else capture_trial_creation(self, created=False)
         self.check_out()
         self.check_worktree(files if state else {}, complete=False)
         try:
+            self.require_data_root()
             trials.stage_files(
                 record,
                 state,
@@ -370,14 +407,23 @@ class AttachedTrial:
                 source=self.plan.prefix / "app",
             )
             self.check_worktree(files)
+            if created:
+                evidence = capture_trial_creation(self, created=True)
             upgrade_runtime.run_trial(
                 self.plan.family,
                 self.key,
                 self.models,
-                argparse.Namespace(image_only=False, verify=True, allow_copy=False),
+                argparse.Namespace(
+                    image_only=False,
+                    verify=True,
+                    allow_copy=False,
+                    candidate_batch=self.candidate_batch,
+                ),
                 record=record,
                 prefix=self.plan.prefix,
                 immutable_id=image_id,
+                data_descriptor=data,
+                data_identity=self.data_identity,
             )
         except OSError, ValueError, subprocess.SubprocessError:
             retry = "resume" if record.is_file() else "attach"
@@ -390,6 +436,8 @@ class AttachedTrial:
                 file=sys.stderr,
             )
             raise
+        finally:
+            seal_trial_record(self, evidence)
         try:
             self.check_worktree(files)
         except OSError, ValueError, subprocess.SubprocessError:
@@ -426,9 +474,14 @@ def runtime_trial_cli(args: argparse.Namespace, *, application: Path) -> int:
         )
         if application != scope.prefix / "app" or not (application / "VERSION").is_file():
             raise ValueError("Run the llm-recipes installed at the specified prefix")
-        models = _trial_data_root(args.models, reviewed=args.verification_stamp is not None)
         action = args.trial_action
         managing = action in ("adopt", "rollback")
+        if args.adoption_scope is not None and action != "adopt":
+            raise ValueError("--adoption-scope requires adopt")
+        models = _trial_data_root(
+            args.models,
+            reviewed=args.verification_stamp is not None or args.adoption_scope is not None,
+        )
         if (
             args.non_interactive
             and subprocess.run(
@@ -480,6 +533,13 @@ def _run_scoped_trial(
     installation: int,
 ) -> None:
     action = args.trial_action
+    data_identity = None
+    if args.adoption_scope is not None:
+        attempt, stamp, device, inode = args.adoption_scope
+        if job.attempt != attempt or review_trial_installation(plan).stamp != stamp:
+            raise ValueError("Build attempt or installation changed since adoption was reviewed")
+        data_identity = (int(device), int(inode))
+        require_data_root(models, data_identity)
     verification = None
     if args.verification_stamp is not None:
         verification = review_trial_installation(plan)
@@ -491,6 +551,7 @@ def _run_scoped_trial(
             plan = bind_trial_installation(plan)
         validate_runtime_build(plan, verification=verification)
     else:
+        require_candidate_admission(scope, job)
         if trial_sudo_interactive():
             refresh_sudo_ticket()
         plan, job = inspect_runtime_build_result(
@@ -502,7 +563,7 @@ def _run_scoped_trial(
     config = canonical_trial_config(plan, recipe, verification=verification)
     if verification is not None:
         _trial_data_root(models, reviewed=True)
-    attached = AttachedTrial(plan, job, recipe, models, config, verification)
+    attached = AttachedTrial(plan, job, recipe, models, config, verification, data_identity)
     if action in ("adopt", "rollback"):
         attached.manage(action, installation)
         if action == "adopt":

@@ -187,9 +187,11 @@ def strata_command(
     command += mount(target.models / ".cache", "/models/.cache")
     if any(path.startswith("models/") for path in approved_downloads):
         command += mount(target.models / "models", "/models/models")
+    mtp_download = any(path.startswith(".cache/strata/mtp/") for path in approved_downloads)
     command += [
         target.image,
         "python3",
+        *(["-Es"] if mtp_download else []),
         "/runtime/scripts/prepare_models.py",
         "--recipe",
         f"/recipes/{target.recipe.name}",
@@ -211,6 +213,53 @@ def strata_command(
     if verify:
         command.append("--verify")
     return command
+
+
+def strata_mtp_source_command(
+    target: PreparationTarget,
+    *,
+    uid: int,
+    gid: int,
+    cache_parent: Path,
+    model_lock_sha256: str,
+    strata_source_sha256: str,
+    operation_id: str,
+    noninteractive: bool,
+) -> list[str]:
+    """Allow network only in the immutable image's source-only MTP writer."""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", target.image):
+        raise ValueError("MTP source repair requires an immutable image")
+    command = _container(
+        target,
+        uid=uid,
+        gid=gid,
+        operation_id=operation_id,
+        noninteractive=noninteractive,
+        offline=False,
+    )
+    if "--pull=never" not in command:
+        command.append("--pull=never")
+    cache_subpath = cache_parent.relative_to(target.models)
+    if not cache_subpath.is_relative_to(".cache/strata/mtp"):
+        raise ValueError("Invalid MTP source cache mount")
+    return [
+        *command,
+        "--env",
+        "HOME=/tmp",
+        *_mounts(target, readonly=True),
+        *mount(cache_parent, f"/models/{cache_subpath.as_posix()}"),
+        target.image,
+        "python3",
+        "-Es",
+        "/runtime/scripts/prepare_models.py",
+        "--recipe",
+        f"/recipes/{target.recipe.name}",
+        "--inside-container",
+        "--model-lock-sha256",
+        model_lock_sha256,
+        "--fetch-mtp-source",
+        strata_source_sha256,
+    ]
 
 
 def comfyui_command(

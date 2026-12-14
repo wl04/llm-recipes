@@ -31,6 +31,11 @@ def prepared_root(recipe_data: Path, release: str) -> Path:
     return artifact_path(recipe_data, f"prepared/{release}")
 
 
+def recipe_prepared_root(recipe_data: Path, locator: str, runtime_name: str) -> Path:
+    """Use the effective release for conversion outputs, including adopted pins."""
+    return prepared_root(recipe_data, runtime_name if "/" in locator else "base")
+
+
 def writable_paths(recipe_data: Path, *, write_sources: bool) -> tuple[Path, ...]:
     paths = (recipe_data / "prepared", Path(".cache"))
     return (*paths, Path("models")) if write_sources else paths

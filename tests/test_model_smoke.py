@@ -14,6 +14,24 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "sha256:" + "b" * 64
 
 
+@pytest.mark.parametrize(
+    ("locator", "directory_name", "expected"),
+    [
+        ("exllamav3-tabbyapi", "exllamav3-tabbyapi", "base"),
+        ("exllamav3-tabbyapi/releases/v1.6.7", "v1.6.7", "v1.6.7"),
+        ("exllamav3-tabbyapi/releases/v1.6.7-pinned", "v1.6.7-pinned", "v1.6.7-pinned"),
+    ],
+)
+def test_recipe_prepared_root_selects_runtime_specific_path(
+    tmp_path: Path, locator: str, directory_name: str, expected: str
+) -> None:
+    from exl3_artifacts import recipe_prepared_root
+
+    prepared = recipe_prepared_root(tmp_path, locator, directory_name)
+
+    assert prepared == tmp_path / "prepared" / expected
+
+
 @pytest.fixture
 def server_factory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Mock:
     factory = Mock()

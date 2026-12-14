@@ -37,7 +37,7 @@ from launcher import (
     gpu_groups,
     validate_selection,
 )
-from lifecycle_locks import data_guard, file_guard, trial_guard
+from lifecycle_locks import data_guard, file_guard, require_data_root, trial_guard
 from model_artifacts import artifact_path, file_info, source_bundle
 from paths import data_home, runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs
@@ -819,6 +819,7 @@ class AttachedTrialScope:
     models: Path
     record: Path
     installation_guard: int
+    data_identity: tuple[int, int] | None = None
 
 
 def manage_trial(
@@ -905,7 +906,8 @@ def manage_trial(
     if runtime == "comfyui":
         comfyui = guards.enter_context(comfyui_data_guard(models, exclusive=True))
         guards.enter_context(retain_trial_guards(comfyui))
-    data = guards.enter_context(data_guard(models, exclusive=True))
+    data_identity = attachment.data_identity if attachment else None
+    data = guards.enter_context(data_guard(models, exclusive=True, expected_identity=data_identity))
     guards.enter_context(retain_trial_guards(installation, data))
     require_no_interrupted_jobs(prefix, models)
     consumers = [recipe_name] if recipe_name is not None else names
@@ -936,6 +938,7 @@ def manage_trial(
             active,
             verify_adoption,
             commit_trial=attachment is None,
+            data_identity=data_identity,
         )
         return
 
@@ -1122,6 +1125,7 @@ def _publish_adoptions(
     verify_adoption: Callable[[dict[str, Any], str], None],
     *,
     commit_trial: bool,
+    data_identity: tuple[int, int] | None = None,
 ) -> None:
     app = prefix / "app"
     stamp = read_json(app / "VERSION")
@@ -1186,6 +1190,8 @@ def _publish_adoptions(
                 ],
                 cwd=candidate,
             )
+    if data_identity is not None:
+        require_data_root(models, data_identity)
     for name, stack in updates.items():
         save(selection_path(prefix, name), stack.record())
     print(f"Adopted {key} for {', '.join(selections)}.")

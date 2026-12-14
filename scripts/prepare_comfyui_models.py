@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import paths
-from lifecycle_locks import data_guard
+from lifecycle_locks import data_guard, require_data_root
 from model_artifacts import artifact_path, source_bundle
 from private_records import read_private_record, replace_private_record
 
@@ -212,14 +212,16 @@ def require_checkpoint_verification_record(
         raise ValueError(f"Checkpoint changed during verification: {path}")
 
 
-def _remember_verified_checkpoint(checkpoint: Checkpoint, path: Path) -> None:
+def _remember_verified_checkpoint(checkpoint: Checkpoint, path: Path, prefix: Path) -> None:
     identity = _checkpoint_identity(checkpoint, path)
+    if _has_verification(checkpoint, path, identity, prefix):
+        if _checkpoint_identity(checkpoint, path) != identity:
+            raise ValueError(f"Checkpoint changed during verification: {path}")
+        return
     _require_checksum(checkpoint, path, _checkpoint_digest(path, identity))
     name, expected = _verification_record(checkpoint, path, identity)
     try:
-        with _verification_records(
-            paths.runtime_prefix().expanduser().resolve(), create=True
-        ) as directory:
+        with _verification_records(prefix, create=True) as directory:
             replace_private_record(directory, name, expected)
     except (OSError, ValueError) as error:
         print(
@@ -251,10 +253,22 @@ def download_remaining(checkpoint: Checkpoint, stage: Path, offset: int) -> None
 
 
 def prepare_checkpoint(
-    checkpoint: Checkpoint, data_root: Path, *, allow_download: bool = True
+    checkpoint: Checkpoint,
+    data_root: Path,
+    *,
+    allow_download: bool = True,
+    verification_prefix: Path | None = None,
+    data_identity: tuple[int, int] | None = None,
 ) -> None:
     """Resume a partial file and publish verified bytes without replacing existing models."""
+
+    def check_root() -> None:
+        if data_identity is not None:
+            require_data_root(data_root, data_identity)
+
+    check_root()
     path = checkpoint.path(data_root)
+    prefix = verification_prefix or paths.runtime_prefix().expanduser().resolve()
     if allow_download:
         paths.create_managed_directory(path.parent)
     bundle = source_bundle(data_root, checkpoint.model_id)
@@ -266,9 +280,16 @@ def prepare_checkpoint(
         raise ValueError(f"Unapproved missing asset: {path}; preview preparation again") from error
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)
+
+        def check_destination() -> None:
+            check_root()
+            if not os.path.samestat(bundle.lstat(), os.fstat(directory)):
+                raise ValueError(f"Checkpoint destination changed: {bundle}")
+
+        check_destination()
         path = checkpoint.path(data_root)
         try:
-            _remember_verified_checkpoint(checkpoint, path)
+            _remember_verified_checkpoint(checkpoint, path, prefix)
         except FileNotFoundError as error:
             if not allow_download:
                 raise ValueError(
@@ -290,14 +311,16 @@ def prepare_checkpoint(
         try:
             verify_checkpoint(checkpoint, stage)
         except ValueError:
+            check_destination()
             stage.unlink()
             raise
+        check_destination()
         try:
             path.hardlink_to(stage)
         except FileExistsError:
             verify_checkpoint(checkpoint, path)
         stage.unlink()
-        _remember_verified_checkpoint(checkpoint, path)
+        _remember_verified_checkpoint(checkpoint, path, prefix)
     finally:
         os.close(directory)
 

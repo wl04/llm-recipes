@@ -14,7 +14,12 @@ import runtime_build_jobs as jobs
 import upgrade_runtime
 import upgrade_strata
 from lifecycle_locks import OperationBusy
-from preparation_jobs import ProcessIdentity, identify_process, record_worker_result
+from preparation_jobs import (
+    ProcessIdentity,
+    cancellation_requested,
+    identify_process,
+    record_worker_result,
+)
 from runtime_build_plan import RuntimeBuildPlan, plan_exact_build, plan_latest_build
 from test_runtime_build_plan import runtime_checkout as runtime_checkout
 
@@ -22,9 +27,12 @@ IMAGE_ID = "sha256:" + "a" * 64
 
 
 class DockerBuild:
-    def __init__(self, *, interrupt: bool = False, exit_code: int = 0) -> None:
+    def __init__(
+        self, *, interrupt: bool = False, exit_code: int = 0, image_id: str = IMAGE_ID
+    ) -> None:
         self.interrupt = interrupt
         self.exit_code = exit_code
+        self.image_id = image_id
         self.commands: list[tuple[str, ...]] = []
         self.labels: dict[str, str] = {}
 
@@ -43,6 +51,7 @@ class DockerBuild:
         assert guards
         assert command[:3] == ("sudo", "docker", "build")
         assert "--tag" not in command
+        assert command[command.index("--platform") + 1] == "linux/amd64"
         assert Path(command[-1], "Dockerfile").is_file()
         self.labels = dict(
             entry.split("=", 1) for flag, entry in pairwise(command) if flag == "--label"
@@ -51,15 +60,15 @@ class DockerBuild:
         assert identity is not None
         record_process(identity)
         if self.exit_code == 0:
-            Path(command[command.index("--iidfile") + 1]).write_text(IMAGE_ID)
+            Path(command[command.index("--iidfile") + 1]).write_text(self.image_id)
         record_worker_result(directory, name, str(self.exit_code))
         if self.interrupt:
             raise RuntimeError("lost frontend")
         return 1, self.exit_code
 
     def capture(self, command: list[str]) -> subprocess.CompletedProcess[str]:
-        assert command == ["sudo", "-n", "docker", "image", "inspect", IMAGE_ID]
-        stdout = json.dumps([{"Id": IMAGE_ID, "Config": {"Labels": self.labels}}])
+        assert command == ["sudo", "-n", "docker", "image", "inspect", self.image_id]
+        stdout = json.dumps([{"Id": self.image_id, "Config": {"Labels": self.labels}}])
         return subprocess.CompletedProcess(command, 0, stdout, "")
 
 
@@ -68,6 +77,50 @@ def approval(source: Path) -> tuple[jobs.BuildScope, RuntimeBuildPlan, jobs.Buil
     plan = plan_exact_build(source, prefix, "strata", "default", max_jobs=2)
     scope = jobs.BuildScope(source, prefix)
     return scope, plan, jobs.approve_runtime_build(plan)
+
+
+def test_build_time_survives_execution_and_is_unknown_for_legacy_records(
+    runtime_checkout: Path,
+) -> None:
+    scope, _, build = approval(runtime_checkout)
+    docker = DockerBuild()
+    result = jobs.run_runtime_build(scope, build.identifier, run=docker.run, capture=docker.capture)
+
+    assert build.created_at is not None
+    assert jobs.runtime_build_status(scope, build.identifier).created_at == build.created_at
+    record = scope.job_directory(result.identifier) / "record.json"
+    old = json.loads(record.read_bytes())
+    del old["created_at"]
+    record.write_text(json.dumps(old))
+    assert jobs.runtime_build_status(scope, build.identifier).created_at is None
+
+
+def test_run_runtime_build_records_owned_context_for_its_attempt(runtime_checkout: Path) -> None:
+    from build_scratch import read_context_receipt
+
+    scope, _, build = approval(runtime_checkout)
+    docker = DockerBuild()
+    result = jobs.run_runtime_build(scope, build.identifier, run=docker.run, capture=docker.capture)
+
+    entries = read_context_receipt(result.attempt_directory(scope))
+
+    assert entries[0].relative == "."
+    assert any(entry.relative == "Dockerfile" and entry.digest for entry in entries)
+
+
+def test_run_runtime_build_keeps_building_when_context_ownership_is_too_large(
+    runtime_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import build_scratch
+
+    scope, _, build = approval(runtime_checkout)
+    monkeypatch.setattr(build_scratch, "MAX_CONTEXT_ENTRIES", 1)
+    docker = DockerBuild()
+
+    result = jobs.run_runtime_build(scope, build.identifier, run=docker.run, capture=docker.capture)
+
+    assert result.state == "succeeded"
+    assert not (result.attempt_directory(scope) / build_scratch.CONTEXT_RECEIPT).exists()
 
 
 def test_execute_publishes_immutable_provenance_from_saved_plan(runtime_checkout: Path) -> None:
@@ -283,3 +336,65 @@ def test_run_records_cancellation_when_checkout_inputs_change_while_running(
     )
 
     assert (cancelled.state, cancelled.returncode) == ("cancelled", 130)
+
+
+def test_cancel_runtime_build_rejects_displayed_attempt_when_job_retries(
+    runtime_checkout: Path,
+) -> None:
+    scope, _, pending = approval(runtime_checkout)
+    failed = jobs.run_runtime_build(scope, pending.identifier, run=DockerBuild(exit_code=1).run)
+    assert failed.attempt is not None
+
+    def retry(
+        directory: Path,
+        name: str,
+        command: tuple[str, ...],
+        record_process: Callable[[ProcessIdentity], None],
+        guards: tuple[int, ...],
+        progress: Callable[[str], None] | None,
+    ) -> tuple[int, int]:
+        current = jobs.runtime_build_status(scope, pending.identifier)
+        assert current.attempt != failed.attempt
+
+        with pytest.raises(ValueError, match="attempt changed"):
+            jobs.cancel_runtime_build(scope, pending.identifier, expected_attempt=failed.attempt)
+
+        assert not cancellation_requested(directory)
+        return DockerBuild(exit_code=1).run(
+            directory, name, command, record_process, guards, progress
+        )
+
+    jobs.run_runtime_build(scope, pending.identifier, run=retry)
+
+
+def test_retry_refuses_stale_job_when_a_newer_attempt_has_finished(runtime_checkout: Path) -> None:
+    scope, _, pending = approval(runtime_checkout)
+    runner = DockerBuild(exit_code=1)
+    displayed = jobs.run_runtime_build(scope, pending.identifier, run=runner.run)
+    current = jobs.run_runtime_build(scope, pending.identifier, run=runner.run)
+    assert current.attempt != displayed.attempt
+
+    with pytest.raises(ValueError, match="attempt changed"):
+        jobs.run_runtime_build(scope, pending.identifier, run=runner.run, expected_job=displayed)
+
+    assert len(runner.commands) == 2
+    assert jobs.runtime_build_status(scope, pending.identifier) == current
+
+
+def test_reconcile_refuses_a_newer_interrupted_attempt_from_a_stale_view(
+    runtime_checkout: Path,
+) -> None:
+    scope, _, pending = approval(runtime_checkout)
+    failed = DockerBuild(exit_code=2)
+    displayed = jobs.run_runtime_build(scope, pending.identifier, run=failed.run)
+    interrupted = DockerBuild(exit_code=3, interrupt=True)
+    with pytest.raises(RuntimeError, match="lost frontend"):
+        jobs.run_runtime_build(scope, pending.identifier, run=interrupted.run)
+    current = jobs.runtime_build_status(scope, pending.identifier)
+    assert displayed.attempt
+    assert current.attempt != displayed.attempt
+
+    with pytest.raises(ValueError, match="attempt changed"):
+        jobs.reconcile_runtime_build(scope, pending.identifier, expected_attempt=displayed.attempt)
+
+    assert jobs.runtime_build_status(scope, pending.identifier) == current

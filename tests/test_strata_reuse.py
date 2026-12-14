@@ -260,3 +260,50 @@ def test_upgrade_rejects_corrupt_shard_reference_without_completing_candidate(
     save(old, b"# strata native experts v3:\n0 1 1 0 1 0 2 4\n")
     local.prepare(unexpected, unexpected, unexpected)
     assert (root / "prepared" / NEW_KEY / "prepared.json").is_file()
+
+
+def test_prepare_mtp_rebuilds_from_approved_cache_when_legacy_donor_has_no_draft(
+    tmp_path: Path,
+    reuse: ModuleType,
+) -> None:
+    from test_strata_mtp_source import HASHES, REPO, REV, write_source
+
+    root = tmp_path / "recipes/recipe"
+    lock, projector = install(root, compat=False)
+    lock["mtp"].update(repository=REPO, revision=REV)
+    donor = root / "prepared" / OLD_KEY
+    (donor / "prepared.json").write_text(json.dumps({"models": lock, "image": OLD}))
+    shutil.rmtree(donor / "mtp")
+    cache = reuse.cache_path(tmp_path, REPO, REV)
+    write_source(cache)
+    local = reuse.LocalPreparation(
+        root,
+        NEW_KEY,
+        OLD_KEY,
+        lock,
+        projector,
+        NEW,
+        candidate_tools(tmp_path / "terminal"),
+        HASHES,
+        allow_copy=False,
+        verify=False,
+    )
+    stage = tmp_path / "candidate"
+    stage.mkdir()
+
+    def run(script: str, *args: str) -> None:
+        output = Path(args[args.index("--out") + 1])
+        if script == "mtp_pack.py":
+            assert args[args.index("--src") + 1] == str(cache)
+            save(output, b"fixture")
+        else:
+            assert script == "mtp_rt.py"
+            save(output / "experts.bin", b"fixture")
+            save(output / "dense.bin", b"fixture")
+            save(output / "dense.txt", b"tensor bf16 1 1 0 2\n")
+
+    result = local.prepare_mtp(stage, run)
+
+    assert result["mtp"]["inputs"]["tensors"] == HASHES
+    assert (stage / MTP / "draft_vocab.bin").read_bytes() == b"test-vocab"
+    assert not (donor / "mtp").exists()

@@ -1,6 +1,7 @@
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 from lifecycle_locks import build_guard, file_guard
@@ -81,3 +82,41 @@ def test_build_guard_refuses_overlap_for_default_registry_aliases(
         build_guard(tmp_path, alias),
     ):
         pytest.fail("Alias bypassed image exclusion")
+
+
+def test_run_trial_process_preserves_exclusive_data_guard_when_writer_inherits_descriptor(
+    tmp_path: Path,
+) -> None:
+    from lifecycle_locks import data_guard, data_root_identity
+    from trial_process import retain_trial_guards, run_trial_process
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    child = dedent("""\
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+        from writer_intents import run_direct_writer
+
+        class GuardAcquired(Exception):
+            pass
+
+        with patch('writer_intents.require_no_interrupted_jobs', side_effect=GuardAcquired):
+            try:
+                run_direct_writer(Path(sys.argv[1]), 'recipe', lambda _: [])
+            except GuardAcquired:
+                pass
+            else:
+                raise AssertionError('writer did not enter the guarded operation')
+        """)
+
+    with data_guard(tmp_path, exclusive=True) as descriptor, retain_trial_guards(descriptor):
+        identity = data_root_identity(tmp_path)
+        environment = {
+            "PYTHONPATH": str(scripts),
+            "LLM_RECIPES_TRIAL_DATA_GUARD": ":".join(map(str, (descriptor, *identity))),
+        }
+        run_trial_process(
+            [sys.executable, "-c", child, str(tmp_path)], env=environment, child_fds=(descriptor,)
+        )
+        with pytest.raises(ValueError, match="busy"), data_guard(tmp_path, exclusive=False):
+            pytest.fail("Inherited writer dropped the parent's exclusive lock")

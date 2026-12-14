@@ -19,6 +19,7 @@ from pathlib import Path
 
 import paths
 from command_hints import command_hint
+from job_cleanup import require_snapshot_image_admission
 from launcher import (
     Recipe,
     apply_runtime_pin,
@@ -351,6 +352,7 @@ def install(root: Path, prefix: Path, *, force: bool, with_dependencies: bool) -
             shutil.rmtree(staging)
         try:
             build_snapshot(root, staging)
+            require_snapshot_image_admission(prefix, staging)
             if with_dependencies:
                 (staging / ".venv").symlink_to(
                     runtime_environment(prefix), target_is_directory=True

@@ -1,34 +1,107 @@
 #!/usr/bin/env python3
 """Build a locked recipe runtime and optionally run its GPU smoke check."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from baseline.host import repository_revision
 from docker_endpoint import DockerEngine
-from launcher import discover_recipes, file_sha256, gpu_access_args, gpu_groups, image_reference
-from lifecycle_locks import build_guard, run_with_guard
+from launcher import (
+    Recipe,
+    discover_recipes,
+    file_sha256,
+    gpu_access_args,
+    gpu_groups,
+    image_reference,
+    runtime_settings,
+)
+from lifecycle_locks import build_guard, image_publication_guard, run_with_guard
 from paths import runtime_prefix
+from pinned_docker import TagOccupied
+from private_records import replace_private_record
 from radiance_gpu import radiance_device, radiance_gpu_args
 from recipe_ids import canonical_recipe_id
-from serving_start import create_serving_container
+from runtime_selection import runtime_identifier
+from serving_engines import pending_device_probe
+from serving_start import create_labeled_container
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILD_INPUTS_LABEL = "io.llm-recipes.build-inputs"
+BUILD_TARGET_LABEL = "io.llm-recipes.build-target"
+
+
+@dataclass(frozen=True)
+class ResolvedRuntime:
+    """A runtime's declared build selection, independent of recipes and Docker."""
+
+    family: str
+    locator: str
+    source: Path
+    pins: Path
+    adapter: str
+    engine: str
+    image: str
+
+    @property
+    def descriptor_path(self) -> Path:
+        return self.pins / "runtime.json"
+
+    @classmethod
+    def from_recipe(cls, recipe: Recipe) -> ResolvedRuntime:
+        """Keep the recipe's effective locator, not its selected image override."""
+        runtime = resolve_runtime(recipe.runtime_source.parents[1], recipe.runtime)
+        if (runtime.pins, runtime.adapter, runtime.engine) != (
+            recipe.runtime_directory.absolute(),
+            recipe.adapter,
+            recipe.engine,
+        ):
+            raise ValueError("Runtime descriptor disagrees with the resolved recipe")
+        return runtime
+
+
+def resolve_runtime(snapshot: Path, locator: str) -> ResolvedRuntime:
+    """Read one installed or tracked descriptor without consulting the recipe catalog."""
+    locator = runtime_identifier(locator)
+    runtimes = snapshot.expanduser().resolve() / "runtimes"
+    family = locator.split("/", 1)[0]
+    pins = runtimes / locator
+    settings = runtime_settings(pins, bounded=True)
+    return ResolvedRuntime(
+        family,
+        locator,
+        runtimes / family,
+        pins,
+        settings["adapter"],
+        settings["engine"],
+        settings["image"],
+    )
 
 
 def build_command(
-    context: Path, base: str, image: str | None, max_jobs: int, *, attempt_id: str | None = None
+    context: Path,
+    base: str,
+    image: str | None,
+    max_jobs: int,
+    *,
+    attempt_id: str | None = None,
+    iidfile: Path | None = None,
+    labels: Mapping[str, str] | None = None,
+    platform: str | None = None,
 ) -> list[str]:
     """Construct Docker argv; an execution attempt refreshes opt-in APT layers."""
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}", base):
@@ -45,6 +118,13 @@ def build_command(
         "sudo",
         "docker",
         "build",
+        *(["--iidfile", str(iidfile)] if iidfile is not None else []),
+        *(
+            argument
+            for key, value in (labels or {}).items()
+            for argument in ("--label", f"{key}={value}")
+        ),
+        *(["--platform", platform] if platform is not None else []),
         "--progress=plain",
         "--build-arg",
         f"BASE_IMAGE={base}",
@@ -91,27 +171,69 @@ def radiance_image_check_command(image_id: str, *, uid: int, gid: int) -> list[s
 def run_radiance_image_check(image_id: str) -> int:
     """Bound the model-free probe on the host even if the in-image deadline stalls."""
     probe = radiance_image_check_command(image_id, uid=os.getuid(), gid=os.getgid())
-    name = f"llm-recipes-radiance-check-{uuid.uuid4().hex}"
-    engine = DockerEngine.current(interactive=True)
-    probe[3:3] = ["--name", name]
-    container = create_serving_container(probe, engine)
-    command = container.start_command(attached=True)
+    return run_bounded_image_check(
+        probe, DockerEngine.current(interactive=True), probe_kind="radiance"
+    )
+
+
+def run_bounded_image_check(
+    probe: list[str],
+    engine: DockerEngine,
+    *,
+    prefix: Path | None = None,
+    probe_kind: Literal["device", "radiance"] = "device",
+) -> int:
+    """Retain recovery evidence until the attached CLI probe has been removed."""
+    prefix = (prefix or runtime_prefix()).expanduser().resolve()
+    daemon = engine.identity()
+    interruption: KeyboardInterrupt | OSError | subprocess.SubprocessError | None = None
+    code = 1
+    with pending_device_probe(prefix, engine, daemon) as operation:
+        name = f"llm-recipes-{probe_kind}-check-{operation}"
+        command = [*probe[:3], "--name", name, *probe[3:]]
+        container = create_labeled_container(command, engine, daemon, operation)
+        if engine.identity() != daemon:
+            raise ValueError("Docker daemon changed before starting the probe")
+        try:
+            if engine.interactive:
+                code = subprocess.run(
+                    container.start_command(attached=True), check=False, timeout=65
+                ).returncode
+            else:
+                code = subprocess.run(
+                    container.start_command(attached=True),
+                    check=False,
+                    timeout=65,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                ).returncode
+        except (KeyboardInterrupt, OSError, subprocess.SubprocessError) as error:
+            interruption = error
+        _remove_cli_probe(engine, daemon, container.identity, probe_kind)
+    if interruption is not None:
+        raise interruption
+    return code
+
+
+def _remove_cli_probe(engine: DockerEngine, daemon: str, identity: str, probe_kind: str) -> None:
+    label = "Radiance" if probe_kind == "radiance" else "Image"
     try:
-        return subprocess.run(command, check=False, timeout=65).returncode
-    except (KeyboardInterrupt, subprocess.TimeoutExpired) as error:
-        cleanup_engine = DockerEngine(engine.endpoint, interactive=False)
-        cleanup = subprocess.run(
-            cleanup_engine.argv("container", "rm", "--force", container.identity),
+        if engine.identity() != daemon:
+            raise ValueError("Docker daemon changed")
+        result = subprocess.run(
+            engine.argv("container", "rm", "--force", identity),
             check=False,
             capture_output=True,
             text=True,
             timeout=15,
         )
-        if cleanup.returncode and f"No such container: {container.identity}" not in cleanup.stderr:
-            raise ValueError(
-                f"Radiance probe cleanup failed; inspect container {container.identity}"
-            ) from error
-        raise
+        if result.returncode and f"No such container: {identity}" not in result.stderr:
+            result.check_returncode()
+        if engine.identity() != daemon:
+            raise ValueError("Docker daemon changed")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise ValueError(f"{label} probe cleanup failed; inspect container {identity}") from error
 
 
 def comfyui_build_fingerprint(context: Path) -> str:
@@ -168,6 +290,25 @@ class BuildPlan:
     versions: bytes
     inputs: tuple[BuildInput, ...]
     fingerprint: str
+
+
+ImageCapture = Callable[[list[str]], subprocess.CompletedProcess[str]]
+PinnedImageStatus = Literal[
+    "available", "missing", "unverified", "conflict", "inspection-unavailable"
+]
+
+
+@dataclass(frozen=True)
+class PinnedImageDecision:
+    """An observation for review, not permission to publish or start a container."""
+
+    status: PinnedImageStatus
+    image_id: str | None
+    detail: str
+
+
+class PublicationConflict(ValueError):
+    """The declared tag cannot be reused and no publication was attempted."""
 
 
 class BuildRunner(Protocol):
@@ -287,9 +428,7 @@ def verified_radiance_image(runtime: Path, pins: Path, engine: DockerEngine) -> 
     if (
         not isinstance(identity, str)
         or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity)
-        or not isinstance(labels, dict)
-        or labels.get("io.llm-recipes.build-inputs") != plan.fingerprint
-        or labels.get("io.llm-recipes.build-target") != plan.image
+        or classify_pinned_labels(identity, labels, lambda: plan).status != "available"
     ):
         raise ValueError(f"Radiance image {plan.image} lacks matching managed build provenance")
     return identity
@@ -346,100 +485,347 @@ def _capture_build(command: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, check=False, text=True, capture_output=True, timeout=15)
 
 
-def _verify_image_tag(
-    reference: str,
-    image_id: str,
-    capture: Callable[[list[str]], subprocess.CompletedProcess[str]],
+def _capture_pinned(command: list[str]) -> subprocess.CompletedProcess[str]:
+    return _capture_build(["sudo", "-n", *command[1:]])
+
+
+def _is_declared_tag(plan: BuildPlan) -> bool:
+    metadata = _json_object(plan.descriptor, "runtime descriptor")
+    repository_tag = plan.image.rsplit("/", 1)[-1]
+    return (
+        plan.image == metadata.get("image")
+        and ":" in repository_tag
+        and "@" not in plan.image
+        and not plan.image.startswith("sha256:")
+    )
+
+
+def image_missing_error(reference: str, detail: str) -> bool:
+    """Recognize only Docker absence errors naming this exact image reference."""
+    return any(
+        detail == f"{prefix}No such image: {reference}"
+        for prefix in ("", "Error: ", "Error response from daemon: ")
+    )
+
+
+def inspect_pinned_image(
+    plan: BuildPlan, *, reference: str | None = None, capture: ImageCapture | None = None
+) -> PinnedImageDecision:
+    """Inspect identity and managed labels together; only a missing declared tag is buildable."""
+    image = plan.image if reference is None else image_reference(reference)
+    capture = capture or _capture_pinned
+    try:
+        result = capture(["sudo", "docker", "image", "inspect", "--format", "{{json .}}", image])
+        if result.returncode:
+            detail = result.stderr.strip() or "Docker image inspection failed"
+            if image_missing_error(image, detail):
+                if image == plan.image and _is_declared_tag(plan):
+                    return PinnedImageDecision("missing", None, detail)
+                return PinnedImageDecision(
+                    "conflict", None, f"Selected image {image} is missing and cannot be built"
+                )
+            return PinnedImageDecision("inspection-unavailable", None, detail)
+        metadata = _json_object(result.stdout.encode(), "Docker image inspection")
+        identity = metadata.get("Id")
+        config = metadata.get("Config")
+        if not isinstance(identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
+            raise ValueError("Docker did not report a valid immutable image ID")
+        if not isinstance(config, dict) or "Labels" not in config:
+            raise ValueError("Docker did not report the image label configuration")
+        labels = config["Labels"]
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return PinnedImageDecision("inspection-unavailable", None, str(error))
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", image) and identity != image:
+        return PinnedImageDecision("conflict", identity, "Docker reported a different image ID")
+    return classify_pinned_labels(identity, labels, lambda: plan)
+
+
+def classify_pinned_labels(
+    identity: str,
+    labels: object,
+    build_plan: Callable[[], BuildPlan],
+    *,
+    require_target: bool = True,
+) -> PinnedImageDecision:
+    """Check managed claims without requiring local build inputs for an unmanaged image."""
+    if labels is None:
+        labels = {}
+    if not isinstance(labels, dict):
+        return PinnedImageDecision(
+            "inspection-unavailable", None, "Docker reported invalid image labels"
+        )
+    if BUILD_INPUTS_LABEL not in labels and (
+        not require_target or BUILD_TARGET_LABEL not in labels
+    ):
+        return PinnedImageDecision("unverified", identity, "Image has no managed build provenance")
+    plan = build_plan()
+    if labels.get(BUILD_INPUTS_LABEL) != plan.fingerprint:
+        return PinnedImageDecision(
+            "conflict",
+            identity,
+            "Image build provenance differs from the selected runtime inputs.",
+        )
+    if require_target and labels.get(BUILD_TARGET_LABEL) != plan.image:
+        return PinnedImageDecision(
+            "conflict",
+            identity,
+            "The managed image build target differs from the declared image tag.",
+        )
+    return PinnedImageDecision(
+        "available",
+        identity,
+        "Image matches managed build inputs" + (" and target" if require_target else ""),
+    )
+
+
+def verify_pinned_image(
+    plan: BuildPlan, reference: str, image_id: str, capture: ImageCapture
 ) -> None:
+    """Require the reference to resolve to the exact immutable ID and managed labels."""
+    decision = inspect_pinned_image(plan, reference=reference, capture=capture)
+    if decision.status != "available" or decision.image_id != image_id:
+        raise ValueError(
+            f"Cannot verify runtime image {reference} at {image_id}: {decision.detail}"
+        )
+
+
+def _verify_image_tag(reference: str, image_id: str, capture: ImageCapture) -> None:
     inspection = capture(["sudo", "docker", "image", "inspect", "--format", "{{.Id}}", reference])
     inspection.check_returncode()
     if inspection.stdout.strip() != image_id:
         raise ValueError("Runtime image tag changed during the build")
 
 
+def _tag_image(image_id: str, target: str, run: BuildRunner, descriptors: tuple[int, ...]) -> None:
+    promotion = ["sudo", "docker", "image", "tag", image_id, target]
+    returncode = run(promotion, pass_fds=descriptors)
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, promotion)
+
+
+def _remove_temporary_image(reference: str, capture: ImageCapture) -> None:
+    capture(["sudo", "docker", "image", "rm", reference]).check_returncode()
+
+
+def _write_build_receipt(
+    plan: BuildPlan,
+    prefix: Path,
+    image_id: str,
+    checkout: dict[str, object] | None,
+    *,
+    reused: bool = False,
+) -> dict[str, object]:
+    metadata = _json_object(plan.descriptor, "runtime descriptor")
+    lock = _json_object(plan.versions, "runtime lock")
+    result: dict[str, object] = {
+        "image": plan.image,
+        "image_id": image_id,
+        "checkout": checkout,
+        "engine": metadata["engine"],
+        "engine_version": metadata.get("engine_version"),
+        "engine_source_version": metadata.get("engine_source_version"),
+        "runtime_lock_sha256": hashlib.sha256(plan.versions).hexdigest(),
+        "build_inputs_sha256": plan.fingerprint,
+        "base_image": lock["base_image"],
+        "sources": lock.get("sources"),
+    }
+    receipt_dir = prefix / "builds" / hashlib.sha256(plan.image.encode()).hexdigest()
+    if receipt_dir.resolve() != receipt_dir:
+        raise ValueError("Redirected build receipt directory")
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    if receipt_dir.resolve() != receipt_dir:
+        raise ValueError("Redirected build receipt directory")
+    # A reuse observation must not replace a receipt from the actual build.
+    suffix = "-reuse.json" if reused else ".json"
+    name = f"{image_id.removeprefix('sha256:')}{suffix}"
+    if reused:
+        result["reused"] = True
+    for directory in (receipt_dir, receipt_dir.parent, prefix):
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if directory == receipt_dir:
+                replace_private_record(
+                    descriptor, name, (json.dumps(result, indent=2) + "\n").encode()
+                )
+            else:
+                os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    return result
+
+
+@dataclass(frozen=True)
+class TrackedBuild:
+    directory: Path
+    preflight: Callable[[], None]
+    verify_daemon: Callable[[], None]
+    retire_temporary_image: Callable[[str, str], None]
+    record_built_image: Callable[[str], None] | None = None
+    record_published_image: Callable[[str], None] | None = None
+
+
+def temporary_build_tag(attempt_id: str) -> str:
+    return f"llm-recipes-build:{attempt_id}"
+
+
+def _build_temporary_image(
+    plan: BuildPlan, run: BuildRunner, descriptors: tuple[int, ...], tracked: TrackedBuild | None
+) -> tuple[str, str]:
+    attempt_id = uuid.uuid4().hex if tracked is None else tracked.directory.name
+    temporary_image = temporary_build_tag(attempt_id)
+    staging = (
+        tempfile.TemporaryDirectory(prefix="llm-recipes-build-")
+        if tracked is None
+        else nullcontext(str(tracked.directory / "staging"))
+    )
+    with staging as temporary:
+        if tracked is not None:
+            Path(temporary).mkdir(mode=0o700)
+        context = Path(temporary) / "container"
+        _snapshot_context(plan, context)
+        iidfile = Path(temporary) / "image-id"
+        lock = _json_object(plan.versions, "runtime lock")
+        command = build_command(
+            context,
+            _required_string(lock, "base_image", "runtime lock"),
+            temporary_image,
+            plan.max_jobs,
+            attempt_id=attempt_id,
+            iidfile=iidfile,
+            labels={BUILD_INPUTS_LABEL: plan.fingerprint, BUILD_TARGET_LABEL: plan.image},
+        )
+        returncode = run(command, pass_fds=descriptors)
+        if returncode:
+            raise BuildFailed(returncode, command)
+        image_id = iidfile.read_text().strip()
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+            raise ValueError("Build did not record a valid immutable image ID")
+    return temporary_image, image_id
+
+
 def execute_build(
     plan: BuildPlan,
     *,
+    missing_only: bool = False,
     run: BuildRunner | None = None,
-    capture: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+    capture: ImageCapture | None = None,
     prefix: Path | None = None,
     revision: dict[str, object] | None = None,
+    reviewed_image: PinnedImageDecision | None = None,
+    verify_installation: Callable[[], None] | None = None,
+    tracked: TrackedBuild | None = None,
 ) -> dict[str, object]:
-    """Build an isolated input snapshot and persist verified immutable image provenance."""
+    """Publish a verified build and report whether a missing-only build reused the tag.
+
+    Missing-only callers must exclude Docker writers outside this account's managed builds.
+    A reviewed reuse cannot switch IDs or become a build. Installation checks run under the
+    publication guards before execution and, for a new build, before publication.
+    A tracked attempt retains staging on an uncertain exit. Its directory name identifies
+    its temporary image tag.
+    """
     prefix = (prefix or runtime_prefix()).expanduser().resolve()
     run = run or run_guarded_build
-    capture = capture or _capture_build
-    with build_guard(prefix, plan.image) as descriptors:
+    capture = capture or (_capture_pinned if missing_only else _capture_build)
+    if tracked is not None and not missing_only:
+        raise ValueError("Tracked publication requires a missing-only build")
+    if missing_only and not _is_declared_tag(plan):
+        raise ValueError("Missing-only publication requires the descriptor's image tag")
+    if reviewed_image is not None and (
+        not missing_only or reviewed_image.status not in {"missing", "available"}
+    ):
+        raise ValueError("A pinned review must approve a build or reuse")
+    with (
+        build_guard(prefix, plan.image) as installation,
+        image_publication_guard(plan.image) as tag,
+    ):
+        descriptors = (*installation, tag)
         _verify_plan(plan)
+        if verify_installation is not None:
+            verify_installation()
+        if missing_only:
+            decision = inspect_pinned_image(plan, capture=capture)
+            if (
+                reviewed_image is not None
+                and reviewed_image.status == "available"
+                and (decision.status, decision.image_id) != ("available", reviewed_image.image_id)
+            ):
+                raise ValueError("The reviewed image is no longer at the declared tag")
+            if decision.status == "available" and decision.image_id is not None:
+                if tracked is not None:
+                    tracked.verify_daemon()
+                return _write_build_receipt(plan, prefix, decision.image_id, None, reused=True)
+            if decision.status != "missing":
+                raise ValueError(f"Cannot prepare runtime image {plan.image}: {decision.detail}")
+        if tracked is not None:
+            tracked.preflight()
         checkout = revision if revision is not None else repository_revision(ROOT)
-        attempt_id = uuid.uuid4().hex
-        temporary_image = f"llm-recipes-build:{attempt_id}"
-        with tempfile.TemporaryDirectory(prefix="llm-recipes-build-") as temporary:
-            context = Path(temporary) / "container"
-            _snapshot_context(plan, context)
-            iidfile = Path(temporary) / "image-id"
-            lock = _json_object(plan.versions, "runtime lock")
-            command = build_command(
-                context,
-                _required_string(lock, "base_image", "runtime lock"),
-                temporary_image,
-                plan.max_jobs,
-                attempt_id=attempt_id,
-            )
-            command[3:3] = [
-                "--iidfile",
-                str(iidfile),
-                "--label",
-                f"io.llm-recipes.build-inputs={plan.fingerprint}",
-                "--label",
-                f"io.llm-recipes.build-target={plan.image}",
-            ]
-            returncode = run(command, pass_fds=descriptors)
-            if returncode:
-                raise BuildFailed(returncode, command)
-            image_id = iidfile.read_text().strip()
-            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
-                raise ValueError("Build did not record a valid immutable image ID")
-        _verify_plan(plan)
-        _verify_image_tag(temporary_image, image_id, capture)
-        promotion = ["sudo", "docker", "image", "tag", image_id, plan.image]
-        returncode = run(promotion, pass_fds=descriptors)
-        if returncode:
-            raise subprocess.CalledProcessError(returncode, promotion)
-        _verify_image_tag(plan.image, image_id, capture)
-        cleanup = capture(["sudo", "docker", "image", "rm", temporary_image])
-        cleanup.check_returncode()
-        metadata = _json_object(plan.descriptor, "runtime descriptor")
-        result: dict[str, object] = {
-            "image": plan.image,
-            "image_id": image_id,
-            "checkout": checkout,
-            "engine": metadata["engine"],
-            "engine_version": metadata.get("engine_version"),
-            "engine_source_version": metadata.get("engine_source_version"),
-            "runtime_lock_sha256": hashlib.sha256(plan.versions).hexdigest(),
-            "build_inputs_sha256": plan.fingerprint,
-            "base_image": lock["base_image"],
-            "sources": lock.get("sources"),
-        }
-        receipt_dir = prefix / "builds" / hashlib.sha256(plan.image.encode()).hexdigest()
-        if receipt_dir.resolve() != receipt_dir.absolute():
-            raise ValueError("Redirected build receipt directory")
-        receipt_dir.mkdir(parents=True, exist_ok=True)
-        if receipt_dir.resolve() != receipt_dir.absolute():
-            raise ValueError("Redirected build receipt directory")
-        receipt = receipt_dir / f"{image_id.removeprefix('sha256:')}.json"
-        # A private temporary file avoids following pre-existing receipt symlinks.
-        with tempfile.NamedTemporaryFile(mode="w", dir=receipt_dir, delete=False) as output:
+        temporary_image, image_id = _build_temporary_image(plan, run, descriptors, tracked)
+        built_image_id = image_id
+        if not missing_only:
+            _verify_plan(plan)
+            _verify_image_tag(temporary_image, image_id, capture)
+            _tag_image(image_id, plan.image, run, descriptors)
+            _verify_image_tag(plan.image, image_id, capture)
+            _remove_temporary_image(temporary_image, capture)
+            return _write_build_receipt(plan, prefix, image_id, checkout)
+
+        verify_pinned_image(plan, temporary_image, image_id, capture)
+        if tracked is not None:
+            tracked.verify_daemon()
+            if tracked.record_built_image is not None:
+                tracked.record_built_image(image_id)
+        try:
+            _verify_plan(plan)
+            if verify_installation is not None:
+                verify_installation()
+            decision = inspect_pinned_image(plan, capture=capture)
+            reused = decision.status != "missing"
+            if decision.status == "missing":
+                if tracked is not None:
+                    tracked.verify_daemon()
+                try:
+                    _tag_image(image_id, plan.image, run, descriptors)
+                except TagOccupied:
+                    if tracked is None:
+                        raise
+                    _verify_plan(plan)
+                    if verify_installation is not None:
+                        verify_installation()
+                    decision = inspect_pinned_image(plan, capture=capture)
+                    tracked.verify_daemon()
+                    reused = True
+            if reused:
+                if decision.status != "available" or decision.image_id is None:
+                    raise PublicationConflict(
+                        f"Cannot publish runtime image {plan.image}: {decision.detail}"
+                    )
+                image_id = decision.image_id
+                checkout = None
+        except BaseException as error:
+            if tracked is not None:
+                error.add_note(f"Temporary image reference retained: {temporary_image}")
+                raise
             try:
-                json.dump(result, output, indent=2)
-                output.write("\n")
-                output.flush()
-                os.fsync(output.fileno())
-                os.replace(output.name, receipt)
-            finally:
-                Path(output.name).unlink(missing_ok=True)
-        return result
+                _remove_temporary_image(temporary_image, capture)
+            except (OSError, subprocess.SubprocessError) as cleanup_error:
+                error.add_note(f"Cannot remove temporary image {temporary_image}: {cleanup_error}")
+            raise
+        if tracked is None:
+            _remove_temporary_image(temporary_image, capture)
+        verify_pinned_image(plan, plan.image, image_id, capture)
+        if tracked is not None:
+            tracked.verify_daemon()
+            if not reused and tracked.record_published_image is not None:
+                tracked.record_published_image(image_id)
+            tracked.retire_temporary_image(temporary_image, built_image_id)
+            tracked.verify_daemon()
+            verify_pinned_image(plan, plan.image, image_id, capture)
+            try:
+                shutil.rmtree(tracked.directory / "staging")
+            except OSError as error:
+                raise ValueError("Cannot retire completed pinned build staging") from error
+        result = _write_build_receipt(plan, prefix, image_id, checkout, reused=reused)
+        return {**result, "reused": reused}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -469,7 +855,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.recipe:
             recipe_id = canonical_recipe_id(args.recipe)
-            recipe = discover_recipes(ROOT / "recipes", local=False)[recipe_id]
+            recipe = discover_recipes(ROOT / "recipes", name=recipe_id, local=False)[recipe_id]
             if recipe.runtime_source != runtime:
                 parser.error("--recipe must select the requested runtime")
             pins = recipe.runtime_directory

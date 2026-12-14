@@ -12,13 +12,22 @@ from functools import partial
 from pathlib import Path
 
 import doctor
-from build_runtime import BuildPlan, execute_build, plan_build, run_guarded_build
+from build_runtime import (
+    BuildPlan,
+    PinnedImageDecision,
+    TrackedBuild,
+    classify_pinned_labels,
+    execute_build,
+    inspect_pinned_image,
+    plan_build,
+    verify_pinned_image,
+)
 from exl3_artifacts import (
     check_source_preparation,
     conversion_path,
     create_writable_paths,
     inspect_source,
-    prepared_root,
+    recipe_prepared_root,
     source_path,
 )
 from launcher import (
@@ -33,6 +42,7 @@ from launcher import (
 from lifecycle_locks import data_guard, file_guard
 from model_artifacts import artifact_path, strata_mtp_cache, strata_weight_sources
 from paths import create_managed_directory, runtime_prefix
+from pinned_docker import PinnedBuildDocker, PinnedDockerTarget
 from preparation_commands import (
     PreparationTarget,
     comfyui_command,
@@ -41,18 +51,24 @@ from preparation_commands import (
 )
 from preparation_jobs import (
     JobRecord,
+    PinnedBuildRecord,
     PreparationJournal,
     PreparationSelection,
+    ProcessIdentity,
     cancellation_requested,
     capture_selection,
+    check_publication_result,
     create_job,
+    snapshot_source_input,
+    verify_selection,
 )
 from preparation_recovery import (
+    confirm_build_stopped,
     confirm_container_stopped,
     container_name,
     require_no_interrupted_jobs,
 )
-from preparation_runner import StageCancelled, run_stage
+from preparation_runner import StageCancelled, StageFailed, run_stage, run_waited_command
 from prepare_comfyui_models import (
     Checkpoint,
     load_smoke_checkpoint,
@@ -85,6 +101,7 @@ class RecipePreparationPlan:
     stages: tuple[PreparationStep, ...]
     blockers: tuple[str, ...]
     warnings: tuple[str, ...] = ()
+    build_target: PinnedDockerTarget | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -127,22 +144,25 @@ def _model_check(recipe: Recipe, models: Path) -> None:
         raise ValueError(finding.detail)
 
 
-def _exl3_prepared(recipe: Recipe, models: Path) -> Path:
-    key = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
-    return prepared_root(models / recipe.data_subpath, key)
-
-
 def _verify_downloads(recipe: Recipe, models: Path, *, source: bool) -> None:
     lock = doctor.read_json(recipe.directory / "config/models.lock.json")
-    prepared = _exl3_prepared(recipe, models)
+    prepared = recipe_prepared_root(
+        models / recipe.data_subpath, recipe.runtime, recipe.runtime_directory.name
+    )
     for spec in (lock["target"], lock["draft"]) if source else (lock["target"],):
         check_source_preparation(models, prepared, spec)
 
 
 def _exl3_steps(recipe: Recipe, models: Path) -> tuple[list[PreparationStep], str]:
-    content = (recipe.directory / "config/models.lock.json").read_bytes()
-    lock = json.loads(content)
-    prepared = _exl3_prepared(recipe, models)
+    lock_path = recipe.directory / "config/models.lock.json"
+    try:
+        content = lock_path.read_bytes()
+        lock = json.loads(content)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot read EXL3 model lock {lock_path}: {error}") from error
+    prepared = recipe_prepared_root(
+        models / recipe.data_subpath, recipe.runtime, recipe.runtime_directory.name
+    )
     convert = False
     if recipe.draft == "on":
         draft = doctor.check_exl3_draft(recipe, models)
@@ -225,6 +245,7 @@ def plan_recipe_preparation(
     warnings: list[str] = []
     stages: list[PreparationStep] = []
     build = None
+    build_target = None
     image_id = None
     inputs = _pinned_inputs(recipe)
     model_lock_sha256 = None
@@ -238,13 +259,28 @@ def plan_recipe_preparation(
                 blockers.append("Docker did not report a valid immutable image ID")
         elif finding.id == "image" and finding.status == "needs-preparation":
             descriptor = doctor.read_json(recipe.runtime_directory / "runtime.json")
-            if recipe.image != descriptor.get("image") or recipe.image.startswith("sha256:"):
+            if (
+                recipe.selection is not None
+                or recipe.image_override is not None
+                or recipe.image != descriptor.get("image")
+                or recipe.image.startswith("sha256:")
+            ):
                 blockers.append("The selected image override has no corresponding pinned build")
             else:
                 build = plan_build(
                     recipe.runtime_source, recipe.runtime_directory, image=recipe.image
                 )
                 inputs.update(item.source for item in build.inputs if not item.directory)
+                try:
+                    build_target = PinnedDockerTarget.current()
+                    decision = inspect_pinned_image(
+                        build, capture=PinnedBuildDocker(build_target).capture
+                    )
+                    build_target.verify_current()
+                    if decision.status != "missing":
+                        blockers.append(f"Cannot confirm the missing pinned tag: {decision.detail}")
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    blockers.append(f"Cannot review the Docker daemon: {error}")
                 stages.append(PreparationStep("build", network=True))
         elif finding.required and finding.status in {"blocked", "unknown"}:
             blockers.append(f"{finding.id}: {finding.detail}")
@@ -339,42 +375,50 @@ def plan_recipe_preparation(
         tuple(stages),
         tuple(blockers),
         tuple(warnings),
+        build_target,
     )
 
 
-def _build_label(image: str) -> str | None:
-    template = '{{with .Config.Labels}}{{index . "io.llm-recipes.build-inputs"}}{{end}}'
+def _build_labels(image: str) -> object:
     result = doctor.inspect_command(
-        "Image build label",
-        ["image", "inspect", image, "--format", template],
+        "Image build labels",
+        ["image", "inspect", image, "--format", "{{json .Config.Labels}}"],
         "Check Docker access.",
     )
-    return result.detail or None if result.status == "PASS" else None
+    if result.status != "PASS":
+        raise ValueError(f"Cannot inspect managed build provenance: {result.detail}")
+    try:
+        return json.loads(result.detail)
+    except json.JSONDecodeError as error:
+        raise ValueError("Docker reported unreadable image labels") from error
 
 
 def _check_provenance(
     recipe: Recipe, identity: str, blockers: list[str], warnings: list[str]
 ) -> None:
-    label = _build_label(identity)
-    if label is None:
-        warnings.append(
-            "The local image identity is known; managed build provenance is unverified."
-        )
-        return
     try:
-        build_image = (
-            doctor.read_json(recipe.runtime_directory / "runtime.json")["image"]
-            if recipe.selection is not None
-            else recipe.image
-        )
-        pinned = plan_build(recipe.runtime_source, recipe.runtime_directory, image=build_image)
+        labels = _build_labels(identity)
+    except ValueError as error:
+        blockers.append(str(error))
+        return
+    override = recipe.selection is not None or recipe.image_override is not None
+    build_plan = partial(
+        plan_build,
+        recipe.runtime_source,
+        recipe.runtime_directory,
+        image=None if recipe.selection is not None else recipe.image,
+    )
+    try:
+        decision = classify_pinned_labels(identity, labels, build_plan, require_target=not override)
     except (OSError, ValueError) as error:
         blockers.append(f"Cannot validate managed image provenance: {error}")
         return
-    if label != pinned.fingerprint:
-        blockers.append(
-            "The managed image build fingerprint differs from the selected runtime inputs."
+    if decision.status == "unverified":
+        warnings.append(
+            "The local image identity is known; managed build provenance is unverified."
         )
+    elif decision.status != "available":
+        blockers.append(decision.detail)
 
 
 def _docker_image_id(image: str) -> str:
@@ -395,45 +439,75 @@ def _require_image_id(image: str, identity: str) -> None:
 
 def _build_image(
     plan: BuildPlan,
+    target: PinnedDockerTarget,
+    decision: PinnedImageDecision,
     job: PreparationJournal,
     prefix: Path,
     guards: tuple[int, ...],
     progress: Callable[[str], None] | None,
 ) -> str:
-    def noninteractive(command: list[str]) -> list[str]:
-        return ["sudo", "-n", *command[1:]]
+    docker = PinnedBuildDocker(target)
 
-    def check_cancel() -> None:
+    def check_scope() -> None:
         if cancellation_requested(job.directory):
-            job.finish_interrupted(
-                execution_stopped=True, cancelled=True, detail="Build cancelled before publication"
-            )
-            raise StageCancelled("Build cancelled before publication")
+            raise ValueError("Cancellation requested before image publication")
+        verify_selection(job.record.selection)
+        target.verify_current()
 
     def run(command: list[str], *, pass_fds: tuple[int, ...]) -> int:
-        if command[2] != "build":
-            check_cancel()
-            return run_guarded_build(noninteractive(command), pass_fds=(*guards, *pass_fds))
-        run_stage(
-            job,
-            "build",
-            tuple(noninteractive(command)),
-            verify=None,
-            confirm_stopped=lambda: None,
-            guards=(*guards, *pass_fds),
-            progress=progress,
-        )
-        return 0
+        name, argv = docker.command(command, job.directory)
+        if name == "build":
+            job.begin_stage(name)
+        job.log_path(name)
 
-    def capture(command: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            noninteractive(command), capture_output=True, text=True, timeout=20, check=False
+        def record_process(identity: ProcessIdentity) -> None:
+            if name == "build":
+                job.record_process(name, identity)
+            else:
+                job.record_pinned_build(publish_worker=identity)
+
+        _, code = run_waited_command(
+            job.directory, name, argv, record_process, (*guards, *pass_fds, job.writer), progress
         )
+        if code is None:
+            raise ValueError(f"Pinned runtime {name} did not start")
+        if name == "build":
+            job.record_exit(name, code)
+        else:
+            check_publication_result(job.directory, target, command, code)
+        if code != 0:
+            raise StageFailed(name, code)
+        return code
 
     try:
-        details = execute_build(plan, run=run, capture=capture, prefix=prefix)
+        details = execute_build(
+            plan,
+            missing_only=True,
+            prefix=prefix,
+            reviewed_image=decision,
+            verify_installation=check_scope,
+            tracked=TrackedBuild(
+                job.directory,
+                docker.require_direct_access,
+                target.verify_current,
+                docker.retire_temporary_image,
+                lambda identity: job.record_pinned_build(built_image=identity),
+                lambda identity: job.record_pinned_build(published_image=identity),
+            ),
+            run=run,
+            capture=docker.capture,
+        )
         image = str(details["image_id"])
-        job.verify_stage("build", partial(_require_image_id, plan.image, image))
+
+        def verify() -> None:
+            target.verify_current()
+            verify_pinned_image(plan, plan.image, image, docker.capture)
+            target.verify_current()
+
+        if details.get("reused") is True:
+            job.record_reused_build(image, verify)
+        else:
+            job.verify_stage("build", verify)
     except (
         OSError,
         ValueError,
@@ -441,11 +515,21 @@ def _build_image(
         subprocess.SubprocessError,
         KeyboardInterrupt,
     ) as error:
-        stage = job.record.stages[0].state
-        if stage == "pending":
-            job.finish_interrupted(execution_stopped=True, cancelled=False, detail=str(error))
-        elif stage == "awaiting-verification":
-            job.fail_stage("build", str(error) or "Build publication interrupted")
+        stage = job.record.stages[0]
+        cancelled = cancellation_requested(job.directory)
+        detail = str(error) or "Interrupted image preparation"
+        for note in getattr(error, "__notes__", ()):
+            detail += f"\n{note}"
+        try:
+            confirm_build_stopped(job.directory, job.record, stage)
+        except (OSError, ValueError, subprocess.SubprocessError) as unconfirmed:
+            detail += f"\n{unconfirmed}"
+            stopped = False
+        else:
+            stopped = True
+        job.finish_interrupted(execution_stopped=stopped, cancelled=cancelled, detail=detail)
+        if cancelled and stopped and not isinstance(error, KeyboardInterrupt):
+            raise StageCancelled("Build cancelled before publication completed") from error
         raise
     return image
 
@@ -562,6 +646,80 @@ def _prepare_artifacts(
     )
 
 
+def _run_artifact_step(
+    plan: RecipePreparationPlan,
+    step: PreparationStep,
+    image: str | None,
+    job: PreparationJournal,
+    guards: tuple[int, int],
+    progress: Callable[[str], None] | None,
+) -> None:
+    recipe = plan.recipe
+    try:
+        if step.name == "assets":
+            image = recipe.image
+        elif image is None:
+            raise ValueError("Preparation lacks a verified selected image identity")
+        elif recipe.adapter == "radiance":
+            observed = doctor.check_radiance_image(recipe)
+            if observed.status != "PASS" or observed.detail != image:
+                raise ValueError("The verified Radiance image changed; preview again")
+        else:
+            _require_image_id(recipe.image, image)
+        _prepare_artifacts(plan, step, image, job, guards, progress)
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.SubprocessError,
+        KeyboardInterrupt,
+    ) as error:
+        stage = next(item for item in job.record.stages if item.name == step.name)
+        if stage.state == "pending":
+            # Command construction and preconditions can fail before any waiter is launched.
+            job.finish_interrupted(
+                execution_stopped=True,
+                cancelled=cancellation_requested(job.directory),
+                detail=str(error) or "Interrupted before artifact work started",
+            )
+        raise
+
+
+def _reviewed_reuse(plan: RecipePreparationPlan, current: RecipePreparationPlan) -> str | None:
+    build = plan.build
+    if (
+        build is None
+        or plan.image_id is not None
+        or not plan.stages
+        or plan.stages[0].name != "build"
+        or current.image_id is None
+        or current.build is not None
+    ):
+        return None
+    observed_build = plan_build(
+        current.recipe.runtime_source, current.recipe.runtime_directory, image=current.recipe.image
+    )
+    if observed_build != build:
+        return None
+    # A ready preview omits the build-only inputs. Compare the same full closure,
+    # retaining the freshly observed model and recipe inputs without resampling them.
+    inputs = {item.path: item for item in current.selection.inputs}
+    for item in observed_build.inputs:
+        path = str(item.source)
+        if not item.directory and path not in inputs:
+            inputs[path] = snapshot_source_input(item.source)
+    selection = replace(current.selection, inputs=tuple(inputs[path] for path in sorted(inputs)))
+    observed = replace(
+        current,
+        image_id=None,
+        build=observed_build,
+        build_target=plan.build_target,
+        stages=(plan.stages[0], *current.stages),
+        selection=selection,
+    )
+    return current.image_id if observed == plan else None
+
+
 def prepare_recipe(
     plan: RecipePreparationPlan,
     *,
@@ -592,29 +750,39 @@ def prepare_recipe(
             draft=plan.recipe.draft if llm else None,
             vision=plan.recipe.vision if llm else None,
         )
+        reuse_id = None
         if current != plan:
-            raise ValueError("Preparation plan changed; preview it again")
+            reuse_id = _reviewed_reuse(plan, current)
+            if reuse_id is None:
+                raise ValueError("Preparation plan changed; preview it again")
         if not plan.stages:
             return None, inspect_recipe(plan.recipe, models).state
         names = tuple(stage.name for stage in plan.stages)
-        with create_job(prefix, plan.selection, names) as job:
+        target = plan.build_target
+        pinned = None
+        if plan.build is not None:
+            if target is None:
+                raise ValueError("Preparation lacks a reviewed Docker daemon")
+            pinned = PinnedBuildRecord(
+                plan.build.fingerprint, target.engine.endpoint, target.daemon
+            )
+        with create_job(prefix, plan.selection, names, pinned_build=pinned) as job:
             if started is not None:
                 started(job.directory)
             image = plan.image_id
             guards = (installation, data)
             for step in plan.stages:
-                if step.name == "build" and plan.build is not None:
-                    image = _build_image(plan.build, job, prefix, guards, progress)
-                elif step.name == "assets":
-                    _prepare_artifacts(plan, step, plan.recipe.image, job, guards, progress)
+                if step.name == "build" and plan.build is not None and target is not None:
+                    decision = (
+                        PinnedImageDecision("missing", None, "Reviewed missing tag")
+                        if reuse_id is None
+                        else PinnedImageDecision(
+                            "available", reuse_id, "Observed a competing image"
+                        )
+                    )
+                    image = _build_image(
+                        plan.build, target, decision, job, prefix, guards, progress
+                    )
                 else:
-                    if image is None:
-                        raise ValueError("Preparation lacks a verified selected image identity")
-                    if plan.recipe.adapter == "radiance":
-                        observed = doctor.check_radiance_image(plan.recipe)
-                        if observed.status != "PASS" or observed.detail != image:
-                            raise ValueError("The verified Radiance image changed; preview again")
-                    else:
-                        _require_image_id(plan.recipe.image, image)
-                    _prepare_artifacts(plan, step, image, job, guards, progress)
+                    _run_artifact_step(plan, step, image, job, guards, progress)
             return job.record, inspect_recipe(plan.recipe, models).state

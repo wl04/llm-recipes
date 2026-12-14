@@ -25,10 +25,12 @@ from model_artifacts import (
     strata_weight_sources,
 )
 from runtime_trial_status import TrialHandoff, inspect_trial_handoff, trial_recipes
+from strata_mtp_pin import Q2_EXPERT_BYTES
 from test_runtime_build_jobs import DockerBuild
 from test_runtime_trial_cli import COMFY_RELEASE, RECIPES, InstalledCandidate, interrupt_attach
 from test_runtime_trial_cli import candidate as candidate
 from test_runtime_trial_cli import runtime_checkout as runtime_checkout
+from test_strata_mtp_source import write_source
 
 COMFYUI_FINGERPRINT = comfyui_smoke.fingerprint
 STRATA_FINGERPRINT = model_smoke.fingerprint
@@ -341,7 +343,8 @@ def prepare_strata_fixture(recipe: Recipe, models: Path, *_: object, **__: objec
     for name in STRATA_PACK_FILES:
         sparse_file(prepared / strata_pack_path(lock) / name, 1)
     for name in STRATA_DRAFT_FILES:
-        sparse_file(prepared / "mtp/rt" / name, 1)
+        sparse_file(prepared / "mtp/rt" / name, Q2_EXPERT_BYTES if name == "experts.bin" else 2)
+    (prepared / "mtp/rt/dense.txt").write_text("tensor bf16 1 1 0 2\n")
     versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
     (prepared / "prepared.json").write_text(
         json.dumps(
@@ -562,22 +565,132 @@ def test_inspect_trial_handoff_checks_comfyui_receipt_when_cached_checkpoint_is_
     assert "modified acceptance receipt" in stale.status
 
 
-@pytest.mark.parametrize("available", ["donor", "cache"])
-def test_inspect_trial_handoff_does_not_assume_mtp_missing_when_local_reuse_is_possible(
-    candidate: InstalledCandidate, available: str
+def test_inspect_trial_handoff_reports_local_mtp_when_tensor_cache_is_valid(
+    candidate: InstalledCandidate,
 ) -> None:
     recipe = discover_recipes(candidate.prefix / "app/recipes", local=False)[RECIPES[1]]
-    if available == "donor":
-        prepared = (
-            candidate.models / recipe.data_subpath / "prepared" / recipe.runtime_directory.name
-        )
-        prepared.mkdir(parents=True)
-        (prepared / "prepared.json").write_text("{}")
-    else:
-        mtp = read_json(recipe.directory / "config/models.lock.json")["mtp"]
-        strata_mtp_cache(candidate.models, mtp["repository"], mtp["revision"]).mkdir(parents=True)
+    mtp = read_json(recipe.directory / "config/models.lock.json")["mtp"]
+    write_source(
+        strata_mtp_cache(candidate.models, mtp["repository"], mtp["revision"]),
+        repository=mtp["repository"],
+        revision=mtp["revision"],
+    )
 
     status = handoff(candidate, RECIPES[1])
 
     assert status.verify_command == command(candidate, "attach", RECIPES[1])
-    assert not any("Missing local MTP" in line for line in status.prerequisites)
+    assert not any("MTP" in line for line in status.prerequisites)
+
+
+def test_observe_trial_prerequisites_blocks_missing_exl3_draft_when_target_is_present(
+    tmp_path: Path,
+) -> None:
+    from exl3_artifacts import locked_files, source_path
+    from runtime_trial_status import observe_trial_prerequisites
+
+    recipe_id = "tabbyapi-qwen3.8-27b-exl3"
+    recipe = discover_recipes(Path("recipes").resolve(), local=False, name=recipe_id)[recipe_id]
+    lock = read_json(recipe.directory / "config/models.lock.json")
+    for name, spec in locked_files(lock["target"]).items():
+        path = source_path(tmp_path, lock["target"]) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sparse_file(path, spec["size_bytes"])
+
+    observations = observe_trial_prerequisites(recipe, tmp_path)
+
+    assert any(
+        item.blocks_verification
+        and item.path is not None
+        and item.path.is_relative_to(source_path(tmp_path, lock["draft"]))
+        for item in observations
+    )
+
+
+@pytest.mark.parametrize("donor_state", ["intact", "damaged", "candidate-output"])
+def test_observe_trial_prerequisites_offers_pinned_mtp_fetch_only_for_intact_legacy_donor(
+    tmp_path: Path, donor_state: str
+) -> None:
+    from candidate_model_inputs import StrataMtpDownload
+    from runtime_trial_status import (
+        StrataMtpPins,
+        observe_trial_prerequisites,
+        verify_candidate_mtp,
+    )
+
+    recipe = discover_recipes(Path("recipes").resolve(), local=False, name=RECIPES[0])[RECIPES[0]]
+    lock = read_json(recipe.directory / "config/models.lock.json")
+    versions = read_json(recipe.runtime_directory / "container/versions.lock.json")
+    donor = tmp_path / recipe.data_subpath / "prepared" / recipe.runtime_directory.name
+    draft = donor / "mtp/rt"
+    for name in STRATA_DRAFT_FILES:
+        sparse_file(draft / name, Q2_EXPERT_BYTES if name == "experts.bin" else 2)
+    (draft / "dense.txt").write_text("tensor bf16 1 1 0 2\n")
+    models = {key: value for key, value in lock.items() if key != "projector"}
+    (donor / "prepared.json").write_text(json.dumps({"models": models, "image": versions}))
+    versions["sources"]["strata"]["revision"] = "a" * 40
+    if donor_state == "damaged":
+        (draft / "dense.bin").unlink()
+    release = donor.name if donor_state == "candidate-output" else "candidate"
+    before = snapshot(tmp_path)
+
+    observations = observe_trial_prerequisites(
+        recipe,
+        tmp_path,
+        candidate_release=release,
+        candidate_versions=versions,
+        approve_downloads=True,
+        candidate_repairs=True,
+    )
+
+    mtp = next(item for item in observations if "MTP" in item.summary)
+    if donor_state == "intact":
+        assert mtp.action == "fetch"
+        assert isinstance(mtp.download, StrataMtpDownload)
+        assert mtp.download.path == strata_mtp_cache(
+            tmp_path, lock["mtp"]["repository"], lock["mtp"]["revision"]
+        )
+        pins = StrataMtpPins({"mtp.test": "b" * 64}, {})
+        assert verify_candidate_mtp(recipe, tmp_path, release, versions, mtp, pins)
+    else:
+        assert mtp.blocks_verification
+    assert snapshot(tmp_path) == before
+
+
+def test_trial_conversion_descriptions_lists_conditional_strata_pack_and_enabled_draft() -> None:
+    from runtime_trial_status import trial_conversion_descriptions
+
+    pack, draft = trial_conversion_descriptions("strata", "on", ())
+
+    assert "Strata pack" in pack
+    assert "if" in pack
+    assert "MTP draft" in draft
+    assert "if" in draft
+    assert trial_conversion_descriptions("strata", "off", ()) == (pack,)
+
+
+def test_trial_conversion_descriptions_lists_exl3_draft_only_when_conversion_is_needed(
+    tmp_path: Path,
+) -> None:
+    from exl3_artifacts import conversion_path, prepared_root
+    from exl3_fixtures import write_conversion
+    from runtime_trial_status import observe_trial_prerequisites, trial_conversion_descriptions
+
+    recipe_id = "tabbyapi-qwen3.8-27b-exl3"
+    recipe = discover_recipes(Path("recipes").resolve(), local=False, name=recipe_id)[recipe_id]
+    lock = read_json(recipe.directory / "config/models.lock.json")
+    family = recipe.runtime_source.name
+    missing = observe_trial_prerequisites(
+        recipe, tmp_path, approve_downloads=True, candidate_repairs=True
+    )
+    donor = prepared_root(tmp_path / recipe.data_subpath, recipe.runtime_directory.name)
+    write_conversion(conversion_path(donor, lock), lock, {"runtime": "fixture"})
+    reusable = observe_trial_prerequisites(
+        recipe, tmp_path, approve_downloads=True, candidate_repairs=True
+    )
+
+    (conversion,) = trial_conversion_descriptions(family, "on", missing)
+
+    assert "Convert" in conversion
+    assert "EXL3 draft" in conversion
+    assert not trial_conversion_descriptions(family, "off", missing)
+    assert not trial_conversion_descriptions(family, "on", reusable)

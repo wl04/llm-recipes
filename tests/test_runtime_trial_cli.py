@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import Mock
@@ -32,6 +33,9 @@ from test_runtime_build_plan import runtime_checkout as runtime_checkout
 from trial_process import run_trial_process
 
 BASE_IMAGE = "sha256:" + "b" * 64
+EXL3_RECIPE = "tabbyapi-qwen3.8-27b-exl3"
+HISTORICAL_STRATA_RECIPE = "strata-qwen3.8-flash-next-unsloth-ud-iq3-xxs"
+PROJECTOR_BYTES = b"converted projector"
 COMFY_RELEASE = "v0.46.0-rocm10.2.0-torch2.15.0"
 
 
@@ -79,6 +83,37 @@ class InstalledCandidate:
         }
 
 
+def make_tiny_candidate_lock(path: Path, scenario: str) -> None:
+    lock = json.loads(path.read_text())
+
+    def checksum(payload: bytes, *, git_blob: bool = False) -> dict[str, int | str]:
+        if git_blob:
+            digest = hashlib.new(
+                "sha1", f"blob {len(payload)}\0".encode() + payload, usedforsecurity=False
+            ).hexdigest()
+            return {"size_bytes": len(payload), "git_blob_sha1": digest}
+        return {"size_bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+
+    if scenario == "strata-tiny":
+        for item in lock["files"]:
+            item.update(checksum(item["path"].encode()))
+        lock["projector"].update(checksum(PROJECTOR_BYTES))
+    elif scenario.startswith("exl3"):
+        for kind in ("target", "draft"):
+            for name, item in lock[kind]["inventory"].items():
+                lock[kind]["inventory"][name] = checksum(
+                    name.encode(), git_blob="git_blob_sha1" in item
+                )
+        if scenario == "exl3-no-draft":
+            launch = path.with_name("launch.json")
+            settings = json.loads(launch.read_text())
+            settings["draft"] = "off"
+            launch.write_text(json.dumps(settings))
+    elif scenario == "comfyui-tiny":
+        lock.update(checksum(lock["filename"].encode()))
+    path.write_text(json.dumps(lock))
+
+
 @pytest.fixture
 def candidate(
     runtime_checkout: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
@@ -87,10 +122,16 @@ def candidate(
     prefix = source.parent / "nondefault install"
     models = source.parent / "different models"
     scenario = getattr(request, "param", "installed")
-    comfyui = scenario == "comfyui"
-    for name in ("comfyui",) if comfyui else RECIPES:
+    comfyui = scenario.startswith("comfyui")
+    exl3 = scenario.startswith("exl3")
+    recipes = ("comfyui",) if comfyui else (EXL3_RECIPE,) if exl3 else RECIPES
+    if scenario == "strata-tiny":
+        recipes = (*recipes, HISTORICAL_STRATA_RECIPE)
+    for name in recipes:
         relative = Path("recipes") / name / "config"
         shutil.copytree(launch.ROOT / relative, source / relative)
+        if scenario in {"strata-tiny", "exl3", "exl3-no-draft", "comfyui-tiny"}:
+            make_tiny_candidate_lock(source / relative / "models.lock.json", scenario)
     for entry in ("assets", "scripts", "templates"):
         shutil.copytree(launch.ROOT / entry, source / entry, ignore=install.IGNORED_DIRECTORIES)
     git = ["git", "-C", str(source)]
@@ -124,6 +165,8 @@ def candidate(
         monkeypatch.setattr(upgrade_runtime, "resolve_latest_runtime", resolver)
         plan = plan_latest_build(source, prefix, "comfyui", "default")
         resolver.side_effect = AssertionError("must not resolve again")
+    elif exl3:
+        plan = plan_exact_build(source, prefix, "exllamav3-tabbyapi", "v1.6.6-tabby-8f92fac5")
     else:
         plan = plan_exact_build(source, prefix, "strata", "default")
     scope = jobs.BuildScope(source, prefix)
@@ -490,6 +533,42 @@ def test_adopt_does_not_publish_when_sudo_expires_during_noninteractive_readines
         == original
     )
     assert "model_smoke" in candidate.states()[RECIPES[0]]
+
+
+def test_adopt_refuses_a_data_root_replaced_before_acquiring_its_guard(
+    candidate: InstalledCandidate,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from lifecycle_locks import data_guard, data_root_identity
+    from runtime_build_plan import review_trial_installation
+    from runtime_selection import selection_path
+
+    recipe = RECIPES[0]
+    assert launch.main(candidate.command(recipe, "attach")) == 0
+    scope = jobs.BuildScope(candidate.source, candidate.prefix)
+    plan, job = jobs.read_runtime_build(scope, candidate.result.identifier)
+    assert job.attempt is not None
+    stamp = review_trial_installation(plan).stamp
+    root = candidate.models
+    identity = data_root_identity(root)
+
+    def replace_root(
+        models: Path, *, exclusive: bool, expected_identity: tuple[int, int] | None = None
+    ) -> AbstractContextManager[int]:
+        assert models == root
+        root.rename(root.with_name("retired-models"))
+        root.mkdir()
+        return data_guard(models, exclusive=exclusive, expected_identity=expected_identity)
+
+    monkeypatch.setattr(upgrade_strata, "data_guard", replace_root)
+    command = candidate.command(recipe, "adopt")
+    command[-1:-1] = ["--adoption-scope", job.attempt, stamp, *map(str, identity)]
+
+    assert launch.main(command) == 1
+
+    assert "Data directory changed" in capsys.readouterr().err
+    assert not selection_path(candidate.prefix, recipe).exists()
 
 
 def test_upgrade_local_uses_noninteractive_docker_through_shell_writer(
@@ -886,6 +965,24 @@ def test_resume_rechecks_image_and_model_when_scope_is_unchanged(
     assert candidate.verification.call_count == 2
 
 
+@pytest.mark.parametrize("action", ["attach", "resume", "adopt"])
+def test_runtime_trial_rejects_image_use_when_disposal_has_started(
+    candidate: InstalledCandidate, capsys: pytest.CaptureFixture[str], action: str
+) -> None:
+    if action != "attach":
+        assert launch.main(candidate.command(RECIPES[0], "attach")) == 0
+    candidate.verification.reset_mock()
+    states = candidate.states()
+    scope = jobs.BuildScope(candidate.source, candidate.prefix)
+    (candidate.result.attempt_directory(scope) / "candidate-disposal.json").touch()
+
+    assert launch.main(candidate.command(RECIPES[0], action)) == 1
+
+    assert "candidate image disposal" in capsys.readouterr().err
+    assert candidate.states() == states
+    candidate.verification.assert_not_called()
+
+
 @pytest.mark.parametrize("updated_installation", [False, True])
 def test_attach_rejects_unrelated_image_before_creating_trial(
     candidate: InstalledCandidate,
@@ -986,6 +1083,8 @@ def test_adopt_and_rollback_preserve_canonical_recipe_when_shared_build_results_
         "_inspect_result",
         Mock(side_effect=AssertionError("must not look up candidate during rollback")),
     )
+    scope = jobs.BuildScope(candidate.source, candidate.prefix)
+    (candidate.result.attempt_directory(scope) / "candidate-disposal.json").touch()
     image_tags[predecessor_image] = "sha256:" + "c" * 64
     first, second = (Path(str(candidate.states()[name]["candidate"])) for name in RECIPES)
     release = Path(adopted[RECIPES[0]].runtime).name

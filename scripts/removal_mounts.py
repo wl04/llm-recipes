@@ -66,14 +66,27 @@ def require_safe_removal_mounts(
     prefix: Path, models: Path, scopes: tuple[Path, ...], *, mountinfo: bytes | None = None
 ) -> None:
     """Refuse overlapping roots and deletion scopes exposed through extra local mounts."""
-    try:
-        mounts = _parse_mounts(_MOUNTINFO.read_bytes() if mountinfo is None else mountinfo)
-    except OSError as error:
-        raise ValueError(f"Cannot inspect Linux mounts: {error}") from error
+    mounts = _observed_mounts(mountinfo)
     runtime_mount, runtime_root = _location(prefix, mounts)
     model_mount, model_root = _location(models, mounts)
     if runtime_mount.device == model_mount.device and _overlap(runtime_root, model_root):
         raise ValueError("The runtime prefix aliases the model root")
+    _require_unmounted(scopes, mounts)
+
+
+def require_unmounted_paths(scopes: tuple[Path, ...], *, mountinfo: bytes | None = None) -> None:
+    """Refuse paths with Linux mounts below them or aliases in the current namespace."""
+    _require_unmounted(scopes, _observed_mounts(mountinfo))
+
+
+def _observed_mounts(mountinfo: bytes | None) -> list[_Mount]:
+    try:
+        return _parse_mounts(_MOUNTINFO.read_bytes() if mountinfo is None else mountinfo)
+    except OSError as error:
+        raise ValueError(f"Cannot inspect Linux mounts: {error}") from error
+
+
+def _require_unmounted(scopes: tuple[Path, ...], mounts: list[_Mount]) -> None:
     for path in scopes:
         mount, location = _location(path, mounts)
         for other in mounts:

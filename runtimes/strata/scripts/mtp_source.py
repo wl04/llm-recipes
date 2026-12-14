@@ -2,10 +2,9 @@
 
 import ast
 import fcntl
-import hashlib
-import json
-import math
+import os
 import re
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -33,38 +32,9 @@ def tensor_hashes(fetch_script: Path) -> dict[str, str]:
 
 
 def validate(source: Path, url: str, hashes: dict[str, str]) -> None:
-    inventory = json.loads((source / "mtp-inventory.json").read_text())
-    manifest = json.loads((source / "mtp-manifest.json").read_text())
-    if not isinstance(inventory, dict) or inventory.get("repo") != url:
-        raise ValueError(f"Different MTP checkpoint at {source}")
-    if not isinstance(manifest, list) or len(manifest) != len(hashes):
-        raise ValueError(f"Incomplete tensor manifest at {source}")
-    seen = set()
-    for row in manifest:
-        if not isinstance(row, dict):
-            raise ValueError(f"Invalid tensor manifest at {source}")
-        name = row.get("name")
-        if not isinstance(name, str) or name not in hashes or name in seen:
-            raise ValueError(f"Unexpected tensor {name!r} at {source}")
-        seen.add(name)
-        relative = f"tensors/{name}.bin"
-        shape = row.get("shape")
-        path = source / relative
-        if (
-            row.get("file") != relative
-            or row.get("dtype") != "BF16"
-            or row.get("sha256") != hashes[name]
-            or not isinstance(shape, list)
-            or not shape
-            or not all(type(dim) is int and dim > 0 for dim in shape)
-            or not path.is_file()
-            or path.resolve() != path.absolute()
-            or path.stat().st_size != 2 * math.prod(shape)
-        ):
-            raise ValueError(f"Invalid MTP tensor metadata: {path}")
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != hashes[name]:
-                raise ValueError(f"MTP tensor checksum mismatch: {path}")
+    from strata_mtp_pin import validate_tensor_source
+
+    validate_tensor_source(source, url, hashes)
 
 
 def cache_path(models: Path, repository: str, revision: str) -> Path:
@@ -83,20 +53,83 @@ def shared_source(
     revision: str,
     hashes: dict[str, str],
     fetch: Callable[[Path], None],
+    *,
+    stage_pin: str | None = None,
 ) -> Path:
-    ready = cache_path(models, repository, revision)
+    from atomic_rename import rename_without_replacement
+    from model_artifacts import artifact_path
+    from paths import create_managed_directory
+
+    ready = artifact_path(
+        models, cache_path(models, repository, revision).relative_to(models).as_posix()
+    )
     parent = ready.parent
     url = f"https://huggingface.co/{repository}/resolve/{revision}/"
-    parent.mkdir(parents=True, exist_ok=True)
-    with (parent / f"{revision}.lock").open("a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
-        if ready.exists():
-            validate(ready, url, hashes)
-            print(f"Reusing verified MTP source: {ready}", flush=True)
+    create_managed_directory(parent)
+    directory = os.open(parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        lock = os.open(
+            f"{revision}.lock",
+            os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=directory,
+        )
+        try:
+            if not stat.S_ISREG(os.fstat(lock).st_mode):
+                raise ValueError(f"Invalid MTP writer guard: {parent}")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if ready.exists():
+                validate(ready, url, hashes)
+                print(f"Reusing verified MTP source: {ready}", flush=True)
+                return ready
+            if stage_pin is not None and not re.fullmatch(r"[a-f0-9]{64}", stage_pin):
+                raise ValueError("Invalid MTP source staging pin")
+            stage_key = f"{revision}.{stage_pin}" if stage_pin is not None else revision
+            partial = artifact_path(parent, f"{stage_key}.partial")
+            if partial.exists():
+                _require_safe_stage(partial)
+            marker = None
+            if stage_pin is not None:
+                marker = artifact_path(parent, f".{stage_key}.owner")
+                if marker.exists():
+                    info = marker.lstat()
+                    if (
+                        not stat.S_ISREG(info.st_mode)
+                        or info.st_nlink != 1
+                        or info.st_size != len(stage_pin)
+                        or marker.read_text() != stage_pin
+                    ):
+                        raise ValueError(f"Conflicting MTP source staging directory: {partial}")
+                elif partial.exists():
+                    raise ValueError(f"Unowned MTP source staging directory: {partial}")
+                else:
+                    with marker.open("x") as marker_file:
+                        marker_file.write(stage_pin)
+                        marker_file.flush()
+                        os.fsync(marker_file.fileno())
+                    os.fsync(directory)
+            print(f"Fetching MTP source into {partial}", flush=True)
+            fetch(partial)
+            validate(partial, url, hashes)
+            rename_without_replacement(directory, partial.name, ready.name)
+            if marker is not None:
+                marker.unlink()
+            os.fsync(directory)
             return ready
-        partial = parent / f"{revision}.partial"
-        print(f"Fetching MTP source into {partial}", flush=True)
-        fetch(partial)
-        validate(partial, url, hashes)
-        partial.rename(ready)
-        return ready
+        finally:
+            os.close(lock)
+    finally:
+        os.close(directory)
+
+
+def _require_safe_stage(stage: Path) -> None:
+    if not stage.is_dir():
+        raise ValueError(f"Invalid MTP staging directory: {stage}")
+    for folder, directories, files in os.walk(stage, followlinks=False):
+        for name in directories + files:
+            path = Path(folder) / name
+            info = path.lstat()
+            if not (
+                stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+            ):
+                raise ValueError(f"Unsafe MTP staging path: {path}")

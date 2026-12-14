@@ -297,15 +297,33 @@ Queries (`list`, `ps`, `status`, `readiness`) accept `--json` for machine-readab
 
 ### Terminal dashboard
 
-The first-run path is **install → Prepare → Start**. After the normal installation, run `llm-recipes tui`. It asks for Docker credentials before opening. Select your recipe on **Recipes**, preview and approve **Prepare**, then open **Configure launch** and select **Start**.
+After installation, run `llm-recipes tui`. It asks for Docker credentials before opening. Use **Add recipes** on **Recipes** to select entries from the bundled catalog. Review and approve **Prepare**, then open **Configure launch** and select **Start**.
 
-On **Recipes**, readiness appears before recipe metadata and is independent of whether an instance is running. Select a recipe to see its next action. Use **Readiness** or **Enter** on the row for the complete report, including the exact model, warnings, observation times, and follow-up actions. **Esc** returns to the dashboard; **r** starts a fresh inspection. Docker and device observations are shared within each refresh.
+**My recipes** starts empty. **Add recipes** can suggest recipes with prepared data or verified selections, but it does not enroll them. Use search, the engine filter, or **Show archived** to browse the catalog. **Save selection** changes only membership; **Refresh catalog** reads the installed snapshot without checking upstream. The selection survives reinstalling at the same runtime prefix. Missing or invalid members remain visible as **Unavailable**.
+
+On **Recipes**, the dashboard checks readiness only for available members. Select a recipe to see its next action. Use **Readiness** or **Enter** for the complete report, including the exact model, warnings, observation times, and follow-up actions. **Esc** returns to the dashboard; **r** starts a fresh inspection. Docker and device observations are shared within each refresh.
+
+**More → Remove from My recipes** hides a recipe without changing its data or selected runtime. Running instances stay visible on **Instances**. Use the catalog to access **Clean artifacts…** or **Remove data…** for a recipe outside your library.
 
 ![Recipes tab showing readiness and the selected recipe's launch action](../assets/tui/recipes.svg)
 
-Use **Tab** and **Shift+Tab** to move between controls and **?** for shortcuts. Use **Preparation jobs** on Recipes for preparation progress and logs. Use **Build jobs** on Runtimes for standalone build progress, logs, and verification. Press **j** in either tab to open its job list.
+Use **Tab** and **Shift+Tab** to move between controls and **?** for shortcuts. Open **Jobs** from any dashboard tab with **j**. Select a row and choose **Open job** for its details, progress, logs, or recovery actions. The list is independent of **My recipes**. **Esc** goes back without cancelling work.
 
-Select **Prepare** (or press **p**) on Recipes. If **Prepare** is not the next action, find it under **More**. Choose the data root and, for text-generation recipes, drafting and vision. These settings start from the recipe defaults and do not carry over to Configure launch. For ComfyUI, select the service image, smoke assets, or a workflow. Choose **Preview** to see the effective data root, release, image, and stages. Choose **Prepare** to approve the displayed plan; it does not start a service. Changing an input requires a fresh preview and approval. **Authenticate** refreshes sudo access without previewing or running anything; choose **Preview** again afterward. Choose **Cancel job** or wait before closing an active job. The preparation job list retains job details and logs and offers cancellation and reconciliation.
+Use **Archive…** to hide finished jobs without removing records. **Show archived** makes them visible again; clear their checks in **Archive…** to restore them. Active or unresolved jobs remain visible. Check individual jobs or use **Check finished**, then choose **Clean up…** to preview a group. Stop outside writers before confirming.
+
+- **Clear history** can remove completed recipe preparation records with their verified logs and exit receipts, independent finished pinned-runtime records, or a successful build's verified log. It keeps the build record and evidence needed for retry, publication, adoption and rollback. Archive protected rows instead.
+- **Remove leftovers** targets copied build contexts with ownership receipts. Unknown files and staging needed for recovery are not eligible.
+- **Discard unused candidate** targets the exact untagged image on its recorded Docker daemon. For a finished test batch, the preview also lists the generated trial worktrees, Git metadata and trial records it will remove. You cannot resume those trials. The build approval, test results, receipts, logs and model outputs stay in place. Docker layer savings are unknown.
+
+Disposal checks installed recipes, current and previous selections, jobs, Git worktrees and Docker consumers, including stopped containers and mounts. Missing ownership evidence, a modified worktree, an unresolved operation or an unknown consumer blocks disposal. Resolve an interrupted deletion before installing a snapshot that refers to its image. Reopen **Clean up…** to resume the same group. **Skip all untouched pending targets** keeps the pending targets without deleting them. It is unavailable if cleanup might already have started on those targets.
+
+Before choosing **Confirm exclusive disposal**, confirm there are no manual image ID references or references outside the reviewed installation and Git registry. Stop outside writers that can create references, containers, tags, or digests. Docker does not make the checks atomic with image deletion. Confirmation and recovery recheck the exact image and never force deletion or prune parent images.
+
+![Jobs showing candidate build and test, pinned runtime, and recipe preparation rows](../assets/tui/jobs.svg)
+
+Select **Prepare** (or press **p**) on Recipes. If **Prepare** is not the next action, find it under **More**. Choose the data root and, for text-generation recipes, drafting and vision. These settings start from the recipe defaults and do not carry over to Configure launch. For ComfyUI, select the service image, smoke assets, or a workflow. The initial preview uses the defaults and shows the effective data root, release, image, and stages. Choose **Preview** again after editing an input. Choose **Prepare** to approve the displayed plan; it does not start a service. Changing an input requires a fresh preview and approval. **Authenticate** refreshes sudo access without previewing or running anything; choose **Preview** again afterward. Choose **Hide progress** to return to the dashboard without cancelling preparation. **View job** opens its exact row in Jobs as soon as the job has an ID. The dashboard cannot quit while it owns active work. After a confirmed failure or cancellation, choose **Review retry…** in the job to preview the saved recipe and data root again. It does not start a new job until you approve.
+
+Recipe preparation records the image and artifact stages in one job. It reuses a verified matching image or supplies a missing declared tag through the reviewed local Docker Unix socket. It stops if it cannot confirm the daemon, tag, or immutable image. Managed builds under the same user account coordinate across installation prefixes. Keep other accounts, older versions of the tool, and raw Docker commands from writing the tag during preparation. Preparation never substitutes a candidate for a missing adopted image.
 
 ![Preparation plan in the terminal dashboard](../assets/tui/preparation.svg)
 
@@ -318,19 +336,37 @@ If readiness or Docker rejects the start, the form keeps your values and shows t
 
 ![Terminal dashboard Instances tab with an example coding server](../assets/tui/dashboard.svg)
 
-Use **Runtimes** to build a standalone image without choosing a recipe. Expand **Build source** to see or edit the checkout recorded by the installer. When running directly from source, the field starts with the current checkout. The build preview checks the checkout against the installation.
+**Runtimes** lists the bundled releases and shows the effective pins used by **My recipes**. Select a row to choose the runtime family and baseline. Choose **Details** for the full inventory entry and **Inspect image** to check the declared image on the local Docker daemon. Browsing needs no source checkout or model data and does not contact upstream.
 
-1. Choose a runtime family and build mode. **Exact pinned release** reads local tracked inputs for the selected release. **Latest compatible (upstream)** uses the selected baseline variant to check upstream. `default` is the family base. Only **Preview build** runs the lookup; it does not start a build.
-2. In **Review build**, check the resolved candidate, engine source, held components, base image, and requirements. Expand **Pinned inputs and fingerprints** for the full plan. Choose **Build image…**, then **Confirm build** to approve the preview. **Back** returns to setup with the same inputs. Preview again after leaving the review or changing a setting.
-3. Approval opens the exact build job. Use **Build jobs** to return to it later. Expand the list heading to see the checkout and installation it covers. **Refresh jobs** reloads the list, **Cancel job** requests cancellation, and **Reconcile** checks an interrupted attempt for durable completion evidence. None of these actions retries a build. Use the [standalone build CLI](#build-a-standalone-runtime) for explicit retries. **Build details** includes the immutable image ID for a successful job.
+Expand **Build source** to inspect or edit the checkout recorded by the installer, runtime family or baseline. When running directly from source, the checkout defaults to the current repository. The build preview checks it against the installation.
 
-![Runtime build setup with Preview build as the primary action](../assets/tui/runtime-build-setup.svg)
+Choose **Prepare pinned…** to review the installed release, declared tag, Docker daemon, and publication plan without choosing a recipe, a source checkout, or model data. Preparation reuses a verified matching image or publishes a missing declared tag. It does not replace conflicting or uncertain images. Publishing a missing tag requires direct access to the reviewed local Docker Unix socket. If that access is unavailable, preparation stops before building rather than switching daemons. The separate model-free device check also requires direct socket access and does not qualify an image for a recipe.
+
+From **Runtimes** or a successful candidate's build job, choose **Check runtime…**. Review the immutable image and Docker daemon, then choose **Run check**. The probe uses a GPU without fetching or mounting model data. A passing probe is not recipe verification.
+
+1. Select a release and choose **Build latest…** for the latest compatible stable release. **Build pinned…** uses the selected exact pin without an upstream lookup. The family base is not the latest release. Radiance supports pinned preparation only.
+2. Review the resolved candidate and requirements. Expand **Build details and pins** for the full plan. Choose **Build only** to approve one untagged image without model data, a GPU check or a change to a recipe's selected runtime. To include recipe tests in the same approval, select the recipes before approving.
+3. Choose **View build job** to select this build in **Jobs**. Open the job to inspect its immutable image ID and log. **Cancel job** requests cancellation; **Reconcile** checks an interrupted attempt for durable completion evidence. **Retry build** runs another attempt from the saved approval after a confirmed failure or cancellation. It does not look up releases or start tests.
+
+![Runtime build setup with latest and pinned build actions](../assets/tui/runtime-build-setup.svg)
 
 ![Runtime build review with the resolved candidate and separate approval action](../assets/tui/runtime-build-review.svg)
 
-#### Verify a runtime build with a recipe
+#### Test a candidate against selected recipes
 
-**Build: Image built** confirms that a job recorded the image. The separate **Recipe verification** section shows whether that image is verified for the selected recipe and data root. If only one installed recipe matches, the dashboard selects it. Choose **Change** beside **Data root** to edit the path, then press **Enter**. The local check reports missing inputs without starting verification. Expand **Verification details** for paths and diagnostics, or open **Build log** for the build output.
+In the build review, select compatible members of **My recipes**. No recipe starts selected. **Browse other recipes…** and **Show archived** let you add one-off targets without changing membership. Changing the data root or selection recalculates prerequisites and invalidates the previous review. Check the shared download total, conversions and GPU tests. **Recheck** repeats the inspection.
+
+The review can include missing locked Strata MTP tensors and CPU projectors, EXL3 sources for local conversion, or the ComfyUI smoke checkpoint. The job can skip a conditional MTP download when the candidate's converter and tensor pins match a verified donor. It does not fetch ComfyUI workflows or inputs for disabled features.
+
+Choose **Build & test** to approve the build and the displayed tests together. Tests run sequentially against one image. They never adopt a runtime or start a persistent service. Choose **Hide progress** to leave approved work running. The combined row in **Jobs** shows progress and opens the saved results.
+
+To reuse an image, choose **Test existing image…** in **Runtimes** and select a successful build. **New tests…** starts another selection on the same image and data root. **Revise tests…** replaces pending targets only after approval. **Review failed** limits the review to confirmed failures. Choose **Test** to approve without rebuilding. For a current pass, select the verified recipe and choose **Use for this recipe…** to review adoption separately.
+
+Use **Reconcile** after an interruption to restore an unstarted test or recover a recorded outcome without running tests. If the evidence is inconclusive, the job stays unresolved. **Authenticate** refreshes credentials without running tests; review unapproved work again afterward.
+
+#### Recover an earlier single-recipe trial
+
+Open the build in **Jobs** and choose **Earlier trial recovery…**. **Image built** confirms only the image. The trial section shows verification for the selected recipe and data root. Choose **Change** beside **Data root** to edit the path, then press **Enter**. Expand **Verification details** for paths and diagnostics, or open **Build log** for the build output.
 
 1. Choose **Review preparation** if the check reports missing inputs. The preview targets the installed recipe and selected data root, not the candidate. Review the plan and approve **Prepare**. Return to the job to recheck those inputs. **Preparation…** also opens this review from a job that offers **Verify recipe**, **Verify existing image**, or **Resume verification**.
 2. Choose **Verify recipe**, **Verify existing image**, or **Resume verification**, then **Run verification**. Verification prepares candidate artifacts from local inputs and runs a GPU smoke test. The dashboard shows live output and stays open until the process exits. Choose **Authenticate** from the review if sudo credentials need renewal. After a failure, read the output and return to the job for a fresh check before retrying.

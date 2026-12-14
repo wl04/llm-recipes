@@ -16,8 +16,9 @@ import pi_config
 import pytest
 import tui
 from docker_endpoint import DockerEngine
+from jobs_tui import JobsView
 from launcher import LaunchOptions, Recipe
-from preparation_tui import PreparationJobsScreen, PreparationScreen
+from preparation_tui import PreparationScreen
 from readiness import HostChecks, ReadinessReport
 from removal_tui import RemovalScreen
 from serving_start import ServingContainer
@@ -82,6 +83,78 @@ def make_app() -> SilentApp:
     return SilentApp()
 
 
+@pytest.mark.parametrize("size", [(60, 20), (80, 24)])
+def test_catalog_save_preserves_checked_recipe_hidden_by_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    from recipe_library import CatalogEntry, LibraryObservation, read_membership
+    from textual.widgets import SelectionList
+
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path))
+    monkeypatch.setattr(
+        "recipe_library_tui.observe_catalog",
+        lambda *_: LibraryObservation(
+            None, {"alpha": CatalogEntry(RECIPE), "beta": CatalogEntry(OTHER_RECIPE)}
+        ),
+    )
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test(size=size) as pilot:
+            assert await pilot.click("#recipe-library")
+            async with asyncio.timeout(5):
+                while app.screen.query_one("#catalog-save", Button).disabled:
+                    await pilot.pause()
+            assert read_membership(tmp_path) is None
+            choices = app.screen.query_one(SelectionList)
+            choices.focus()
+            await pilot.press("space")
+            assert await pilot.click("#catalog-search")
+            await pilot.press("b", "e", "t", "a")
+            assert choices.option_count == 1
+
+            assert await pilot.click("#catalog-save")
+
+            assert read_membership(tmp_path) == ("alpha",)
+
+    asyncio.run(scenario())
+
+
+def test_library_refresh_checks_only_available_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from recipe_library import CatalogEntry, LibraryObservation
+
+    monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path))
+    monkeypatch.setattr(
+        tui,
+        "observe_library",
+        lambda *_: LibraryObservation(
+            ("alpha", "missing"),
+            {"alpha": CatalogEntry(RECIPE), "missing": CatalogEntry(None, reason="Not installed")},
+        ),
+    )
+    monkeypatch.setattr(tui, "inspect_host", Mock())
+    probe = Mock(side_effect=ValueError("Fixture readiness failure"))
+    monkeypatch.setattr(tui, "load_readiness", probe)
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            app.load_recipes(app._recipe_generation)
+            async with asyncio.timeout(5):
+                while not probe.called:
+                    await pilot.pause()
+
+            probe.assert_called_once()
+            assert probe.call_args.args[0] == RECIPE
+            rows = app.query_one("#recipe-table", DataTable)
+            assert rows.row_count == 2
+            assert rows.get_cell("missing", "readiness") == "Unavailable"
+
+    asyncio.run(scenario())
+
+
 def test_recipe_refresh_retains_selection_when_recipe_order_changes() -> None:
     async def scenario() -> None:
         app = make_app()
@@ -97,32 +170,100 @@ def test_recipe_refresh_retains_selection_when_recipe_order_changes() -> None:
     asyncio.run(scenario())
 
 
-def test_preparation_jobs_are_accessible_without_a_selected_recipe() -> None:
+def test_refresh_reloads_active_workspace_and_restores_focus_after_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def scenario() -> None:
         app = make_app()
         async with app.run_test(size=(60, 20)) as pilot:
-            assert app.query_one("#recipe-table", DataTable).row_count == 0
+            table = app.query_one("#recipe-table", DataTable)
+            table.focus()
+            recipes = Mock()
+            monkeypatch.setattr(app, "refresh_all", recipes)
+            await pilot.press("r")
+            recipes.assert_called_once()
 
-            assert await pilot.click("#recipe-preparation-jobs")
-            assert isinstance(app.screen, PreparationJobsScreen)
-            await pilot.press("escape", "j")
-            assert isinstance(app.screen, PreparationJobsScreen)
+            await pilot.press("j")
+            jobs = Mock()
+            monkeypatch.setattr(app.query_one(JobsView), "refresh_jobs", jobs)
+            await pilot.press("r")
+            jobs.assert_called_once()
+            await pilot.press("escape")
+            assert table.has_focus
 
     asyncio.run(scenario())
 
 
-def test_instance_workspace_has_no_jobs_entry() -> None:
+@pytest.mark.parametrize("tab", ["recipes", "instances", "runtimes"])
+def test_jobs_shortcut_opens_same_workspace_from_each_tab(tab: str) -> None:
     async def scenario() -> None:
         app = make_app()
         async with app.run_test(size=(60, 20)) as pilot:
             dashboard = app.screen
-            app.query_one(TabbedContent).active = "instances"
+            tabs = app.query_one(TabbedContent)
+            tabs.active = tab
             await pilot.pause()
 
             await pilot.press("j")
 
             assert app.screen is dashboard
-            assert not app.query("#dashboard-jobs")
+            assert tabs.active == "dashboard-jobs"
+            assert app.query_one("#recipe-table", DataTable).row_count == 0
+            await pilot.press("escape")
+            assert tabs.active == tab
+
+    asyncio.run(scenario())
+
+
+def test_jobs_shortcut_leaves_runtime_source_input_unchanged_except_typed_key() -> None:
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            from textual.widgets import Collapsible
+
+            tabs = app.query_one(TabbedContent)
+            tabs.active = "runtimes"
+            app.query_one("#runtime-source-details", Collapsible).collapsed = False
+            field = app.query_one("#runtime-source", Input)
+            field.value = ""
+            field.focus()
+            await pilot.pause()
+
+            await pilot.press("j")
+
+            assert field.value == "j"
+            assert tabs.active == "runtimes"
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_refuses_to_quit_when_the_command_palette_covers_active_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from job_cleanup_tui import JobCleanupScreen
+    from textual.app import App
+
+    quit_app = AsyncMock()
+    monkeypatch.setattr(App, "action_quit", quit_app)
+
+    async def scenario() -> None:
+        app = make_app()
+        async with app.run_test(size=(60, 20)) as pilot:
+            cleanup = JobCleanupScreen(tmp_path, ())
+            await app.push_screen(cleanup)
+            await app.workers.wait_for_complete()
+            cleanup.busy = True
+            await pilot.press("ctrl+p")
+            assert app.screen is not cleanup
+            assert cleanup in app.screen_stack
+
+            await app.action_quit()
+
+            quit_app.assert_not_awaited()
+            status = cleanup.query_one("#job-cleanup-status", Static)
+            assert "Cleanup is running" in str(status.content)
 
     asyncio.run(scenario())
 
@@ -360,7 +501,12 @@ def test_start_selected_without_focused_row_does_not_run_any_command(
     asyncio.run(scenario())
 
 
-def test_prepare_key_opens_selected_recipe_only_on_recipes_tab() -> None:
+def test_prepare_key_opens_selected_recipe_only_on_recipes_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    preview = Mock(side_effect=ValueError("Fixture preview failure"))
+    monkeypatch.setattr("preparation_tui.plan_recipe_preparation", preview)
+
     async def scenario() -> None:
         app = make_app()
         async with app.run_test() as pilot:
@@ -382,6 +528,8 @@ def test_prepare_key_opens_selected_recipe_only_on_recipes_tab() -> None:
             assert isinstance(screen, PreparationScreen)
             assert screen.recipe == RECIPE
             assert screen.query_one("#prep-confirm", Button).disabled
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
+            preview.assert_called_once()
 
     asyncio.run(scenario())
 
@@ -395,6 +543,9 @@ def test_configure_launch_uses_recipe_defaults_independently_of_prepare(
     alias = tmp_path / "alias"
     alias.symlink_to(models, target_is_directory=True)
     monkeypatch.setattr(tui, "DEFAULT_MODELS", alias)
+    monkeypatch.setattr(
+        "preparation_tui.plan_recipe_preparation", Mock(side_effect=ValueError("Fixture preview"))
+    )
     monkeypatch.setattr(tui, "load_instances", list)
     launched: list[LaunchOptions] = []
     monkeypatch.setattr(tui, "launch_recipe", lambda recipe, options: launched.append(options))
@@ -411,6 +562,7 @@ def test_configure_launch_uses_recipe_defaults_independently_of_prepare(
             await pilot.press("escape", "p")
             prepare = app.screen
             assert isinstance(prepare, PreparationScreen)
+            await asyncio.wait_for(app.workers.wait_for_complete(), 5)
             assert prepare.query_one("#prep-draft", Switch).value is True
             assert prepare.query_one("#prep-vision", Select).value == "off"
             prepare.query_one("#prep-draft", Switch).value = False
@@ -435,7 +587,12 @@ def test_configure_launch_uses_recipe_defaults_independently_of_prepare(
 
 
 @pytest.mark.parametrize(("key", "prefix"), [("p", "prep"), ("s", "launch")])
-def test_recipe_form_hides_unsupported_controls_for_radiance(key: str, prefix: str) -> None:
+def test_recipe_form_hides_unsupported_controls_for_radiance(
+    key: str, prefix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "preparation_tui.plan_recipe_preparation", Mock(side_effect=ValueError("Fixture preview"))
+    )
     recipe = replace(RECIPE, adapter="radiance", engine="radiance", draft="off")
 
     async def scenario() -> None:

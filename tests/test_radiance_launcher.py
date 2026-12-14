@@ -178,6 +178,7 @@ def test_image_check_uses_immutable_image_and_scoped_gpu_without_model_mounts(
 
 
 def test_run_image_check_removes_expired_probe_on_original_daemon(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     device = RadianceDevice(Path("/dev/dri/renderD130"), "GPU-123456789abcdef0", (101, 103))
@@ -187,7 +188,9 @@ def test_run_image_check_removes_expired_probe_on_original_daemon(
     monkeypatch.setattr(DockerEngine, "current", Mock(return_value=engine))
     identity = "b" * 64
     create = Mock(return_value=ServingContainer(identity, engine))
-    monkeypatch.setattr(build_runtime, "create_serving_container", create, raising=False)
+    monkeypatch.setattr(build_runtime, "create_labeled_container", create)
+    monkeypatch.setattr(DockerEngine, "identity", lambda self: "test-daemon")
+    monkeypatch.setattr(build_runtime, "runtime_prefix", lambda: tmp_path)
     run = Mock(
         side_effect=[subprocess.TimeoutExpired("docker", 65), subprocess.CompletedProcess([], 0)]
     )
@@ -196,19 +199,39 @@ def test_run_image_check_removes_expired_probe_on_original_daemon(
     with pytest.raises(subprocess.TimeoutExpired):
         build_runtime.run_radiance_image_check("sha256:" + "a" * 64)
 
+    assert not serving_creations(tmp_path)
     probe, cleanup = (call.args[0] for call in run.call_args_list)
     assert probe == engine.argv("container", "start", "--attach", identity)
-    assert cleanup == [
-        "sudo",
-        "-n",
-        "docker",
-        "--host",
-        endpoint,
-        "container",
-        "rm",
-        "--force",
-        identity,
-    ]
+    assert cleanup == engine.argv("container", "rm", "--force", identity)
+
+
+def test_run_image_check_confirms_absence_when_cli_needs_to_authenticate_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    device = RadianceDevice(Path("/dev/dri/renderD130"), "GPU-123456789abcdef0", (101, 103))
+    monkeypatch.setattr(build_runtime, "radiance_device", lambda: device)
+    engine = DockerEngine("unix:///run/test/docker.sock", interactive=True)
+    monkeypatch.setattr(DockerEngine, "current", Mock(return_value=engine))
+    identity = "b" * 64
+    monkeypatch.setattr(
+        build_runtime,
+        "create_labeled_container",
+        Mock(return_value=ServingContainer(identity, engine)),
+    )
+    monkeypatch.setattr(DockerEngine, "identity", lambda self: "test-daemon")
+    monkeypatch.setattr(build_runtime, "runtime_prefix", lambda: tmp_path)
+
+    def docker(command: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
+        if "start" in command:
+            return subprocess.CompletedProcess(command, 0)
+        if "-n" in command:
+            return subprocess.CompletedProcess(command, 1, stderr="sudo: a password is required")
+        return subprocess.CompletedProcess(command, 1, stderr=f"No such container: {identity}")
+
+    monkeypatch.setattr(subprocess, "run", docker)
+
+    assert build_runtime.run_radiance_image_check("sha256:" + "a" * 64) == 0
+    assert not serving_creations(tmp_path)
 
 
 def test_run_image_check_does_not_start_when_creation_is_unconfirmed(
@@ -221,7 +244,7 @@ def test_run_image_check_does_not_start_when_creation_is_unconfirmed(
     observe = Mock(side_effect=subprocess.TimeoutExpired("docker create", 15))
     monkeypatch.setattr(DockerEngine, "observe", observe)
     monkeypatch.setattr(DockerEngine, "identity", Mock(return_value="test-daemon"))
-    monkeypatch.setattr(paths, "runtime_prefix", lambda: tmp_path)
+    monkeypatch.setattr(build_runtime, "runtime_prefix", lambda: tmp_path)
     run = Mock()
     monkeypatch.setattr(subprocess, "run", run)
 

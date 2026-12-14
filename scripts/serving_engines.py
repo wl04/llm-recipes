@@ -9,7 +9,7 @@ import os
 import re
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -21,7 +21,7 @@ _REGISTRY = "serving-engines"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _MAX_RECORD_BYTES = 4096
 CREATION_LABEL = "io.llm-recipes.serve-creation"
-_CREATION_RECORD = re.compile(r"[a-f0-9]{64}\.([a-f0-9]{32})\.creating")
+_CREATION_RECORD = re.compile(r"[a-f0-9]{64}\.([a-f0-9]{32})\.(creating|probing)")
 
 
 @dataclass(frozen=True)
@@ -145,10 +145,8 @@ def _read_record(directory: int, name: str) -> tuple[str, str]:
 
 
 @contextmanager
-def _claim_engine(
-    prefix: Path, engine: DockerEngine, daemon: str, *, new: bool = True
-) -> Iterator[tuple[int, str]]:
-    name, content = _record(engine.endpoint, daemon)
+def _engine_registry(prefix: Path, engine: DockerEngine, daemon: str) -> Iterator[tuple[int, str]]:
+    name, _ = _record(engine.endpoint, daemon)
     with (
         file_guard(prefix / "locks" / f"serving-{name}.lock", exclusive=True),
         _registry(prefix, create=True) as directory,
@@ -158,12 +156,25 @@ def _claim_engine(
         try:
             _, previous = _read_record(directory, name)
         except FileNotFoundError:
-            if not new:
-                raise ValueError(f"Missing serving daemon claim: {engine.endpoint}") from None
-            _publish_record(directory, name, content)
+            pass
         else:
             if previous != daemon:
                 raise ValueError(f"Cannot confirm serving daemon {previous} at {engine.endpoint}")
+        yield directory, name
+
+
+@contextmanager
+def _claim_engine(
+    prefix: Path, engine: DockerEngine, daemon: str, *, new: bool = True
+) -> Iterator[tuple[int, str]]:
+    name, content = _record(engine.endpoint, daemon)
+    with _engine_registry(prefix, engine, daemon) as (directory, _):
+        try:
+            _read_record(directory, name)
+        except FileNotFoundError:
+            if not new:
+                raise ValueError(f"Missing serving daemon claim: {engine.endpoint}") from None
+            _publish_record(directory, name, content)
         yield directory, name
 
 
@@ -174,11 +185,14 @@ def remember_serving_engine(prefix: Path, engine: DockerEngine, daemon: str) -> 
 
 
 @contextmanager
-def pending_serving_create(prefix: Path, engine: DockerEngine, daemon: str) -> Iterator[str]:
-    """Retain a crash marker unless the caller verifies the new container on the claimed daemon."""
-    with _claim_engine(prefix, engine, daemon) as (directory, name):
+def _pending_container(
+    prefix: Path, engine: DockerEngine, daemon: str, *, probe: bool
+) -> Iterator[str]:
+    claim = _engine_registry if probe else _claim_engine
+    with claim(prefix, engine, daemon) as (directory, name):
         operation = uuid4().hex
-        intent = f"{Path(name).stem}.{operation}.creating"
+        suffix = "probing" if probe else "creating"
+        intent = f"{Path(name).stem}.{operation}.{suffix}"
         _publish_record(
             directory, intent, json.dumps([engine.endpoint, daemon, operation]).encode()
         )
@@ -188,6 +202,20 @@ def pending_serving_create(prefix: Path, engine: DockerEngine, daemon: str) -> I
             os.fsync(directory)
         except OSError as error:
             raise ValueError(f"Cannot retire serving creation record: {intent}: {error}") from error
+
+
+def pending_serving_create(
+    prefix: Path, engine: DockerEngine, daemon: str
+) -> AbstractContextManager[str]:
+    """Retain a crash marker unless the caller verifies the new container on the claimed daemon."""
+    return _pending_container(prefix, engine, daemon, probe=False)
+
+
+def pending_device_probe(
+    prefix: Path, engine: DockerEngine, daemon: str
+) -> AbstractContextManager[str]:
+    """Retain recovery evidence until the probe is absent, without a permanent serving claim."""
+    return _pending_container(prefix, engine, daemon, probe=True)
 
 
 def _saved_engines(prefix: Path) -> dict[DockerEngine, str]:
@@ -202,7 +230,7 @@ def _saved_engines(prefix: Path) -> dict[DockerEngine, str]:
         for name in records:
             if re.fullmatch(r"\.[0-9a-f]{32}\.tmp", name):
                 continue
-            if name.endswith(".creating"):
+            if name.endswith((".creating", ".probing")):
                 raise ValueError(
                     f"Unresolved serving container creation: {prefix / _REGISTRY / name}"
                 )
@@ -240,20 +268,24 @@ def _read_creation(directory: int, name: str) -> ServingCreation:
     return ServingCreation(endpoint, daemon, operation)
 
 
-def serving_creations(prefix: Path) -> tuple[ServingCreation, ...]:
-    """List unresolved creations without contacting Docker."""
+def _creation_records(prefix: Path) -> tuple[tuple[str, ServingCreation], ...]:
     with _registry(prefix, create=False) as directory:
         if directory is None:
             return ()
         try:
-            pending: list[ServingCreation] = []
+            pending: list[tuple[str, ServingCreation]] = []
             for name in sorted(os.listdir(directory)):
-                if name.endswith(".creating"):
+                if name.endswith((".creating", ".probing")):
                     with suppress(FileNotFoundError):
-                        pending.append(_read_creation(directory, name))
+                        pending.append((name, _read_creation(directory, name)))
             return tuple(pending)
         except OSError as error:
             raise ValueError(f"Cannot read pending serving creations: {error}") from error
+
+
+def serving_creations(prefix: Path) -> tuple[ServingCreation, ...]:
+    """List unresolved creations and probes without contacting Docker."""
+    return tuple(record for _, record in _creation_records(prefix))
 
 
 def verify_created_container(
@@ -276,13 +308,20 @@ def reconcile_serving_create(
     """Retire verified creation evidence, or confirm absence after a known failed request."""
     if not re.fullmatch(r"[a-f0-9]{32}", operation):
         raise ValueError("Invalid serving creation ID")
-    matching = [item for item in serving_creations(prefix) if item.operation == operation]
+    matching = [
+        (name, item) for name, item in _creation_records(prefix) if item.operation == operation
+    ]
     if len(matching) != 1:
         raise ValueError(f"Serving creation is missing or ambiguous: {operation}")
-    (creation,) = matching
+    ((name, creation),) = matching
+    probe = name.endswith(".probing")
     engine = DockerEngine(creation.endpoint, interactive=False)
-    with _claim_engine(prefix, engine, creation.daemon, new=False) as (directory, claim):
-        name = f"{Path(claim).stem}.{operation}.creating"
+    registry = (
+        _engine_registry(prefix, engine, creation.daemon)
+        if probe
+        else _claim_engine(prefix, engine, creation.daemon, new=False)
+    )
+    with registry as (directory, _):
         if _read_creation(directory, name) != creation:
             raise ValueError(f"Serving creation record changed: {operation}")
         if engine.identity() != creation.daemon:
@@ -298,6 +337,8 @@ def reconcile_serving_create(
             "--filter",
             f"label={CREATION_LABEL}={operation}",
         ).split()
+        if probe and not confirm_not_created:
+            raise ValueError("Confirm the device probe is absent before retiring its record")
         if confirm_not_created:
             if identities:
                 raise ValueError(

@@ -1,9 +1,11 @@
 import hashlib
 import json
+import re
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -233,3 +235,36 @@ def test_start_command_refuses_damaged_optional_checkpoint_for_trial(
 
     with pytest.raises(ValueError, match="checksum"):
         start_command(recipe, options, groups=[], uid=1000, gid=1000)
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+@pytest.mark.parametrize("truncated", [False, True])
+def test_run_distinguishes_generation_failure_when_exact_isolate_cleanup_fails(
+    recipe: Recipe,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cleanup_fails: bool,
+    truncated: bool,
+) -> None:
+    from trial_process import StoppedTrialFailure
+
+    lifecycle = Mock()
+    lifecycle.start.return_value.meta = {"image_id": IMAGE}
+    if cleanup_fails:
+        lifecycle.stop.side_effect = ValueError("cleanup failed")
+    monkeypatch.setattr(smoke, "ContainerControl", lambda *args, **kwargs: lifecycle)
+    monkeypatch.setattr(smoke, "maintain_sudo_ticket", lambda _: nullcontext())
+    monkeypatch.setattr(smoke, "check_service", lambda *args: {})
+    generation_error = (
+        IncompleteRead(b"partial", 8) if truncated else ValueError("generation failed")
+    )
+    monkeypatch.setattr(smoke, "check_generation", Mock(side_effect=generation_error))
+
+    message = "cleanup failed" if cleanup_fails else str(generation_error)
+    with pytest.raises(ValueError, match=re.escape(message)) as error:
+        smoke.run(recipe, tmp_path / "live", IMAGE, "test", inputs_sha256="test")
+
+    assert isinstance(error.value, StoppedTrialFailure) is not cleanup_fails
+    assert message in str(error.value)
+    lifecycle.stop.assert_called_once_with()
+    assert list(tmp_path.rglob("acceptance.json")) == []

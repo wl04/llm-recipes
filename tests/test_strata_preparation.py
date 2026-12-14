@@ -1,10 +1,12 @@
 """Preparation integrity and interrupted-download handling without model downloads."""
 
 import hashlib
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import strata_downloads
 from test_strata import RUNTIME, UNSLOTH, load_module
 
 prepare = load_module("strata_prepare", RUNTIME / "scripts/prepare_models.py")
@@ -30,7 +32,7 @@ def test_prepare_weights_uses_one_source_bundle_for_two_recipes(tmp_path: Path) 
     source.write_bytes(payload)
 
     with patch.object(
-        prepare.urllib.request, "urlopen", side_effect=AssertionError("unexpected download")
+        urllib.request, "urlopen", side_effect=AssertionError("unexpected download")
     ) as request:
         prepare.prepare_weights(tmp_path / "recipes/one", lock, None)
         prepare.prepare_weights(tmp_path / "recipes/two", lock, None)
@@ -45,8 +47,8 @@ def test_download_reuses_verified_existing_file(tmp_path: Path) -> None:
     path.write_bytes(b"weights")
     digest = hashlib.sha256(b"weights").hexdigest()
 
-    with patch.object(prepare.urllib.request, "urlopen") as request:
-        prepare.download("https://example.invalid/model", path, 7, digest)
+    with patch.object(urllib.request, "urlopen") as request:
+        strata_downloads.download("https://example.invalid/model", path, 7, digest)
 
     request.assert_not_called()
 
@@ -56,7 +58,7 @@ def test_download_rejects_corrupt_existing_file(tmp_path: Path) -> None:
     path.write_bytes(b"damaged")
 
     with pytest.raises(ValueError, match="checksum"):
-        prepare.download("https://example.invalid/model", path, 7, "0" * 64)
+        strata_downloads.download("https://example.invalid/model", path, 7, "0" * 64)
 
     assert path.read_bytes() == b"damaged"
 
@@ -66,8 +68,8 @@ def test_download_publishes_verified_partial_without_network(tmp_path: Path) -> 
     partial = path.with_name(path.name + ".part")
     partial.write_bytes(b"weights")
 
-    with patch.object(prepare.urllib.request, "urlopen") as request:
-        prepare.download(
+    with patch.object(urllib.request, "urlopen") as request:
+        strata_downloads.download(
             "https://example.invalid/model", path, 7, hashlib.sha256(b"weights").hexdigest()
         )
 
@@ -81,10 +83,10 @@ def test_download_rejects_ignored_resume_range(tmp_path: Path) -> None:
     partial = path.with_name(path.name + ".part")
     partial.write_bytes(b"wei")
 
-    with patch.object(prepare.urllib.request, "urlopen") as request:
+    with patch.object(urllib.request, "urlopen") as request:
         request.return_value.__enter__.return_value.status = 200
         with pytest.raises(ValueError, match="resume range"):
-            prepare.download("https://example.invalid/model", path, 7, "0" * 64)
+            strata_downloads.download("https://example.invalid/model", path, 7, "0" * 64)
 
     assert partial.read_bytes() == b"wei"
     assert not path.exists()
@@ -94,12 +96,12 @@ def test_download_resumes_and_verifies_response(tmp_path: Path) -> None:
     path = tmp_path / "model"
     path.with_name(path.name + ".part").write_bytes(b"wei")
 
-    with patch.object(prepare.urllib.request, "urlopen") as request:
+    with patch.object(urllib.request, "urlopen") as request:
         response = request.return_value.__enter__.return_value
         response.status = 206
         response.headers = {"Content-Range": "bytes 3-6/7"}
         response.read.side_effect = [b"ghts", b""]
-        prepare.download(
+        strata_downloads.download(
             "https://example.invalid/model", path, 7, hashlib.sha256(b"weights").hexdigest()
         )
 
@@ -116,10 +118,10 @@ def test_download_preserves_conflicting_file_created_during_fetch(tmp_path: Path
         path.write_bytes(b"damaged")
         return next(chunks)
 
-    with patch.object(prepare.urllib.request, "urlopen") as request:
+    with patch.object(urllib.request, "urlopen") as request:
         request.return_value.__enter__.return_value.read.side_effect = read
         with pytest.raises(ValueError, match="checksum"):
-            prepare.download("https://example.invalid/model", path, 7, digest)
+            strata_downloads.download("https://example.invalid/model", path, 7, digest)
 
     assert path.read_bytes() == b"damaged"
     assert path.with_suffix(".part").read_bytes() == b"weights"
@@ -229,7 +231,7 @@ def test_prepare_records_selected_lock_without_touching_baseline(
         patch.object(prepare, "shared_source", return_value=tmp_path / "shared-source"),
         patch.object(prepare, "tensor_hashes", return_value={}),
         patch.object(prepare, "pinned_mtp_revision", return_value=lock["mtp"]["revision"]),
-        patch.object(prepare, "download", download),
+        patch.object(strata_downloads, "download", download),
         patch.object(prepare, "prepare_projector") as projector,
         patch.object(prepare.subprocess, "run", run),
         patch.object(prepare.shutil, "copyfile", copy),
@@ -370,7 +372,7 @@ def test_prepare_weights_refuses_to_fetch_file_absent_after_preview(tmp_path: Pa
     }
     root = tmp_path / "recipes/test"
     with (
-        patch.object(prepare.urllib.request, "urlopen") as fetch,
+        patch.object(urllib.request, "urlopen") as fetch,
         pytest.raises(ValueError, match="preview again"),
     ):
         prepare.prepare_weights(root, lock, None, approved_downloads=frozenset())
@@ -417,7 +419,7 @@ def test_prepare_weights_ignores_other_bundles_when_locked_source_is_missing(
     lock = {"model_id": "new", "repository": "test/weights", "revision": "rev", "files": [item]}
     target = tmp_path / "models/new" / filename
 
-    with patch.object(prepare.urllib.request, "urlopen") as request:
+    with patch.object(urllib.request, "urlopen") as request:
         request.return_value.__enter__.return_value.read.side_effect = [b"weights", b""]
         prepare.prepare_weights(root, lock, None)
 
@@ -435,3 +437,36 @@ def test_iq4_recipe_uses_its_own_pack_directory() -> None:
     args = prepare.pack_arguments(lock, Path("/models/recipes/new"))
     assert args[3] == "/models/recipes/new/prepared/base/packs/iq4_xs"
     assert "--compat-bf16" in args
+
+
+def test_fetch_strata_source_rejects_destination_replacement_during_download(
+    tmp_path: Path,
+) -> None:
+    from io import BytesIO
+
+    root = tmp_path / "root"
+    destination = root / "models"
+    destination.mkdir(parents=True)
+    payload = b"content"
+    source = strata_downloads.StrataDownload(
+        destination / "model.gguf",
+        "org/repo",
+        "a" * 40,
+        "model.gguf",
+        len(payload),
+        hashlib.sha256(payload).hexdigest(),
+    )
+    info = root.stat()
+
+    def changed(*args: object, **kwargs: object) -> BytesIO:
+        destination.rename(root / "old")
+        destination.mkdir()
+        return BytesIO(payload)
+
+    with (
+        patch.object(urllib.request, "urlopen", changed),
+        pytest.raises(ValueError, match="destination changed"),
+    ):
+        strata_downloads.fetch_strata_source(root, source, identity=(info.st_dev, info.st_ino))
+
+    assert list(destination.iterdir()) == []

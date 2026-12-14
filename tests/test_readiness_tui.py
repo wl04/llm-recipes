@@ -11,6 +11,7 @@ import readiness
 import tui
 from launcher import discover_recipes, resolve_launch_options
 from preparation_tui import PreparationScreen
+from recipe_library import CatalogEntry, LibraryObservation
 from textual.widgets import DataTable, Static
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -238,7 +239,10 @@ def test_load_recipes_shares_host_observation_when_refresh_contains_multiple_rec
 ) -> None:
     recipes = {RECIPE.name: RECIPE, "other": replace(RECIPE, name="other")}
     observations: list[readiness.HostChecks] = []
-    monkeypatch.setattr(tui, "load_recipes", lambda: recipes)
+    library = LibraryObservation(
+        tuple(recipes), {name: CatalogEntry(recipe) for name, recipe in recipes.items()}
+    )
+    monkeypatch.setattr(tui, "observe_library", lambda *_: library)
 
     def inspect(recipe: object, host: readiness.HostChecks) -> readiness.ReadinessReport:
         observations.append(host)

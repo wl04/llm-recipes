@@ -21,6 +21,7 @@ def isolated_launcher_environment(tmp_path_factory: pytest.TempPathFactory) -> I
 @pytest.fixture(autouse=True)
 def isolated_runtime_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_RECIPES_RUNTIME", str(tmp_path / "runtime-prefix"))
+    monkeypatch.setattr("lifecycle_locks._publication_lock_root", lambda: tmp_path / "image-locks")
 
 
 @pytest.fixture

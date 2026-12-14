@@ -8,7 +8,7 @@ import doctor
 import pytest
 import readiness
 import recipe_preparation
-from build_runtime import plan_build
+from build_runtime import BUILD_INPUTS_LABEL, plan_build
 from launcher import Recipe, discover_recipes, resolve_launch_options, start_command
 from runtime_selection_fixtures import selection_record
 
@@ -63,7 +63,9 @@ def _mock_readiness(monkeypatch: pytest.MonkeyPatch, recipe: Recipe) -> None:
 
     monkeypatch.setattr(doctor, "inspect_command", observe)
     build = plan_build(recipe.runtime_source, recipe.runtime_directory)
-    monkeypatch.setattr(recipe_preparation, "_build_label", lambda _: build.fingerprint)
+    monkeypatch.setattr(
+        recipe_preparation, "_build_labels", lambda _: {BUILD_INPUTS_LABEL: build.fingerprint}
+    )
     monkeypatch.setattr(recipe_preparation, "_docker_image_id", lambda _: recipe.image)
 
 

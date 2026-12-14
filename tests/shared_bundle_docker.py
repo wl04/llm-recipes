@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sys
+import urllib.request
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -107,7 +108,7 @@ def run_preparation(state: Path, args: list[str]) -> None:
         patch.object(prepare, "RUNTIME", runtime),
         patch.object(prepare, "Path", image_path),
         patch.object(prepare.subprocess, "run", pack),
-        patch.object(prepare.urllib.request, "urlopen", reject_fetch),
+        patch.object(urllib.request, "urlopen", reject_fetch),
     ):
         prepare.prepare(
             recipe, root, use_draft=False, use_vision=False, approved_downloads=frozenset()
@@ -139,9 +140,17 @@ def docker(state: Path, args: list[str]) -> None:
                 print(IMAGE_ID)
             elif template == "{{json .}}":
                 print(json.dumps({"Id": IMAGE_ID, "RepoDigests": []}))
+            elif template == "{{json .Config.Labels}}":
+                print(
+                    json.dumps(
+                        {
+                            "io.llm-recipes.build-inputs": os.environ["FAKE_BUILD_FINGERPRINT"],
+                            "io.llm-recipes.build-target": image_tag,
+                        }
+                    )
+                )
             else:
-                assert "io.llm-recipes.build-inputs" in template
-                print(os.environ["FAKE_BUILD_FINGERPRINT"])
+                raise AssertionError(f"Unexpected image inspection template: {template}")
         case ["run", *command]:
             run_preparation(state, command)
         case ["container", "create", *command]:

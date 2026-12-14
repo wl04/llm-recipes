@@ -58,6 +58,7 @@ class RuntimeTrialRunScreen(ModalScreen[bool]):
         is_current: Callable[[], bool],
         *,
         existing_image: TrialImageReview | None = None,
+        revalidate: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__()
         self.operation = operation
@@ -67,6 +68,7 @@ class RuntimeTrialRunScreen(ModalScreen[bool]):
         self.models = models
         self.existing_image = existing_image
         self._is_current = is_current
+        self._revalidate = revalidate
         self.busy = False
         self._attempted = False
 
@@ -153,6 +155,9 @@ class RuntimeTrialRunScreen(ModalScreen[bool]):
     async def _run(self) -> None:
         log = self.query_one("#trial-run-log", RichLog)
         try:
+            if self._revalidate is not None and not await asyncio.to_thread(self._revalidate):
+                self._status("The selected build or verification changed. Go back and check again.")
+                return
             process = await start_trial_process(self.argv)
         except OSError as error:
             self._status(f"Could not start the operation: {error}")
@@ -168,6 +173,10 @@ class RuntimeTrialRunScreen(ModalScreen[bool]):
                 self._status("Finished. Return to the job to recheck the recorded result.")
             else:
                 self._status(f"Operation failed (exit {status}). Read the output before returning.")
+        finally:
+            self._finish()
+
+    def _finish(self) -> None:
         self.busy = False
         close = self.query_one("#runtime-trial-run-close", Button)
         close.disabled = False

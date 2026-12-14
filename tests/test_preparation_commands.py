@@ -2,7 +2,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from preparation_commands import PreparationTarget, comfyui_command, exl3_command, strata_command
+from preparation_commands import (
+    PreparationTarget,
+    comfyui_command,
+    exl3_command,
+    strata_command,
+    strata_mtp_source_command,
+)
 
 
 @pytest.fixture
@@ -350,3 +356,33 @@ def test_exl3_command_keeps_restored_bundle_verification_offline_and_read_only(
 def test_exl3_command_refuses_download_without_explicit_approval(target: PreparationTarget) -> None:
     with pytest.raises(ValueError, match="requires approved files"):
         exl3_command(target, "download", uid=1000, gid=1001)
+
+
+def test_strata_mtp_source_command_mounts_only_approved_cache_parent_writable(
+    target: PreparationTarget,
+) -> None:
+    cache = target.models / ".cache/strata/mtp/owner/model"
+    command = strata_mtp_source_command(
+        target,
+        uid=1000,
+        gid=1000,
+        cache_parent=cache,
+        model_lock_sha256="a" * 64,
+        strata_source_sha256="b" * 64,
+        operation_id="candidate-mtp",
+        noninteractive=False,
+    )
+
+    assert "--pull=never" in command
+    assert "--network=none" not in command
+    assert target.image in command
+    assert [
+        arg for arg in command if arg.startswith("type=bind,") and not arg.endswith(",readonly")
+    ] == [f"type=bind,src={cache},dst=/models/.cache/strata/mtp/owner/model"]
+    assert command[command.index(target.image) + 1 :][:3] == [
+        "python3",
+        "-Es",
+        "/runtime/scripts/prepare_models.py",
+    ]
+    assert command[-4:] == ["--model-lock-sha256", "a" * 64, "--fetch-mtp-source", "b" * 64]
+    assert not target.models.exists()

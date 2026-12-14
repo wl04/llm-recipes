@@ -7,14 +7,26 @@ import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from build_runtime import BUILD_INPUTS_LABEL, BUILD_TARGET_LABEL, temporary_build_tag
+from docker_endpoint import DockerEngine
 from lifecycle_locks import data_guard
+from pinned_docker import (
+    TAG_OCCUPIED,
+    BoundDocker,
+    SkippedPublication,
+    approved_docker,
+    docker_object,
+    image_path,
+)
 from preparation_jobs import (
     JobRecord,
     ProcessIdentity,
+    StageRecord,
     cancellation_requested,
     job_directory,
     open_job,
     read_job,
+    read_staged_build_image_id,
     read_worker_result,
 )
 from preparation_jobs import (
@@ -129,20 +141,124 @@ def _inspect_stopped(
     return status in {"created", "exited", "dead"} and state.get("Running") is False
 
 
-def _confirm_group_stopped(directory: Path, name: str, identity: ProcessIdentity) -> None:
+def _confirm_group_stopped(directory: Path, name: str, identity: ProcessIdentity) -> str | None:
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     if boot != identity.boot_id:
-        return
+        return None
     try:
         os.killpg(identity.pid, 0)
     except ProcessLookupError:
         pass
     else:
         raise ValueError("Preparation process group is active; wait or cancel the job")
+    return _worker_evidence(directory, name)
+
+
+def _worker_evidence(directory: Path, name: str) -> str:
     try:
-        read_worker_result(directory, name)
+        return read_worker_result(directory, name)
     except FileNotFoundError as error:
-        raise ValueError("Worker termination is unconfirmed on this boot") from error
+        raise ValueError(f"{name} waiter termination is unconfirmed") from error
+
+
+def _confirm_docker_waiter(
+    directory: Path,
+    name: str,
+    identity: ProcessIdentity | None,
+    *,
+    recorded_exit: int | None = None,
+    image_observed: bool = False,
+    skipped: SkippedPublication | None = None,
+) -> bool:
+    if identity is None:
+        # The waiter cannot execute without a durable identity in this record.
+        return False
+    evidence = _confirm_group_stopped(directory, name, identity)
+    if evidence is None:
+        evidence = _worker_evidence(directory, name)
+    if (
+        evidence in {"not-started", "launch-failed"}
+        and recorded_exit is None
+        and not image_observed
+    ):
+        return False
+    if evidence == "0" and recorded_exit in (None, 0):
+        return True
+    if evidence == str(TAG_OCCUPIED) and skipped is not None and not image_observed:
+        skipped.verify(directory)
+        return False
+    raise ValueError(f"Docker {name} outcome is not confirmed by its waiter result")
+
+
+def _confirm_attempt_image(
+    docker: BoundDocker, reference: str, image_id: str, target: str, fingerprint: str
+) -> None:
+    metadata = docker_object(docker.require("GET", f"{image_path(reference)}/json", 200))
+    config = metadata.get("Config")
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    if (
+        metadata.get("Id") != image_id
+        or not isinstance(labels, dict)
+        or labels.get(BUILD_TARGET_LABEL) != target
+        or labels.get(BUILD_INPUTS_LABEL) != fingerprint
+    ):
+        raise ValueError(f"Image ID or managed build labels differ at {reference}")
+
+
+def confirm_build_stopped(directory: Path, record: JobRecord, stage: StageRecord) -> None:
+    """Confirm stopped execution without verifying artifacts or modifying Docker state."""
+    pinned = record.pinned_build
+    built = _confirm_docker_waiter(
+        directory, "build", stage.process, recorded_exit=stage.returncode
+    )
+    if pinned is None:
+        # Legacy builds saved a waiter result, but no endpoint or attempt image evidence.
+        return
+    published = _confirm_docker_waiter(
+        directory,
+        "publish",
+        pinned.publish_worker,
+        image_observed=pinned.published_image is not None,
+        skipped=SkippedPublication(
+            pinned.endpoint, pinned.daemon, pinned.built_image, record.selection.image
+        )
+        if pinned.built_image is not None
+        else None,
+    )
+    # Saved image observations prove prior completion, not current readiness.
+    need_build_observation = built and pinned.built_image is None
+    need_publish_observation = published and pinned.published_image is None
+    if not (need_build_observation or need_publish_observation):
+        return
+
+    action = "publish" if need_publish_observation else "build"
+    try:
+        engine = DockerEngine.from_endpoint(pinned.endpoint, interactive=False)
+        if engine.endpoint != pinned.endpoint:
+            raise ValueError("The recorded Docker socket path is redirected")
+        with approved_docker(engine, pinned.daemon) as docker:
+            if need_build_observation:
+                _confirm_attempt_image(
+                    docker,
+                    temporary_build_tag(record.identifier),
+                    read_staged_build_image_id(directory),
+                    record.selection.image,
+                    pinned.fingerprint,
+                )
+            if need_publish_observation:
+                if pinned.built_image is None:
+                    raise ValueError("Missing recorded publication source ID")
+                _confirm_attempt_image(
+                    docker,
+                    record.selection.image,
+                    pinned.built_image,
+                    record.selection.image,
+                    pinned.fingerprint,
+                )
+    except (OSError, ValueError) as error:
+        raise ValueError(
+            f"Docker {action} outcome is not confirmed on the recorded daemon: {error}"
+        ) from error
 
 
 def reconcile_job(
@@ -162,7 +278,9 @@ def reconcile_job(
         stage = next(stage for stage in job.record.stages if not stage.verified)
         cancelled = cancellation_requested(job.directory)
         try:
-            if stage.process is not None:
+            if stage.name == "build":
+                confirm_build_stopped(job.directory, job.record, stage)
+            elif stage.process is not None:
                 _confirm_group_stopped(job.directory, stage.name, stage.process)
             if stage.container is not None:
                 if stage.container != container_name(identifier, stage.name):
@@ -183,7 +301,10 @@ def reconcile_job(
         return job.record
 
 
-def iter_jobs(prefix: Path) -> Iterator[tuple[Path, JobRecord]]:
+def iter_jobs(
+    prefix: Path, *, on_unreadable: Callable[[], None] | None = None
+) -> Iterator[tuple[Path, JobRecord]]:
+    """Read preparation history; only explicit observers may skip unreadable entries."""
     directory = prefix / "operations/preparation"
     if directory.absolute() != directory.resolve():
         raise ValueError(f"Redirected preparation records: {directory}")
@@ -192,7 +313,14 @@ def iter_jobs(prefix: Path) -> Iterator[tuple[Path, JobRecord]]:
     except FileNotFoundError:
         return
     for entry in entries:
-        yield entry, read_job(entry)
+        try:
+            record = read_job(entry)
+        except OSError, ValueError:
+            if on_unreadable is None:
+                raise
+            on_unreadable()
+        else:
+            yield entry, record
 
 
 def require_no_interrupted_jobs(

@@ -15,7 +15,7 @@ PAYLOAD = b"abcd"
 HASHES = {"mtp.test": hashlib.sha256(PAYLOAD).hexdigest()}
 
 
-def write_source(directory: Path) -> None:
+def write_source(directory: Path, *, repository: str = REPO, revision: str = REV) -> None:
     tensors = directory / "tensors"
     tensors.mkdir(parents=True, exist_ok=True)
     (tensors / "mtp.test.bin").write_bytes(PAYLOAD)
@@ -27,7 +27,10 @@ def write_source(directory: Path) -> None:
         "sha256": HASHES["mtp.test"],
     }
     (directory / "mtp-manifest.json").write_text(json.dumps([row]))
-    inventory = {"repo": f"https://huggingface.co/{REPO}/resolve/{REV}/", "tensors": [row]}
+    inventory = {
+        "repo": f"https://huggingface.co/{repository}/resolve/{revision}/",
+        "tensors": [row],
+    }
     (directory / "mtp-inventory.json").write_text(json.dumps(inventory))
 
 
@@ -87,3 +90,31 @@ def test_shared_source_rejects_corruption_before_packing(tmp_path: Path) -> None
     with pytest.raises(ValueError, match="checksum mismatch"):
         source.shared_source(tmp_path, REPO, REV, HASHES, fetch)
     fetch.assert_not_called()
+
+
+def test_shared_source_refuses_unowned_candidate_stage_before_fetch(tmp_path: Path) -> None:
+    pin = "b" * 64
+    ready = source.cache_path(tmp_path, REPO, REV)
+    partial = ready.with_name(f"{REV}.{pin}.partial")
+    write_source(partial)
+    fetch = Mock()
+
+    with pytest.raises(ValueError, match="Unowned MTP source staging"):
+        source.shared_source(tmp_path, REPO, REV, HASHES, fetch, stage_pin=pin)
+
+    fetch.assert_not_called()
+    assert partial.is_dir()
+    assert not ready.exists()
+
+
+def test_shared_source_refuses_to_publish_candidate_tensor_with_wrong_checksum(
+    tmp_path: Path,
+) -> None:
+    def corrupt(partial: Path) -> None:
+        write_source(partial)
+        (partial / "tensors/mtp.test.bin").write_bytes(b"bad!")
+
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        source.shared_source(tmp_path, REPO, REV, HASHES, corrupt, stage_pin="b" * 64)
+
+    assert not source.cache_path(tmp_path, REPO, REV).exists()

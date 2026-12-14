@@ -6,14 +6,15 @@ import pytest
 from exl3_fixtures import ARTIFACT, SOURCE_FILES, locked_source, restore_source
 from launcher import Recipe
 from readiness import ReadinessFinding, ReadinessReport
+from recipe_preparation import _build_labels as read_build_labels
 from recipe_preparation import plan_recipe_preparation
 
 
 @pytest.fixture(autouse=True)
-def fake_build_label(monkeypatch: pytest.MonkeyPatch) -> None:
+def fake_build_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     import recipe_preparation
 
-    monkeypatch.setattr(recipe_preparation, "_build_label", lambda _: None)
+    monkeypatch.setattr(recipe_preparation, "_build_labels", lambda _: {})
 
 
 @pytest.fixture
@@ -81,6 +82,84 @@ def test_plan_recipe_preparation_uses_effective_options_without_writing_models(
     assert not plan.stages[0].gpu
     assert set(plan.stages[0].files) == {f"target/{name}" for name in SOURCE_FILES}
     assert not models.exists()
+
+
+@pytest.mark.parametrize(
+    ("override", "provenance", "expected"),
+    [
+        (False, "other-tag", "build target differs"),
+        (True, "other-tag", "accepted"),
+        (True, "wrong-inputs", "provenance differs"),
+        (False, "unmanaged", "warning"),
+        (True, "unmanaged", "warning"),
+        (False, "invalid", "invalid image labels"),
+    ],
+)
+def test_plan_recipe_preparation_checks_managed_provenance_for_ready_images(
+    tmp_path: Path,
+    recipe: Recipe,
+    monkeypatch: pytest.MonkeyPatch,
+    override: bool,
+    provenance: str,
+    expected: str,
+) -> None:
+    from dataclasses import replace
+
+    import doctor
+    import recipe_preparation
+    from build_runtime import plan_build
+    from test_runtime_build import runtime_inputs
+
+    runtime, pins = runtime_inputs(tmp_path)
+    selected = replace(
+        recipe, runtime_directory=pins, runtime="example/releases/v1-test", image="example:pinned"
+    )
+    fingerprint = plan_build(runtime, pins).fingerprint
+    identity = "sha256:" + "a" * 64
+    if override:
+        selected = replace(selected, image=identity, image_override=identity)
+    labels: object
+    if provenance == "unmanaged":
+        labels = None
+    elif provenance == "invalid":
+        labels = []
+    else:
+        labels = {
+            "io.llm-recipes.build-inputs": "wrong" if provenance == "wrong-inputs" else fingerprint,
+            "io.llm-recipes.build-target": "example:candidate",
+        }
+    monkeypatch.setattr(
+        doctor,
+        "inspect_command",
+        lambda *_: doctor.Finding("Image labels", "PASS", json.dumps(labels)),
+    )
+    monkeypatch.setattr(recipe_preparation, "_build_labels", read_build_labels)
+    monkeypatch.setattr(
+        recipe_preparation,
+        "inspect_recipe",
+        lambda recipe, root: ReadinessReport(
+            recipe.name,
+            str(root),
+            recipe.runtime,
+            recipe.image,
+            recipe.context,
+            recipe.draft,
+            recipe.vision,
+            "now",
+            "now",
+            (ReadinessFinding("image", "ready", identity),),
+        ),
+    )
+
+    plan = plan_recipe_preparation(selected, tmp_path / "models")
+
+    if expected in {"warning", "accepted"}:
+        assert not plan.blockers
+        assert bool(plan.warnings) == (expected == "warning")
+    else:
+        assert any(expected in reason for reason in plan.blockers)
+    assert plan.image_id == identity
+    assert plan.build is None
 
 
 def test_plan_recipe_preparation_blocks_build_for_unknown_image_override(
@@ -439,66 +518,6 @@ def test_recover_cli_reports_timeout_as_json(
 
     assert launch.main(["recover", "1" * 32, "--json"]) == 1
     assert "timed out" in json.loads(capsys.readouterr().out)["error"]
-
-
-@pytest.mark.parametrize("cancel", [False, True])
-def test_prepare_records_interrupted_publication_after_successful_build(
-    tmp_path: Path,
-    recipe: Recipe,
-    monkeypatch: pytest.MonkeyPatch,
-    cancel: bool,
-) -> None:
-    import os
-
-    import recipe_preparation
-    from build_runtime import BuildPlan, BuildRunner, plan_build
-    from preparation_jobs import PreparationJournal, capture_selection, create_job, identify_process
-    from preparation_recovery import request_cancel
-    from preparation_runner import StageCancelled
-
-    runtime = recipe.runtime_directory
-    (runtime / "runtime.json").write_text('{"image":"test/exl3:v1","engine":"exllamav3"}')
-    (runtime / "container/versions.lock.json").write_text(
-        '{"base_image":"ubuntu:24.04@sha256:' + "a" * 64 + '"}'
-    )
-    (runtime / "container/Dockerfile").write_text("FROM ubuntu:24.04\n")
-    plan = plan_build(runtime, runtime)
-    prefix = tmp_path / "prefix"
-    selection = capture_selection(
-        recipe,
-        tmp_path / "models",
-        scripts=tmp_path / "scripts",
-        inputs=(runtime / "runtime.json",),
-    )
-
-    def fake_stage(journal: PreparationJournal, name: str, *args: object, **kwargs: object) -> None:
-        journal.begin_stage(name)
-        identity = identify_process(os.getpid())
-        assert identity is not None
-        journal.record_process(name, identity)
-        journal.record_exit(name, 0)
-        if cancel:
-            request_cancel(journal.directory)
-
-    def fake_build(plan: BuildPlan, *, run: BuildRunner, **kwargs: object) -> dict[str, object]:
-        run(["sudo", "docker", "build"], pass_fds=())
-        run(["sudo", "docker", "image", "tag"], pass_fds=())
-        pytest.fail("Publication unexpectedly succeeded")
-
-    def fail_promotion(command: list[str], **kwargs: object) -> int:
-        assert not cancel, "Cancelled build attempted promotion"
-        raise ValueError("Failed promotion")
-
-    monkeypatch.setattr(recipe_preparation, "run_stage", fake_stage)
-    monkeypatch.setattr(recipe_preparation, "execute_build", fake_build)
-    monkeypatch.setattr(recipe_preparation, "run_guarded_build", fail_promotion)
-
-    with create_job(prefix, selection, ("build",)) as job:
-        with pytest.raises(StageCancelled if cancel else ValueError):
-            recipe_preparation._build_image(plan, job, prefix, (), None)
-
-        assert job.record.state == ("cancelled" if cancel else "needs-recovery")
-        assert not job.record.stages[0].verified
 
 
 def test_prepare_recipe_passes_approved_model_lock_checksum_after_same_path_change(

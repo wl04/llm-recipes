@@ -14,6 +14,14 @@ _guard_descriptors: ContextVar[tuple[int, ...]] = ContextVar("trial_guard_descri
 _sudo_noninteractive: ContextVar[bool] = ContextVar("trial_sudo_noninteractive", default=False)
 
 
+class TrialPreflightRefusal(ValueError):
+    """A smoke preflight refused before launch, with no previous isolate left running."""
+
+
+class StoppedTrialFailure(ValueError):
+    """Verification failed after a started isolate was confirmed stopped."""
+
+
 @contextmanager
 def trial_sudo_mode(*, noninteractive: bool) -> Iterator[None]:
     token = _sudo_noninteractive.set(noninteractive)
@@ -43,12 +51,19 @@ def retain_trial_guards(*descriptors: int) -> Iterator[None]:
 
 
 def run_trial_process(
-    command: list[str], *, cwd: Path | None = None, env: Mapping[str, str] | None = None
+    command: list[str],
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    child_fds: tuple[int, ...] = (),
 ) -> None:
     command = trial_sudo_argv(command)
-    if not (guards := _guard_descriptors.get()):
+    guards = _guard_descriptors.get()
+    if not set(child_fds).issubset(guards):
+        raise ValueError("Trial child descriptors must be retained guards")
+    if not guards:
         subprocess.run(command, cwd=cwd, env=env, check=True)
         return
-    status = run_with_guard(command, pass_fds=guards, cwd=cwd, env=env)
+    status = run_with_guard(command, pass_fds=guards, child_fds=child_fds, cwd=cwd, env=env)
     if status:
         raise subprocess.CalledProcessError(status, command)

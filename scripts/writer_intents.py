@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from docker_endpoint import DockerEngine
-from lifecycle_locks import data_guard
+from lifecycle_locks import data_guard, require_data_root
 from paths import runtime_prefix
 from preparation_recovery import require_no_interrupted_jobs, retire_preparation_container
 
@@ -121,9 +121,20 @@ def reconcile_writer(models: Path, operation: str) -> None:
 def run_direct_writer(models: Path, recipe: str, build: Callable[[str], list[str]]) -> int:
     """Create before attaching, so an abandoned create request cannot launch a writer."""
     _validate_recipe(recipe)
-    with data_guard(models, exclusive=True):
+    inherited = os.environ.get("LLM_RECIPES_TRIAL_DATA_GUARD")
+    descriptor = None
+    root_identity = None
+    if inherited is not None:
+        descriptor, device, inode = map(int, inherited.split(":"))
+        root_identity = device, inode
+        require_data_root(models, root_identity)
+    with data_guard(models, exclusive=True, inherited=descriptor, expected_identity=root_identity):
+        if root_identity is not None:
+            require_data_root(models, root_identity)
         require_no_interrupted_jobs(runtime_prefix().expanduser().resolve(), models)
         operation = f"{uuid4().hex}-direct"
+        if root_identity is not None:
+            require_data_root(models, root_identity)
         command = build(operation)
         noninteractive = command[:2] == ["sudo", "-n"]
         prefix = ["sudo", *(["-n"] if noninteractive else []), "docker", "run", "--rm"]
@@ -136,6 +147,8 @@ def run_direct_writer(models: Path, recipe: str, build: Callable[[str], list[str
             if error.stderr:
                 print(error.stderr, file=sys.stderr, end="")
             return error.returncode
+        if root_identity is not None:
+            require_data_root(models, root_identity)
         intent = _record(models, operation, recipe, daemon, engine.endpoint)
         try:
             created = subprocess.run(

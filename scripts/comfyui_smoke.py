@@ -9,6 +9,7 @@ import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request
@@ -45,6 +46,7 @@ from prepare_comfyui_models import (
     verify_checkpoint_for_use,
 )
 from runtime_selection import recipe_inputs, runtime_inputs
+from trial_process import StoppedTrialFailure, TrialPreflightRefusal
 
 STARTUP_TIMEOUT = 180.0
 GENERATION_TIMEOUT = 300.0
@@ -142,6 +144,18 @@ def check_gpu_idle(arch: str) -> None:
         raise ValueError(f"{arch} holds {used:.1f} GiB; stop its workloads before verification")
 
 
+_SMOKE_ERRORS = (
+    LifecycleError,
+    HTTPException,
+    ValueError,
+    OSError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    zlib.error,
+)
+
+
 @contextmanager
 def running(recipe: Recipe, image_id: str, models: Path, data: Path, logs: Path) -> Iterator[str]:
     with socket.socket() as listener:
@@ -171,14 +185,23 @@ def running(recipe: Recipe, image_id: str, models: Path, data: Path, logs: Path)
             engine=engine,
         ),
     )
-    control.preflight()
+    try:
+        control.preflight()
+    except (LifecycleError, OSError, ValueError) as error:
+        raise TrialPreflightRefusal(str(error)) from error
+    failure = None
     try:
         started = control.start()
-        if started.meta.get("image_id") != image_id:
-            raise ValueError("The ComfyUI server started from a different image")
-        yield f"http://127.0.0.1:{port}"
+        try:
+            if started.meta.get("image_id") != image_id:
+                raise ValueError("The ComfyUI server started from a different image")
+            yield f"http://127.0.0.1:{port}"
+        except _SMOKE_ERRORS as error:
+            failure = error
     finally:
         control.stop()
+    if failure is not None:
+        raise StoppedTrialFailure(str(failure)) from failure
 
 
 def persist(base: str, image: bytes) -> tuple[str, bytes]:
@@ -258,15 +281,9 @@ def run(
                 for path, png in original.items():
                     folder = path.parent.relative_to(output).as_posix().removeprefix(".")
                     verify_persisted(base, view_route(path.name, folder, "output"), png)
-    except (
-        LifecycleError,
-        ValueError,
-        OSError,
-        KeyError,
-        TypeError,
-        AttributeError,
-        zlib.error,
-    ) as error:
+    except (StoppedTrialFailure, TrialPreflightRefusal) as error:
+        raise type(error)(f"{recipe.name}: {error}. Trial data and logs: {attempt}") from error
+    except _SMOKE_ERRORS as error:
         raise ValueError(f"{recipe.name}: {error}. Trial data and logs: {attempt}") from error
     receipt = attempt / "acceptance.json"
     write_json_atomic(

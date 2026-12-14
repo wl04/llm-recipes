@@ -110,6 +110,7 @@ def _read_preview(path: Path, scope: BuildScope) -> RuntimeBuildPlan:
 
 def _show_job(scope: BuildScope, job: BuildJob) -> None:
     result = asdict(job)
+    result.pop("created_at")  # Preserve the build-runtime JSON contract.
     if job.attempt is not None:
         result["log"] = str(job.attempt_directory(scope) / "build.log")
     print(json.dumps(result, indent=2))

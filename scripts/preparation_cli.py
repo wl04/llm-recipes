@@ -95,7 +95,7 @@ def prepare_command(recipe: Recipe, args: argparse.Namespace) -> int:
         error, status = "Interrupted; inspect the job and reconcile before retrying.", 130
     except (StageFailed, ValueError, OSError, subprocess.SubprocessError) as failure:
         error, status = str(failure), 1
-    record = asdict(read_job(directory)) if directory is not None else None
+    record = read_job(directory).as_dict() if directory is not None else None
     if args.json:
         print(
             json.dumps(
@@ -213,7 +213,7 @@ def operation_command(args: argparse.Namespace) -> int:
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             if args.json:
                 try:
-                    retained = asdict(read_job(directory))
+                    retained = read_job(directory).as_dict()
                 except OSError, ValueError:
                     retained = None
                 print(json.dumps({"error": str(error), "job": retained, "schema_version": 1}))
@@ -231,7 +231,7 @@ def operation_command(args: argparse.Namespace) -> int:
         print(
             json.dumps(
                 [
-                    {"log_directory": str(directory), **asdict(record)}
+                    {"log_directory": str(directory), **record.as_dict()}
                     for directory, record in records
                 ],
                 indent=2,

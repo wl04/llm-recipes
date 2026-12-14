@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import os
+import pwd
 import stat
 import subprocess
 import sys
@@ -105,20 +106,72 @@ def build_guard(prefix: Path, image: str) -> Iterator[tuple[int, ...]]:
         yield installation, image_lock
 
 
+def _publication_lock_root() -> Path:
+    return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / ".local/state/llm-recipes/image-locks"
+
+
 @contextmanager
-def data_guard(models: Path, *, exclusive: bool, inherited: int | None = None) -> Iterator[int]:
+def image_publication_guard(image: str) -> Iterator[int]:
+    """Exclude publishers in this account across all installation prefixes."""
+    lock = _publication_lock_root() / f"{_image_key(image)}.lock"
+    with file_guard(lock, exclusive=True) as descriptor:
+        yield descriptor
+
+
+def data_root_identity(models: Path) -> tuple[int, int]:
+    if models.resolve(strict=True) != models:
+        raise ValueError(f"Data root must be canonical: {models}")
+    info = models.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"Data root must be a directory: {models}")
+    return info.st_dev, info.st_ino
+
+
+def require_data_root(models: Path, expected: tuple[int, int]) -> None:
+    if data_root_identity(models) != expected:
+        raise ValueError("Data directory changed; review candidate tests again")
+
+
+@contextmanager
+def data_guard(
+    models: Path,
+    *,
+    exclusive: bool,
+    inherited: int | None = None,
+    expected_identity: tuple[int, int] | None = None,
+) -> Iterator[int]:
     """Serialize managed changes to a data root, including reuse across its recipes."""
     if not models.is_absolute() or models != models.resolve():
         raise ValueError(f"Data root must be canonical: {models}")
     lock = models / ".lifecycle.lock"
+    if expected_identity is not None:
+        require_data_root(models, expected_identity)
     if inherited is not None:
         if inherited <= 2:
             raise ValueError("Invalid inherited data guard descriptor")
         _lock_descriptor(lock, inherited, exclusive=exclusive)
+        if expected_identity is not None:
+            require_data_root(models, expected_identity)
         yield inherited
         return
-    with file_guard(lock, exclusive=exclusive) as descriptor:
-        yield descriptor
+    if expected_identity is None:
+        with file_guard(lock, exclusive=exclusive) as descriptor:
+            yield descriptor
+        return
+    root = os.open(models, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(root)
+        if (info.st_dev, info.st_ino) != expected_identity:
+            raise ValueError("Data directory changed; review candidate tests again")
+        descriptor = os.open(lock.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=root)
+        try:
+            _lock_descriptor(lock, descriptor, exclusive=exclusive)
+            require_data_root(models, expected_identity)
+            yield descriptor
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(root)
 
 
 @contextmanager
@@ -129,11 +182,14 @@ def baseline_guard(prefix: Path, *, exclusive: bool) -> Iterator[int]:
         yield descriptor
 
 
+def trial_guard_path(prefix: Path) -> Path:
+    return prefix.expanduser().resolve() / "locks/trial-writers.lock"
+
+
 @contextmanager
 def trial_guard(prefix: Path, *, exclusive: bool) -> Iterator[int]:
     """Coordinate trial worktrees and their data across checkout boundaries."""
-    lock = prefix.expanduser().resolve() / "locks/trial-writers.lock"
-    with file_guard(lock, exclusive=exclusive) as descriptor:
+    with file_guard(trial_guard_path(prefix), exclusive=exclusive) as descriptor:
         yield descriptor
 
 
@@ -141,6 +197,7 @@ def run_with_guard(
     command: list[str],
     *,
     pass_fds: tuple[int, ...],
+    child_fds: tuple[int, ...] = (),
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> int:
@@ -150,7 +207,7 @@ def run_with_guard(
         "-c",
         "import signal, subprocess, sys; "
         "signal.signal(signal.SIGINT, lambda *_: None); "
-        "sys.exit(subprocess.run(sys.argv[1:], check=False).returncode)",
+        f"sys.exit(subprocess.run(sys.argv[1:], pass_fds={child_fds!r}, check=False).returncode)",
     ]
     # A front-end interrupt must not kill the process retaining the descriptors.
     with subprocess.Popen([*waiter, *command], pass_fds=pass_fds, cwd=cwd, env=env) as process:

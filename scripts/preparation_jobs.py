@@ -13,8 +13,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from docker_endpoint import validate_saved_endpoint
 from launcher import LaunchOptions, Recipe, image_reference, instance_name, validate_options
 from lifecycle_locks import file_guard
+from pinned_docker import TAG_OCCUPIED, PinnedDockerTarget, SkippedPublication, TagOccupied
 from private_records import replace_private_record
 
 JOB_STATES = {"pending", "running", "completed", "failed", "cancelled", "needs-recovery"}
@@ -225,6 +227,7 @@ class StageRecord:
     verified: bool = False
     error: str | None = None
     container: str | None = None
+    reused_image: str | None = None
 
     def __post_init__(self) -> None:
         instance_name(self.name)
@@ -242,12 +245,56 @@ class StageRecord:
             raise ValueError("Exit status without process identity")
         if self.verified != (self.state == "completed"):
             raise ValueError("Inconsistent artifact verification")
-        if self.verified and self.returncode != 0:
+        if self.reused_image is not None:
+            if (
+                self.name != "build"
+                or not self.verified
+                or self.container is not None
+                or self.error is not None
+                or self.returncode not in (None, 0)
+                or (self.process is None) != (self.returncode is None)
+                or not isinstance(self.reused_image, str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", self.reused_image)
+            ):
+                raise ValueError("Invalid verified image reuse")
+        elif self.verified and self.returncode != 0:
             raise ValueError("Successful verification requires a zero exit status")
         if self.state == "pending" and (self.process is not None or self.returncode is not None):
             raise ValueError("Pending stage has execution evidence")
         if self.state == "awaiting-verification" and self.returncode is None:
             raise ValueError("Verification requires an exit status")
+
+
+@dataclass(frozen=True)
+class PinnedBuildRecord:
+    fingerprint: str
+    endpoint: str
+    daemon: str
+    built_image: str | None = None
+    publish_worker: ProcessIdentity | None = None
+    published_image: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_saved_endpoint(self.endpoint)
+        if (
+            not re.fullmatch(r"[0-9a-f]{64}", self.fingerprint)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:-]{0,127}", self.daemon)
+            or (
+                self.built_image is not None
+                and not re.fullmatch(r"sha256:[0-9a-f]{64}", self.built_image)
+            )
+            or (
+                self.publish_worker is not None
+                and (
+                    not isinstance(self.publish_worker, ProcessIdentity) or self.built_image is None
+                )
+            )
+            or (
+                self.published_image is not None
+                and (self.publish_worker is None or self.published_image != self.built_image)
+            )
+        ):
+            raise ValueError("Invalid pinned preparation build evidence")
 
 
 @dataclass(frozen=True)
@@ -261,13 +308,18 @@ class JobRecord:
     updated_at: str
     state: str = "pending"
     schema: int = 1
+    pinned_build: PinnedBuildRecord | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.identifier, str) or not re.fullmatch(
             r"[0-9a-f]{32}", self.identifier
         ):
             raise ValueError("Invalid preparation job ID")
-        if type(self.schema) is not int or self.schema != 1 or self.state not in JOB_STATES:
+        if (
+            type(self.schema) is not int
+            or self.schema not in (1, 2, 3)
+            or self.state not in JOB_STATES
+        ):
             raise ValueError("Unsupported preparation record")
         if not isinstance(self.selection, PreparationSelection):
             raise ValueError("Invalid preparation selection")
@@ -279,6 +331,24 @@ class JobRecord:
             raise ValueError("Preparation requires stages")
         if any(not isinstance(stage, StageRecord) for stage in self.stages):
             raise ValueError("Invalid preparation stages")
+        if self.schema == 3:
+            stage = self.stages[0]
+            pinned = self.pinned_build
+            if (
+                not isinstance(pinned, PinnedBuildRecord)
+                or stage.name != "build"
+                or stage.container is not None
+                or (pinned.built_image is not None and stage.returncode != 0)
+                or (
+                    stage.verified and stage.reused_image is None and pinned.published_image is None
+                )
+                or (stage.reused_image is not None and pinned.published_image is not None)
+            ):
+                raise ValueError("Preparation record disagrees with the pinned build stage")
+        elif self.pinned_build is not None or (self.schema == 2) != any(
+            stage.reused_image is not None for stage in self.stages
+        ):
+            raise ValueError("Preparation record version disagrees with image evidence")
         if len({stage.name for stage in self.stages}) != len(self.stages):
             raise ValueError("Duplicate preparation stages")
         if (self.state == "completed") != all(stage.verified for stage in self.stages):
@@ -305,6 +375,16 @@ class JobRecord:
         for value in (self.created_at, self.updated_at):
             if not isinstance(value, str) or datetime.fromisoformat(value).tzinfo is None:
                 raise ValueError("Invalid preparation timestamp")
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the versioned job, preserving the original version 1 fields."""
+        values = asdict(self)
+        if self.schema < 3:
+            values.pop("pinned_build")
+        if self.schema == 1:
+            for stage in values["stages"]:
+                stage.pop("reused_image")
+        return values
 
 
 @contextmanager
@@ -333,7 +413,7 @@ def _ensure_directory(path: Path) -> None:
 
 
 def _write_record(directory: Path, record: JobRecord) -> None:
-    content = json.dumps(asdict(record), sort_keys=True, indent=2).encode() + b"\n"
+    content = json.dumps(record.as_dict(), sort_keys=True, indent=2).encode() + b"\n"
     if len(content) > MAX_RECORD_BYTES:
         raise ValueError("Preparation record is too large")
     _write_private(directory, "record.json", content)
@@ -357,10 +437,41 @@ def read_worker_result(directory: Path, name: str) -> str:
         with os.fdopen(descriptor, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("Invalid preparation worker result")
-            result = stream.read(32).decode("ascii").strip()
-    if result not in {"not-started", "launch-failed"} and not re.fullmatch(r"-?[0-9]{1,3}", result):
+            content = stream.read(32).decode("ascii")
+    result = content.removesuffix("\n")
+    if content == result or (
+        result not in {"not-started", "launch-failed"} and not re.fullmatch(r"-?[0-9]{1,3}", result)
+    ):
         raise ValueError("Invalid preparation worker result")
     return result
+
+
+def check_publication_result(
+    directory: Path, target: PinnedDockerTarget, command: list[str], code: int
+) -> None:
+    """Report a lost publication race only with matching worker and waiter evidence."""
+    if code != TAG_OCCUPIED:
+        return
+    if read_worker_result(directory, "publish") != str(TAG_OCCUPIED):
+        raise ValueError("Publication result does not match the waiter")
+    SkippedPublication(target.engine.endpoint, target.daemon, command[-2], command[-1]).verify(
+        directory
+    )
+    raise TagOccupied("The target tag already exists; publication was not attempted")
+
+
+def read_staged_build_image_id(directory: Path) -> str:
+    """Read the immutable image ID written by the tracked Docker build."""
+    with _directory_fd(directory / "staging") as parent:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        descriptor = os.open("image-id", flags, dir_fd=parent)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("Invalid staged build image ID file")
+            image_id = stream.read(128).decode("ascii").removesuffix("\n")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        raise ValueError("Invalid staged build image ID")
+    return image_id
 
 
 def read_job(directory: Path) -> JobRecord:
@@ -382,6 +493,10 @@ def read_job(directory: Path) -> JobRecord:
         selected["assets"] = tuple(selected["assets"])
         raw["selection"] = PreparationSelection(**selected)
         raw["owner"] = ProcessIdentity(**raw["owner"])
+        if (pinned := raw.get("pinned_build")) is not None:
+            if pinned["publish_worker"] is not None:
+                pinned["publish_worker"] = ProcessIdentity(**pinned["publish_worker"])
+            raw["pinned_build"] = PinnedBuildRecord(**pinned)
         stages = []
         for item in raw["stages"]:
             if item["process"] is not None:
@@ -399,8 +514,9 @@ def read_job(directory: Path) -> JobRecord:
 class PreparationJournal:
     """Single-writer observations; an unlocked record never proves execution stopped."""
 
-    def __init__(self, directory: Path, record: JobRecord) -> None:
+    def __init__(self, directory: Path, record: JobRecord, writer: int) -> None:
         self._directory = directory
+        self._writer = writer
         self._record = record
         self._lock = threading.RLock()
         self._active = True
@@ -411,6 +527,10 @@ class PreparationJournal:
         return self._directory
 
     @property
+    def writer(self) -> int:
+        return self._writer
+
+    @property
     def record(self) -> JobRecord:
         with self._lock:
             if self._poisoned:
@@ -418,7 +538,9 @@ class PreparationJournal:
             return self._record
 
     def log_path(self, name: str) -> Path:
-        if not any(stage.name == name for stage in self.record.stages):
+        if not any(stage.name == name for stage in self.record.stages) and not (
+            name == "publish" and self.record.pinned_build is not None
+        ):
             raise ValueError("Unknown preparation stage")
         return self.directory / f"{name}.log"
 
@@ -440,7 +562,12 @@ class PreparationJournal:
 
     def _update(self, stage: StageRecord, *, state: str = "running") -> None:
         stages = tuple(stage if item.name == stage.name else item for item in self.record.stages)
-        self._commit(replace(self.record, stages=stages, state=state, updated_at=_timestamp()))
+        schema = (
+            max(self.record.schema, 2) if stage.reused_image is not None else self.record.schema
+        )
+        self._commit(
+            replace(self.record, stages=stages, state=state, updated_at=_timestamp(), schema=schema)
+        )
 
     def begin_stage(self, name: str, *, container: str | None = None) -> None:
         with self._lock:
@@ -466,6 +593,42 @@ class PreparationJournal:
                 raise ValueError("Preparation exit requires a recorded, unfinished process")
             self._update(replace(stage, returncode=returncode, state="awaiting-verification"))
 
+    def record_pinned_build(
+        self,
+        *,
+        built_image: str | None = None,
+        publish_worker: ProcessIdentity | None = None,
+        published_image: str | None = None,
+    ) -> None:
+        with self._lock:
+            self._stage("build")
+            pinned = self.record.pinned_build
+            if pinned is None:
+                raise ValueError("Preparation has no pinned build intent")
+            updates = {
+                name: value
+                for name, value in (
+                    ("built_image", built_image),
+                    ("publish_worker", publish_worker),
+                    ("published_image", published_image),
+                )
+                if value is not None
+            }
+            if len(updates) != 1 or any(getattr(pinned, name) is not None for name in updates):
+                raise ValueError("Pinned build evidence can only be recorded once")
+            self._commit(
+                replace(
+                    self.record,
+                    pinned_build=replace(
+                        pinned,
+                        built_image=built_image or pinned.built_image,
+                        publish_worker=publish_worker or pinned.publish_worker,
+                        published_image=published_image or pinned.published_image,
+                    ),
+                    updated_at=_timestamp(),
+                )
+            )
+
     def verify_stage(self, name: str, verify: Callable[[], None]) -> None:
         """Verifier must confirm artifacts AND termination of all owned execution."""
         with self._lock:
@@ -485,6 +648,33 @@ class PreparationJournal:
             self._update(
                 replace(stage, state="completed", verified=True),
                 state="completed" if finished else "running",
+            )
+
+    def record_reused_build(self, image_id: str, verify: Callable[[], None]) -> None:
+        """Complete the build stage without claiming that this job built the selected image."""
+        with self._lock:
+            stage = self.record.stages[0]
+            if (
+                stage.name != "build"
+                or self.record.state not in {"pending", "running"}
+                or (stage.state, stage.returncode)
+                not in {("pending", None), ("awaiting-verification", 0)}
+            ):
+                raise ValueError("Preparation build stage cannot record image reuse")
+            pinned = self.record.pinned_build
+            if pinned is not None and pinned.publish_worker is not None:
+                evidence = read_worker_result(self.directory, "publish")
+                if pinned.built_image is None or evidence != str(TAG_OCCUPIED):
+                    raise ValueError("Cannot confirm skipped publication before reuse")
+                SkippedPublication(
+                    pinned.endpoint, pinned.daemon, pinned.built_image, self.record.selection.image
+                ).verify(self.directory)
+            verify_selection(self.record.selection)
+            verify()
+            verify_selection(self.record.selection)
+            self._update(
+                replace(stage, state="completed", verified=True, reused_image=image_id),
+                state="completed" if len(self.record.stages) == 1 else "running",
             )
 
     def fail_stage(self, name: str, error: str, *, execution_stopped: bool = False) -> None:
@@ -516,8 +706,8 @@ def open_job(prefix: Path, identifier: str) -> Iterator[PreparationJournal]:
     """Reopen only an existing record, excluding concurrent journal writers."""
     directory = job_directory(prefix, identifier)
     read_job(directory)
-    with file_guard(prefix / "locks/operations" / f"{identifier}.lock", exclusive=True):
-        journal = PreparationJournal(directory, read_job(directory))
+    with file_guard(prefix / "locks/operations" / f"{identifier}.lock", exclusive=True) as writer:
+        journal = PreparationJournal(directory, read_job(directory), writer)
         try:
             yield journal
         finally:
@@ -562,6 +752,7 @@ def create_job(
     stages: tuple[str, ...],
     *,
     identifier: str | None = None,
+    pinned_build: PinnedBuildRecord | None = None,
 ) -> Iterator[PreparationJournal]:
     """Persist intent under a writer lease; this lease is not artifact exclusion."""
     identifier = identifier if identifier is not None else uuid4().hex
@@ -577,11 +768,13 @@ def create_job(
         tuple(StageRecord(name) for name in stages),
         now,
         now,
+        schema=1 if pinned_build is None else 3,
+        pinned_build=pinned_build,
     )
     verify_selection(selection)
     locks = prefix / "locks/operations"
     _ensure_directory(locks)
-    with file_guard(locks / f"{identifier}.lock", exclusive=True):
+    with file_guard(locks / f"{identifier}.lock", exclusive=True) as writer:
         operations = prefix / "operations/preparation"
         _ensure_directory(operations)
         directory = operations / identifier
@@ -589,7 +782,7 @@ def create_job(
         with _directory_fd(operations) as parent:
             os.fsync(parent)
         _write_record(directory, record)
-        journal = PreparationJournal(directory, record)
+        journal = PreparationJournal(directory, record, writer)
         try:
             yield journal
         finally:

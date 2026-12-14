@@ -245,13 +245,17 @@ class ContainerControl:
                     ),
                 )
             )
-        return identity in result.stdout.split()
+        observed = result.stdout.split()
+        if observed not in ([], [identity]):
+            raise LifecycleError("Docker returned an unexpected container identity")
+        return bool(observed)
 
     def stop(self) -> None:
         """Stop and retire the owned container, including one that did not start."""
         container = self._container
         if container is None:
             return
+        self._require_owning_daemon(container)
         if self.is_running():
             self._retire(container, "stop")
         if self._listed(include_stopped=True):
@@ -260,6 +264,23 @@ class ContainerControl:
                 raise LifecycleError(
                     f"Container {container.identity} remains on {container.engine.endpoint}"
                 )
+        self._require_owning_daemon(container)
+
+    def _require_owning_daemon(self, container: ServingContainer) -> None:
+        try:
+            daemon = container.engine.identity()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise LifecycleError(
+                "Cannot confirm the Docker daemon for isolate cleanup."
+                + command_hint(
+                    "After checking Docker and sudo access, stop the baseline container",
+                    DockerEngine(container.engine.endpoint, interactive=True).argv(
+                        "stop", container.identity
+                    ),
+                )
+            ) from error
+        if daemon != container.daemon:
+            raise LifecycleError("Docker daemon changed since the isolate was created")
 
     def _retire(self, container: ServingContainer, action: str) -> None:
         identity = container.identity

@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import ClassVar, Literal
 
 import paths
+from candidate_images_tui import CandidateImagesScreen
+from candidate_tests_tui import CandidateTestScreen
+from job_cleanup_tui import JobCleanupScreen
+from job_progress_tui import OWNED_JOB_GROUP, JobRecorded, owned_jobs_active
+from jobs_tui import JobKey, JobsScope, JobsView
 from launcher import (
     ADAPTER_CAPABILITIES,
     LaunchOptions,
@@ -33,19 +38,26 @@ from launcher import (
     start_with_facts,
     validate_options,
 )
+from pinned_runtime_tui import PinnedJobDetailsScreen, PinnedRuntimeReviewScreen
 from preparation_tui import PreparationJobsScreen, PreparationScreen
 from radiance_gpu import radiance_device
 from readiness import HostChecks, ReadinessReport, inspect_host, inspect_recipe, require_ready
+from recipe_library import CatalogEntry, LibraryObservation, observe_library, save_membership
+from recipe_library_tui import RecipeLibraryScreen
 from removal_tui import RemovalScreen
 from rich.text import Text
+from runtime_build_jobs import BuildScope, runtime_build_prefix
 from runtime_build_tui import RuntimeBuildReview, RuntimeBuildView, RuntimeJobsScreen
+from runtime_candidate_device_tui import CandidateDeviceCheckScreen
 from runtime_trial_run_tui import RuntimeTrialRunScreen
 from terminal_output import STATUS_STYLES
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import (
     Button,
     Checkbox,
@@ -63,7 +75,7 @@ from textual.widgets import (
     TabbedContent,
     TabPane,
 )
-from textual.worker import Worker
+from textual.worker import Worker, WorkerState
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODELS = paths.data_home()
@@ -609,8 +621,10 @@ class LlmRecipesApp(App[None]):
     #status { height: auto; min-height: 1; max-height: 3; }
     #dashboard-tabs { height: 1fr; }
     Footer { dock: none; }
-    #recipe-jobs, #recipe-actions, #instance-actions { height: 1; }
-    #recipe-jobs Button, #recipe-actions Button, #instance-actions Button {
+    #library-actions { height: 1; }
+    #library-actions Button { min-width: 0; margin-right: 1; }
+    #recipe-actions, #instance-actions { height: 1; }
+    #recipe-actions Button, #instance-actions Button {
         min-width: 0; margin-right: 1;
     }
     #recipe-summary, #instance-observation { height: auto; max-height: 3; }
@@ -619,7 +633,8 @@ class LlmRecipesApp(App[None]):
         Binding("s", "start_selected", "Configure launch", show=False),
         Binding("d", "show_readiness", "Readiness details", show=False),
         Binding("p", "prepare_selected", "Prepare", show=False),
-        Binding("j", "show_jobs", "Jobs in this tab", show=False),
+        Binding("j", "show_jobs", "Jobs", show=False),
+        Binding("escape", "leave_jobs", "Back", show=False),
         Binding("R", "remove_selected", "Remove recipe", show=False),
         Binding("c", "clean_selected", "Clean artifacts", show=False),
         Binding("x", "stop_selected", "Stop instance", show=False),
@@ -632,6 +647,15 @@ class LlmRecipesApp(App[None]):
     def __init__(self) -> None:
         super().__init__()
         self._recipes: dict[str, Recipe] = {}
+        try:
+            self._prefix = runtime_build_prefix(ROOT)
+        except OSError, ValueError, RuntimeError:
+            self._prefix = paths.runtime_prefix().expanduser().resolve()
+        self._catalog_directory = ROOT / "recipes"
+        self._library_entries: dict[str, CatalogEntry] = {}
+        self._before_jobs = "recipes"
+        self._return_focus: Widget | None = None
+        self._instance_recipes: dict[str, Recipe] = {}
         self._recipe_generation = 0
         self._readiness_reports: dict[str, _RecipeObservation] = {}
         self._readiness_errors: dict[str, str] = {}
@@ -640,7 +664,7 @@ class LlmRecipesApp(App[None]):
         self._instance_generation = 0
         self._instance_worker: Worker[None] | None = None
         self._instances_observed = False
-        self._recipe_catalog_status = "Reading recipes…"
+        self._recipe_catalog_status = "Reading My recipes…"
         self._recipe_action: Literal["launch", "prepare", "details", "refresh"] = "details"
 
     def compose(self) -> ComposeResult:
@@ -648,7 +672,11 @@ class LlmRecipesApp(App[None]):
         with TabbedContent(id="dashboard-tabs") as tabs:
             with TabPane("Recipes", id="recipes"):
                 yield DataTable(id="recipe-table")
-                yield Static("Reading recipes…", id="recipe-summary", markup=False)
+                yield Static("Reading My recipes…", id="recipe-summary", markup=False)
+                with Horizontal(id="library-actions"):
+                    yield Button(
+                        "Add recipes", id="recipe-library", compact=True, classes="dashboard-action"
+                    )
                 with Horizontal(id="recipe-actions"):
                     yield Button(
                         "",
@@ -661,13 +689,6 @@ class LlmRecipesApp(App[None]):
                         "Readiness", id="recipe-readiness", classes="dashboard-action", compact=True
                     )
                     yield Button("More", id="recipe-more", classes="dashboard-action", compact=True)
-                with Horizontal(id="recipe-jobs"):
-                    yield Button(
-                        "Preparation jobs",
-                        id="recipe-preparation-jobs",
-                        classes="dashboard-action",
-                        compact=True,
-                    )
             with TabPane("Instances", id="instances"):
                 yield DataTable(id="instance-table")
                 yield Static("Reading instances…", id="instance-observation", markup=False)
@@ -684,7 +705,23 @@ class LlmRecipesApp(App[None]):
                     )
                 yield Link("", id="instance-dashboard")
             with TabPane("Runtimes", id="runtimes"):
-                yield RuntimeBuildView(ROOT, tabs)
+                runtime = RuntimeBuildView(
+                    ROOT,
+                    tabs,
+                    open_build_job=self._open_build_job,
+                    on_scope=self._set_jobs_checkout,
+                    members=lambda: tuple(self._recipes.values()),
+                    inventory_prefix=self._prefix,
+                    open_pinned_job=self._open_pinned_job,
+                    test_existing=self._test_existing,
+                )
+                yield runtime
+            with TabPane("Jobs", id="dashboard-jobs"):
+                scope = JobsScope(
+                    runtime.prefix or self._prefix,
+                    Path(runtime.checkout) if runtime.checkout else None,
+                )
+                yield JobsView(scope, on_build_closed=runtime.on_job_closed)
         yield Static("", id="status", markup=False)
         yield Footer()
 
@@ -714,6 +751,14 @@ class LlmRecipesApp(App[None]):
         if worker is None or worker.is_finished or worker.is_cancelled:
             self.load_instances()
 
+    def action_refresh_all(self) -> None:
+        if self.query_one(TabbedContent).active == "dashboard-jobs":
+            self.query_one(JobsView).refresh_jobs()
+        elif self.query_one(TabbedContent).active == "runtimes":
+            self.query_one(RuntimeBuildView).refresh_inventory()
+        else:
+            self.refresh_all()
+
     def refresh_all(self) -> None:
         self._recipe_generation += 1
         self._reset_readiness()
@@ -726,23 +771,39 @@ class LlmRecipesApp(App[None]):
     @work(thread=True, exclusive=True, group="load_recipes")
     def load_recipes(self, generation: int) -> None:
         try:
-            recipes = load_recipes()
-            self.call_from_thread(self._fill_recipes, recipes, generation)
+            library = observe_library(self._catalog_directory, self._prefix)
+            recipes = self.call_from_thread(self._apply_library, library, generation)
             if not recipes:
                 return
             host = inspect_host()
-        except Exception as error:  # noqa: BLE001 - the status bar reports worker failures
+        except (OSError, ValueError, RuntimeError) as error:
             self.call_from_thread(self._discovery_error, generation, str(error))
             return
         for recipe in recipes.values():
-            self.call_from_thread(self._check_readiness, recipe, host, generation)
+            self.call_from_thread(self._schedule_readiness, recipe, host, generation)
+
+    def _apply_library(self, library: LibraryObservation, generation: int) -> dict[str, Recipe]:
+        if generation != self._recipe_generation:
+            return {}
+        recipes = {
+            name: entry.recipe
+            for name, entry in library.entries.items()
+            if entry.recipe is not None
+        }
+        self._fill_recipes(recipes, generation, library.entries)
+        return recipes
+
+    def _schedule_readiness(self, recipe: Recipe, host: HostChecks, generation: int) -> None:
+        if generation == self._recipe_generation:
+            self._check_readiness(recipe, host, generation)
 
     def _reset_readiness(self) -> None:
         self._readiness_reports.clear()
         self._readiness_errors.clear()
         table = self.query_one("#recipe-table", DataTable)
         for name in table.rows:
-            table.update_cell(name, "readiness", "checking…")
+            if name.value in self._recipes:
+                table.update_cell(name, "readiness", "checking…")
         self._update_recipe_actions()
 
     def _discovery_error(self, generation: int, message: str) -> None:
@@ -753,26 +814,40 @@ class LlmRecipesApp(App[None]):
             self._recipe_catalog_status = f"Could not inspect recipes: {message}"
             self._update_recipe_actions()
 
-    def _fill_recipes(self, recipes: dict[str, Recipe], generation: int | None = None) -> None:
+    def _fill_recipes(
+        self,
+        recipes: dict[str, Recipe],
+        generation: int | None = None,
+        entries: dict[str, CatalogEntry] | None = None,
+    ) -> None:
         if generation is None:
             self._recipe_generation += 1
         elif generation != self._recipe_generation:
             return
         self._recipes = recipes
-        self._recipe_catalog_status = "" if recipes else "No recipes in this installation."
+        self.screen_stack[0].query_one(RuntimeBuildView).refresh_inventory()
+        self._library_entries = (
+            {name: CatalogEntry(recipe) for name, recipe in recipes.items()}
+            if entries is None
+            else entries
+        )
+        button = self.query_one("#recipe-library", Button)
+        button.label = "Manage My recipes" if self._library_entries else "Add recipes"
+        self._recipe_catalog_status = "My recipes is empty. Add recipes from the local catalog."
         self._reset_readiness()
         self._update_dashboard_link()
         table = self.query_one("#recipe-table", DataTable)
         selected = self._selected_name("#recipe-table")
         table.clear(columns=False)
-        for recipe in recipes.values():
+        for name, entry in self._library_entries.items():
+            recipe = entry.recipe
             table.add_row(
-                "checking…",
-                recipe.name,
-                recipe.adapter,
-                recipe.runtime,
-                str(recipe.port),
-                key=recipe.name,
+                "checking…" if recipe else "Unavailable",
+                f"{name} · Archived" if entry.archived else name,
+                recipe.adapter if recipe else "—",
+                recipe.runtime if recipe else "—",
+                str(recipe.port) if recipe else "—",
+                key=name,
             )
         if selected is not None and selected in table.rows:
             table.move_cursor(row=table.get_row_index(selected))
@@ -827,6 +902,10 @@ class LlmRecipesApp(App[None]):
         if name is None:
             summary.update(self._recipe_catalog_status)
             return
+        if (entry := self._library_entries.get(name)) is not None and entry.recipe is None:
+            actions.display = False
+            summary.update(f"{name} · Unavailable: {entry.reason}")
+            return
         observation = self._readiness_reports.get(name)
         report = observation.report if observation else None
         primary = self.query_one("#recipe-primary", Button)
@@ -865,10 +944,21 @@ class LlmRecipesApp(App[None]):
     def _observe_instances(self, generation: int) -> None:
         try:
             instances = load_instances()
+            recipes: dict[str, Recipe] = {}
+            for name in {record["recipe"] for record in instances}:
+                try:
+                    recipes.update(
+                        discover_recipes(
+                            self._catalog_directory, name=name, prefix=self._prefix, bounded=True
+                        )
+                    )
+                except OSError, ValueError, RuntimeError:
+                    # A missing definition does not hide the running instance.
+                    continue
         except Exception as error:  # noqa: BLE001 - the Instances view reports worker failures
             self.call_from_thread(self._instance_listing_failed, generation, str(error))
             return
-        self.call_from_thread(self._fill_instances, instances, generation)
+        self.call_from_thread(self._fill_instances, instances, generation, recipes)
 
     def _instance_listing_failed(self, generation: int, message: str) -> None:
         if generation == self._instance_generation:
@@ -876,11 +966,16 @@ class LlmRecipesApp(App[None]):
             self._update_dashboard_link()
 
     def _fill_instances(
-        self, instances: list[dict[str, str]], generation: int | None = None
+        self,
+        instances: list[dict[str, str]],
+        generation: int | None = None,
+        recipes: dict[str, Recipe] | None = None,
     ) -> None:
         if generation is not None and generation != self._instance_generation:
             return
         self._instances_observed = True
+        if recipes is not None:
+            self._instance_recipes = recipes
         self._instance_listing_error = ""
         table = self.query_one("#instance-table", DataTable)
         selected = self._selected_name("#instance-table")
@@ -928,7 +1023,8 @@ class LlmRecipesApp(App[None]):
             observation.display = False
         if table.cursor_row < table.row_count:
             _, recipe_name, _, ports = table.get_row_at(table.cursor_row)
-            recipe = self._recipes.get(str(recipe_name))
+            name = str(recipe_name)
+            recipe = self._instance_recipes.get(name) or self._recipes.get(name)
             if recipe is not None:
                 mapping = re.search(
                     rf"(?:^|,\s*)127\.0\.0\.1:(\d+)->{recipe.port}/tcp(?:,|$)", str(ports)
@@ -949,8 +1045,9 @@ class LlmRecipesApp(App[None]):
     @on(Button.Pressed, ".dashboard-action")
     def _handle_dashboard_button(self, event: Button.Pressed) -> None:
         match event.button.id:
-            case "recipe-preparation-jobs":
-                self.action_show_jobs()
+            case "recipe-library":
+                screen = RecipeLibraryScreen(self._catalog_directory, self._prefix, DEFAULT_MODELS)
+                self.push_screen(screen, partial(self._catalog_closed, screen))
             case "recipe-primary":
                 self._use_recipe_primary_action()
             case "recipe-readiness":
@@ -973,6 +1070,17 @@ class LlmRecipesApp(App[None]):
             case "details":
                 self.action_show_readiness()
 
+    def _catalog_closed(self, screen: RecipeLibraryScreen, changed: bool | None) -> None:
+        if changed:
+            self._library_closed(True)
+        elif screen.cleanup_summary:
+            self._operation_closed(screen.cleanup_summary)
+
+    def _library_closed(self, changed: bool | None) -> None:
+        if changed:
+            self.refresh_all()
+            self._status("My recipes saved.")
+
     def _open_recipe_menu(self) -> None:
         if (name := self._selected_name("#recipe-table")) is None:
             return
@@ -981,6 +1089,7 @@ class LlmRecipesApp(App[None]):
             ("menu-launch", "Configure launch"),
             ("menu-clean", "Clean artifacts…"),
             ("menu-remove", "Remove recipe…"),
+            ("menu-unlist", "Remove from My recipes"),
         )
         self.push_screen(DashboardMenu(name, options), partial(self._recipe_menu_closed, name))
 
@@ -996,6 +1105,19 @@ class LlmRecipesApp(App[None]):
                 self.action_clean_selected()
             case "menu-remove":
                 self.action_remove_selected()
+            case "menu-unlist":
+                self._unlist_recipe(name)
+
+    def _unlist_recipe(self, name: str) -> None:
+        expected = tuple(sorted(self._library_entries))
+        try:
+            save_membership(
+                self._prefix, (item for item in expected if item != name), expected=expected
+            )
+        except (OSError, ValueError) as error:
+            self._status(str(error))
+        else:
+            self._library_closed(True)
 
     def action_show_help(self) -> None:
         if len(self.screen_stack) != 1:
@@ -1005,11 +1127,13 @@ class LlmRecipesApp(App[None]):
             "Enter: open details or activate the focused control. Esc: go back.\n\n"
             "Recipes: d Readiness, p Prepare, s Configure launch, c Clean, R Remove.\n"
             "Instances: l Logs, x Stop.\n"
-            "j Preparation jobs (Recipes) or Build jobs (Runtimes). r Refresh, q Quit."
+            "j Jobs from any tab. Esc returns from Jobs without cancelling. r Refresh, q Quit."
         )
         self.push_screen(DashboardMenu("Dashboard keys", (), help_text))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"show_jobs", "leave_jobs"} and isinstance(self.focused, Input):
+            return False
         if (
             len(self.screen_stack) != 1
             and action != "quit"
@@ -1029,7 +1153,11 @@ class LlmRecipesApp(App[None]):
             return
         observation = self._readiness_reports.get(name)
         if observation is None:
-            self._status(self._readiness_errors.get(name, "Readiness inspection is in progress."))
+            entry = self._library_entries.get(name)
+            reason = entry.reason if entry is not None else ""
+            self._status(
+                reason or self._readiness_errors.get(name, "Readiness inspection is in progress.")
+            )
         else:
             self.push_screen(ReadinessScreen(observation.report, observation.model))
 
@@ -1038,19 +1166,94 @@ class LlmRecipesApp(App[None]):
             return
         name = self._selected_name("#recipe-table")
         if name is not None and (recipe := self._recipes.get(name)) is not None:
-            self.push_screen(PreparationScreen(recipe, DEFAULT_MODELS), self._preparation_closed)
+            self.push_screen(
+                PreparationScreen(
+                    recipe,
+                    DEFAULT_MODELS,
+                    auto_preview=True,
+                    on_view_job=self._open_preparation_job,
+                    prefix=self._prefix,
+                ),
+                self._operation_closed,
+            )
 
-    def _preparation_closed(self, summary: str | None) -> None:
+    def _operation_closed(self, summary: str | None) -> None:
         if summary:
             self.refresh_all()
             self._status(summary)
 
     def action_show_jobs(self) -> None:
-        match self.query_one(TabbedContent).active:
-            case "recipes":
-                self.push_screen(PreparationJobsScreen())
-            case "runtimes":
-                self.query_one(RuntimeBuildView).show_jobs()
+        tabs = self.query_one(TabbedContent)
+        if tabs.active != "dashboard-jobs":
+            self._before_jobs = tabs.active
+            self._return_focus = self.focused
+            tabs.active = "dashboard-jobs"
+        else:
+            self.query_one(JobsView).refresh_jobs()
+        self.query_one("#jobs-history", DataTable).focus()
+
+    def _test_existing(self, scope: BuildScope, family: str) -> None:
+        self.push_screen(CandidateImagesScreen(scope, family))
+
+    def _open_pinned_job(self, identifier: str) -> None:
+        self.action_show_jobs()
+        key = JobKey("pinned-runtime", self._prefix, None, identifier)
+        self.query_one(JobsView).select_job(key)
+
+    def action_leave_jobs(self) -> None:
+        tabs = self.query_one(TabbedContent)
+        if tabs.active == "dashboard-jobs":
+            tabs.active = self._before_jobs
+            previous, self._return_focus = self._return_focus, None
+            if previous is not None and previous.is_mounted:
+                previous.focus()
+            else:
+                pane = tabs.get_pane(self._before_jobs)
+                if table := next(iter(pane.query(DataTable)), None):
+                    table.focus()
+
+    def _open_build_job(self, scope: BuildScope, identifier: str) -> None:
+        jobs = self.query_one(JobsView)
+        jobs.set_scope(JobsScope(scope.prefix, scope.checkout))
+        self.action_show_jobs()
+        jobs.select_job(JobKey("build", scope.prefix, scope.checkout, identifier))
+
+    def _set_jobs_checkout(self, checkout: Path | None) -> None:
+        try:
+            jobs = self.query_one(JobsView)
+        except NoMatches:
+            return  # The runtime selector can mount before Jobs.
+        jobs.set_scope(JobsScope(self._prefix, checkout))
+
+    def _open_preparation_job(self, directory: Path) -> None:
+        self.action_show_jobs()
+        self.query_one(JobsView).select_job(
+            JobKey("preparation", self._prefix, None, directory.name)
+        )
+
+    @on(JobRecorded)
+    def _refresh_recorded_jobs(self) -> None:
+        dashboard = self.screen_stack[0]
+        if dashboard.query_one(TabbedContent).active == "dashboard-jobs":
+            dashboard.query_one(JobsView).refresh_jobs()
+        else:
+            dashboard.query_one(RuntimeBuildView).refresh_inventory()
+
+    @on(Worker.StateChanged)
+    def _owned_job_finished(self, event: Worker.StateChanged) -> None:
+        if event.worker.group == OWNED_JOB_GROUP and event.state in {
+            WorkerState.SUCCESS,
+            WorkerState.ERROR,
+        }:
+            self.refresh_all()
+            self._refresh_recorded_jobs()
+
+    @on(TabbedContent.TabActivated, "#dashboard-tabs")
+    def _jobs_tab_changed(self, event: TabbedContent.TabActivated) -> None:
+        if event.pane.id == "dashboard-jobs":
+            self.query_one(JobsView).refresh_jobs()
+        elif event.pane.id is not None:
+            self._before_jobs = event.pane.id
 
     def action_remove_selected(self) -> None:
         self._removal_flow(clean=False)
@@ -1065,33 +1268,35 @@ class LlmRecipesApp(App[None]):
         name = self._selected_name("#recipe-table")
         if name is not None and (recipe := self._recipes.get(name)) is not None:
             self.push_screen(
-                RemovalScreen(recipe, DEFAULT_MODELS, clean=clean), self._removal_closed
+                RemovalScreen(recipe, DEFAULT_MODELS, clean=clean), self._operation_closed
             )
-
-    def _removal_closed(self, summary: str | None) -> None:
-        if summary:
-            self.refresh_all()
-            self._status(summary)
 
     async def action_quit(self) -> None:
-        if (
-            isinstance(
-                self.screen,
-                (
-                    PreparationScreen,
-                    PreparationJobsScreen,
-                    RemovalScreen,
-                    RuntimeJobsScreen,
-                    RuntimeTrialRunScreen,
-                ),
-            )
-            and self.screen.busy
-        ):
-            self.screen.action_close()
-            return
-        if self.screen_stack[0].query_one(RuntimeBuildView).building:
+        for screen in reversed(self.screen_stack):
+            if (
+                isinstance(
+                    screen,
+                    (
+                        PreparationScreen,
+                        PreparationJobsScreen,
+                        RemovalScreen,
+                        RuntimeJobsScreen,
+                        RuntimeTrialRunScreen,
+                        JobCleanupScreen,
+                        CandidateTestScreen,
+                        CandidateDeviceCheckScreen,
+                        PinnedRuntimeReviewScreen,
+                        PinnedJobDetailsScreen,
+                    ),
+                )
+                and screen.busy
+            ):
+                screen.action_close()
+                self.notify("Wait for the active operation before quitting.", severity="warning")
+                return
+        if owned_jobs_active(self):
             self.screen_stack[0].query_one("#status", Static).update(
-                "A runtime build is still running. Use Runtime jobs to monitor or cancel it."
+                "A dashboard job is still running. Use Jobs to monitor it."
             )
             return
         await super().action_quit()

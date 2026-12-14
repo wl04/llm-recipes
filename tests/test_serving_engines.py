@@ -209,3 +209,39 @@ def test_jobs_reports_unresolved_serving_creation_in_json(
     assert json.loads(capsys.readouterr().out) == [
         {"schema_version": 1, "operation": operation, "endpoint": endpoint, "daemon": "daemon-a"}
     ]
+
+
+def test_pending_device_probe_leaves_no_permanent_daemon_claim_when_completed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from serving_engines import pending_device_probe, serving_creations
+
+    probe = DockerEngine("unix:///probe.sock", interactive=False)
+    active = DockerEngine("unix:///active.sock", interactive=False)
+    with pending_device_probe(tmp_path, probe, "probe-daemon"):
+        assert len(serving_creations(tmp_path)) == 1
+
+    def identity(engine: DockerEngine) -> str:
+        assert engine == active
+        return "active-daemon"
+
+    monkeypatch.setattr(DockerEngine, "identity", identity)
+    assert engine_observations(tmp_path, active) == ((active, "active-daemon"),)
+    assert not serving_creations(tmp_path)
+
+
+def test_pending_device_probe_retains_recovery_evidence_when_stop_is_uncertain(
+    tmp_path: Path,
+) -> None:
+    from serving_engines import pending_device_probe, serving_creations
+
+    probe = DockerEngine("unix:///probe.sock", interactive=False)
+    with (
+        pytest.raises(ValueError, match="stop unknown"),
+        pending_device_probe(tmp_path, probe, "probe-daemon") as operation,
+    ):
+        raise ValueError("stop unknown")
+
+    assert serving_creations(tmp_path)[0].operation == operation
+    with pytest.raises(ValueError, match="Unresolved"):
+        engine_observations(tmp_path, probe)

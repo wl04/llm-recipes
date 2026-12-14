@@ -278,6 +278,12 @@ def run_waited_command(
             if worker.returncode != 0:
                 raise ValueError(f"Preparation worker did not report an exit; see {log_path}")
             evidence = read_worker_result(directory, name)
+            from job_history import seal_log
+
+            try:
+                seal_log(directory, name, descriptor)
+            except (OSError, ValueError) as error:
+                print(f"Keep log without confirmed ownership: {error}", file=sys.stderr)
             return worker.pid, None if evidence == "not-started" else int(evidence)
         except KeyboardInterrupt:
             request_worker_cancel(directory)

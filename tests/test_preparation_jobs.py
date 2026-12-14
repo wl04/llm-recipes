@@ -96,6 +96,24 @@ def test_job_completes_only_after_all_artifact_verifications(
     assert all(stage.verified for stage in record.stages)
 
 
+def test_record_reused_build_keeps_a_verified_image_without_a_fake_exit(
+    tmp_path: Path, selection: PreparationSelection
+) -> None:
+    image_id = "sha256:" + "f" * 64
+    with create_job(tmp_path, selection, ("build", "download")) as job:
+        assert read_job(job.directory).schema == 1
+        assert "reused_image" not in (job.directory / "record.json").read_text()
+
+        job.record_reused_build(image_id, lambda: None)
+        record = read_job(job.directory)
+
+    assert record.schema == 2
+    build, download = record.stages
+    assert build.verified
+    assert (build.reused_image, build.process, build.returncode) == (image_id, None, None)
+    assert download.state == "pending"
+
+
 def test_verify_stage_rejects_success_without_exit_evidence(
     tmp_path: Path, selection: PreparationSelection
 ) -> None:

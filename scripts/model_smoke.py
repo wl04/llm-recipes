@@ -12,10 +12,16 @@ import yaml
 from baseline import api, workloads
 from baseline.lifecycle import ContainerControl, LifecycleError, maintain_sudo_ticket
 from doctor import read_json
-from exl3_artifacts import check_source_preparation, conversion_path, prepared_root, receipt_path
+from exl3_artifacts import (
+    check_source_preparation,
+    conversion_path,
+    receipt_path,
+    recipe_prepared_root,
+)
 from launcher import Recipe, file_sha256, recipe_config_files, resolve_launch_options, select_image
 from private_records import read_bounded_record
 from runtime_selection import recipe_inputs, runtime_inputs
+from trial_process import StoppedTrialFailure, TrialPreflightRefusal
 
 STARTUP_TIMEOUT_S = 180.0
 REQUEST_TIMEOUT_S = 30.0
@@ -36,8 +42,7 @@ def fingerprint(recipe: Recipe, models: Path, *, source_checked: bool = False) -
             receipts.append(inventory)
     else:
         lock = read_json(recipe.directory / "config/models.lock.json")
-        release = recipe.runtime_directory.name if "/" in recipe.runtime else "base"
-        prepared = prepared_root(root, release)
+        prepared = recipe_prepared_root(root, recipe.runtime, recipe.runtime_directory.name)
         if not source_checked:
             check_source_preparation(models, prepared, lock["target"])
         receipts = [receipt_path(prepared, lock["target"])]
@@ -137,14 +142,27 @@ def run(recipe: Recipe, models: Path, image_id: str, logs: Path) -> None:
     opener = build_opener(ProxyHandler({})).open
     try:
         with maintain_sudo_ticket(lambda message: print(message, file=sys.stderr)):
-            control.preflight()
+            try:
+                control.preflight()
+            except (LifecycleError, OSError, ValueError) as error:
+                raise TrialPreflightRefusal(
+                    f"{recipe.name}: {error}. Server logs: {logs}"
+                ) from error
+            failure = None
             try:
                 started = control.start()
                 if started.meta.get("image_id") != image_id:
                     raise ValueError("The server started from a different image")
-                _wait_for_model(control, url, model, opener)
-                _generate(url, recipe, model, opener)
+                try:
+                    _wait_for_model(control, url, model, opener)
+                    _generate(url, recipe, model, opener)
+                except (LifecycleError, ValueError) as error:
+                    failure = error
             finally:
                 control.stop()
+    except TrialPreflightRefusal:
+        raise
     except (LifecycleError, ValueError) as error:
         raise ValueError(f"{recipe.name}: {error}. Server logs: {logs}") from error
+    if failure is not None:
+        raise StoppedTrialFailure(f"{recipe.name}: {failure}. Server logs: {logs}") from failure

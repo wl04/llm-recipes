@@ -23,6 +23,23 @@ def _capture(command: list[str], *, interactive: bool) -> str:
     return result.stdout.strip()
 
 
+def _unix_socket_path(endpoint: str) -> Path:
+    if not isinstance(endpoint, str):
+        raise ValueError("Invalid Docker endpoint")
+    socket = endpoint.removeprefix("unix://")
+    path = Path(socket)
+    if socket == endpoint or not path.is_absolute() or any(c in socket for c in "\n\r\0"):
+        raise ValueError("Artifact operations require a local Docker Unix socket")
+    return path
+
+
+def validate_saved_endpoint(endpoint: str) -> None:
+    """Check the canonical spelling of a saved endpoint without resolving its socket."""
+    path = _unix_socket_path(endpoint)
+    if endpoint != f"unix://{path}" or path.anchor != "/" or ".." in path.parts:
+        raise ValueError("Invalid saved Docker Unix socket endpoint")
+
+
 @dataclass(frozen=True)
 class DockerEngine:
     endpoint: str
@@ -44,14 +61,7 @@ class DockerEngine:
 
     @classmethod
     def from_endpoint(cls, endpoint: str, *, interactive: bool) -> DockerEngine:
-        socket = endpoint.removeprefix("unix://")
-        if (
-            socket == endpoint
-            or not Path(socket).is_absolute()
-            or any(character in socket for character in "\n\r\0")
-        ):
-            raise ValueError("Artifact operations require a local Docker Unix socket")
-        return cls("unix://" + str(Path(socket).resolve()), interactive)
+        return cls(f"unix://{_unix_socket_path(endpoint).resolve()}", interactive)
 
     def argv(self, *arguments: str) -> list[str]:
         return _sudo_docker("--host", self.endpoint, *arguments, interactive=self.interactive)

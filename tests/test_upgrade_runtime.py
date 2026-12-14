@@ -19,8 +19,10 @@ from docker_endpoint import DockerEngine
 from exl3_artifacts import inspect_source, record_source_preparation
 from exl3_fixtures import ARTIFACT, PAYLOAD, locked_source, restore_source, write_conversion
 from launcher import discover_recipes, local_selections
+from lifecycle_locks import data_guard, data_root_identity
 from paths import runtime_prefix
 from test_exllamav3_release import exllamav3_archive
+from trial_process import StoppedTrialFailure
 
 
 def image(tag: str, arch: str = "amd64") -> dict[str, Any]:
@@ -558,3 +560,39 @@ def test_select_recipes_skips_unprepared_sibling_sharing_verified_source(checkou
 
     assert [recipe.name for recipe in automatic] == [first.name]
     assert [recipe.name for recipe in explicit] == ["sibling"]
+
+
+@pytest.mark.parametrize("has_writer_intent", [False, True])
+def test_prepare_models_reports_confirmed_candidate_failure_only_when_writer_retired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_writer_intent: bool
+) -> None:
+    recipe = discover_recipes(trials.ROOT / "recipes", local=False)[
+        "strata-qwen3.8-flash-next-ista-iq3-xxs"
+    ]
+    if has_writer_intent:
+        intents = tmp_path / ".lifecycle-writers"
+        intents.mkdir()
+        (intents / f"{'a' * 32}-direct.intent").touch()
+    failed = Mock(side_effect=subprocess.CalledProcessError(1, ["prepare_models.py"]))
+    monkeypatch.setattr(upgrade, "run_trial_process", failed)
+
+    with (
+        data_guard(tmp_path, exclusive=True) as descriptor,
+        pytest.raises(
+            ValueError, match=r"model preparation failed|requires reconciliation"
+        ) as error,
+    ):
+        upgrade.prepare_models(
+            recipe,
+            tmp_path,
+            "base",
+            "sha256:" + "a" * 64,
+            allow_copy=False,
+            verify=True,
+            data_descriptor=descriptor,
+            data_identity=data_root_identity(tmp_path),
+            prefix=tmp_path,
+            candidate_batch=True,
+        )
+
+    assert isinstance(error.value, StoppedTrialFailure) == (not has_writer_intent)
