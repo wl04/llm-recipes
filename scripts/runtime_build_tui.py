@@ -24,7 +24,7 @@ from runtime_candidate_tests import (
     approve_candidate_tests,
     run_candidate_tests,
 )
-from runtime_inventory import observe_runtime_inventory
+from runtime_inventory import RuntimeInventoryEntry, observe_runtime_inventory
 from runtime_inventory_tui import RuntimeInventoryScreen, RuntimeInventoryTable
 from runtime_trial_run_tui import RuntimeTrialRunScreen
 from runtime_trial_tui import RuntimeTrialView
@@ -160,7 +160,7 @@ class RuntimeBuildView(VerticalScroll):
             yield Button(
                 "Check runtime…", id="runtime-inventory-check", compact=True, disabled=True
             )
-            yield Button("Details", id="runtime-open-inventory", compact=True, disabled=True)
+            yield Button("Versions…", id="runtime-open-inventory", compact=True, disabled=True)
             yield Button("View job", id="runtime-inventory-job", compact=True, disabled=True)
         yield Static("", id="runtime-status", markup=False)
         yield Button("View build job", id="runtime-view-job", compact=True, disabled=True)
@@ -254,11 +254,14 @@ class RuntimeBuildView(VerticalScroll):
         family = self.query_one("#runtime-family", Select).value
         release = self.query_one("#runtime-release", Select).value
         self._custom_selection = isinstance(release, str)
-        for row, entry in enumerate(self._inventory.entries):
-            if entry.runtime.family == family and entry.variant == release:
-                self._custom_selection = False
-                self._inventory.move_cursor(row=row)
-                break
+        group = next((group for group in self._inventory.families if group.name == family), None)
+        if group is not None:
+            for entry in group.versions:
+                if entry.installed and entry.variant == release:
+                    self._custom_selection = False
+                    self._inventory.select_target(entry)
+                    self._inventory.move_cursor(row=self._inventory.get_row_index(group.name))
+                    break
         self._invalidate()
 
     def _scope(self) -> jobs.BuildScope:
@@ -319,7 +322,7 @@ class RuntimeBuildView(VerticalScroll):
             self._on_scope(checkout)
         current = release.value
         release.set_options(
-            [("Family base (default)" if name == "default" else name, name) for name in names]
+            [("Family base" if name == "default" else name, name) for name in names]
         )
         if names:
             release.value = current if current in names else names[0]
@@ -381,8 +384,15 @@ class RuntimeBuildView(VerticalScroll):
         elif not status and not selected:
             status = "Selected release not found in the build checkout."
         field_status = self.query_one("#runtime-selection-status", Static)
+        if not supported:
+            status = "Pinned preparation only"
+        if entry and not self._custom_selection:
+            target = entry.variant
+            if target == "default":
+                target = f"Family base · {entry.runtime.image.rpartition(':')[2]}"
+            status = f"Target: {target}" + (f"\n{status}" if status else "")
         field_status.update(status)
-        field_status.display = supported and bool(status)
+        field_status.display = bool(status)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if self.tabs.active != "runtimes" or event.button.disabled:
@@ -390,15 +400,18 @@ class RuntimeBuildView(VerticalScroll):
         action = event.button.id
         entry = self._inventory.selected
         if action == "runtime-open-inventory" and entry is not None:
+            family = self._inventory.family
+            assert family is not None
             self.app.push_screen(
                 RuntimeInventoryScreen(
                     self._snapshot,
                     (),
                     prefix=self._inventory_prefix,
                     entry=entry,
+                    versions=family.versions,
                     inspected=self._inventory.inspected,
                 ),
-                self._pinned_closed,
+                self._versions_closed,
             )
         elif (
             action in {"runtime-inventory-prepare", "runtime-inventory-check"} and entry is not None
@@ -428,6 +441,19 @@ class RuntimeBuildView(VerticalScroll):
             and not self._previewing
         ):
             self._begin_preview(latest=action == "runtime-preview-build")
+
+    def _versions_closed(self, result: RuntimeInventoryEntry | str | None) -> None:
+        if isinstance(result, str):
+            self._pinned_closed(result)
+            return
+        if result is not None:
+            family = self._inventory.family
+            if not family or result not in family.versions:
+                self._status("Runtime versions changed. Choose a target again.")
+                return
+            self._inventory.select_target(result)
+            self._row_changed()
+        self._inventory.focus()
 
     def _pinned_closed(self, identifier: str | None) -> None:
         if identifier is not None and self._open_pinned_job is not None:

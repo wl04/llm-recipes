@@ -1,5 +1,6 @@
 """Observe installed releases and effective runtime pins without inspecting Docker."""
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,9 +23,38 @@ class RuntimeInventoryEntry:
 
 
 @dataclass(frozen=True)
+class RuntimeFamily:
+    name: str
+    versions: tuple[RuntimeInventoryEntry, ...]
+
+    @property
+    def in_use(self) -> tuple[RuntimeInventoryEntry, ...]:
+        return tuple(entry for entry in self.versions if entry.selections)
+
+    @property
+    def baseline(self) -> RuntimeInventoryEntry:
+        """Prefer a pin used by My recipes, then the highest numbered bundled release."""
+        installed = (entry for entry in self.versions if entry.installed)
+        return max(installed, key=_baseline_priority, default=self.versions[0])
+
+
+def _baseline_priority(entry: RuntimeInventoryEntry) -> tuple[bool, tuple[int, ...], str]:
+    match = re.match(r"^v?(\d+(?:\.\d+)*)", entry.variant)
+    version = tuple(map(int, match[1].split("."))) if match else ()
+    return bool(entry.selections), version, entry.variant
+
+
+@dataclass(frozen=True)
 class RuntimeInventory:
     entries: tuple[RuntimeInventoryEntry, ...]
     warnings: tuple[str, ...]
+
+    @property
+    def families(self) -> tuple[RuntimeFamily, ...]:
+        grouped: dict[str, list[RuntimeInventoryEntry]] = {}
+        for entry in self.entries:
+            grouped.setdefault(entry.runtime.family, []).append(entry)
+        return tuple(RuntimeFamily(name, tuple(versions)) for name, versions in grouped.items())
 
 
 def observe_runtime_inventory(

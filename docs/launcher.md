@@ -336,7 +336,9 @@ If readiness or Docker rejects the start, the form keeps your values and shows t
 
 ![Terminal dashboard Instances tab with an example coding server](../assets/tui/dashboard.svg)
 
-**Runtimes** lists the bundled releases and shows the effective pins used by **My recipes**. Select a row to choose the runtime family and baseline. Choose **Details** for the full inventory entry and **Inspect image** to check the declared image on the local Docker daemon. Browsing needs no source checkout or model data and does not contact upstream.
+**Runtimes** shows one row per runtime family. **In use** shows the version selected by **My recipes**, not the newest upstream release or the version running in a container. If recipes use different pins, the row shows how many versions they use. **Not in use** means no recipe in your library uses that family.
+
+**Target** identifies the exact version for the selected family's actions. The dashboard prefers the highest numbered bundled pin used by your library. If none is in use, it selects the highest numbered bundled release, or the family base when no release is available. **Versions…** lists the family's pins and the recipes using each one. Choose **Set target** to change the baseline without switching any recipe. **Inspect image** checks the displayed tag on the local Docker daemon. Browsing does not contact upstream or require a checkout or model data.
 
 Expand **Build source** to inspect or edit the checkout recorded by the installer, runtime family or baseline. When running directly from source, the checkout defaults to the current repository. The build preview checks it against the installation.
 
@@ -344,11 +346,11 @@ Choose **Prepare pinned…** to review the installed release, declared tag, Dock
 
 From **Runtimes** or a successful candidate's build job, choose **Check runtime…**. Review the immutable image and Docker daemon, then choose **Run check**. The probe uses a GPU without fetching or mounting model data. A passing probe is not recipe verification.
 
-1. Select a release and choose **Build latest…** for the latest compatible stable release. **Build pinned…** uses the selected exact pin without an upstream lookup. The family base is not the latest release. Radiance supports pinned preparation only.
+1. Select a family and choose **Build latest…** to resolve the latest compatible stable release using the displayed target as a baseline. **Build pinned…** uses the exact target without an upstream lookup. The family base is a fixed configuration, not a request for the latest version. Radiance supports pinned preparation only.
 2. Review the resolved candidate and requirements. Expand **Build details and pins** for the full plan. Choose **Build only** to approve one untagged image without model data, a GPU check or a change to a recipe's selected runtime. To include recipe tests in the same approval, select the recipes before approving.
 3. Choose **View build job** to select this build in **Jobs**. Open the job to inspect its immutable image ID and log. **Cancel job** requests cancellation; **Reconcile** checks an interrupted attempt for durable completion evidence. **Retry build** runs another attempt from the saved approval after a confirmed failure or cancellation. It does not look up releases or start tests.
 
-![Runtime build setup with latest and pinned build actions](../assets/tui/runtime-build-setup.svg)
+![Runtime families, versions in use, recipe counts and the selected build target](../assets/tui/runtime-build-setup.svg)
 
 ![Runtime build review with the resolved candidate and separate approval action](../assets/tui/runtime-build-review.svg)
 

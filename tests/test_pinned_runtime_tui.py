@@ -10,7 +10,7 @@ import pytest
 from test_pinned_runtime_jobs import LocalDocker
 from test_pinned_runtime_jobs import installation as installation
 from test_tui import SilentApp
-from textual.widgets import Button, Static, TabbedContent
+from textual.widgets import Button, Select, Static, TabbedContent
 
 
 @pytest.mark.parametrize("size", [(60, 20), (80, 24)])
@@ -57,6 +57,8 @@ def test_prepare_pinned_review_guards_quit_and_reopens_job_without_checkout(
             async with asyncio.timeout(5):
                 while app.screen.query_one("#runtime-inventory-prepare", Button).disabled:
                     await pilot.pause()
+            app.screen.query_one("#runtime-inventory-release", Select).focus()
+            await pilot.press("enter", "end", "enter")
             assert await pilot.click("#runtime-inventory-prepare")
             screen = app.screen
             async with asyncio.timeout(5):
