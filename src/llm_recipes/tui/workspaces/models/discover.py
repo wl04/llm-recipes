@@ -1,5 +1,6 @@
 """Inspect a local source or a pinned public manifest before requesting any work."""
 
+import asyncio
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -138,7 +139,7 @@ class Discover(Inspection[Discovery]):
         return partial(_inspect, self.models, Path(self.source), self.remote)
 
     def reload(self, *, manual: bool = False) -> None:
-        if not self.active:
+        if self.pending or not self.active:
             return
         if self.models.store != self.snapshot.store:
             self.present("Store changed. Return and refresh.", "Inspection unavailable", "failed")
@@ -166,12 +167,15 @@ class Discover(Inspection[Discovery]):
         self.discovery = result
         if not isinstance(result, Candidates):
             total = sum(f.size for f in result)
+            actions: tuple[str, ...] = ("scan", "download")
+            if len(result) == 1 and result[0].name.endswith(".gguf"):
+                actions += ("pin",)
             self.present(
                 f"{len(result)} pinned files / up to {total} B in managed storage\n"
                 "Public HTTPS only. Reuse preserves ownership. Fit unknown until acquisition.\n"
                 + inventory(result),
                 "Metadata only / review the entire manifest before download",
-                actions=("scan", "download"),
+                actions=actions,
             )
             if previous is None:
                 self.set_focus(self.viewport)
@@ -238,7 +242,26 @@ class Discover(Inspection[Discovery]):
         tone = "warning" if self.changed or scan.blockers else "normal"
         self.present("\n".join(lines), message, tone, actions=actions)
 
+    async def save_pin(self, path: Path, files: tuple[PinnedFile, ...]) -> None:
+        try:
+            key = await asyncio.to_thread(self.models.pin_projector, path, expected=files)
+        except Problem as error:
+            self.reset_source()
+            self.present(explain(error), "Inspect the manifest again", "failed", actions=("scan",))
+        else:
+            self.present(
+                f"Projector pin saved: {key}\nNo download. Select it with F7 in Profiles.\n"
+                + inventory(files),
+                "Metadata only / Prepare reviews any download",
+                actions=("scan", "download"),
+            )
+        finally:
+            self.pending = False
+            self.path.disabled = False
+
     def dispatch(self, item: Action) -> None:
+        if self.pending:
+            return
         if item.context != "form":
             super().dispatch(item)
             return
@@ -258,6 +281,13 @@ class Discover(Inspection[Discovery]):
                 result.scan, self.variants.selected, copy=item.id == "discover.copy"
             )
         else:
+            if item.id == "discover.pin":
+                self.reads.stop()
+                self.pending = True
+                self.path.disabled = True
+                self.present("Saving projector metadata…", "No download")
+                self.app.run_worker(self.save_pin(Path(self.source), result), group="projector-pin")
+                return
             selection = Selection(Request("models.acquire", str(Path(self.source))), result)
         request = selection.request
         review = ReviewScreen(

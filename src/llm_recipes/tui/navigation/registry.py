@@ -318,6 +318,7 @@ WORKSPACE_ACTIONS = (
     _form("discover", "reference", "Reference external files…", "ctrl+e", "review"),
     _form("discover", "copy", "Copy into managed storage…", "ctrl+y", "review"),
     _form("discover", "download", "Review download…", "ctrl+d", "review"),
+    _form("discover", "pin", "Save projector pin", "ctrl+k"),
     _form("artifacts", "select", "Choose variant…", "v", "picker", primary=True),
     _form("artifacts", "new", "New profile…", "n", "editor"),
     _form("artifacts", "check", "Verify files", "f"),
