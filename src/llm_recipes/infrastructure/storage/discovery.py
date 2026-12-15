@@ -21,6 +21,7 @@ _MTP = ("mtp-inventory.json", "mtp-manifest.json")
 _SUPPORT = frozenset(
     {
         "config.json",
+        "quantization_config.json",
         "tokenizer.json",
         "tokenizer_config.json",
         "tokenizer.model",
@@ -88,8 +89,12 @@ def _read(
                 mtp_files[name] = content
         elif name in _SUPPORT:
             header = None
-            if name in {"config.json", "model.safetensors.index.json"}:
+            if name in {"config.json", "model.safetensors.index.json", "quantization_config.json"}:
                 meta = document(stream.read(LIMIT + 1), limit=LIMIT)
+        elif name.endswith(".rad"):
+            if before.st_size == 0:
+                raise invalid()
+            header = Header("rad", (), ())
         else:
             header = inspect_header(stream, before.st_size)
             if header is None:
@@ -118,6 +123,21 @@ def _read(
     return file, header, meta
 
 
+def _quantization(config: object) -> dict[str, Scalar]:
+    if not isinstance(config, dict):
+        raise invalid()
+    method = config.get("quant_method")
+    if not isinstance(method, str) or not method or not method.isprintable():
+        raise invalid()
+    result: dict[str, Scalar] = {"quant_method": method}
+    if "bits" in config:
+        bits = config["bits"]
+        if type(bits) not in (int, float) or not 0 < bits <= 64:
+            raise invalid()
+        result["quant_bits"] = bits
+    return result
+
+
 def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, object]) -> Variant:
     first = parts[0].header
     names = [name for part in parts for name in part.header.tensors]
@@ -138,7 +158,16 @@ def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, obj
                 metadata[key] = value
         if metadata.get("split.tensors.count", len(names)) != len(names):
             raise invalid()
-    else:
+    elif first.format == "safetensors":
+        for part in parts:
+            metadata.update(part.header.metadata)
+        if "quantization_config" in config:
+            metadata.update(_quantization(config["quantization_config"]))
+        if "tie_word_embeddings" in config:
+            tied = config["tie_word_embeddings"]
+            if not isinstance(tied, bool):
+                raise invalid()
+            metadata["tie_word_embeddings"] = tied
         model_type = config.get("model_type")
         if model_type is not None:
             if not isinstance(model_type, str) or not model_type.isprintable():
@@ -150,6 +179,9 @@ def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, obj
             "num_attention_heads",
             "num_key_value_heads",
             "max_position_embeddings",
+            "head_dim",
+            "intermediate_size",
+            "vocab_size",
         ):
             if key in config:
                 number = config[key]
@@ -184,6 +216,7 @@ def _assemble(
     duplicates = 0
     index: dict[str, object] | None = None
     config: dict[str, object] = {}
+    quantization: dict[str, object] | None = None
     mtp_bytes: dict[str, bytes] = {}
     mtp_files: dict[str, ModelFile] = {}
     has_mtp = any(name in _MTP for _, name in paths)
@@ -211,6 +244,8 @@ def _assemble(
             support.append(file)
             if name == "config.json":
                 config = info
+            elif name == "quantization_config.json":
+                quantization = info
             elif name.endswith(".index.json"):
                 index = info
         elif header.format == "safetensors":
@@ -242,6 +277,12 @@ def _assemble(
             blockers.append(f"Missing GGUF shards: found {len(split)} of {first.count}")
         else:
             variants.append(_variant(split, [], {}))
+    if safe and quantization is not None:
+        if "quantization_config" in config and _quantization(
+            config["quantization_config"]
+        ) != _quantization(quantization):
+            raise invalid()
+        config["quantization_config"] = quantization
     if index is not None:
         mapping = index.get("weight_map")
         if (

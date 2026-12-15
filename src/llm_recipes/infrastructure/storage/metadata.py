@@ -74,6 +74,7 @@ def _safe(raw: bytes, size: int) -> Header:
         raise invalid()
     ranges: list[tuple[int, int]] = []
     types = set()
+    observed: dict[str, Scalar] = {}
     for name, value in tensors.items():
         entry = fields(value, {"dtype", "shape", "data_offsets"}, "tensor")
         dtype, shape, offsets = entry["dtype"], entry["shape"], entry["data_offsets"]
@@ -96,8 +97,14 @@ def _safe(raw: bytes, size: int) -> Header:
             raise invalid()
         ranges.append((start, end))
         types.add(dtype)
+        observed[f"tensor.{name}"] = ":".join((dtype, *map(str, shape)))
     _layout(ranges, size, 1)
-    return Header("safetensors", tuple(sorted(tensors)), tuple(sorted(types)))
+    return Header(
+        "safetensors",
+        tuple(sorted(tensors)),
+        tuple(sorted(types)),
+        metadata=tuple(observed.items()),
+    )
 
 
 class _Prefix:
