@@ -1,0 +1,82 @@
+"""Present profile projections separately from approved launch plans."""
+
+from llm_recipes.application.profiles.workspace import Projection, Welcome
+from llm_recipes.domain.capacity import Allocation
+from llm_recipes.domain.contracts import canonical
+from llm_recipes.tui.components.inventory import plain
+
+
+def amount(value: int | None) -> str:
+    if value is None:
+        return "unknown"
+    if value >= 1 << 30:
+        return f"{value / (1 << 30):.2f} GiB"
+    return f"{value:,} B"
+
+
+def introductory(welcome: Welcome) -> str:
+    devices = ", ".join(f"{g.gfx} {amount(g.vram_bytes)}" for g in welcome.devices)
+    summary = (
+        f"{devices or 'GPU unavailable'} / RAM {amount(welcome.memory)} / "
+        f"{amount(welcome.free)} free"
+    )
+    return (
+        plain(summary)
+        + "\n"
+        + plain(
+            " / ".join(welcome.blockers)
+            or "New profile: choose a model and a runtime in either order."
+        )
+    )
+
+
+def _total(items: tuple[Allocation, ...]) -> int | None:
+    if not items or any(item.bytes is None for item in items):
+        return None
+    return sum(
+        item.upper_bytes if item.upper_bytes is not None else item.bytes or 0 for item in items
+    )
+
+
+def estimate(view: Projection) -> str:
+    assessment = view.plan.assessment
+    projection = assessment.estimate
+    fit = assessment.compatibility
+    settings = dict(assessment.configuration.effective)
+    lines = [
+        f"{fit.outcome.replace('_', ' ')} / {projection.fit} / context {settings.get('context')}"
+    ]
+    for device in (*assessment.selection.devices, "host"):
+        items = tuple(a for a in projection.allocations if a.device == device)
+        margin = _total(tuple(a for a in items if a.component == "safety"))
+        label = "Host" if device == "host" else "GPU"
+        lines.append(f"{label} {amount(_total(items))} including safety {amount(margin)}")
+    lines.append(f"Peak model staging: {amount(projection.peak_disk)} / image costs in Prepare")
+    effects = [
+        name
+        for name, applies in (
+            ("preparation", view.preparation),
+            ("relaunch", view.restart),
+            ("verification", view.verification),
+        )
+        if applies
+    ]
+    lines.append("Changes: " + (", ".join(effects) or "no execution changes"))
+    for problem in (*fit.blockers, *projection.blockers):
+        lines.append(f"Blocked: {problem}")
+    lines.extend(f"Warning: {w}" for w in (*fit.warnings, *projection.warnings))
+    ranking = assessment.rank()
+    if ranking.eligible:
+        lines.append("Eligible: compatible with estimated memory and staging requirements.")
+    else:
+        lines.append("Not recommended: " + "; ".join(ranking.excluded[0].reasons))
+    if view.preset:
+        lines.append("Compact: 2048 tokens for less cache; explicit overrides win.")
+        for change in view.preset.differences:
+            lines.append(f"Keep {change.key}: {change.value} instead of {change.suggested}")
+    lines.append("Effective settings: " + canonical(settings))
+    lines.extend(projection.assumptions)
+    for a in projection.allocations:
+        lines.append(f"{a.device} / {a.component}: {amount(a.bytes)} / {a.confidence} / {a.source}")
+    lines.append("Runtime command preview only: " + canonical(view.plan.argv))
+    return "\n".join(plain(line) for line in lines)

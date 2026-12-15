@@ -273,6 +273,17 @@ WORKSPACE_ACTIONS = (
     _entry("add", "Add existing model…", "l", "discover", Workspace.PROFILES, Workspace.MODELS),
     _entry("acquire", "Download…", "w", "discover", Workspace.MODELS),
     _entry("variants", "Variants…", "f", "artifacts", Workspace.MODELS, row=True),
+    _form("editor", "save", "Save", "ctrl+s", primary=True),
+    _form("editor", "discard", "Discard edits", "", primary=True),
+    _form("editor", "model", "Model…", "f2", "picker"),
+    _form("editor", "release", "Runtime…", "f3", "picker"),
+    _form("editor", "device", "Device…", "f4", "picker"),
+    _form("editor", "settings", "Settings…", "f5"),
+    _form("editor", "preset", "Apply Compact", "f6"),
+    _form("editor", "projector", "Projector…", "f7", "picker"),
+    _form("editor", "mtp", "MTP…", "f8", "picker"),
+    _form("editor", "draft", "Draft model…", "f9", "picker"),
+    _form("editor", "reset", "Reset options…", "f10"),
     _form("editor", "add", "Add model…", "ctrl+l", "discover"),
     _form("editor", "install", "Install runtime…", "ctrl+t", "bundle"),
     _form("discover", "scan", "Inspect", "ctrl+s", primary=True),
@@ -297,6 +308,7 @@ WORKSPACE_ACTIONS = (
 
 ACTIONS = (
     *(_tab(scope, number) for number, scope in enumerate(Workspace, 1)),
+    *(_back(dialog) for dialog in DIALOGS),
     *WORKSPACE_ACTIONS,
     Action(
         "shell.prepare",
@@ -345,7 +357,6 @@ ACTIONS = (
     _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW),
     _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT),
     _refresh("shell"),
-    *(_back(dialog) for dialog in DIALOGS),
     Action("logs.pause", "logs", "Pause", "p", Placement.PRIMARY, "reader state", command="pause"),
     Action(
         "logs.follow", "logs", "Follow", "f", Placement.PRIMARY, "reader state", command="follow"

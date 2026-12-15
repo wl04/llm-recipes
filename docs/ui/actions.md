@@ -43,10 +43,21 @@
 | editor.add | Add model… | editor | form | ctrl+l | secondary | discover | origin | Check selection |
 | editor.authenticate | Authenticate and inspect | editor | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | editor.back | Back | editor | dialog | escape | back | back | origin | Restore focus |
+| editor.device | Device… | editor | form | f4 | secondary | picker | origin | Check selection |
+| editor.discard | Discard edits | editor | form | — | primary | discard | stay | Check selection |
+| editor.draft | Draft model… | editor | form | f9 | secondary | picker | origin | Check selection |
 | editor.help | ? Help | editor | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | editor.install | Install runtime… | editor | form | ctrl+t | secondary | bundle | origin | Check selection |
+| editor.model | Model… | editor | form | f2 | secondary | picker | origin | Check selection |
 | editor.more | More… | editor | dialog | ctrl+o | more | more | origin | Back |
+| editor.mtp | MTP… | editor | form | f8 | secondary | picker | origin | Check selection |
+| editor.preset | Apply Compact | editor | form | f6 | secondary | preset | stay | Check selection |
+| editor.projector | Projector… | editor | form | f7 | secondary | picker | origin | Check selection |
 | editor.refresh | Refresh | editor | dialog | r | help | refresh | stay | Retry refresh |
+| editor.release | Runtime… | editor | form | f3 | secondary | picker | origin | Check selection |
+| editor.reset | Reset options… | editor | form | f10 | secondary | reset | stay | Check selection |
+| editor.save | Save | editor | form | ctrl+s | primary | save | stay | Check selection |
+| editor.settings | Settings… | editor | form | f5 | secondary | settings | stay | Check selection |
 | endpoints.authenticate | Authenticate and inspect | endpoints | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | endpoints.back | Back | endpoints | dialog | escape | back | back | origin | Restore focus |
 | endpoints.help | ? Help | endpoints | dialog | question_mark,ctrl+p | hint | help | origin | Back |

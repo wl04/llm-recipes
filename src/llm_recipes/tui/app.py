@@ -21,6 +21,8 @@ from llm_recipes.application.contracts import (
     Snapshot,
     Workspace,
 )
+from llm_recipes.application.profiles.workspace import ProfileWorkspace, Welcome
+from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.components.inventory import InventoryTable, Target, details
@@ -43,6 +45,8 @@ from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
+from llm_recipes.tui.workspaces.profiles.presentation import introductory
+from llm_recipes.tui.workspaces.resources import Resources
 
 WIDTHS = [(0, "-compact"), (120, "-wide")]
 HEIGHTS = [(0, "-short"), (26, "-tall")]
@@ -77,13 +81,22 @@ class LauncherApp(App[None], inherit_bindings=False):
         *,
         operations: Operations | None = None,
         instances: Instances | None = None,
+        profiles: ProfileWorkspace | None = None,
+        runtimes: RuntimeWorkspace | None = None,
         authenticate: Callable[[], None] | None = None,
     ) -> None:
         validate()
         super().__init__()
         self.observations = observations
+        self.locate: Target | None = None
+        self.welcome: Welcome | None = None
         self.reads = Reads(self, authenticate)
         self.commands = JobCommands(operations) if operations is not None else None
+        self.resources = (
+            Resources(self.reads, self.commands, profiles, runtimes)
+            if self.commands and profiles and runtimes
+            else None
+        )
         self.instances = (
             InstanceWorkspace(self.reads, observations, instances, self.commands)
             if instances is not None or self.commands is not None
@@ -147,7 +160,13 @@ class LauncherApp(App[None], inherit_bindings=False):
             table.reason,
             job_rows=table.scope == Workspace.JOBS and self.commands is not None,
             instance_rows=instances is not None,
-            actions=instances.actions(table) if instances else (),
+            actions=(
+                instances.actions(table)
+                if instances
+                else self.resources.actions(table)
+                if self.resources
+                else ()
+            ),
             prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
             build=table.scope == Workspace.RUNTIMES and "runtimes.build" in actions,
             interactive=(
@@ -201,14 +220,38 @@ class LauncherApp(App[None], inherit_bindings=False):
             table.loading = True
             self.present()
 
-        def apply(result: Snapshot | Problem) -> None:
+        def read() -> tuple[Snapshot, Welcome | None]:
+            snapshot = selection.read(self.observations)
+            welcome = None
+            if (
+                self.resources
+                and snapshot.scope == Workspace.PROFILES
+                and snapshot.fresh
+                and not snapshot.rows
+                and not snapshot.problem
+            ):
+                welcome = self.resources.profiles.welcome()
+                if welcome and welcome.store != snapshot.store:
+                    raise Problem(Reason.CHANGED, "Store changed")
+            return snapshot, welcome
+
+        def apply(result: tuple[Snapshot, Welcome | None] | Problem) -> None:
             if screen is not self.screen or table is not self.table or undersized(self.size):
                 return
             if selection != Selection.capture(table):
                 self.refresh_inventory(background=background)
                 return
-            snapshot = selection.failure(result) if isinstance(result, Problem) else result
+            snapshot, self.welcome = (
+                (selection.failure(result), None) if isinstance(result, Problem) else result
+            )
             table.observe(snapshot)
+            if self.locate and not snapshot.problem and snapshot.fresh:
+                target, self.locate = self.locate, None
+                if snapshot.store == target.store:
+                    for index, row in enumerate(table.visible_rows):
+                        if row and row.key == target.key:
+                            table.move_cursor(row=index)
+                            break
             self.present()
             if self.context.owner == "shell":
                 self.reads.schedule(active_inventory(snapshot))
@@ -223,7 +266,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                     self.set_focus(focus)
                 self.first_read = False
 
-        self.reads.start(lambda: selection.read(self.observations), apply, manual=manual)
+        self.reads.start(read, apply, manual=manual)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         if event.data_table is self.table:
@@ -232,6 +275,8 @@ class LauncherApp(App[None], inherit_bindings=False):
     def present(self) -> None:
         table = self.table
         body, message, tone = summary(table)
+        if self.welcome and table.scope == Workspace.PROFILES and not table.loading:
+            body = Text(introductory(self.welcome))
         self.summaries[table.scope].update(body)
         self.bar.present(self.inventory_context(), message, tone)
         if isinstance(self.screen, Dialog) and self.screen.view == "details":
@@ -292,6 +337,11 @@ class LauncherApp(App[None], inherit_bindings=False):
         dialog: Dialog | None
         if item.destination == "diagnostics":
             dialog = Diagnostics(self.reads, self.observations, table)
+        elif item.scopes and self.resources:
+            dialog = self.resources.dialog(item, table)
+            if not dialog:
+                self.refresh_inventory()
+                return
         elif (
             self.instances
             and item.context in ("instance", "instance inventory")
@@ -377,6 +427,9 @@ class LauncherApp(App[None], inherit_bindings=False):
             detail = JobDetail(self.reads, self.commands, target, offline)
             self.push_screen(detail, lambda result: self.restore(origin, result))
             return
+        if result and result.action.id == "editor.save" and table.snapshot:
+            self.locate = Target(table.snapshot.store, result.value, "")
+            table.filter_text = ""
         focus = origin.focus
         self.set_focus(table if focus and focus.disabled else focus, scroll_visible=False)
         table.scroll_to(y=origin.scroll, animate=False)

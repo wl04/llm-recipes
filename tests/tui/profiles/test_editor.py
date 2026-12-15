@@ -1,0 +1,144 @@
+import asyncio
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from textual.pilot import Pilot
+from textual.widgets import Input, Static
+
+from llm_recipes.application.catalog import Kind
+from llm_recipes.application.contracts import Workspace
+from llm_recipes.bootstrap import Launcher, launcher
+from llm_recipes.tui.app import LauncherApp
+from tests.instances.external import DEVICE, External, Hardware
+from tests.instances.test_prepare import selected
+from tests.tui.instances.test_managed import settle
+from tests.tui.shell.test_shell import check_bar, rendered
+
+
+def ui(backend: Launcher) -> LauncherApp:
+    return LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        profiles=backend.editor(),
+        runtimes=backend.runtimes(),
+        instances=backend.instances(),
+    )
+
+
+async def select(pilot: Pilot[None], key: str) -> None:
+    await pilot.press(key)
+    await settle(pilot)
+    assert pilot.app.screen.id == "picker"
+    await pilot.press("enter")
+    await settle(pilot)
+    assert pilot.app.screen.id == "editor"
+
+
+def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Path) -> None:
+    run = External()
+    backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            screen = rendered(app)
+            assert "New profile" in screen
+            assert "gfx1201" in screen
+            assert "free" in screen
+            check_bar(app)
+            assert await pilot.click("#shell-new")
+            await settle(pilot)
+            assert app.screen.id == "editor"
+            await pilot.press("escape")
+            await settle(pilot)
+            assert app.tabs.active == Workspace.PROFILES
+            assert len(app.screen_stack) == 1
+            backend.store.registration.rename(tmp_path / "unavailable")
+            await pilot.press("r")
+            await settle(pilot)
+            assert "gfx1201" not in rendered(app)
+            assert not app.screen.query_one("#shell-new").display
+
+    asyncio.run(exercise())
+    assert not run.effects
+    assert not backend.store.registration.exists()
+
+
+@pytest.mark.parametrize("release_first", [True, False])
+def test_new_profile_selects_resources_in_either_order_and_saves_without_execution(
+    tmp_path: Path, release_first: bool
+) -> None:
+    run = External()
+    backend, original = selected(tmp_path, run)
+    backend.profiles().remove(original.id, original.revision)
+    jobs = backend.jobs.recent()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            check_bar(app)
+            app.screen.query_one("#profile-name", Input).value = "A profile"
+            await select(pilot, "f3" if release_first else "f2")
+            await select(pilot, "f2" if release_first else "f3")
+            await select(pilot, "f4")
+            body = app.screen.query_one("#profile-estimate", Static)
+            assert "GPU" in str(body.content)
+            assert "8192" in str(body.content)
+            context = app.screen.query_one("#profile-context", Input)
+            context.value = "2048"
+            await settle(pilot)
+            assert "2048" in str(body.content)
+            await pilot.resize_terminal(79, 23)
+            assert app.screen.id == "guard"
+            await pilot.resize_terminal(80, 24)
+            await settle(pilot)
+            assert context.value == "2048"
+            assert await pilot.click("#editor-save")
+            await settle(pilot)
+            assert len(app.screen_stack) == 1
+            assert app.table.selected
+            assert app.table.selected.label == "A profile"
+
+    asyncio.run(exercise())
+    (record,) = backend.profiles().catalog.list(Kind.PROFILE)
+    saved = backend.profiles().get(record.id)
+    assert saved.draft.model == original.draft.model
+    assert saved.draft.release == original.draft.release
+    assert saved.draft.device == DEVICE.claim
+    assert dict(saved.effective)["context"] == 2048
+    assert backend.jobs.recent() == jobs
+    assert not run.effects
+
+
+def test_editor_keeps_unsaved_input_when_another_client_updates_profile(tmp_path: Path) -> None:
+    backend, profile = selected(tmp_path, External())
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test() as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            name = app.screen.query_one("#profile-name", Input)
+            name.value = "My edit"
+            await settle(pilot)
+            backend.profiles().edit(profile.id, 1, replace(profile.draft, name="Other editor"))
+            await pilot.press("ctrl+s")
+            await settle(pilot)
+            assert "revision changed" in rendered(app)
+            assert name.value == "My edit"
+            await pilot.press("escape")
+            assert "Discard" in rendered(app)
+            assert await pilot.click("#editor-discard")
+            await settle(pilot)
+            assert app.table.selected
+            assert app.table.selected.label == "Other editor"
+
+    asyncio.run(exercise())
+    assert backend.profiles().get(profile.id).revision == 2

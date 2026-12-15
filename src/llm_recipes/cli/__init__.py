@@ -188,6 +188,8 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             operations=operations,
             authenticate=app.authenticate,
             instances=app.instances() if operations else None,
+            profiles=app.editor() if operations else None,
+            runtimes=app.runtimes() if operations else None,
         ).run()
         return {}
     if options.command == "paths":

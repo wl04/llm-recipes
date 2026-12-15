@@ -50,9 +50,15 @@ flowchart LR
     v_discover -->|"More…"| v_more
     v_discover -->|"Reference external files…"| v_review
     v_editor -->|"Add model…"| v_discover
+    v_editor -->|"Device…"| v_picker
+    v_editor -->|"Draft model…"| v_picker
     v_editor -->|"? Help"| v_help
     v_editor -->|"Install runtime…"| v_bundle
+    v_editor -->|"Model…"| v_picker
     v_editor -->|"More…"| v_more
+    v_editor -->|"MTP…"| v_picker
+    v_editor -->|"Projector…"| v_picker
+    v_editor -->|"Runtime…"| v_picker
     v_endpoints -->|"? Help"| v_help
     v_endpoints -->|"Rebind…"| v_picker
     v_endpoints -->|"Reconcile…"| v_review
@@ -151,9 +157,15 @@ flowchart LR
 | editor | editor.add | discover |
 | editor | editor.back | artifacts |
 | editor | editor.back | profiles |
+| editor | editor.device | picker |
+| editor | editor.draft | picker |
 | editor | editor.help | help |
 | editor | editor.install | bundle |
+| editor | editor.model | picker |
 | editor | editor.more | more |
+| editor | editor.mtp | picker |
+| editor | editor.projector | picker |
+| editor | editor.release | picker |
 | editor | resize | guard |
 | endpoints | endpoints.back | instances |
 | endpoints | endpoints.help | help |
@@ -289,6 +301,7 @@ flowchart LR
 | more | more.back | versions |
 | more | resize | guard |
 | picker | picker.back | artifacts |
+| picker | picker.back | editor |
 | picker | picker.back | endpoints |
 | picker | picker.back | runtimes |
 | picker | picker.back | versions |

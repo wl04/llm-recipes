@@ -1,0 +1,80 @@
+"""Route fresh catalog selections to the shared workspace forms."""
+
+from dataclasses import dataclass
+
+from llm_recipes.application.contracts import Snapshot
+from llm_recipes.application.profiles.workspace import ProfileWorkspace
+from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
+from llm_recipes.tui.components.inventory import InventoryTable
+from llm_recipes.tui.navigation.dialogs import Dialog
+from llm_recipes.tui.navigation.registry import WORKSPACE_ACTIONS, Action
+from llm_recipes.tui.observations.reads import Reads
+from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.models import Artifacts, Discover
+from llm_recipes.tui.workspaces.profiles.editor import Editor
+from llm_recipes.tui.workspaces.runtimes import RegisterBundle, Versions
+
+
+@dataclass(frozen=True, slots=True)
+class Resources:
+    reads: Reads
+    commands: JobCommands
+    profiles: ProfileWorkspace
+    runtimes: RuntimeWorkspace
+
+    def actions(self, table: InventoryTable) -> tuple[str, ...]:
+        snapshot = table.snapshot
+        if (
+            table.loading
+            or not snapshot
+            or snapshot.problem
+            or not snapshot.fresh
+            or snapshot.scope != table.scope
+            or snapshot.store != self.profiles.materials.models.store
+            or snapshot.store != self.runtimes.materials.models.store
+        ):
+            return ()
+        return tuple(
+            action.id.removeprefix("shell.")
+            for action in WORKSPACE_ACTIONS
+            if table.scope in action.scopes and (not action.requires_row or table.selected)
+        )
+
+    def register(self, snapshot: Snapshot, action: str) -> Dialog:
+        if action == "install":
+            return RegisterBundle(self.reads, self.commands, self.runtimes, snapshot)
+        return Discover(
+            self.reads,
+            self.commands,
+            self.profiles.materials.models,
+            snapshot,
+            remote=action == "acquire",
+        )
+
+    def dialog(self, item: Action, table: InventoryTable) -> Dialog | None:
+        snapshot, row = table.snapshot, table.selected
+        key = item.id.removeprefix("shell.")
+        if snapshot is None or key not in self.actions(table):
+            return None
+
+        def editor(variant: str = "") -> Dialog:
+            return Editor(
+                self.reads,
+                self.profiles,
+                snapshot,
+                target=table.target if key == "edit" else None,
+                variant=variant,
+                register=lambda action: self.register(snapshot, action),
+            )
+
+        if item.destination == "editor":
+            return editor()
+        if item.destination == "versions" and row:
+            return Versions(self.reads, self.commands, self.runtimes, snapshot, row)
+        if item.destination == "artifacts" and row:
+            return Artifacts(
+                self.reads, self.commands, self.profiles.materials.models, snapshot, row, editor
+            )
+        if item.destination in ("discover", "bundle"):
+            return self.register(snapshot, key)
+        return None
