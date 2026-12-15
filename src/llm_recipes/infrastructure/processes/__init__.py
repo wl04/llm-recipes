@@ -1,14 +1,17 @@
 """Bounded Linux CLI execution; never inherit client credentials or Docker settings."""
 
 import contextlib
+import fcntl
 import math
 import os
 import selectors
 import signal
+import stat
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 from llm_recipes.domain.contracts import Problem, Reason
@@ -45,6 +48,9 @@ class LocalRunner:
 
     def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
         """Foreground is reserved for an explicit challenge on the caller's terminal."""
+        return self._run(argv, foreground=foreground, pass_fds=())
+
+    def _run(self, argv: tuple[str, ...], *, foreground: bool, pass_fds: tuple[int, ...]) -> Result:
         if (
             not argv
             or not argv[0].startswith("/")
@@ -59,6 +65,7 @@ class LocalRunner:
         try:
             child = subprocess.Popen(
                 argv,
+                pass_fds=pass_fds,
                 env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
                 cwd="/",
                 stdin=None if foreground else subprocess.DEVNULL,
@@ -113,3 +120,54 @@ class LocalRunner:
                         raise Problem(Reason.FAILED, "Process output limit exceeded")
                     else:
                         key.data.extend(block)
+
+
+def _close_state(fd: int) -> None:
+    # LOCK_UN would also release the lock held by a surviving child.
+    try:
+        os.close(fd)
+    except OSError as error:
+        raise Problem(Reason.UNCERTAIN, "Cannot close installation state directory") from error
+
+
+def _lock_state(state: Path, stack: contextlib.ExitStack) -> int:
+    try:
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(_close_state, fd)
+        if fd <= 2:
+            # Popen redirects all three standard streams, including vacant slots.
+            fd = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+            stack.callback(_close_state, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = os.fstat(fd)
+        if (
+            info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700
+            or state.resolve(strict=True) != state
+            or not os.path.samestat(info, state.lstat())
+        ):
+            raise Problem(Reason.UNCERTAIN, "Unsafe installation state directory")
+    except (OSError, ValueError) as error:
+        raise Problem(Reason.UNCERTAIN, "Cannot exclude an active installer") from error
+    return fd
+
+
+@contextlib.contextmanager
+def installation_runner(state: Path, runner: Runner) -> Iterator[Runner]:
+    """Exclude recovery while trusted local installer commands retain the state lock."""
+    with contextlib.ExitStack() as stack:
+        fd: int | None = _lock_state(state, stack)
+
+        def bound(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if fd is None:
+                raise Problem(Reason.UNCERTAIN, "Installation scope has ended")
+            if foreground:
+                raise Problem(Reason.INVALID, "Installation cannot use foreground authentication")
+            if isinstance(runner, LocalRunner):
+                return runner._run(argv, foreground=False, pass_fds=(fd,))
+            return runner(argv)
+
+        try:
+            yield bound
+        finally:
+            fd = None
