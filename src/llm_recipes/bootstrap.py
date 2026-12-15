@@ -288,6 +288,7 @@ class Launcher:
             runtime.profiles.catalog,
             Serving(runtime, Endpoints(self.store)),
             self.verifier,
+            self.jobs.require_verification,
         )
 
     def tool(self, job_id: str = "") -> Tool:

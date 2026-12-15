@@ -628,7 +628,7 @@ class Jobs:
             row = db.execute(
                 "SELECT job,position FROM steps WHERE intent=? AND state='running'", (intent,)
             ).fetchone()
-            if not row or step.kind != "verify":
+            if not row or step.kind not in ("verify", "verify-live"):
                 raise Problem(Reason.UNCERTAIN, "Missing active verification")
             job = _load(db, row["job"])
             if job.review.steps[row["position"]] != step or job.state != JobState.RUNNING:

@@ -1,6 +1,7 @@
 """Plan service changes and query exact running snapshots independently of saved profiles."""
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -70,6 +71,7 @@ class Instances:
     catalog: Resources
     runtime: Runtime
     verifier: Verifier
+    require_verification: Callable[[str, Step], None]
 
     def _running(self, key: str) -> Active:
         active = self.runtime.active(key)
@@ -234,9 +236,14 @@ class Instances:
                 self.runtime.borrow(live, intent)
             except Problem as exc:
                 raise Problem(Reason.FAILED, "Cannot borrow the selected instance") from exc
+
+            def require_live() -> None:
+                self._require(live)
+                self.require_verification(intent, step)
+
             try:
                 results = self.verifier.verify(
-                    live.connection, _checks(step.inputs[3:]), lambda: self._require(live)
+                    live.connection, _checks(step.inputs[3:]), require_live
                 )
                 record = Resource(
                     key,

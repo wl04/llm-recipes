@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import InstanceKey, JobState, Request, Workspace
 from llm_recipes.application.profiles import Profile
 from llm_recipes.application.verification import Verifier
@@ -12,6 +13,7 @@ from llm_recipes.infrastructure.database.endpoints import Endpoints
 from tests.instances.external import IMAGE, External
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import approve, preview
+from tests.instances.test_verification import API
 
 
 def ready(port: int, path: str, body: bytes) -> bytes:
@@ -194,3 +196,36 @@ def test_verify_holds_exact_lease_and_persists_inference_result_without_stopping
     assert run.processes[instance.container].status == "running"
     with pytest.raises(Problem):
         preview(app, Request("instances.verify", instance.key, (("images", True),)))
+
+
+@pytest.mark.parametrize("cancel_after", [1, 2])
+def test_verify_stops_probes_and_releases_borrower_after_live_cancellation(
+    tmp_path: Path, cancel_after: int
+) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    instance = start(app, profile)
+    api = API(listing=b'{"data":[{"id":"local-api"}]}', model="local-api")
+
+    def cancel(port: int, path: str, body: bytes) -> bytes:
+        reply = api(port, path, body)
+        if len(api.requests) == cancel_after:
+            assert Endpoints(app.store).list()[0].consumers == ("verify",)
+            app.jobs.cancel(key, app.jobs.inspect_job(key).revision)
+        return reply
+
+    app = replace(app, verifier=Verifier(cancel))
+    request = Request("instances.verify", instance.key, (("streaming", True),))
+    key = approve(app, preview(app, request), "verify-live")
+    effects = run.effects.copy()
+
+    job = app.run_worker(key, 1)
+    if job.state == JobState.UNCERTAIN:
+        job = app.operations().reconcile(key, job.revision)
+
+    assert len(api.requests) == cancel_after
+    assert job.state == JobState.CANCELLED
+    assert not app.profiles().catalog.list(Kind.VERIFICATION)
+    assert not Endpoints(app.store).list()[0].leases
+    assert run.processes[instance.container].status == "running"
+    assert run.effects == effects
