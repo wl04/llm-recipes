@@ -4,6 +4,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, replace
 
+from llm_recipes.application.benchmarking import INSTALL
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import InstanceKey, Job, Progress
@@ -15,7 +16,7 @@ from .endpoints import Endpoint, _detach, _endpoint, _idle
 
 START = "instances.start"
 STOP = "instances.stop"
-LIFECYCLE = (START, STOP, *CLIENTS)
+LIFECYCLE = (START, STOP, *CLIENTS, INSTALL)
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,14 @@ def check_claims(db: sqlite3.Connection, review: Review) -> None:
 
 
 def transfer(db: sqlite3.Connection, job: Job, intent: str, progress: Progress) -> Progress:
+    if job.review.operation == INSTALL and progress.state == "succeeded":
+        fingerprint = dict(progress.outputs).get("installation")
+        if (
+            not isinstance(fingerprint, str)
+            or not re.fullmatch("[a-f0-9]{64}", fingerprint)
+            or progress.outputs != (("installation", fingerprint), ("operation", intent))
+        ):
+            return Progress("uncertain", "Confirm the installation receipt")
     if (
         job.cancel_requested
         and job.review.operation in (START, STOP)

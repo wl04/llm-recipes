@@ -151,7 +151,7 @@ class Launcher:
     preparation: Provider | None = None
     verifier: Verifier = field(default_factory=lambda: Verifier(_request))
     benchmark_process: Process | None = None
-    tool_runner: Runner = field(default_factory=lambda: LocalRunner(timeout=300))
+    tool_runner: Runner | None = None
 
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
@@ -225,8 +225,14 @@ class Launcher:
             self.verifier,
         )
 
-    def tool(self) -> Tool:
-        return Tool(self.store.roots.data, self.store.identity(), self.tool_runner)
+    def tool(self, job_id: str = "") -> Tool:
+        def cancelled() -> bool:
+            return bool(job_id) and self.jobs.inspect_job(job_id).cancel_requested
+
+        runner = self.tool_runner
+        if runner is None:
+            runner = LocalRunner(cancelled=cancelled, timeout=300)
+        return Tool(self.store.roots.data, self.store.identity(), runner, cancelled)
 
     def benchmarks(self, job_id: str = "") -> Benchmarks:
 
@@ -277,7 +283,7 @@ class Launcher:
 
         def perform(step: Step, intent: str, *, recover: bool) -> Options:
             if step.kind == INSTALL:
-                return self.tool().perform(step, intent, recover=recover)
+                return self.tool(job_id).perform(step, intent, recover=recover)
             if step.kind == RUN:
                 return self.benchmarks(job_id).perform(step, intent, recover=recover)
             if step.kind in CLIENTS:

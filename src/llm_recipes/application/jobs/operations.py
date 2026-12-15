@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+from llm_recipes.application.benchmarking import INSTALL
 from llm_recipes.application.benchmarking import OPERATIONS as BENCHMARKS
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Snapshot
@@ -195,7 +196,12 @@ class Controls:
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 return None
-            cancelled = job.cancel_requested and job.review.operation not in (START, STOP, *CLIENTS)
+            cancelled = job.cancel_requested and job.review.operation not in (
+                START,
+                STOP,
+                *CLIENTS,
+                INSTALL,
+            )
             if cancelled:
                 return Progress("cancelled", outputs=evidence)
             return completed(step, evidence)
