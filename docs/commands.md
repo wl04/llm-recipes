@@ -99,7 +99,7 @@ A managed reservation survives Stop. Inspect `endpoints list` for the current re
 
 `benchmark providers` lists presets, not installed tools. Verification and serving do not need BetterBench. Use an independently audited build of the [exact pinned wheel pair](plans/launcher-dependency-evidence.md) in a physical directory. Use ordinary user-owned files with no links or group/other write access. Use CPython 3.14 on Linux x86-64 and `/usr/bin/uv` 0.11.20. Preview `llm-recipes --offline benchmark install /absolute/wheels`, check the digests and interpreter, then approve that installation Job separately. Installation does not run a workload. Do not install these wheels into the launcher environment.
 
-The installer probes a private stage, then publishes it without replacing an existing directory. This requires Linux `renameat2(RENAME_NOREPLACE)` support. After an interruption, leave `.betterbench-*.stage` and `.betterbench-*.intent` in the data directory. Reconcile the Job before another attempt. An installer process can still own the state lock after worker exit. Do not move the evidence to clear a reservation.
+Use privately owned physical state and data directories with mode `0700`. The installer probes a private stage, then publishes it without replacing an existing directory. This requires Linux `renameat2(RENAME_NOREPLACE)` support. After an interruption, leave `.betterbench-*.stage` and `.betterbench-*.intent` in the data directory. Reconcile the Job before another attempt. An installer process can still own the state lock after worker exit. Do not move the evidence to clear a reservation.
 
 Choose **one** target, then preview and approve the workload with its own submission ID:
 

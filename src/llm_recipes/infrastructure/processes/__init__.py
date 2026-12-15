@@ -130,6 +130,29 @@ def _close_state(fd: int) -> None:
         raise Problem(Reason.UNCERTAIN, "Cannot close installation state directory") from error
 
 
+def _private_state(state: Path, info: os.stat_result) -> bool:
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and stat.S_IMODE(info.st_mode) == 0o700
+        and state.resolve(strict=True) == state
+        and os.path.samestat(info, state.lstat())
+    )
+
+
+def require_installation_state(state: Path) -> None:
+    try:
+        if _private_state(state, state.lstat()):
+            return
+    except (OSError, ValueError) as error:
+        raise Problem(Reason.UNAVAILABLE, "Cannot inspect installation state directory") from error
+    raise Problem(
+        Reason.BLOCKED,
+        "Installation requires a private state directory",
+        remedy="Check the registered state path, owner and 0700 permissions, then review again",
+    )
+
+
 def _lock_state(state: Path, stack: contextlib.ExitStack) -> int:
     try:
         fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -139,13 +162,7 @@ def _lock_state(state: Path, stack: contextlib.ExitStack) -> int:
             fd = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
             stack.callback(_close_state, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        info = os.fstat(fd)
-        if (
-            info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) != 0o700
-            or state.resolve(strict=True) != state
-            or not os.path.samestat(info, state.lstat())
-        ):
+        if not _private_state(state, os.fstat(fd)):
             raise Problem(Reason.UNCERTAIN, "Unsafe installation state directory")
     except (OSError, ValueError) as error:
         raise Problem(Reason.UNCERTAIN, "Cannot exclude an active installer") from error

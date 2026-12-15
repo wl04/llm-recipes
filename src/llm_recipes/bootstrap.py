@@ -55,7 +55,12 @@ from llm_recipes.infrastructure.images.managed import ManagedImages
 from llm_recipes.infrastructure.loopback import Loopback
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.infrastructure.preparation import Preparation
-from llm_recipes.infrastructure.processes import LocalRunner, Runner, installation_runner
+from llm_recipes.infrastructure.processes import (
+    LocalRunner,
+    Runner,
+    installation_runner,
+    require_installation_state,
+)
 from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
@@ -272,6 +277,7 @@ class Launcher:
 
         def plan(request: Request) -> Review:
             if request.operation == INSTALL:
+                require_installation_state(self.store.roots.state)
                 return self.tool().plan(request)
             if request.operation == RUN:
                 return self.benchmarks(job_id).plan(request)

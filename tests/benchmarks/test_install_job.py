@@ -199,3 +199,39 @@ def test_install_refuses_dispatch_while_another_process_owns_state(
     assert result.state == JobState.UNCERTAIN
     assert not case.run.calls
     assert app.operations().reconcile(key, result.revision).state == JobState.FAILED
+
+
+@pytest.mark.parametrize("change", ["initial", "after-preview"])
+def test_install_refuses_admission_before_claim_when_state_is_not_private(
+    tmp_path: Path, case: Case, change: str
+) -> None:
+    app = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=External()
+    )
+    app = replace(app, tool_runner=case.run)
+    state = app.store.roots.state
+    state.mkdir(parents=True, mode=0o700)
+    if change == "initial":
+        state.chmod(0o750)
+    app.store.initialize()
+    assert app.store.roots.data.stat().st_mode & 0o777 == 0o700
+    review = None
+    if change == "after-preview":
+        review = preview(app, case.request)
+        state.chmod(0o750)
+
+    if review is None:
+        with pytest.raises(Problem) as blocked:
+            preview(app, case.request)
+    else:
+        with pytest.raises(Problem) as blocked:
+            approve(app, review, "unsafe")
+
+    assert blocked.value.reason == Reason.BLOCKED
+    assert "0700" in blocked.value.remedy
+    assert not case.run.calls
+    assert not app.jobs.recent()
+    assert state.stat().st_mode & 0o777 == 0o750
+    state.chmod(0o700)
+    key = approve(app, preview(app, case.request), "safe")
+    assert app.run_worker(key, 1).state == JobState.SUCCEEDED
