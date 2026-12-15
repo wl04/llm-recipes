@@ -1,20 +1,29 @@
 import asyncio
+import json
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from threading import Barrier
 
 import pytest
 
-from llm_recipes.application.contracts import JobState, Request, Workspace
-from llm_recipes.bootstrap import launcher
+from llm_recipes import bootstrap
+from llm_recipes.application.catalog import Kind, Resource
+from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
+from llm_recipes.application.jobs.operations import Controls
+from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.cli import main
-from llm_recipes.domain.contracts import Review, Step
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step
+from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import ACTIONS, edges
+from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from tests.models.fixtures import gguf
+from tests.preparation.fixtures import Engine
+from tests.preparation.test_execution import admit, start
 from tests.tui.shell.test_shell import rendered
 
 
@@ -119,3 +128,194 @@ def test_generate_detects_stale_navigation_without_rewriting_it(tmp_path: Path) 
 
     assert result.returncode == 1
     assert graph.read_text() == "stale"
+
+
+def profile(tmp_path: Path, engine: Engine) -> Launcher:
+    backend = start(tmp_path, engine)
+    catalog = Catalog(backend.store, backend.store.identity())
+    catalog.publish((Resource("one", Kind.PROFILE, "CPU fixture", "{}"),))
+    return backend
+
+
+def test_prepare_matches_cli_and_recovers_one_approved_job_after_restart(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = Engine()
+    backend = profile(tmp_path, engine)
+    authority = backend.store.authority
+    scheduled: list[tuple[str, int]] = []
+    ops = backend.operations(spawn=lambda key, rev: scheduled.append((key, rev)))
+    with monkeypatch.context() as patch:
+        patch.setattr(bootstrap, "launcher", lambda *args, **kwargs: backend)
+        assert main(["--json", "prepare", "one", "--dry-run"], authority=authority) == 0
+    preview = json.loads(capsys.readouterr().out)["result"]
+
+    async def submit() -> Receipt:
+        ui = LauncherApp(backend, operations=ops)
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await ui.workers.wait_for_complete()
+            await pilot.press("p")
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+            screen = ui.screen
+            assert isinstance(screen, ReviewScreen)
+            assert screen.submission is not None
+            review = screen.submission.review
+            assert preview == json.loads(json.dumps({**asdict(review), "digest": review.digest}))
+            summary = rendered(ui)
+            assert "Transfer: 15 B" in summary
+            assert "Peak disk: 155 B" in summary
+            assert "Approve preparation" in summary
+            await pilot.press("s")
+            assert "Missing optional input" in str(screen.evidence.content)
+            assert "mtp: mtp / disabled" in str(screen.evidence.content)
+            await pilot.resize_terminal(79, 23)
+            await pilot.press("enter")
+            await pilot.resize_terminal(80, 24)
+            assert not backend.jobs.recent()
+            await pilot.click("#review-prepare", times=2)
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+            assert screen.receipt is not None
+            assert scheduled == [(screen.receipt.job_id, 1)]
+            await pilot.press("j")
+            await ui.workers.wait_for_complete()
+            detail = ui.screen
+            assert isinstance(detail, JobDetail)
+            assert detail.job is not None
+            assert detail.job.id == screen.receipt.job_id
+            return screen.receipt
+
+    receipt = asyncio.run(submit())
+
+    restarted = launcher(None, False, authority=authority, preparation=engine)
+    job = restarted.run_worker(*scheduled[0])
+    assert job.state == JobState.SUCCEEDED
+    assert job.review.digest == preview["digest"]
+    assert [work.step.target for work in engine.attempts] == ["projector", "image", "packed"]
+    assert restarted.jobs.recent() == (job,)
+    args = ["--json", "jobs", "submission", receipt.submission_id]
+    assert main(args, authority=authority) == 0
+    recovered = json.loads(capsys.readouterr().out)["result"]
+    assert recovered["job_id"] == receipt.job_id
+    assert recovered["disposition"] == "succeeded"
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+def test_check_submission_recovers_committed_receipt_after_lost_acknowledgment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleared: bool
+) -> None:
+    backend = profile(tmp_path, Engine())
+    ops = backend.operations(spawn=lambda *_: None)
+    admissions: list[Receipt] = []
+    approve = Controls.approve
+
+    def lose(self: Controls, review: Review, submission_id: str) -> Receipt | Review:
+        receipt = approve(self, review, submission_id)
+        assert isinstance(receipt, Receipt)
+        admissions.append(receipt)
+        if cleared:
+            job = backend.jobs.cancel(receipt.job_id, 1)
+            backend.jobs.clear(job.id, job.revision)
+        raise Problem(Reason.UNCERTAIN, "Response lost")
+
+    monkeypatch.setattr(Controls, "approve", lose)
+
+    async def recover() -> None:
+        ui = LauncherApp(backend, operations=ops)
+        async with ui.run_test(size=(100, 26)) as pilot:
+            await ui.workers.wait_for_complete()
+            await pilot.press("p")
+            await ui.workers.wait_for_complete()
+            await pilot.click("#review-prepare")
+            await ui.workers.wait_for_complete()
+            await pilot.press("escape", "p")
+            await ui.workers.wait_for_complete()
+            assert "Check submission" in rendered(ui)
+            await pilot.press("k")
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+            result = rendered(ui)
+            assert admissions[0].job_id in result
+            assert "Approve" not in result
+            assert ("History cleared" in result) == cleared
+            assert ("View job" in result) != cleared
+
+    asyncio.run(recover())
+
+    (receipt,) = admissions
+    confirmed = ops.inspect_submission(receipt.submission_id)
+    assert confirmed is not None
+    assert confirmed.history_cleared == cleared
+    assert confirmed.job_id == receipt.job_id
+
+
+def test_retry_failed_uses_only_failed_image_with_real_job_and_recalculated_costs(
+    tmp_path: Path,
+) -> None:
+    engine = Engine(fail="image")
+    backend = profile(tmp_path, engine)
+    original = backend.run_worker(admit(backend).job_id, 1)
+    engine.fail = ""
+    ops = backend.operations(spawn=lambda *_: None)
+
+    async def retry() -> str:
+        ui = LauncherApp(backend, operations=ops)
+        async with ui.run_test(size=(110, 28)) as pilot:
+            await pilot.press("alt+5", "enter", "f")
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+            assert "Transfer: 0 B" in rendered(ui)
+            assert "Peak disk: 125 B" in rendered(ui)
+            assert backend.jobs.recent() == (original,)
+            await pilot.click("#review-retry")
+            await ui.workers.wait_for_complete()
+            await pilot.press("j")
+            await ui.workers.wait_for_complete()
+            detail = ui.screen
+            assert isinstance(detail, JobDetail)
+            assert detail.job is not None
+            assert detail.job.attempt == 2
+            return detail.job.id
+
+    job = backend.run_worker(asyncio.run(retry()), 1)
+
+    assert job.state == JobState.SUCCEEDED
+    assert [step.target for step in job.review.steps] == ["image"]
+    assert [work.step.target for work in engine.attempts] == ["projector", "image", "image"]
+
+
+def test_prepare_requires_changed_review_when_feature_is_disabled_before_approval(
+    tmp_path: Path,
+) -> None:
+    engine = Engine()
+    backend = profile(tmp_path, engine)
+    ops = backend.operations(spawn=lambda *_: None)
+
+    async def revise() -> None:
+        ui = LauncherApp(backend, operations=ops)
+        async with ui.run_test(size=(120, 30)) as pilot:
+            await ui.workers.wait_for_complete()
+            await pilot.press("p")
+            await ui.workers.wait_for_complete()
+            engine.vision = False
+            engine.revision += 1
+            await pilot.click("#review-prepare", times=2)
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+            assert "View changes" in rendered(ui)
+            assert "Approve preparation" not in rendered(ui)
+            assert not backend.jobs.recent()
+            await pilot.press("v")
+            assert "Approve preparation" in rendered(ui)
+            assert "download" in rendered(ui)
+            assert not backend.jobs.recent()
+            await pilot.click("#review-prepare")
+            await ui.workers.wait_for_complete()
+
+    asyncio.run(revise())
+
+    (job,) = backend.jobs.recent()
+    assert dict(job.review.facts)["transfer_bytes"] == 0
+    assert [step.kind for step in job.review.steps] == ["build-image", "convert"]
+    assert not engine.attempts
