@@ -12,6 +12,10 @@ from llm_recipes.infrastructure.hardware import GPU
 type Route = Literal["direct", "cached"]
 LABEL = "llm-recipes.operation"
 ENVIRONMENT = ("HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "HF_HUB_DISABLE_TELEMETRY=1")
+SCRATCH = "/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777"
+_MODEL_FILE = re.compile(r"/model/[A-Za-z0-9_][A-Za-z0-9_.-]{0,239}")
+_START = ("/runtime/start", "--model", "/model")
+_CONVERT = ("/runtime/convert", "--model", "/model", "--output", "/output")
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +44,16 @@ class Mount:
             raise Problem(Reason.DENIED, "Bind source inaccessible", target) from error
         except OSError as error:
             raise Problem(Reason.UNAVAILABLE, "Cannot inspect bind source", target) from error
-        if source != path or not stat.S_ISDIR(info.st_mode):
-            raise Problem(Reason.INVALID, "Bind source must be a canonical directory", target)
+        if _MODEL_FILE.fullmatch(target):
+            valid = (
+                stat.S_ISDIR(info.st_mode)
+                if target in ("/model/pack", "/model/mtp")
+                else stat.S_ISREG(info.st_mode)
+            )
+        else:
+            valid = stat.S_ISDIR(info.st_mode)
+        if source != path or not valid:
+            raise Problem(Reason.INVALID, "Incorrect bind type or noncanonical path", target)
         return cls(str(source), target, info.st_dev, info.st_ino)
 
     @property
@@ -53,10 +65,19 @@ class Mount:
         return f"type=bind,src={self.source},dst={self.target}{mode},bind-recursive=disabled"
 
 
-def _validate_mounts(mounts: tuple[Mount, ...], serving: bool) -> None:
-    targets = (
-        ("/model", "/runtime", "/cache", "/logs") if serving else ("/model", "/runtime", "/output")
-    )
+def _validate_mounts(mounts: tuple[Mount, ...], serving: bool, file_view: bool) -> None:
+    if file_view:
+        suffix = ("/runtime",) if serving else ("/runtime", "/output")
+        names = tuple(m.target for m in mounts[: -len(suffix)])
+        if not names or len(set(names)) != len(names) or not all(map(_MODEL_FILE.fullmatch, names)):
+            raise Problem(Reason.INVALID, "Expected distinct model view entries")
+        targets = (*names, *suffix)
+    else:
+        targets = (
+            ("/model", "/runtime", "/cache", "/logs")
+            if serving
+            else ("/model", "/runtime", "/output")
+        )
     if tuple(m.target for m in mounts) != targets:
         raise Problem(Reason.INVALID, "Unexpected bind targets")
     for index, mount in enumerate(mounts):
@@ -102,6 +123,34 @@ class Launch:
     def groups(self) -> tuple[str, ...]:
         return tuple(str(group) for group in self.gpu.groups) if self.gpu else ()
 
+    @property
+    def file_view(self) -> bool:
+        return self.command not in (_START, _CONVERT)
+
+    def _public_command(self) -> bool:
+        if not isinstance(self.command, tuple) or not all(isinstance(v, str) for v in self.command):
+            return False
+        if not self.file_view:
+            return True
+        if self.kind == "convert":
+            return self.command[:5] == _CONVERT and self.command[5:] in (
+                ("pack", "bf16"),
+                ("pack", "native"),
+                ("projector",),
+                ("mtp",),
+            )
+        if self.command[:3] != _START or len(self.command) != 7:
+            return False
+        context, vision, draft, served = self.command[3:]
+        return (
+            bool(re.fullmatch(r"[1-9][0-9]{3,5}", context))
+            and 1024 <= int(context) <= 131072
+            and int(context) % 256 == 0
+            and vision in ("vision", "text")
+            and draft in ("mtp", "plain")
+            and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", served))
+        )
+
     def _validate(self) -> None:
         serving = self.kind == "serve"
         if (
@@ -111,13 +160,9 @@ class Launch:
             or any(type(n) is not int or not 0 < n < 2**31 for n in (self.uid, self.gid))
         ):
             raise Problem(Reason.INVALID, "Invalid operation, image or execution identity")
-        # Adapter-specific settings belong in the validated, read-only runtime input.
-        if not isinstance(self.mounts, tuple) or self.command not in (
-            ("/runtime/start", "--model", "/model"),
-            ("/runtime/convert", "--model", "/model", "--output", "/output"),
-        ):
+        if not isinstance(self.mounts, tuple) or not self._public_command():
             raise Problem(Reason.INVALID, "Unsupported public adapter command")
-        _validate_mounts(self.mounts, serving)
+        _validate_mounts(self.mounts, serving, self.file_view)
         if self.gpu and (
             not re.fullmatch("/dev/dri/renderD[0-9]+", self.gpu.render)
             or any(type(g) is not int or g <= 0 for g in self.gpu.groups)
@@ -175,6 +220,8 @@ class Launch:
             )
         else:
             args.append("--network=none")
+        if self.file_view:
+            args.extend(("--tmpfs", SCRATCH, "--env", "HOME=/tmp"))
         for value in ENVIRONMENT:
             args.extend(("--env", value))
         for mount in self.mounts:

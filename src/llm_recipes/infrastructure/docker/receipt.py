@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from llm_recipes.application.contracts import InstanceKey
 from llm_recipes.domain.contracts import Problem, Reason
-from llm_recipes.infrastructure.docker.policy import ENVIRONMENT, LABEL, Engine, Launch
+from llm_recipes.infrastructure.docker.policy import ENVIRONMENT, LABEL, SCRATCH, Engine, Launch
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +81,9 @@ def parse(engine: Engine, identity: str, output: str, launch: Launch | None) -> 
             _require(host["ReadonlyRootfs"] is True and host["Privileged"] is False)
             _require(host["CapDrop"] == ["ALL"] and not host.get("CapAdd"))
             _require(host["SecurityOpt"] == ["no-new-privileges"])
+            if launch.file_view:
+                _require(host.get("Tmpfs") == {"/tmp": SCRATCH.split(":", 1)[1]})
+                _require([v for v in config["Env"] if v.startswith("HOME=")] == ["HOME=/tmp"])
             _require((host["GroupAdd"] or []) == list(launch.groups))
             _require(not host.get("DeviceRequests") and not host.get("DeviceCgroupRules"))
             _require(

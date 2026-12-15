@@ -130,6 +130,70 @@ def test_argv_refuses_unenforceable_policy_before_dispatch(serving: Launch, fiel
     assert "secret" not in repr(invalid)
 
 
+def test_argv_serves_read_only_file_views_with_bounded_private_scratch(
+    serving: Launch,
+    tmp_path: Path,
+) -> None:
+    weights = tmp_path / "one.gguf"
+    weights.write_bytes(b"test")
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    service = replace(
+        serving,
+        command=(*serving.command, "8192", "text", "plain", "served-id"),
+        mounts=(
+            Mount.capture(weights, "/model/one.gguf"),
+            Mount.capture(pack, "/model/pack"),
+            serving.mounts[1],
+        ),
+    )
+
+    argv = service.argv()
+
+    assert argv[-4:] == ("8192", "text", "plain", "served-id")
+    assert "/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777" in argv
+    assert "HOME=/tmp" in argv
+    assert f"type=bind,src={weights},dst=/model/one.gguf,readonly,bind-recursive=disabled" in argv
+    assert dict(service.step(ENGINE).inputs)["launch"]
+
+
+@pytest.mark.parametrize("suffix", [("pack", "bf16"), ("pack", "native"), ("projector",), ("mtp",)])
+def test_argv_accepts_only_explicit_strata_conversions(
+    serving: Launch,
+    tmp_path: Path,
+    suffix: tuple[str, ...],
+) -> None:
+    source = tmp_path / "one.gguf"
+    source.write_bytes(b"test")
+    command = ("/runtime/convert", "--model", "/model", "--output", "/output", *suffix)
+    launch = Launch(
+        "convert",
+        OP,
+        IMAGE,
+        1000,
+        1000,
+        command,
+        (
+            Mount.capture(source, "/model/one.gguf"),
+            serving.mounts[1],
+            Mount.capture(tmp_path / "output", "/output"),
+        ),
+    )
+
+    assert "--network=none" in launch.argv()
+    with pytest.raises(Problem):
+        replace(launch, command=(*command, "unexpected")).argv()
+
+
+@pytest.mark.parametrize("target", ["/model/../runtime", "/model/m,ro", "/model/.env", "/output"])
+def test_capture_refuses_unsafe_or_writable_file_mount(tmp_path: Path, target: str) -> None:
+    source = tmp_path / "input"
+    source.touch()
+
+    with pytest.raises(Problem):
+        Mount.capture(source, target)
+
+
 class Daemon:
     def __init__(self, tmp_path: Path) -> None:
         self.commands: list[tuple[str, ...]] = []
