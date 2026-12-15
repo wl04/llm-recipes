@@ -9,11 +9,13 @@ from llm_recipes.application.models import Variant
 from llm_recipes.application.preparation import Target, verification_targets
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.profiles import Profile, Profiles
+from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical, digest
-from llm_recipes.domain.preparation import Need, Output, State, Work
+from llm_recipes.domain.preparation import Need, Output, State, Work, ordered
 from llm_recipes.infrastructure.docker.policy import Engine
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.storage.native import Native
+from llm_recipes.infrastructure.temporary import Temporary, verification_step
 
 
 class Resolve(Protocol):
@@ -46,6 +48,7 @@ class Preparation:
     host: LinuxHost
     native: Native
     adapter: Resolve
+    verifier: Verifier
 
     def select(self, key: str) -> Selected:
         profile = self.profiles.get(key)
@@ -145,21 +148,37 @@ class Preparation:
     def resolve(self, request: Request) -> Target:
         if request.operation == "runtimes.build":
             return self.native.images.resolve(request)
-        if verification_targets(request):
-            raise Problem(Reason.UNSUPPORTED, "Temporary verification not available")
-        return self.select(request.target).target
+        profiles = verification_targets(request)
+        base = self.select(request.target)
+        if not profiles:
+            return base.target
+        needs = list(base.target.needs)
+        for key in profiles:
+            selected = base if key == request.target else self.select(key)
+            if selected.installation != base.installation:
+                raise Problem(Reason.CHANGED, "Verification requires the selected runtime", key)
+            needs.extend(selected.target.needs)
+            step = verification_step(selected)
+            needs.append(Need("verification", step.target, State.REQUIRED, step))
+        return replace(base.target, needs=ordered(tuple(needs)))
 
     def inspect(self, work: Work) -> Output | None:
+        if work.step.kind == "verify":
+            return Temporary(self, work).inspect()
         if work.step.kind == "convert":
             return self.native.inspect(work)
         return self.native.images.inspect(work)
 
     def execute(self, work: Work, intent: str) -> Output:
+        if work.step.kind == "verify":
+            return Temporary(self, work).execute(intent=intent)
         if work.step.kind == "convert":
             return self.native.run(work, intent)
         return self.native.images.execute(work=work, intent=intent)
 
     def recover(self, work: Work, intent: str) -> Output:
+        if work.step.kind == "verify":
+            return Temporary(self, work).recover(intent)
         if work.step.kind == "convert":
             return self.native.run(work, intent, recover=True)
         return self.native.images.recover(work, intent)

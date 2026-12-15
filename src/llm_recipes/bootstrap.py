@@ -135,7 +135,7 @@ class Launcher:
     def runtime(self, materials: Materials) -> Preparation:
         images = ManagedImages(materials, self.docker, strata.build)
         native = Native(images, self.jobs, _conversion, strata.verify_outputs)
-        return Preparation(self.profiles(), self.host, native, strata.resolve)
+        return Preparation(self.profiles(), self.host, native, strata.resolve, self.verifier)
 
     def _worker_command(self) -> tuple[str, ...]:
         if self.store.authority != host_authority():

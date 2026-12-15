@@ -160,9 +160,7 @@ class Endpoints:
                 raise Problem(Reason.CHANGED, "Stop identity changed")
             _detach(db, endpoint)
 
-    def borrow(
-        self, port: int, instance: InstanceKey, purpose: str, *, intent: str = ""
-    ) -> str:
+    def borrow(self, port: int, instance: InstanceKey, purpose: str, *, intent: str = "") -> str:
         if purpose not in ("verify", "benchmark"):
             raise Problem(Reason.INVALID, "Unknown consumer")
         with self.store.transaction() as db:
