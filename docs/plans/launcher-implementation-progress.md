@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `381bd3df57159c3dbd18f681fc5bbb2be51e2293` (Wave 1); planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Last verified on origin: `7668d3a765167cdadf2f3e4465bdeb56e019bd9e` (Wave 2.1); Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -35,6 +35,10 @@ Second gate at `09b0040`: 438 passed in 44.36 s, 46.29 s total; strict mypy and 
 Final CPU gate: **446 tests passed in 44.76 s; 46.70 s total**. Locked environment and export, lint, format, strict mypy (99 files), typos, ShellCheck, navigation drift and isolated sdist → wheel execution passed. Targeted primary LSP and refreshed error probes passed. Inspected queued Job renders at 80×24, 100×26, 110×28, 120×30 and 160×45. The identifier wraps at 80 columns; Back, Steps, Resume, Cancel and Help remain visible. This is not a physical-terminal contrast check.
 
 Use the [backend](launcher-backend.md), [TUI](launcher-tui.md) and [libraries](launcher-libraries.md) plans as acceptance criteria. R1–R6 require integrated proofs at their owning gates. No operator reproduction supplied; synthetic scenarios are not proof of the original preparation failure.
+
+## Wave 2.2 — in progress
+
+Start at `7668d3a`. Lead B2d owns the unified preparation plan, change impact, CLI, bootstrap and integration. `launcher-b2c` and `launcher-u2b` in `~/Dev/worktrees/llm-launcher-{b2c,u2b}` own pure settings/compatibility/estimates and shared Textual components respectively (workflow `f8968b59`). Gate: one reviewed multi-step operation, consistent CLI and UI costs, explicit submission, verified outputs and stable Job identity after restart. No real GPU, Docker or client actions.
 
 ## Operator only
 
