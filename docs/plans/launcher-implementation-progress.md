@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `b0a2cadd827229138f37e8df3f7fd12574c9cf09` (Wave 5); Wave 4 `5f2f170`; Wave 3 `89dad66`; Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Last verified on origin: `9e1f891c0c0e311fa82bc59fc04776ae13dc8d0e` (Wave 6); Wave 5 `b0a2cad`; Wave 4 `5f2f170`; Wave 3 `89dad66`; Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -145,6 +145,10 @@ Both workers completed. Verified owned paths, clean worker trees and 13 integrat
 Second G6 gate `0d4ccf3`: **2,081 passed in 437.85 s, 456.455 s total**. Review 2 `add96018` confirmed the six original corrections but **BLOCK** on a daemon switch during the SQLite dispatch guard. Six new failures reproduced changed daemon, access, cancellation, tags, users and a new bind during dispatch. `e8fa676` checks Docker identity and users after the guard and preserves confirmed refusal under cancellation. **492 passed in 58.02 s**. Review 3 `762326e3` covers this correction. Both gates passed strict mypy (374), formatting (379), locked dependencies, lint, typos, ShellCheck, 3.12 helper, generated docs and screens, installed workflows, activation and distribution checks. Next: final G6 validation and publication.
 
 Final G6 gate `e8fa676`: **2,087 passed in 439.90 s, 458.198 s total**. All static, generated evidence, Python 3.12.13 helper, isolated kit, command parity, installed recovery and three simulated runtime checks passed. Independent review 3 `762326e3` **OK**: daemon switch, cancellation, late mounts, quarantine recovery and no-replay corrections verified. Archive unchanged. Next: publish G6 and run the independent product audit and clean-environment acceptance, including the last G4 and G5 corrections.
+
+## Wave 7 — in progress
+
+Verified the remote G6 hash. Review `fb191ede-7887-4e6a-b088-8d137dbce55e` audits the complete product at `9e1f891`, including the final G4 and G5 corrections. Lead ran the entire `tests/tui` matrix with a separately built and installed wheel, isolated roots and an exported harness without `src`, Git or archive: **380 passed in 336.99 s**. The first clean-tree gate caught a Ruff I001 import ordering error in `tests/database/test_catalog.py` masked by a local cache hit. Reproduced with `--no-cache`; corrected the imports and disabled cache reads in both Ruff gate commands. Next: repeat the clean serial gate, address audit findings and verify the release checkpoint.
 
 ## Operator only
 

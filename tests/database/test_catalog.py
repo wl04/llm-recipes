@@ -3,11 +3,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from llm_recipes.application.catalog import Kind, Resource
-from llm_recipes.infrastructure.database.catalog import Catalog
 
+from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.database import Store
+from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.paths import Roots
 
 

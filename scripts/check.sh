@@ -12,8 +12,8 @@ work=$(mktemp -d "${TMPDIR:-/var/tmp}/launcher-gate.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 uv export --locked --no-dev --no-emit-project --no-header > "$work/runtime.txt"
 cmp requirements-runtime.txt "$work/runtime.txt"
-ruff check src tests scripts runtimes/strata runtimes/tabbyapi
-ruff format --check src tests scripts runtimes/strata runtimes/tabbyapi
+ruff check --no-cache src tests scripts runtimes/strata runtimes/tabbyapi
+ruff format --no-cache --check src tests scripts runtimes/strata runtimes/tabbyapi
 typos src tests scripts docs README.md pyproject.toml .github/workflows
 mypy
 shellcheck scripts/*.sh runtimes/{strata,tabbyapi}/{start,convert} runtimes/radiance/start
