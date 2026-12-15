@@ -62,11 +62,12 @@ def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
                 await pilot.pause()
             finally:
                 resume.set()
-            await settle(pilot)
+            async with asyncio.timeout(5):
+                while "context 4096" not in str(editor.body.content):
+                    await pilot.pause()
 
             assert "strata" in str(editor.resources.content)
             assert editor.context_input.placeholder == "Release default: 8192"
-            assert "context 4096" in str(editor.body.content)
             await pilot.press("f7")
             await settle(pilot)
             assert app.screen.id == "picker"

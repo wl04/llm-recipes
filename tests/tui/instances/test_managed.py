@@ -32,10 +32,10 @@ def stops(backend: Launcher) -> list[Job]:
     return [job for job in backend.jobs.recent() if job.review.operation == "instances.stop"]
 
 
-async def settle(pilot: Pilot[None]) -> None:
+async def settle(pilot: Pilot[None], *, wait_for_idle: bool = False) -> None:
     async with asyncio.timeout(5):
         await pilot.app.workers.wait_for_complete()
-        await pilot.pause()
+        await pilot.pause(delay=None if wait_for_idle else 0)
 
 
 async def activate(pilot: Pilot[None], pointer: bool, button: str, *keys: str) -> None:

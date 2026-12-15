@@ -21,5 +21,5 @@ helper_python=$(uv python find --no-project --offline 3.12)
 "$helper_python" -I -S -B scripts/check_strata.py "$work"
 python scripts/generate_ui_graph.py --check
 python -m scripts.generate_screenshots --check
-python -m pytest -q
+python -m pytest -q --durations=25
 python scripts/check_distribution.py

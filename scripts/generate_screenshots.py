@@ -177,7 +177,7 @@ async def capture(root: Path) -> dict[str, bytes]:
         authenticate=lambda: None,
     )
     async with app.run_test(size=(120, 30)) as pilot:
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         images["first-launch"] = screenshot(app, "No profiles", "New profile", "256.00 GiB free")
         examples.profiles = (
             Row(
@@ -193,16 +193,16 @@ async def capture(root: Path) -> dict[str, bytes]:
             Row("notes", "3", "Notes", "Check preparation", "RAD / radiance v2.9.0"),
         )
         await pilot.press("r")
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         images["dashboard"] = screenshot(app, "Writer", "Research", "Notes", "Prepare")
         await pilot.press("p")
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         images["preparation"] = screenshot(app, "Approve preparation", "build-image", "Transfer:")
         await pilot.press("escape", "alt+4")
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         images["blocked"] = screenshot(app, "Inspection unavailable", "foreground authentication")
         await pilot.press("alt+5")
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         app.reads.stop()
         report = reports.report
         await app.push_screen(
@@ -210,10 +210,10 @@ async def capture(root: Path) -> dict[str, bytes]:
                 app.reads, performance, False, target=Target(store, report.id, report.fingerprint)
             )
         )
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         images["result"] = screenshot(app, "Benchmark results", "12 ms", "Incomplete evidence")
         await pilot.press("escape")
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         app.reads.stop()
         mode = removal.STORAGE
         value = removal.request(mode, (report.id,))
@@ -236,7 +236,7 @@ async def capture(root: Path) -> dict[str, bytes]:
                 subject=LABELS[mode],
             )
         )
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         images["removal"] = screenshot(app, "Remove selected items", "cannot be undone", "8192 B")
 
     jobs = Jobs()
@@ -261,13 +261,13 @@ async def capture(root: Path) -> dict[str, bytes]:
     with patch.object(detail, "time", SimpleNamespace(time=lambda: 1_750_000_125)):
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.press("alt+5", "enter")
-            await settle(pilot)
+            await settle(pilot, wait_for_idle=True)
             images["running-job"] = screenshot(app, "Elapsed: 125s", "Building image", "Cancel")
     app = LauncherApp(services, instances=services)
     app.theme = "textual-light"
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("alt+4", "enter")
-        await settle(pilot)
+        await settle(pilot, wait_for_idle=True)
         images["logs"] = screenshot(app, "Logs", "Ready for requests", "Following")
     return images
 
