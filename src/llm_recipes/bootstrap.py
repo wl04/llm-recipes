@@ -8,16 +8,19 @@ from functools import partial
 from pathlib import Path
 
 from llm_recipes.adapters import strata
+from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import Finding, Job, Row, Snapshot, Workspace
+from llm_recipes.application.contracts import Finding, Job, Row, Setting, Snapshot, Workspace
 from llm_recipes.application.diagnostics import Check, Doctor
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.materials import Materials
-from llm_recipes.application.models import ModelFile
+from llm_recipes.application.models import ModelFile, Variant
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation import Provider
 from llm_recipes.application.preparation.planner import Planner
+from llm_recipes.application.profiles import Profiles
+from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.domain.contracts import Problem, Reason, digest
 from llm_recipes.infrastructure.database import Store, host_authority
 from llm_recipes.infrastructure.database.catalog import Catalog
@@ -29,9 +32,24 @@ from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.images.bundles import LocalBundles
 from llm_recipes.infrastructure.images.managed import ManagedImages
 from llm_recipes.infrastructure.paths import Roots
+from llm_recipes.infrastructure.preparation import Preparation
 from llm_recipes.infrastructure.processes import LocalRunner, Runner
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
 from llm_recipes.infrastructure.storage.discovery import inspect_blobs, inspect_local, manifest
+from llm_recipes.infrastructure.storage.native import Native
+
+
+def _conversion(bundle: Bundle, variant: Variant, role: str, compat: bool) -> strata.Conversion:
+    strata.build(bundle)
+    match role:
+        case "pack":
+            return pack(bundle, variant, compat)
+        case "projector":
+            return projector_conversion(bundle, variant)
+        case "mtp":
+            return draft_conversion(bundle, variant)
+        case _:
+            raise Problem(Reason.UNSUPPORTED, "Unknown conversion role")
 
 
 @dataclass(frozen=True)
@@ -82,6 +100,21 @@ class Launcher:
             LocalBundles(self.store.roots.data / "bundles", "linux/amd64", authorize=authorize),
         )
 
+    def profiles(self) -> Profiles:
+        store = self.store.identity()
+        materials = self.materials(store)
+
+        def settings(release: str) -> tuple[Setting, ...]:
+            strata.build(materials.release(release))
+            return strata.SETTINGS
+
+        return Profiles(Catalog(self.store, store), settings, self.host.gpus)
+
+    def runtime(self, materials: Materials) -> Preparation:
+        images = ManagedImages(materials, self.docker, strata.build)
+        native = Native(images, self.jobs, _conversion, strata.verify_outputs)
+        return Preparation(self.profiles(), self.host, native, strata.resolve)
+
     def _worker_command(self) -> tuple[str, ...]:
         if self.store.authority != host_authority():
             raise OSError("Injected stores require an isolated process entry point")
@@ -105,9 +138,7 @@ class Launcher:
             spawn or launch,
             materials.execute,
             materials.recover,
-            Planner(
-                identity, self.preparation or ManagedImages(materials, self.docker, strata.build)
-            ),
+            Planner(identity, self.preparation or self.runtime(materials)),
         )
 
     def authenticate(self) -> None:
@@ -203,7 +234,7 @@ class Launcher:
                 str(item.revision),
                 item.label,
                 "Registered",
-                actions=("prepare",) if self.preparation is not None else (),
+                actions=("prepare",),
             )
             for item in Catalog(self.store, store).list(Kind(scope.value.removesuffix("s")))
         )
@@ -222,5 +253,9 @@ def launcher(
     roots = Roots.resolve(data)
     store = Store(roots, authority if authority is not None else host_authority())
     host = host if host is not None else LinuxHost()
-    docker = Docker(run if run is not None else LocalRunner(), gpus=host.gpus)
+    docker = Docker(
+        run if run is not None else LocalRunner(),
+        gpus=host.gpus,
+        long_run=run if run is not None else LocalRunner(timeout=6 * 3600),
+    )
     return Launcher(store, Jobs(store), offline, host, docker, fetch, preparation)

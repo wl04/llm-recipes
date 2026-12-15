@@ -523,6 +523,14 @@ class Jobs:
             _state(db, job_id, JobState.RUNNING)
             return intent
 
+    def record_launch(self, intent: str, step: Step, launch: Options) -> None:
+        if step.kind not in ("convert", "verify"):
+            raise Problem(Reason.INVALID, "Unexpected preparation launch")
+        self._bind(intent, step.kind, step.target, launch)
+
+    def launch(self, intent: str) -> Options:
+        return self._pending(intent)
+
     def record_staging(self, intent: str, sha256: str, device: int, inode: int) -> None:
         """Bind a verified staging inode before publication, not ownership of the destination."""
         evidence: Options = (("sha256", sha256), ("device", device), ("inode", inode))

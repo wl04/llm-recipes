@@ -76,6 +76,13 @@ class LinuxHost:
         return digest(("llm-recipes", machine))
 
     @_probe
+    def memory(self) -> int:
+        (total,) = re.findall(
+            r"^MemTotal: +([1-9][0-9]*) kB$", _text(self.root / "proc/meminfo"), re.M
+        )
+        return int(total) * 1024
+
+    @_probe
     def gpus(self) -> tuple[GPU, ...]:
         host = self.identity()
         devices = []

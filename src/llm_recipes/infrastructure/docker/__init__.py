@@ -57,6 +57,7 @@ class Docker:
     endpoint: str = _SOCKET
     context: str = "default"
     gpus: Callable[[], tuple[GPU, ...]] | None = None
+    long_run: Runner | None = None
 
     def _command(self, route: Route, *args: str) -> Result:
         if self.context != "default" or self.endpoint not in (_SOCKET, "unix:///run/docker.sock"):
@@ -65,7 +66,9 @@ class Docker:
             raise Problem(Reason.INVALID, "Unknown Docker access route")
         prefix = _SUDO if route == "cached" else ()
         # Avoid reading the user's or root's config, credentials, proxies and contexts.
-        return self.run(
+        long = args[:1] == ("build",) or args[:2] in (("image", "pull"), ("container", "wait"))
+        run = self.long_run if long and self.long_run else self.run
+        return run(
             (*prefix, "/usr/bin/docker", "--config", "/proc/self", "--host", self.endpoint, *args)
         )
 
@@ -288,6 +291,33 @@ class Docker:
         self.inspect(engine, container, creation.launch)
         lines = result.out.splitlines() + result.err.splitlines()
         return tuple(_safe_log(line) for line in lines[-limit:])
+
+    def convert(self, creation: Creation, *, recover: bool = False) -> None:
+        engine, key, launch = creation.engine, creation.container, creation.launch
+        if launch.kind != "convert":
+            raise Problem(Reason.INVALID, "Expected a conversion container")
+        waited = ""
+        try:
+            if not recover:
+                current = self.inspect(engine, key, launch)
+                if current.status != "created" or current.running:
+                    raise Problem(Reason.CHANGED, "Unexpected converter state")
+                self._require_inputs(launch)
+                if self._query(engine, "container", "start", key) != key:
+                    raise Problem(Reason.CHANGED, "Unexpected converter receipt")
+                waited = self._query(engine, "container", "wait", key)
+            observed = self.inspect(engine, key, launch)
+            if (
+                observed.status != "exited"
+                or observed.running
+                or observed.exit_code is None
+                or (not recover and str(observed.exit_code) != waited)
+            ):
+                raise Problem(Reason.CHANGED, "Unconfirmed converter exit")
+        except Problem as exc:
+            raise Problem(Reason.UNCERTAIN, "Inspect converter before continuing", key) from exc
+        if observed.exit_code != 0:
+            raise Problem(Reason.FAILED, "Conversion exited unsuccessfully", key)
 
     def start(self, creation: Creation) -> None:
         self._transition(creation, "start")

@@ -15,6 +15,7 @@ class Kind(StrEnum):
     RUNTIME = "runtime"
     RELEASE = "release"
     INSTALLATION = "installation"
+    CONVERSION = "conversion"
     PROFILE = "profile"
     INSTANCE = "instance"
     VERIFICATION = "verification"

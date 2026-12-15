@@ -1,0 +1,177 @@
+"""CPU boundaries for the installed workflow. No launcher services are substituted."""
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+
+from llm_recipes.application.contracts import GPU
+from llm_recipes.application.models import ModelFile
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.hardware import LinuxHost
+from llm_recipes.infrastructure.processes import Result
+from tests.adapters.strata.fixture import write_pack
+from tests.instances.test_runtime import RuntimeHost
+
+DEVICE = GPU(
+    "host", "0000:04:00.0", "0x7550", 42, "gfx1201", 16 << 30, "/dev/dri/renderD130", (44, 109)
+)
+
+
+class Hardware(LinuxHost):
+    def gpus(self) -> tuple[GPU, ...]:
+        return (DEVICE,)
+
+    def memory(self) -> int:
+        return 64 << 30
+
+
+def _values(args: tuple[str, ...], key: str) -> list[str]:
+    return [args[i + 1] for i, flag in enumerate(args) if flag == key]
+
+
+@dataclass
+class Process:
+    args: tuple[str, ...]
+    id: str
+    status: str = "created"
+    exit_code: int = 0
+
+    def value(self, key: str) -> str:
+        (value,) = _values(self.args, key)
+        return value
+
+    @property
+    def mounts(self) -> dict[str, Path]:
+        sources = {}
+        for spec in _values(self.args, "--mount"):
+            fields = dict(p.split("=", 1) for p in spec.split(",") if "=" in p)
+            sources[fields["dst"]] = Path(fields["src"])
+        return sources
+
+    def inspect(self) -> Result:
+        args = self.args
+        i = args.index("--entrypoint")
+        ports = {}
+        if "--publish" in args:
+            host, port, target = self.value("--publish").split(":")
+            ports[target] = [{"HostIp": host, "HostPort": port}]
+        item = {
+            "Id": self.id,
+            "Image": args[i + 2],
+            "State": {
+                "Status": self.status,
+                "Running": self.status == "running",
+                "ExitCode": self.exit_code,
+            },
+            "Config": {
+                "Labels": dict(value.split("=", 1) for value in _values(args, "--label")),
+                "User": self.value("--user"),
+                "Entrypoint": [args[i + 1]],
+                "Cmd": args[i + 3 :],
+                "Env": _values(args, "--env"),
+            },
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Source": str(source),
+                    "Destination": name,
+                    "RW": "readonly" not in spec.split(","),
+                }
+                for (name, source), spec in zip(
+                    self.mounts.items(), _values(args, "--mount"), strict=True
+                )
+            ],
+            "HostConfig": {
+                "ReadonlyRootfs": "--read-only" in args,
+                "Privileged": "--privileged" in args,
+                "Tmpfs": dict(v.split(":", 1) for v in _values(args, "--tmpfs")),
+                "CapDrop": ["ALL"] if "--cap-drop=ALL" in args else [],
+                "SecurityOpt": [
+                    a.removeprefix("--security-opt=")
+                    for a in args
+                    if a.startswith("--security-opt=")
+                ],
+                "Devices": [
+                    dict(
+                        zip(
+                            ("PathOnHost", "PathInContainer", "CgroupPermissions"),
+                            value.split(":"),
+                            strict=True,
+                        )
+                    )
+                    for value in _values(args, "--device")
+                ],
+                "GroupAdd": _values(args, "--group-add"),
+                "PortBindings": ports,
+                "NetworkMode": "bridge" if "--network=bridge" in args else "none",
+            },
+            "NetworkSettings": {"Ports": ports},
+        }
+        return Result(0, json.dumps([item]))
+
+    def convert(self) -> None:
+        assert "--network=none" in self.args
+        assert "--device" not in self.args
+        files = []
+        for name, path in self.mounts.items():
+            if not name.startswith("/model/"):
+                continue
+            content = path.read_bytes()
+            files.append(
+                ModelFile(
+                    Path(name).name, str(path), sha256(content).hexdigest(), len(content), 1, 1
+                )
+            )
+        write_pack(self.mounts["/output"], tuple(files), compat_bf16=self.args[-1] == "bf16")
+
+
+@dataclass
+class External(RuntimeHost):
+    processes: dict[str, Process] = field(default_factory=dict)
+    lost: str = ""
+    after: Callable[[Process], None] | None = None
+
+    def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        args = argv[5:]
+        if args[0] != "container":
+            return super().__call__(argv, foreground=foreground)
+        action = args[1]
+        if action == "ls":
+            return Result(
+                0,
+                "\n".join(
+                    p.id
+                    for p in self.processes.values()
+                    if "--filter" not in args or args[-1].removeprefix("label=") in p.args
+                ),
+            )
+        if action == "create":
+            key = f"{len(self.processes) + 1:064x}"
+            proc = Process(args, key)
+            self.processes[key] = proc
+        else:
+            proc = self.processes[args[-1]]
+        if action == "inspect":
+            return proc.inspect()
+        if action == "logs":
+            return Result(0, "loading\nready\n")
+        if action == "start":
+            proc.status = "running"
+            if "/output" in proc.mounts:
+                proc.convert()
+                proc.status = "exited"
+                if self.after:
+                    self.after(proc)
+        elif action == "stop":
+            proc.status = "exited"
+        elif action == "wait":
+            if self.lost != "wait":
+                return Result(0, str(proc.exit_code))
+        elif action != "create":
+            raise AssertionError(args)
+        self.effects.append(action)
+        if self.lost == action:
+            raise Problem(Reason.UNAVAILABLE, "Receipt lost")
+        return Result(0, proc.id)

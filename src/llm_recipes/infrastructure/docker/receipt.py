@@ -23,6 +23,7 @@ class Container:
     image: str
     status: str
     running: bool
+    exit_code: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +91,9 @@ def parse(engine: Engine, identity: str, output: str, launch: Launch | None) -> 
         state = item["State"]
         running = state["Running"]
         status = state["Status"]
+        exit_code = state.get("ExitCode")
+        if exit_code is not None and type(exit_code) is not int:
+            raise ValueError
         if (
             not re.fullmatch("sha256:[a-f0-9]{64}", image)
             or type(running) is not bool
@@ -152,4 +156,6 @@ def parse(engine: Engine, identity: str, output: str, launch: Launch | None) -> 
                 _require({p: v for p, v in ports.items() if v} == bindings)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise Problem(Reason.FAILED, "Invalid Docker inspection evidence") from error
-    return Container(InstanceKey(engine.endpoint, engine.daemon, identity), image, status, running)
+    return Container(
+        InstanceKey(engine.endpoint, engine.daemon, identity), image, status, running, exit_code
+    )
