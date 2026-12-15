@@ -5,9 +5,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from llm_recipes.infrastructure.database import Store
 
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.database import Store
 from llm_recipes.infrastructure.paths import Roots
 
 
@@ -140,3 +140,38 @@ def test_transaction_exposes_contention_without_partial_writes(tmp_path: Path) -
         pytest.fail("Writer entered during conflicting operation")
 
     assert failure.value.reason == Reason.BLOCKED
+
+
+def test_migrate_preserves_verified_backup_and_is_restartable(tmp_path: Path) -> None:
+    store = Store(Roots.resolve(), tmp_path / "fixed")
+    identity = store.initialize()
+
+    backup = store.migrate()
+
+    assert backup is not None
+    with closing(sqlite3.connect(backup, autocommit=True)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("SELECT uuid FROM store").fetchone()[0] == identity
+    with store.read() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert store.migrate() is None
+    assert store.identity() == identity
+    assert not store.path.is_symlink()
+
+
+def test_migrate_rolls_back_ddl_when_index_name_conflicts(tmp_path: Path) -> None:
+    store = Store(Roots.resolve(), tmp_path / "fixed")
+    store.initialize()
+    with store.transaction() as db:
+        db.execute("CREATE INDEX jobs_by_state ON jobs(ended)")
+
+    with pytest.raises(Problem):
+        store.migrate()
+
+    with store.read() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert (
+            db.execute("SELECT 1 FROM sqlite_master WHERE name='recent_receipts'").fetchone()
+            is None
+        )

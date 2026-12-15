@@ -6,7 +6,7 @@ from llm_recipes.domain.contracts import Problem, Reason
 
 APPLICATION_ID = 0x4C4C4D52
 MIN_SCHEMA = 1
-MAX_SCHEMA = 1
+MAX_SCHEMA = 2
 
 
 def initialize_schema(db: sqlite3.Connection, store: str) -> None:

@@ -205,6 +205,34 @@ class Store:
                     if self._registered() != store:
                         raise Problem(Reason.CHANGED, "Authority changed during operation")
 
+    def migrate(self) -> Path | None:
+        """Back up and apply compatible migrations under exclusive admission control."""
+        with self.upgrade_lock() as store, self._connect(write=True) as db:
+            validate_schema(db, store)
+            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+                return None
+            backup = self.authority / f"backup-{uuid4()}.sqlite3"
+            backup.touch(mode=0o600, exist_ok=False)
+            with closing(sqlite3.connect(backup, autocommit=True, timeout=self.timeout)) as copy:
+                copy.execute("PRAGMA foreign_keys=ON")
+                if copy.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+                    raise Problem(Reason.UNSUPPORTED, "Backup cannot enforce references")
+                db.backup(copy)
+                validate_schema(copy, store)
+                if (
+                    copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                    or copy.execute("PRAGMA foreign_key_check").fetchone()
+                ):
+                    raise Problem(Reason.UNAVAILABLE, "Backup failed integrity check")
+            with _atomic(db):
+                db.execute("CREATE INDEX recent_receipts ON receipts(admitted DESC)")
+                db.execute("CREATE INDEX jobs_by_state ON jobs(state)")
+                db.execute("PRAGMA user_version=2")
+                validate_schema(db, store)
+                if self._registered() != store:
+                    raise Problem(Reason.CHANGED, "Authority changed during migration")
+            return backup
+
     def identity(self) -> str:
         with self.read() as db:
             return str(db.execute("SELECT uuid FROM store").fetchone()[0])

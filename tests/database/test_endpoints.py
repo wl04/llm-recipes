@@ -1,11 +1,11 @@
 from pathlib import Path
 
 import pytest
-from llm_recipes.infrastructure.database.endpoints import Endpoints
 
 from llm_recipes.application.contracts import InstanceKey
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.database import Store
+from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.paths import Roots
 
 PORT = 8401
@@ -78,3 +78,12 @@ def test_stopped_refuses_wrong_immutable_identity_and_retains_intent(endpoints: 
 
     assert endpoints.list()[0].intent == token
     assert endpoints.list()[0].instance == INSTANCE.key
+
+
+def test_borrow_rejects_abbreviated_container_identity(endpoints: Endpoints) -> None:
+    abbreviated = InstanceKey(INSTANCE.endpoint, INSTANCE.daemon, INSTANCE.container[:12])
+
+    with pytest.raises(Problem, match="Full container"):
+        endpoints.borrow(PORT, abbreviated, "verify")
+
+    assert endpoints.list()[0].consumers == ()
