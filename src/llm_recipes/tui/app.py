@@ -224,6 +224,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         if item.placement == Placement.TAB:
             if self.tabs.active == item.destination:
                 self.table.focus()
+                self.refresh_inventory()
             else:
                 self.set_focus(None)
                 self.tabs.active = item.destination
