@@ -1,11 +1,10 @@
 {
+  "include": ["src", "scripts", "tests", "runtimes"],
+  "exclude": ["legacy", "**/__pycache__", "**/.*"],
+  "venvPath": ".",
+  "venv": ".venv-launcher",
+  "extraPaths": ["src"],
   "pythonVersion": "3.14",
-  "extraPaths": ["scripts"],
   "reportUnnecessaryTypeIgnoreComment": "error",
-  "executionEnvironments": [
-    {
-      "root": "tests",
-      "extraPaths": ["scripts", "runtimes/exllamav3-tabbyapi/scripts"]
-    }
-  ]
+  "executionEnvironments": [{"root": "runtimes/strata", "pythonVersion": "3.12"}]
 }

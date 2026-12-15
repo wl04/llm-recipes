@@ -1,0 +1,230 @@
+"""Read models and client-facing service ports. Commands must recheck preconditions."""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol
+
+from llm_recipes.domain.contracts import Options, Reason, Review, Scalar, digest
+
+
+class Workspace(StrEnum):
+    PROFILES = "profiles"
+    MODELS = "models"
+    RUNTIMES = "runtimes"
+    INSTANCES = "instances"
+    JOBS = "jobs"
+
+
+@dataclass(frozen=True, slots=True)
+class Row:
+    key: str
+    revision: str
+    label: str
+    state: str
+    summary: str = ""
+    details: Options = ()
+    actions: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    scope: Workspace
+    store: str
+    revision: str
+    observed_at: float
+    rows: tuple[Row, ...] = ()
+    problem: Reason | None = None
+    blockers: tuple[str, ...] = ()
+    fresh: bool = True
+    offline: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    subject: str
+    severity: str
+    detail: str
+    observed_at: float
+    reason: Reason | None = None
+    expected: str = ""
+    observed: str = ""
+    remedy: str = ""
+    fresh: bool = True
+
+
+class JobState(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    BLOCKED = "blocked"
+    CANCELLING = "cancel_requested"
+    UNCERTAIN = "needs_reconciliation"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    SUCCEEDED = "succeeded"
+
+    @property
+    def terminal(self) -> bool:
+        return self in {self.FAILED, self.CANCELLED, self.SUCCEEDED}
+
+
+class SubmissionState(StrEnum):
+    ABSENT = "absent"
+    UNKNOWN = "unknown"
+    CONFIRMED = "confirmed"
+    CLEARED = "history_cleared"
+
+
+@dataclass(frozen=True, slots=True)
+class Receipt:
+    store: str
+    submission_id: str
+    digest: str
+    job_id: str
+    admitted_at: float
+    disposition: str
+    history_cleared: bool = False
+
+    @property
+    def state(self) -> SubmissionState:
+        return SubmissionState.CLEARED if self.history_cleared else SubmissionState.CONFIRMED
+
+    @property
+    def detail_id(self) -> str | None:
+        return None if self.history_cleared else self.job_id
+
+
+@dataclass(frozen=True, slots=True)
+class Progress:
+    state: str
+    detail: str = ""
+    completed: int | None = None
+    total: int | None = None
+    outputs: Options = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Job:
+    id: str
+    review: Review
+    state: JobState
+    revision: int
+    progress: tuple[Progress, ...] = ()
+    actions: tuple[str, ...] = ()
+    attempt: int = 1
+    started_at: float | None = None
+    ended_at: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Setting:
+    key: str
+    label: str
+    kind: str
+    default: Scalar
+    description: str
+    effects: tuple[str, ...]
+    unit: str = ""
+    minimum: int | None = None
+    maximum: int | None = None
+    choices: tuple[Scalar, ...] = ()
+    requires: Options = ()
+    advanced: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Request:
+    operation: str
+    target: str
+    options: Options = ()
+    offline: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Allocation:
+    device: str
+    component: str
+    bytes: int | None
+    confidence: str
+    source: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Estimate:
+    allocations: tuple[Allocation, ...]
+    peak_disk: int | None
+    fit: str
+    assumptions: tuple[str, ...] = ()
+    recommendations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class InstanceKey:
+    endpoint: str
+    daemon: str
+    container: str
+
+    @property
+    def key(self) -> str:
+        return digest((self.endpoint, self.daemon, self.container))
+
+
+@dataclass(frozen=True, slots=True)
+class Connection:
+    instance: InstanceKey
+    url: str
+    served_id: str
+    context: int
+    output_limit: int | None
+    capabilities: Options
+
+
+@dataclass(frozen=True, slots=True)
+class Report:
+    provider: str
+    version: str
+    outcome: str
+    metrics: Options
+    artifacts: tuple[str, ...]
+    warnings: tuple[str, ...] = ()
+
+
+class Planning(Protocol):
+    def describe_settings(self, adapter: str, release: str) -> tuple[Setting, ...]: ...
+    def estimate_resources(self, request: Request, facts: Snapshot) -> Estimate: ...
+    def resolve(self, request: Request, facts: Snapshot) -> Row: ...
+    def compare(self, current: Request, proposed: Request, facts: Snapshot) -> Review: ...
+
+
+class Instances(Protocol):
+    def describe_connection(self, instance: InstanceKey) -> Connection: ...
+    def logs(self, instance: InstanceKey, limit: int) -> tuple[str, ...]: ...
+
+
+class Observations(Protocol):
+    def observe(self, scope: Workspace, subject: str = "") -> Snapshot: ...
+    def diagnose(self, scope: str, target: str = "") -> tuple[Finding, ...]: ...
+
+
+class Lifecycle(Protocol):
+    """Worker operations only, after admission and effect-intent recording."""
+
+    def start(self, review: Review) -> InstanceKey: ...
+    def stop(self, instance: InstanceKey) -> None: ...
+    def verify(self, instance: InstanceKey, review: Review) -> tuple[Finding, ...]: ...
+    def benchmark(self, instance: InstanceKey, review: Review) -> Report: ...
+
+
+class Admissions(Protocol):
+    def preview(self, request: Request, snapshot: Snapshot) -> Review: ...
+    def approve(self, review: Review, submission_id: str) -> Receipt | Review: ...
+    def inspect_submission(self, submission_id: str) -> Receipt | None:
+        """Return None only for confirmed absence; raise Problem on failed reads."""
+        ...
+
+
+class Operations(Admissions, Protocol):
+    def inspect_job(self, job_id: str) -> Job: ...
+    def cancel(self, job_id: str, revision: int) -> Job: ...
+    def resume(self, job_id: str, revision: int) -> Job: ...
+    def reconcile(self, job_id: str, revision: int) -> Job: ...
+    def retry_failed(self, job_id: str, revision: int) -> Review: ...

@@ -1,33 +1,28 @@
-name: Static and unit checks
-
-# Runs on a GPU-less runner: no Docker, no model-weight downloads.
+name: Launcher CPU gate
 on:
   push:
-    branches: [main]
+    branches: [main, redesign/launcher]
   pull_request:
-
 permissions:
   contents: read
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   checks:
-    name: Python 3.14
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
-      - name: Install development dependencies
-        run: python -m pip install -r dev-requirements.txt
-      - name: Install shellcheck
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
-      - name: Run checks
+          python-version: '3.14'
+      - name: Set up isolated builder
+        run: |
+          python -m venv "$RUNNER_TEMP/builder"
+          "$RUNNER_TEMP/builder/bin/python" -m pip install --only-binary=:all: uv==0.11.20
+          echo "$RUNNER_TEMP/builder/bin" >> "$GITHUB_PATH"
+      - name: Validate source and installed distribution
         run: bash scripts/check.sh

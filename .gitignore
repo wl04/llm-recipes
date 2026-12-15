@@ -3,3 +3,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.md.tmp
+.venv-launcher/
+.hypothesis/
+.ruff_cache/
+.mypy_cache/
+dist/

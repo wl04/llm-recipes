@@ -1,0 +1,11 @@
+{
+  "pythonVersion": "3.14",
+  "extraPaths": ["scripts"],
+  "reportUnnecessaryTypeIgnoreComment": "error",
+  "executionEnvironments": [
+    {
+      "root": "tests",
+      "extraPaths": ["scripts", "runtimes/exllamav3-tabbyapi/scripts"]
+    }
+  ]
+}

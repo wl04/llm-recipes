@@ -1,0 +1,99 @@
+"""Exercise only the built wheel, with no source directory on the import path."""
+
+import json
+import os
+import subprocess
+import tarfile
+import tempfile
+import zipfile
+from importlib.metadata import version
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def inventory(directory: Path) -> Path:
+    (wheel,) = directory.glob("*.whl")
+    (source,) = directory.glob("*.tar.gz")
+    expected = {
+        path.relative_to(ROOT / "src").as_posix()
+        for path in (ROOT / "src/llm_recipes").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+    }
+    with zipfile.ZipFile(wheel) as archive:
+        packaged = {
+            name
+            for name in archive.namelist()
+            if ".dist-info/" not in name and not name.endswith("/")
+        }
+        assert packaged == expected, packaged ^ expected
+    with tarfile.open(source) as contents:
+        files = {
+            member.name.split("/", 1)[1] for member in contents.getmembers() if not member.isdir()
+        }
+        assert files == {"README.md", "PKG-INFO", "LICENSE", "pyproject.toml"} | {
+            f"src/{name}" for name in expected
+        }, files
+    return wheel
+
+
+def smoke(work: Path) -> None:
+    subprocess.run(["uv", "build", "--out-dir", work], cwd=ROOT, check=True)
+    wheel = inventory(work)
+    env = work / "isolated"
+    python = env / "bin/python"
+    cli = env / "bin/llm-recipes"
+    subprocess.run(["uv", "venv", "--python", "3.14", env], cwd=work, check=True)
+    install = ["uv", "pip", "install", "--python", str(python)]
+    subprocess.run(
+        [
+            *install,
+            "--require-hashes",
+            "--only-binary=:all:",
+            "-r",
+            ROOT / "requirements-runtime.txt",
+        ],
+        cwd=work,
+        check=True,
+    )
+    subprocess.run([*install, "--offline", "--no-deps", wheel], cwd=work, check=True)
+    home = work / "empty"
+    home.mkdir()
+    clean = {"PATH": "", "HOME": str(home), "LANG": "C.UTF-8"}
+
+    def run(*args: str | Path) -> str:
+        return subprocess.run(
+            args, cwd=home, env=clean, text=True, capture_output=True, timeout=10, check=True
+        ).stdout
+
+    for args in (("--version",), ("--help",), ("--offline", "--json", "paths")):
+        assert run(cli, *args) == run(python, "-I", "-m", "llm_recipes", *args)
+    assert run(cli, "--version").strip() == "llm-recipes " + version("llm-recipes")
+    try:
+        paths = json.loads(run(cli, "--json", "paths"))
+    except json.JSONDecodeError as exc:
+        raise AssertionError("Installed paths command returned invalid JSON") from exc
+    assert paths["result"]["data"].startswith(str(home))
+    resource = run(
+        python,
+        "-I",
+        "-c",
+        "from importlib.resources import files; import llm_recipes as app; "
+        "import sys; assert app.__file__.startswith(sys.prefix + '/'); "
+        "print(files(app).joinpath('resources/interface.json').read_text())",
+    )
+    try:
+        interface = json.loads(resource)["bundle_interface"]
+    except json.JSONDecodeError as exc:
+        raise AssertionError("Invalid packaged interface") from exc
+    assert type(interface) is int
+    assert interface == 1
+    assert not list(home.iterdir())
+    print("Isolated wheel and sdist inventories, resources and command parity passed.")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Distribution gate requires assertions")
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")) as directory:
+        smoke(Path(directory))
