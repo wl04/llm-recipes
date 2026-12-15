@@ -98,6 +98,7 @@ def smoke(work: Path) -> None:
     assert first == second
     assert '"store":' in first
     assert '"jobs":[]' in run(python, "-I", "-c", isolated, "jobs", "list", "--json")
+    run(python, "-I", ROOT / "scripts/installed_workflow.py", home)
     run(
         python,
         "-I",
