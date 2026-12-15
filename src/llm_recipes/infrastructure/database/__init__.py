@@ -6,11 +6,12 @@ import pwd
 import sqlite3
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from llm_recipes.domain.contracts import Problem, Reason, canonical
@@ -18,7 +19,7 @@ from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.paths import Roots
 
 from .reservations import require_available
-from .schema import initialize_schema, validate_schema
+from .schema import MAX_SCHEMA, initialize_schema, validate_schema
 
 
 def host_authority() -> Path:
@@ -249,39 +250,106 @@ class Store:
 
     def migrate(self) -> Path | None:
         """Back up and apply compatible migrations under exclusive admission control."""
-        with self.upgrade_lock() as store, self._connect(write=True) as db:
-            validate_schema(db, store)
-            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+        with self.maintenance() as window:
+            if window.version == MAX_SCHEMA:
                 return None
-            backup = self.authority / f"backup-{uuid4()}.sqlite3"
-            backup.touch(mode=0o600, exist_ok=False)
-            with closing(sqlite3.connect(backup, autocommit=True, timeout=self.timeout)) as copy:
-                copy.execute("PRAGMA foreign_keys=ON")
-                if copy.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
-                    raise Problem(Reason.UNSUPPORTED, "Backup cannot enforce references")
-                deadline = time.monotonic() + self.timeout
-
-                def check_busy(status: int, _remaining: int, _total: int) -> None:
-                    busy = status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-                    if busy and time.monotonic() >= deadline:
-                        raise Problem(Reason.BLOCKED, "Database busy during backup")
-
-                db.backup(copy, pages=256, progress=check_busy, sleep=0.01)
-                validate_schema(copy, store)
-                if (
-                    copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
-                    or copy.execute("PRAGMA foreign_key_check").fetchone()
-                ):
-                    raise Problem(Reason.UNAVAILABLE, "Backup failed integrity check")
-            with _atomic(db):
-                db.execute("CREATE INDEX recent_receipts ON receipts(admitted DESC)")
-                db.execute("CREATE INDEX jobs_by_state ON jobs(state)")
-                db.execute("PRAGMA user_version=2")
-                validate_schema(db, store)
-                if self._registered() != store:
-                    raise Problem(Reason.CHANGED, "Authority changed during migration")
-            return backup
+            return window.apply(MAX_SCHEMA)
 
     def identity(self) -> str:
         with self.read() as db:
             return str(db.execute("SELECT uuid FROM store").fetchone()[0])
+
+    @contextmanager
+    def maintenance(self) -> Iterator[Maintenance]:
+        """Hold exclusive client and worker admission through validation and activation."""
+        with self.upgrade_lock() as store, self._connect(write=True) as db:
+            validate_schema(db, store)
+            if db.execute(
+                "SELECT 1 FROM jobs WHERE ended IS NULL UNION ALL SELECT 1 FROM claims "
+                "UNION ALL SELECT 1 FROM leases LIMIT 1"
+            ).fetchone():
+                raise Problem(Reason.BLOCKED, "Finish active Jobs and leases before activation")
+
+            def check() -> None:
+                if self._registered() != store:
+                    raise Problem(Reason.CHANGED, "Authority changed during migration")
+                validate_schema(db, store)
+
+            yield Maintenance(self, store, db, check)
+            check()
+
+
+@dataclass(frozen=True)
+class Maintenance:
+    """Only valid inside Store.maintenance(). Never restore a backup over later writes."""
+
+    store: Store
+    identity: str
+    db: sqlite3.Connection
+    check: Callable[[], None]
+
+    @property
+    def version(self) -> int:
+        return int(self.db.execute("PRAGMA user_version").fetchone()[0])
+
+    def _backup(self) -> Path:
+        backup = self.store.authority / f"backup-{uuid4()}.sqlite3"
+        backup.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(backup, autocommit=True, timeout=self.store.timeout)) as copy:
+            copy.execute("PRAGMA foreign_keys=ON")
+            copy.execute("PRAGMA trusted_schema=OFF")
+            if copy.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+                raise Problem(Reason.UNSUPPORTED, "Backup cannot enforce references")
+            deadline = time.monotonic() + self.store.timeout
+
+            def check_busy(status: int, _remaining: int, _total: int) -> None:
+                busy = status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                if busy and time.monotonic() >= deadline:
+                    raise Problem(Reason.BLOCKED, "Database busy during backup")
+
+            self.db.backup(copy, pages=256, progress=check_busy, sleep=0.01)
+            self._verify(copy)
+        with backup.open("rb") as file:
+            os.fsync(file.fileno())
+        return backup
+
+    def _verify(self, db: sqlite3.Connection) -> None:
+        validate_schema(db, self.identity)
+        if [row[0] for row in db.execute("PRAGMA integrity_check")] != ["ok"] or db.execute(
+            "PRAGMA foreign_key_check"
+        ).fetchone():
+            raise Problem(Reason.UNAVAILABLE, "Database failed integrity check")
+
+    def _migrate(self, db: sqlite3.Connection) -> None:
+        with _atomic(db):
+            db.execute("CREATE INDEX recent_receipts ON receipts(admitted DESC)")
+            db.execute("CREATE INDEX jobs_by_state ON jobs(state)")
+            db.execute("PRAGMA user_version=2")
+            self._verify(db)
+            self.check()
+
+    def apply(self, target: int, probe: Callable[[Path], None] | None = None) -> Path:
+        """Run both clients on a copy before committing additive DDL to the live store."""
+        self.check()
+        if not self.version <= target <= MAX_SCHEMA:
+            raise Problem(Reason.UNSUPPORTED, "Incompatible database migration")
+        backup = self._backup()
+        migrate = self.version < target
+        if probe:
+            probe(backup)
+        if migrate:
+            with TemporaryDirectory(dir=self.store.authority) as trial:
+                path = Path(trial) / "trial.sqlite3"
+                with (
+                    closing(sqlite3.connect(backup, autocommit=True)) as original,
+                    closing(sqlite3.connect(path, autocommit=True)) as copy,
+                ):
+                    copy.execute("PRAGMA trusted_schema=OFF")
+                    copy.execute("PRAGMA foreign_keys=ON")
+                    original.backup(copy)
+                    self._migrate(copy)
+                if probe:
+                    probe(path)
+            self._migrate(self.db)
+        self.check()
+        return backup

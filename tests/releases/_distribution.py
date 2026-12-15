@@ -39,7 +39,9 @@ def metadata(name: str, version: str) -> str:
     return f"Metadata-Version: 2.3\nName: {name}\nVersion: {version}\n"
 
 
-def wheels(source: Path, *, cli: str = CLI, requires: str = "sample-lib==1.0") -> None:
+def wheels(
+    source: Path, *, cli: str = CLI, requires: str = "sample-lib==1.0", schema: str = ""
+) -> None:
     for name, version in (("llm_recipes", VERSION), ("sample_lib", "1.0")):
         prefix = f"{name}-{version}"
         info = f"{prefix}.dist-info"
@@ -49,6 +51,8 @@ def wheels(source: Path, *, cli: str = CLI, requires: str = "sample-lib==1.0") -
             if name == "llm_recipes":
                 headers += f"Requires-Dist: {requires}\n"
                 wheel.writestr(f"{name}/cli.py", cli)
+                if schema:
+                    wheel.writestr(f"{name}/infrastructure/database/schema.py", schema)
                 wheel.writestr(
                     f"{name}/__main__.py", "from .cli import main\nraise SystemExit(main())"
                 )

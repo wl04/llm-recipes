@@ -7,6 +7,7 @@ from llm_recipes.domain.contracts import Problem, Reason
 APPLICATION_ID = 0x4C4C4D52
 MIN_SCHEMA = 1
 MAX_SCHEMA = 2
+WRITER_SCHEMA = 2
 
 
 def initialize_schema(db: sqlite3.Connection, store: str) -> None:
@@ -71,5 +72,5 @@ def validate_schema(db: sqlite3.Connection, store: str) -> None:
     rows = db.execute("SELECT uuid, min_writer FROM store LIMIT 2").fetchall()
     if len(rows) != 1 or rows[0][0] != store:
         raise Problem(Reason.CHANGED, "Database does not match workstation registration")
-    if not MIN_SCHEMA <= rows[0][1] <= MAX_SCHEMA:
+    if not MIN_SCHEMA <= rows[0][1] <= WRITER_SCHEMA:
         raise Problem(Reason.UNSUPPORTED, "Database requires a different writer")

@@ -266,7 +266,7 @@ class Launcher:
     def _worker_command(self) -> tuple[str, ...]:
         if self.store.authority != host_authority():
             raise OSError("Injected stores require an isolated process entry point")
-        return (sys.executable, "-I", "-m", "llm_recipes.worker")
+        return (sys.executable, "-I", "-B", "-m", "llm_recipes.worker")
 
     def instances(self) -> Instances:
         identity = self.store.identity()

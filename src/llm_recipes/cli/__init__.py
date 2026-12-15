@@ -61,6 +61,20 @@ def parser() -> Parser:
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("paths", help="Show configured roots without creating them")
     commands.add_parser("init", help="Explicitly initialize empty managed storage")
+    releases = commands.add_parser("launcher", help="Manage the offline launcher installation")
+    kits = releases.add_subparsers(dest="action", required=True)
+    kits.add_parser("status", help="Verify active and previous packages")
+    install = kits.add_parser("install", allow_abbrev=False, help="Activate a trusted local kit")
+    install.add_argument("source", type=Path, metavar="KIT")
+    install.add_argument("--bin", type=Path, required=True, help="Existing user command directory")
+    install.add_argument("--digest", required=True, help="Independently trusted manifest SHA-256")
+    install.add_argument("--uv", required=True, type=Path, help="Absolute path to trusted uv")
+    install.add_argument("--current", default="", help="Active manifest SHA-256 for an upgrade")
+    rollback = kits.add_parser("rollback", allow_abbrev=False, help="Activate the previous kit")
+    rollback.add_argument("--current", required=True)
+    rollback.add_argument("--digest", required=True, help="Previous manifest SHA-256")
+    uninstall = kits.add_parser("uninstall", allow_abbrev=False, help="Retire the managed command")
+    uninstall.add_argument("--current", required=True)
     commands.add_parser("tui", help="Open the interactive launcher")
     doctor = commands.add_parser("doctor", help="Inspect store, storage, devices and Docker")
     doctor.add_argument("--profile", metavar="ID")
@@ -204,6 +218,24 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         return {key: str(path) for key, path in asdict(app.store.roots).items()}
     if options.command == "init":
         return {"store": app.store.initialize()}
+    if options.command == "launcher":
+        from llm_recipes.infrastructure.releases import activation
+
+        if options.action == "status":
+            return asdict(activation.status(app.store))
+        if options.action == "uninstall":
+            activation.uninstall(app.store, options.current)
+            return {
+                "uninstalled": options.current,
+                "retained": "Data, authority, packages, backups",
+            }
+        if options.action == "rollback":
+            return asdict(activation.rollback(app.store, options.current, options.digest))
+        return asdict(
+            activation.install(
+                app.store, options.bin, options.source, options.digest, options.uv, options.current
+            )
+        )
     if options.command == "doctor":
         scope = "profile" if options.profile else "host"
         findings = app.diagnose(scope, options.profile or "")

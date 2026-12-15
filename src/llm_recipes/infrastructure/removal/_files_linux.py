@@ -1,15 +1,16 @@
 """Linux fd identity and exclusive same-directory quarantine."""
 
 import ctypes
-import os
 import struct
 
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.rename import exclusive as quarantine
+
+__all__ = ["identity", "quarantine"]
 
 _AT_EMPTY_PATH = 0x1000
 _STATX_BTIME = 0x800
 _STATX_MNT_ID = 0x1000
-_RENAME_NOREPLACE = 1
 
 
 def identity(fd: int) -> tuple[int, int]:
@@ -30,14 +31,3 @@ def identity(fd: int) -> tuple[int, int]:
     seconds, nanos = struct.unpack_from("=qI", buffer, 0x50)
     (mount,) = struct.unpack_from("=Q", buffer, 0x90)
     return seconds * 1_000_000_000 + nanos, mount
-
-
-def quarantine(parent: int, name: str, destination: str) -> None:
-    try:
-        rename = ctypes.CDLL(None, use_errno=True).renameat2
-    except AttributeError as exc:
-        raise Problem(Reason.UNSUPPORTED, "Exclusive quarantine unavailable") from exc
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    if rename(parent, os.fsencode(name), parent, os.fsencode(destination), _RENAME_NOREPLACE):
-        raise OSError(ctypes.get_errno(), "Cannot quarantine removal target")
