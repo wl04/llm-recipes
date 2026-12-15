@@ -23,15 +23,23 @@ class Admission:
     revalidate: Callable[[Review], Review]
     spawn: Callable[[str, int], None]
 
-    def approve(self, review: Review, submission_id: str) -> Receipt | Review:
+    def _existing(self, review: Review, submission_id: str) -> Receipt | None:
         previous = self.journal.inspect_submission(submission_id)
-        if previous is not None:
-            if previous.digest != review.digest or previous.store != review.store:
-                raise Problem(Reason.CONFLICT, "Submission key already used")
+        if previous and (previous.digest != review.digest or previous.store != review.store):
+            raise Problem(Reason.CONFLICT, "Submission key already used")
+        return previous
+
+    def approve(self, review: Review, submission_id: str) -> Receipt | Review:
+        if previous := self._existing(review, submission_id):
             return previous
-        fresh = self.revalidate(review)
+        try:
+            fresh = self.revalidate(review)
+        except Problem:
+            if previous := self._existing(review, submission_id):
+                return previous
+            raise
         if review.digest != fresh.digest:
-            return fresh
+            return self._existing(review, submission_id) or fresh
         fresh.require(review.store, review.digest)
         receipt, admitted = self.journal.submit(fresh, submission_id)
         if admitted:
@@ -48,7 +56,12 @@ class Admission:
             return job
         if job.revision != revision or "resume_queued" not in job.actions:
             raise Problem(Reason.CHANGED, "Queued operation no longer eligible")
-        self.revalidate(job.review).require(job.review.store, job.review.digest)
+        try:
+            self.revalidate(job.review).require(job.review.store, job.review.digest)
+        except Problem:
+            if (latest := self.journal.inspect_job(job_id)).revision != revision:
+                return latest
+            raise
         try:
             self.spawn(job_id, revision)
         except OSError as exc:
@@ -78,7 +91,12 @@ class Worker:
         if job.state != JobState.QUEUED or job.revision != revision:
             return job
         approved = job.review
-        self.revalidate(approved).require(approved.store, approved.digest)
+        try:
+            self.revalidate(approved).require(approved.store, approved.digest)
+        except Problem:
+            if (latest := self.journal.inspect_job(job_id)).revision != revision:
+                return latest
+            raise
         with self.journal.worker_lock(job_id) as acquired:
             if not acquired:
                 return self._observe_winner(job_id)

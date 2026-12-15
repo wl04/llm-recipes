@@ -22,6 +22,7 @@ class Endpoint:
     clients: tuple[str, ...]
     consumers: tuple[str, ...]
     leases: tuple[str, ...]
+    identity: InstanceKey | None
 
 
 def _endpoint(db: sqlite3.Connection, port: int) -> Endpoint:
@@ -32,6 +33,16 @@ def _endpoint(db: sqlite3.Connection, port: int) -> Endpoint:
     leases = db.execute(
         "SELECT purpose,id FROM leases WHERE port=? ORDER BY id", (port,)
     ).fetchall()
+    identity = None
+    if row["instance"] is not None:
+        identity = InstanceKey(row["uri"], row["daemon"], row["container"])
+        if (
+            _exact(identity) != row["instance"]
+            or digest((identity.daemon, identity.container)) != row["docker_object"]
+        ):
+            raise Problem(Reason.UNCERTAIN, "Endpoint identity is inconsistent")
+    elif any(row[key] is not None for key in ("uri", "daemon", "container", "docker_object")):
+        raise Problem(Reason.UNCERTAIN, "Incomplete endpoint identity")
     return Endpoint(
         port,
         row["service"],
@@ -41,6 +52,7 @@ def _endpoint(db: sqlite3.Connection, port: int) -> Endpoint:
         tuple(c[0] for c in clients),
         tuple(c[0] for c in leases),
         tuple(c[1] for c in leases),
+        identity,
     )
 
 
@@ -59,7 +71,10 @@ def _intent(db: sqlite3.Connection, port: int, operation: str) -> str:
 
 def _exact(instance: InstanceKey) -> str:
     if not (
-        instance.endpoint and instance.daemon and re.fullmatch("[0-9a-f]{64}", instance.container)
+        instance.endpoint
+        and instance.daemon
+        and instance.container
+        and re.fullmatch("[0-9a-f]{64}", instance.container)
     ):
         raise Problem(Reason.INVALID, "Full container identity required")
     return instance.key
@@ -101,9 +116,16 @@ class Endpoints:
             ):
                 raise Problem(Reason.CHANGED, "Start reservation changed")
             db.execute(
-                "UPDATE endpoints SET instance=?,docker_object=?,intent=NULL,revision=revision+1 "
-                "WHERE port=?",
-                (_exact(instance), digest((instance.daemon, instance.container)), port),
+                "UPDATE endpoints SET instance=?,docker_object=?,uri=?,daemon=?,container=?,"
+                "intent=NULL,revision=revision+1 WHERE port=?",
+                (
+                    _exact(instance),
+                    digest((instance.daemon, instance.container)),
+                    instance.endpoint,
+                    instance.daemon,
+                    instance.container,
+                    port,
+                ),
             )
 
     def begin_stop(self, port: int, instance: InstanceKey) -> str:
@@ -124,7 +146,7 @@ class Endpoints:
             if endpoint.clients:
                 db.execute(
                     "UPDATE endpoints SET instance=NULL,docker_object=NULL,intent=NULL,"
-                    "revision=revision+1 "
+                    "uri=NULL,daemon=NULL,container=NULL,revision=revision+1 "
                     "WHERE port=?",
                     (port,),
                 )

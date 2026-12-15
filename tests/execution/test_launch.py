@@ -329,10 +329,14 @@ def test_start_requires_reconciliation_when_daemon_changes_after_dispatch(
     assert daemon.commands.count(("container", "start", ID)) == 1
 
 
+@pytest.mark.parametrize(
+    "argument", ["--passwd=private", "--access_token=private", "--new=private"]
+)
 def test_step_rejects_credentials_before_persistence_when_adapter_supplies_access_token(
     serving: Launch,
+    argument: str,
 ) -> None:
-    launch = replace(serving, command=("/runtime/start", "--access_token=private"))
+    launch = replace(serving, command=("/runtime/start", argument))
 
     with pytest.raises(Problem) as error:
         launch.step(ENGINE)

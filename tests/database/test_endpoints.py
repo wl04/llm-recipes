@@ -102,10 +102,13 @@ def test_reconcile_exposes_lease_id_and_requires_verified_exit(endpoints: Endpoi
     lease = endpoints.borrow(PORT, INSTANCE, "benchmark")
     reopened = Endpoints(endpoints.store)
     assert reopened.list()[0].leases == (lease,)
+    durable = reopened.list()[0].identity
+    assert durable is not None
+    assert durable == INSTANCE
 
     with pytest.raises(Problem):
-        reopened.recover_lease(lease, INSTANCE, lambda *_: False)
-    reopened.recover_lease(lease, INSTANCE, lambda *_: True)
+        reopened.recover_lease(lease, durable, lambda *_: False)
+    reopened.recover_lease(lease, durable, lambda *_: True)
     assert not reopened.list()[0].consumers
 
 

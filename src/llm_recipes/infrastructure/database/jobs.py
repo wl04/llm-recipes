@@ -75,10 +75,37 @@ def _receipt(db: sqlite3.Connection, submission: str) -> Receipt | None:
     )
 
 
-def _state(db: sqlite3.Connection, job_id: str, state: JobState) -> None:
+def _live_effects(db: sqlite3.Connection, job_id: str) -> tuple[tuple[Step, str], ...]:
+    row = db.execute(
+        "SELECT review,digest FROM jobs JOIN receipts ON job=id WHERE id=?", (job_id,)
+    ).fetchone()
+    review = _decode(row["review"], _store(db), row["digest"])
+    rows = db.execute(
+        "SELECT position,intent,outputs FROM steps WHERE job=? AND state='succeeded' "
+        "ORDER BY position DESC",
+        (job_id,),
+    )
+    effects = []
+    for position, intent, outputs in rows:
+        step = review.steps[position]
+        try:
+            receipt = dict(json.loads(outputs))
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise Problem(Reason.UNCERTAIN, "Unreadable effect receipt") from exc
+        if step.kind in ("start", "serve", "create") or "container" in receipt:
+            effects.append((step, intent))
+    return tuple(effects)
+
+
+def _state(
+    db: sqlite3.Connection, job_id: str, state: JobState, *, verified_exit: bool = False
+) -> None:
+    pending = None
+    if state.terminal and not verified_exit and _live_effects(db, job_id):
+        pending, state = state, JobState.UNCERTAIN
     db.execute(
-        "UPDATE jobs SET state=?,revision=revision+1,ended=? WHERE id=?",
-        (state, time.time() if state.terminal else None, job_id),
+        "UPDATE jobs SET state=?,pending_terminal=?,revision=revision+1,ended=? WHERE id=?",
+        (state, pending, time.time() if state.terminal else None, job_id),
     )
     db.execute("UPDATE receipts SET disposition=? WHERE job=?", (state, job_id))
     if state.terminal:
@@ -95,6 +122,11 @@ def _validate_progress(step: Progress) -> None:
 
 
 def _validate_execution(row: sqlite3.Row, steps: list[sqlite3.Row], state: JobState) -> None:
+    if row["pending_terminal"] is not None:
+        pending = JobState(row["pending_terminal"])
+        if state != JobState.UNCERTAIN or not pending.terminal or row["active_intent"] is not None:
+            raise Problem(Reason.UNCERTAIN, "Inconsistent pending termination")
+        state = pending
     verified = row["verified"]
     if not 0 <= verified <= len(steps):
         raise Problem(Reason.UNCERTAIN, "Invalid verified step count")
@@ -268,6 +300,26 @@ class Jobs:
                     "AND state IN ('running','uncertain')",
                     (job_id,),
                 ).fetchall()
+                pending = db.execute(
+                    "SELECT pending_terminal FROM jobs WHERE id=?", (job_id,)
+                ).fetchone()[0]
+                if not intents and job.state == JobState.CANCELLING:
+                    pending = JobState.CANCELLED
+                effects = _live_effects(db, job_id) if pending else ()
+            if pending:
+                verified = all(
+                    (proof := probe(step, token)) is not None and proof.state == "cancelled"
+                    for step, token in effects
+                )
+                with self.store.transaction() as db:
+                    if (
+                        _load(db, job_id) != job
+                        or _live_effects(db, job_id) != effects
+                        or (job.state == JobState.UNCERTAIN and not effects)
+                    ):
+                        raise Problem(Reason.CHANGED, "Live effects changed during inspection")
+                    _state(db, job_id, JobState(pending), verified_exit=verified)
+                    return _load(db, job_id)
             evidence = None
             if intents:
                 if len(intents) != 1 or not intents[0][1]:
@@ -316,8 +368,6 @@ class Jobs:
                         state = JobState(outcome.state)
                 elif job.state == JobState.UNCERTAIN:
                     raise Problem(Reason.UNCERTAIN, "Missing external intent")
-                if state == JobState.BLOCKED and job.state == JobState.CANCELLING:
-                    state = JobState.CANCELLED
                 _state(db, job_id, state)
                 return _load(db, job_id)
 
@@ -471,7 +521,7 @@ class Jobs:
             db.execute(
                 "UPDATE steps SET detail=? WHERE job=? AND position=?", (detail, job_id, position)
             )
-            _state(db, job_id, JobState.BLOCKED)
+            _state(db, job_id, JobState.CANCELLED if job.cancel_requested else JobState.BLOCKED)
             return _load(db, job_id)
 
     def cancel(self, job_id: str, revision: int) -> Job:

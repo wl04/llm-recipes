@@ -371,3 +371,61 @@ def test_finish_rejects_invalid_progress_and_round_trips_final_counters(
 
     step = Jobs(jobs.store).inspect_job(job_id).progress[0]
     assert (step.completed, step.total) == (3, 3)
+
+
+@pytest.mark.parametrize("interruption", ["begin", "crash", "blocked", "during-check", "failure"])
+def test_cancel_keeps_prior_live_effect_until_termination_is_verified(
+    jobs: Jobs, review: Review, interruption: str
+) -> None:
+    plan = replace(review, steps=(Step("start", "service"), Step("verify", "service")))
+    job_id = jobs.admit(plan, "live").job_id
+    jobs.claim(job_id, 1, "worker", plan.digest)
+    start = jobs.begin(job_id, "worker", 0)
+    assert start
+    receipt = Progress("succeeded", outputs=(("container", "a" * 64),))
+    job = jobs.finish(job_id, "worker", start, receipt)
+    if interruption == "blocked":
+        job = jobs.block(job_id, "worker", 1, "Access denied")
+    if interruption in ("during-check", "failure"):
+        verification = jobs.begin(job_id, "worker", 1)
+        assert verification
+        if interruption == "during-check":
+            jobs.cancel(job_id, jobs.inspect_job(job_id).revision)
+            job = jobs.finish(job_id, "worker", verification, Progress("cancelled"))
+        else:
+            job = jobs.finish(job_id, "worker", verification, Progress("failed"))
+    else:
+        job = jobs.cancel(job_id, job.revision)
+    if interruption == "begin":
+        assert jobs.begin(job_id, "worker", 1) is None
+        job = jobs.inspect_job(job_id)
+
+    unresolved = Jobs(jobs.store).reconcile(job_id, job.revision, lambda *_: None)
+
+    assert unresolved.state == JobState.UNCERTAIN
+    assert unresolved.progress[0] == receipt
+    with pytest.raises(Problem):
+        jobs.admit(plan, "competitor")
+
+    def stopped(step: Step, token: str) -> Progress:
+        assert step.kind == "start"
+        assert token == start
+        return Progress("cancelled")
+
+    final = jobs.reconcile(job_id, unresolved.revision, stopped)
+    assert final.state == (JobState.FAILED if interruption == "failure" else JobState.CANCELLED)
+    assert jobs.admit(plan, "competitor").job_id != job_id
+
+
+def test_worker_returns_winning_state_when_effect_changes_material_facts(
+    jobs: Jobs, review: Review
+) -> None:
+    job_id = jobs.admit(review, "race").job_id
+
+    def changed(plan: Review) -> Review:
+        Worker(jobs, _unchanged, _execute).run(job_id, 1)
+        return replace(plan, steps=())
+
+    observed = Worker(jobs, changed, _execute).run(job_id, 1)
+
+    assert observed.state == JobState.SUCCEEDED

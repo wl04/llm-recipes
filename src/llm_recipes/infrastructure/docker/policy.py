@@ -111,21 +111,12 @@ class Launch:
             or any(type(n) is not int or not 0 < n < 2**31 for n in (self.uid, self.gid))
         ):
             raise Problem(Reason.INVALID, "Invalid operation, image or execution identity")
-        if (
-            not isinstance(self.mounts, tuple)
-            or not isinstance(self.command, tuple)
-            or not self.command
-            or not self.command[0].startswith("/")
-            or any(
-                not arg.isprintable()
-                or re.search(
-                    r"(?i)(?:secret|password|api[-_]?key|access[-_]?key|authorization|bearer|token\b|hf_|sk-|://)",
-                    arg,
-                )
-                for arg in self.command
-            )
+        # Adapter-specific settings belong in the validated, read-only runtime input.
+        if not isinstance(self.mounts, tuple) or self.command not in (
+            ("/runtime/start", "--model", "/model"),
+            ("/runtime/convert", "--model", "/model", "--output", "/output"),
         ):
-            raise Problem(Reason.INVALID, "Unsafe or sensitive command argument")
+            raise Problem(Reason.INVALID, "Unsupported public adapter command")
         _validate_mounts(self.mounts, serving)
         if self.gpu and (
             not re.fullmatch("/dev/dri/renderD[0-9]+", self.gpu.render)

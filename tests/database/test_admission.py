@@ -56,3 +56,20 @@ def test_approve_returns_changed_plan_without_job_or_spawn(jobs: Jobs) -> None:
     assert service.approve(review, "one") == revised
     assert jobs.inspect_submission("one") is None
     assert jobs.recent() == ()
+
+
+@pytest.mark.parametrize("error", [True, False])
+def test_approve_returns_concurrent_receipt_when_revalidation_changes(
+    jobs: Jobs, error: bool
+) -> None:
+    review = Review(jobs.store.identity(), "install", "bundle", (Step("build", "sha"),))
+
+    def changed(plan: Review) -> Review:
+        jobs.admit(review, "same")
+        if error:
+            raise Problem(Reason.CHANGED, "Installed")
+        return replace(plan, steps=())
+
+    result = Admission(jobs, changed, lambda *_: pytest.fail("spawned")).approve(review, "same")
+
+    assert result == jobs.inspect_submission("same")
