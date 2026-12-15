@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `8fb87781c5ce7641cee12b74d4ffc43ee235d659` (Wave 3); Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Last verified on origin: `89dad66d1420996b5f8ec20b2ea3c5036368570f` (Wave 3); Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -83,6 +83,16 @@ G3 gate `29b09ee`: **1,151 passed in 167.41 s, 170.98 s total**. Ruff and format
 `db9e57d` retained claims on contradictory Start observations and bound Stop to reviewed access, without stranding confirmed refusals. Nine regressions reproduced; 117 tests passed. `6cf7365` shares resume eligibility (23 tests), `d0518a5` declares Docker requirements in Pi and rebind reviews (74 tests). `6451ea2` exercises mocked package operations with a simulated cached interpreter; the negative recipe failed the prefix assertion. `edd0094` integrated as `8fb8778` after 11 failing expert geometry and dense prefix cases. Verified owned tree equality and 159 integrated tests. Historical installation records without exact base proofs and incomplete variant metadata fail closed. No upgrade compatibility claim.
 
 Final G3 **OK**, independent review 3 (`3fdcfac7`) confirmed all six remaining closures and the original 14 findings. `bash scripts/check.sh` at `8fb8778`: **1,174 passed in 172.07 s, 175.78 s total**, 207 formatted files, strict mypy on 205, locked environment and export, lint, typos, ShellCheck, isolated Python 3.12.13 helper, UI references, sdist and wheel inventory and installed workflow passed. Targeted primary LSP passed; some auxiliary scans were inconclusive. Verified the origin hash. Next: B4a TabbyAPI/ExLlamaV3, B4b Radiance and B4c BetterBench with shared provider tests.
+
+## Wave 4 — in progress
+
+Remote start: `89dad66` (G3 evidence; 13 boundary tests). Workflow `fc5c0ffd` in isolated worktrees `~/Dev/worktrees/llm-launcher-{b4a,b4b}`. B4a owns TabbyAPI / ExLlamaV3, B4b owns Radiance; each owns its adapter, runtime directory and fixture tests. Lead owns provider registration and shared contracts, discovery, Docker policy, installed suites and B4c benchmarking, monitoring and CLI. Only the approved runtime lock artifacts may be copied from the archive, with byte equality verified. No real service, GPU, Pi or benchmark use.
+
+`ffb1ff3` preserves safetensors geometry and independent RAD digests (11 red, then 122 focused tests). B4b `058fd3c`, `ff7ddb9` integrated as `f6ac3fb`, `c127ae3`; clean worker, identical owned paths, lock compared. `ca0557e` registers sealed builds and typed planning, conversion and launch contracts; Radiance requires the exact supported IQ4R pin, text only. The capacity warning is a projection, not a fit claim. Shared admission and observed-API tests use an isolated synthetic file pin. **593 passed in 32.40 s**, strict mypy on 219 files. Not yet reviewed or published.
+
+BetterBench v26.12.1.1: Context7 quota exhausted; public release metadata and CLI/data interfaces checked at commit `2e6e42a0d8257c3777d11a6e98a6697edad3d822`. No attached wheel, signed tag or PyPI release found. Require separately reviewed offline inputs rather than running upstream installation scripts. `baf44ca` integrates independent bounded telemetry (`024dfc6b`); `1efb7d1` binds the reviewed CLI, capability probe and native result contract. 96 focused tests passed.
+
+B4a `c740ab2`, `63f574f` integrated as `7650530`, `fb4cf76`; paths and both archived locks compared. `1104179` connects native EXL3, compatible draft conversion and exact GPU, mount and receipt checks. 13 red scenarios, then **794 passed in 37.97 s**, strict mypy on 242 files, Ruff, typos, targeted primary LSP and whitespace passed. `5df705d` integrates private reports (`8c3ed6b9`, 44 worker tests). Isolated workers `4f56cae2` and `3635d33f` own the offline tool installer and benchmark child lifetime respectively, each with scoped tests. Lead next: Job-scoped leases, temporary services, evidence, CLI and installed proofs. No G4 review or publication yet.
 
 ## Operator only
 
