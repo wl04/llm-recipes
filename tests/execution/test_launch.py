@@ -157,6 +157,39 @@ def test_argv_serves_read_only_file_views_with_bounded_private_scratch(
     assert dict(service.step(ENGINE).inputs)["launch"]
 
 
+@pytest.mark.parametrize(
+    "alias", ["different-name", "same-view", "hardlink", "directory", "writable"]
+)
+def test_argv_forbids_overlapping_sources_outside_matching_draft_files(
+    tmp_path: Path, serving: Launch, alias: str
+) -> None:
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"weights")
+    other = tmp_path / "other"
+    other.hardlink_to(blob)
+    shared = Mount.capture(blob, "/model/tokenizer.json")
+    draft = Mount.capture(blob, "/draft/tokenizer.json")
+    alias_mount = {
+        "different-name": replace(draft, target="/draft/config.json"),
+        "same-view": replace(draft, target="/model/config.json"),
+        "hardlink": Mount.capture(other, "/draft/tokenizer.json"),
+        "directory": Mount.capture(tmp_path, "/draft"),
+        "writable": Mount.capture(tmp_path, "/output"),
+    }[alias]
+    mounts: tuple[Mount, ...] = (shared, alias_mount, serving.mounts[1])
+    if alias == "same-view":
+        mounts = (shared, alias_mount, draft, serving.mounts[1])
+    launch = replace(
+        serving,
+        command=(*serving.command, "tabbyapi", "4096", "draft", "4", "local"),
+        mounts=mounts,
+        container_port=8000,
+    )
+
+    with pytest.raises(Problem):
+        launch.argv()
+
+
 @pytest.mark.parametrize("suffix", [("pack", "bf16"), ("pack", "native"), ("projector",), ("mtp",)])
 def test_argv_accepts_only_explicit_strata_conversions(
     serving: Launch,

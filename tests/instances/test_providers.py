@@ -1,5 +1,8 @@
 """Exercise the same admission, journal and Docker wire boundary across runtime families."""
 
+import io
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -10,11 +13,13 @@ from llm_recipes.adapters import radiance, strata, tabbyapi
 from llm_recipes.adapters.radiance import adapter as rad
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState, Request, Workspace
+from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.profiles import Draft, Profile
 from llm_recipes.application.profiles.portable import export_profile, import_profile
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher, launcher
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, canonical
+from llm_recipes.infrastructure.downloads import Response
 from tests.adapters.radiance.fixture import create_model
 from tests.adapters.strata.fixture import gguf
 from tests.adapters.tabbyapi.fixture import write_model
@@ -141,6 +146,78 @@ def test_prepare_rejects_missing_approved_source_before_build(
     assert refusal.value.reason == expected
     assert app.jobs.inspect_job(job).state == JobState.QUEUED
     assert not run.effects
+
+
+def test_start_shares_read_only_tokenizer_blobs_across_managed_model_and_draft(
+    tmp_path: Path,
+) -> None:
+    run = External()
+    payloads: dict[str, bytes] = {}
+
+    @contextmanager
+    def fetch(pin: PinnedFile, offset: int) -> Iterator[Response]:
+        assert not offset
+        yield Response(200, "", pin.size, io.BytesIO(payloads[pin.url]))
+
+    app = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run, fetch=fetch
+    )
+    app = replace(app, verifier=Verifier(ready))
+    store = app.store.initialize()
+    runtime = release(app, "tabbyapi", tmp_path / "stage")
+    catalog = app.materials(store).models.catalog
+
+    def acquire(role: str, *, split: bool) -> str:
+        source = write_model(tmp_path / role, split=split)
+        files = []
+        for path in sorted(source.iterdir()):
+            url = f"https://example.invalid/{role}/{path.name}"
+            payloads[url] = body = path.read_bytes()
+            files.append(
+                {
+                    "name": path.name,
+                    "url": url,
+                    "size": len(body),
+                    "sha256": sha256(body).hexdigest(),
+                }
+            )
+        manifest = tmp_path / f"{role}.json"
+        manifest.write_text(canonical({"schema": 1, "files": files}))
+        request = Request("models.acquire", str(manifest))
+        result = app.run_worker(approve(app, preview(app, request), role), 1)
+        assert result.state == JobState.SUCCEEDED, result.progress
+        model = catalog.get(str(dict(result.progress[-1].outputs)["model"]))
+        return dict(model.inputs)["variant"]
+
+    model = acquire("primary", split=False)
+    draft = acquire("draft", split=True)
+    profile = app.profiles().create(
+        Draft(
+            "API",
+            model,
+            runtime,
+            DEVICE.claim,
+            5190,
+            "local-api",
+            (("draft", True),),
+            (("draft", draft),),
+        )
+    )
+    review = preview(app, Request("prepare", profile.id))
+    assert app.run_worker(approve(app, review, "prepare"), 1).state == JobState.SUCCEEDED
+
+    instance = start(app, profile)
+
+    process = run.processes[instance.container]
+    for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
+        shared = process.mounts["/model/" + name]
+        assert shared == process.mounts["/draft/" + name]
+        assert shared.is_relative_to(app.store.roots.data)
+        for target in ("/model/", "/draft/"):
+            assert (
+                f"type=bind,src={shared},dst={target}{name},readonly,bind-recursive=disabled"
+                in process.args
+            )
 
 
 @pytest.mark.parametrize("mode", ["native", "convert", "recover", "bad-output"])

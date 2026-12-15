@@ -71,6 +71,17 @@ class Mount:
         return f"type=bind,src={self.source},dst={self.target}{mode},bind-recursive=disabled"
 
 
+def _shared_draft_file(mount: Mount, other: Mount) -> bool:
+    # Content-addressed variants may share the very same read-only input, not aliases.
+    if (mount.source, mount.device, mount.inode) != (other.source, other.device, other.inode):
+        return False
+    name = Path(mount.target).name
+    return name not in ("pack", "mtp") and {mount.target, other.target} == {
+        "/model/" + name,
+        "/draft/" + name,
+    }
+
+
 def _validate_mounts(mounts: tuple[Mount, ...], serving: bool, file_view: bool) -> None:
     if file_view:
         suffix = ("/runtime",) if serving else ("/runtime", "/output")
@@ -101,6 +112,8 @@ def _validate_mounts(mounts: tuple[Mount, ...], serving: bool, file_view: bool) 
         ):
             raise Problem(Reason.INVALID, "Unsafe bind source")
         for other in mounts[:index]:
+            if serving and file_view and _shared_draft_file(mount, other):
+                continue
             if (
                 path.is_relative_to(other.source)
                 or Path(other.source).is_relative_to(path)
