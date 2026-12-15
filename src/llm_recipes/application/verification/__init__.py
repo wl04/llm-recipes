@@ -86,7 +86,7 @@ def _events(raw: bytes) -> Iterator[bytes]:
         raise Problem(Reason.INVALID, "Unterminated stream event")
 
 
-def _stream_passed(raw: bytes, model: str) -> bool:
+def _stream_passed(raw: bytes, model: str, *, require_usage: bool = False) -> bool:
     content = stopped = usage = done = False
     for event in _events(raw):
         if done:
@@ -96,8 +96,22 @@ def _stream_passed(raw: bytes, model: str) -> bool:
             continue
         chunk = _response(event, model)
         if stopped:
-            if usage or chunk.get("choices") != [] or not isinstance(chunk.get("usage"), dict):
+            counts = chunk.get("usage")
+            if usage or chunk.get("choices") != [] or not isinstance(counts, dict):
                 return False
+            if require_usage:
+                prompt = counts.get("prompt_tokens")
+                completion = counts.get("completion_tokens")
+                total = counts.get("total_tokens")
+                if (
+                    type(prompt) is not int
+                    or prompt <= 0
+                    or type(completion) is not int
+                    or completion <= 0
+                    or type(total) is not int
+                    or total != prompt + completion
+                ):
+                    return False
             usage = True
             continue
         choice = _choice(chunk)
@@ -114,7 +128,7 @@ def _stream_passed(raw: bytes, model: str) -> bool:
             if finish != "stop":
                 return False
             stopped = True
-    return content and stopped and done
+    return content and stopped and done and (usage or not require_usage)
 
 
 def _passed(raw: bytes, model: str, check: str) -> bool:
@@ -155,6 +169,18 @@ class Verifier:
                 raise Problem(Reason.INVALID, "Invalid advertised model")
         if not any(row["id"] == service.served_id for row in models):
             raise Problem(Reason.CHANGED, "Expected served model not advertised")
+
+    def probe_stream(self, service: Connection, sampling: Options) -> None:
+        """Require measured token counts and acceptance of the requested sampling options."""
+        require_capabilities(service, ("streaming",))
+        if dict(sampling).keys() - {"temperature", "top_p", "top_k", "seed"}:
+            raise Problem(Reason.INVALID, "Unexpected sampling parameters")
+        body = document(_request(service, "streaming"))
+        body.update(sampling)
+        body["stream_options"] = {"include_usage": True}
+        raw = self.request(_port(service), "/v1/chat/completions", canonical(body).encode())
+        if not _stream_passed(raw, service.served_id, require_usage=True):
+            raise Problem(Reason.UNSUPPORTED, "Streaming with measured usage is required")
 
     def verify(
         self, service: Connection, checks: tuple[str, ...], require_identity: Callable[[], None]
