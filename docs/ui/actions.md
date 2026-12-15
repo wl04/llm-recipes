@@ -4,6 +4,12 @@
 
 | ID | Label | Owner | Context | Keys | Placement | Target | Return | Recovery |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| bundle.authenticate | Authenticate and inspect | bundle | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| bundle.back | Back | bundle | dialog | escape | back | back | origin | Restore focus |
+| bundle.help | ? Help | bundle | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| bundle.more | More… | bundle | dialog | ctrl+o | more | more | origin | Back |
+| bundle.refresh | Refresh | bundle | dialog | r | help | refresh | stay | Retry refresh |
+| bundle.register | Review bundle… | bundle | form | ctrl+s | primary | review | origin | Check selection |
 | cancel.back | Back | cancel | dialog | escape | back | back | origin | Restore focus |
 | cancel.confirm | Cancel job | cancel | dialog | — | secondary | cancel | origin | Inspect job |
 | connect.authenticate | Authenticate and inspect | connect | interactive-required | a | secondary | authenticate | stay | Retry inspection |
@@ -53,8 +59,11 @@
 | review.authenticate | Authenticate and inspect | review | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | review.back | Back | review | dialog | escape | back | back | origin | Restore focus |
 | review.build | Approve build only | review | review state | — | primary | build | stay | Check submission |
+| review.build_verify | Build and verify | review | review state | — | primary | build_verify | stay | Check submission |
 | review.changes | View changes | review | review state | v | secondary | changes | stay | Back |
 | review.check | Check submission | review | review state | k | primary | check | stay | Check submission |
+| review.copy | Copy into managed storage | review | review state | — | primary | copy | stay | Check submission |
+| review.download | Download files | review | review state | — | primary | download | stay | Check submission |
 | review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
 | review.help | ? Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | review.job | View job | review | review state | j | primary | job | origin | Back |
@@ -62,10 +71,15 @@
 | review.prepare | Approve preparation | review | review state | — | primary | prepare | stay | Check submission |
 | review.rebind | Rebind endpoint | review | review state | — | primary | rebind | stay | Check submission |
 | review.reconcile | Reconcile endpoint | review | review state | — | primary | reconcile | stay | Check submission |
+| review.reference | Reference files | review | review state | — | primary | reference | stay | Check submission |
 | review.refresh | Refresh | review | dialog | r | help | refresh | stay | Retry refresh |
+| review.register_bundle | Register bundle | review | review state | — | primary | register_bundle | stay | Check submission |
 | review.release | Release endpoint | review | review state | — | primary | release | stay | Check submission |
 | review.retry | Retry failed steps | review | review state | — | primary | retry | stay | Check submission |
+| review.start | Start instance | review | review state | — | primary | start | stay | Check submission |
 | review.stop | Stop instance | review | review state | — | primary | stop | stay | Check submission |
+| review.verify | Verify inference | review | review state | — | primary | verify | stay | Check submission |
+| review.verify_image | Verify image | review | review state | — | primary | verify_image | stay | Check submission |
 | shell.authenticate | Authenticate and inspect | shell | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | shell.build | Build only… | shell | buildable runtime | b | primary | picker | origin | Refresh runtimes |
 | shell.connect | Connect… | shell | instance | c | secondary | connect | origin | Refresh instances |
@@ -74,6 +88,7 @@
 | shell.endpoints | Manage endpoints… | shell | instance inventory | e | secondary | endpoints | origin | Refresh instances |
 | shell.filter | Filter… | shell | workspace | / | secondary | filter | origin | Back |
 | shell.help | ? Help | shell | workspace | question_mark,ctrl+p | hint | help | origin | Back |
+| shell.install | Install runtime… | shell | collection | t | secondary | bundle | origin | Refresh inventory |
 | shell.instance_details | Details | shell | instance | i | secondary | details | origin | Refresh instances |
 | shell.instances | Instances | shell | workspace | alt+4 | tab | instances | retain selection | Choose tab |
 | shell.job | Open job | shell | row | enter | primary | job | origin | Back |
@@ -87,3 +102,15 @@
 | shell.refresh | Refresh | shell | workspace | r | help | refresh | stay | Retry refresh |
 | shell.runtimes | Runtimes | shell | workspace | alt+3 | tab | runtimes | retain selection | Choose tab |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
+| shell.versions | Versions… | shell | selection | v | secondary | versions | origin | Refresh inventory |
+| versions.authenticate | Authenticate and inspect | versions | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| versions.back | Back | versions | dialog | escape | back | back | origin | Restore focus |
+| versions.build | Build only… | versions | form | b | secondary | review | origin | Check selection |
+| versions.build_verify | Build and verify… | versions | form | g | secondary | review | origin | Check selection |
+| versions.compare | Compare | versions | form | c | secondary | compare | stay | Check selection |
+| versions.help | ? Help | versions | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| versions.install | Install… | versions | form | i | primary | review | origin | Check selection |
+| versions.more | More… | versions | dialog | ctrl+o | more | more | origin | Back |
+| versions.refresh | Refresh | versions | dialog | r | help | refresh | stay | Retry refresh |
+| versions.select | Choose version… | versions | form | v | secondary | picker | origin | Check selection |
+| versions.verify | Verify image… | versions | form | y | secondary | review | origin | Check selection |

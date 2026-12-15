@@ -5,10 +5,11 @@ from typing import ClassVar
 
 from rich.text import Text
 from textual.binding import Binding, BindingType
+from textual.widgets import Input
 
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionButton
-from llm_recipes.tui.navigation.dialogs import Dialog, Result, help_options
+from llm_recipes.tui.navigation.dialogs import Dialog, Result, help_options, option
 from llm_recipes.tui.navigation.registry import Action, Context, lookup, owned
 from llm_recipes.tui.observations.reads import Reads, explain
 
@@ -98,6 +99,10 @@ class Inspection[T](Dialog):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "inspect_action":
+            if isinstance(self.focused, Input):
+                keys = lookup(str(parameters[0])).binding.split(",")
+                if any(len(key) == 1 or key == "question_mark" for key in keys):
+                    return False
             return self.active and lookup(str(parameters[0])).availability(self.context)
         return super().check_action(action, parameters)
 
@@ -110,6 +115,12 @@ class Inspection[T](Dialog):
         if item.command == "back":
             self.reads.stop()
             self.dismiss()
+        elif item.destination == "more":
+            self.reads.stop()
+            choices = tuple(option(a, self.context) for a in self.bar.layout_result.overflow)
+            self.app.push_screen(
+                Dialog("more", choices=choices or help_options(self.context)), self.restore
+            )
         elif item.destination == "help":
             self.reads.stop()
             self.app.push_screen(Dialog("help", choices=help_options(self.context)), self.restore)

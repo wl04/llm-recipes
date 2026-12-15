@@ -7,7 +7,8 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints")
+FORMS = ("versions", "bundle")
+INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *FORMS)
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
 DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
@@ -50,10 +51,17 @@ class Action:
     command: str = ""
     returns: str = "stay"
     recovery: str = "Back"
+    scopes: tuple[Workspace, ...] = ()
 
     @property
     def requires_row(self) -> bool:
-        return self.context in ("row", "preparable profile", "buildable runtime", "instance")
+        return self.context in (
+            "row",
+            "selection",
+            "preparable profile",
+            "buildable runtime",
+            "instance",
+        )
 
     def availability(self, current: Context) -> bool | None:
         if self.owner != current.owner:
@@ -79,6 +87,9 @@ class Action:
                 "live connection",
                 "managed endpoint",
                 "instance inventory",
+                "collection",
+                "selection",
+                "form",
             )
             or self.id in ("shell.stop", "shell.connect")
         ) and self.id.removeprefix(f"{self.owner}.") not in current.actions:
@@ -210,8 +221,68 @@ def _endpoint(key: str, label: str, binding: str) -> Action:
     )
 
 
+def _entry(
+    key: str,
+    label: str,
+    binding: str,
+    view: str,
+    *scopes: Workspace,
+    row: bool = False,
+    primary: bool = False,
+) -> Action:
+    return Action(
+        f"shell.{key}",
+        "shell",
+        label,
+        binding,
+        Placement.PRIMARY if primary else Placement.SECONDARY,
+        "selection" if row else "collection",
+        destination=view,
+        returns="origin",
+        recovery="Refresh inventory",
+        scopes=scopes,
+    )
+
+
+def _form(
+    owner: str,
+    key: str,
+    label: str,
+    binding: str,
+    destination: str = "",
+    *,
+    primary: bool = False,
+) -> Action:
+    return Action(
+        f"{owner}.{key}",
+        owner,
+        label,
+        binding,
+        Placement.PRIMARY if primary else Placement.SECONDARY,
+        "form",
+        destination=destination,
+        command="" if destination else key,
+        returns="origin" if destination else "stay",
+        recovery="Check selection",
+    )
+
+
+WORKSPACE_ACTIONS = (
+    _entry("versions", "Versions…", "v", "versions", Workspace.RUNTIMES, row=True),
+    _entry("install", "Install runtime…", "t", "bundle", Workspace.PROFILES, Workspace.RUNTIMES),
+    _form("bundle", "register", "Review bundle…", "ctrl+s", "review", primary=True),
+    _form("versions", "select", "Choose version…", "v", "picker"),
+    _form("versions", "install", "Install…", "i", "review", primary=True),
+    _form("versions", "build", "Build only…", "b", "review"),
+    _form("versions", "build_verify", "Build and verify…", "g", "review"),
+    _form("versions", "verify", "Verify image…", "y", "review"),
+    _form("versions", "compare", "Compare", "c"),
+)
+
+
 ACTIONS = (
     *(_tab(scope, number) for number, scope in enumerate(Workspace, 1)),
+    *WORKSPACE_ACTIONS,
     Action(
         "shell.prepare",
         "shell",
@@ -314,6 +385,14 @@ ACTIONS = (
     _open("cancel", "Cancel job…", "c", Placement.SECONDARY, "job"),
     _review("prepare", "Approve preparation"),
     _review("build", "Approve build only"),
+    _review("build_verify", "Build and verify"),
+    _review("verify_image", "Verify image"),
+    _review("register_bundle", "Register bundle"),
+    _review("reference", "Reference files"),
+    _review("copy", "Copy into managed storage"),
+    _review("download", "Download files"),
+    _review("start", "Start instance"),
+    _review("verify", "Verify inference"),
     _review("stop", "Stop instance"),
     _review("pi", "Configure Pi"),
     _review("release", "Release endpoint"),
@@ -324,6 +403,7 @@ ACTIONS = (
     _open("job", "View job", "j", Placement.PRIMARY, "review"),
     _review("expand", "Resources & details", "s"),
     _review("changes", "View changes", "v"),
+    *(_open("more", "More…", "ctrl+o", Placement.MORE, owner) for owner in FORMS),
     *(_authenticate(owner) for owner in INSPECTIONS),
     *(
         _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT, owner)
@@ -399,6 +479,8 @@ type Edge = tuple[str, str, str]
 
 
 def _sources(item: Action) -> tuple[str, ...]:
+    if item.scopes:
+        return item.scopes
     if item.id == "shell.job":
         return (Workspace.JOBS,)
     if item.id == "shell.prepare":
@@ -442,6 +524,8 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
 
 def _destination(item: Action) -> Action:
     owner = item.owner
+    if owner in FORMS and item.destination == "more":
+        return lookup(f"{owner}.more")
     if item.placement == Placement.TAB and item.destination in ROOTS:
         return _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
     if owner == "guard":
@@ -483,6 +567,10 @@ def _validate_route(item: Action) -> None:
         raise ValueError(f"Invalid owner: {item.id}")
     if bool(item.command) == bool(item.destination):
         raise ValueError(f"Expected one command or destination: {item.id}")
+    if item.context in ("collection", "selection", "form"):
+        if item not in WORKSPACE_ACTIONS:
+            raise ValueError(f"Invalid workspace action: {item.id}")
+        return
     if item.destination:
         expected = _destination(item)
     elif item.command == "back" and owner in DIALOGS:
@@ -494,6 +582,14 @@ def _validate_route(item: Action) -> None:
     elif owner == "review" and item.command in (
         "prepare",
         "build",
+        "verify_image",
+        "build_verify",
+        "register_bundle",
+        "reference",
+        "copy",
+        "download",
+        "start",
+        "verify",
         "stop",
         "pi",
         "release",

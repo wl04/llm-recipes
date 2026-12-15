@@ -8,6 +8,7 @@ covers the active view with the resize guard. The table expands all return paths
 ```mermaid
 flowchart LR
     v_shell["Active workspace"]
+    v_bundle["Bundle"]
     v_cancel["Cancel"]
     v_connect["Connect"]
     v_details["Details"]
@@ -28,6 +29,10 @@ flowchart LR
     v_reconcile["Reconcile"]
     v_review["Review"]
     v_runtimes["Runtimes"]
+    v_versions["Versions"]
+    v_bundle -->|"? Help"| v_help
+    v_bundle -->|"More…"| v_more
+    v_bundle -->|"Review bundle…"| v_review
     v_connect -->|"? Help"| v_help
     v_connect -->|"Configure Pi…"| v_review
     v_diagnostics -->|"? Help"| v_help
@@ -51,6 +56,7 @@ flowchart LR
     v_instances -->|"Manage endpoints…"| v_endpoints
     v_shell -->|"Filter…"| v_filter
     v_shell -->|"? Help"| v_help
+    v_shell -->|"Install runtime…"| v_bundle
     v_instances -->|"Details"| v_details
     v_shell -->|"Instances"| v_instances
     v_jobs -->|"Open job"| v_job
@@ -63,11 +69,25 @@ flowchart LR
     v_shell -->|"Quit…"| v_quit
     v_shell -->|"Runtimes"| v_runtimes
     v_instances -->|"Stop…"| v_review
+    v_runtimes -->|"Versions…"| v_versions
+    v_versions -->|"Build only…"| v_review
+    v_versions -->|"Build and verify…"| v_review
+    v_versions -->|"? Help"| v_help
+    v_versions -->|"Install…"| v_review
+    v_versions -->|"More…"| v_more
+    v_versions -->|"Choose version…"| v_picker
+    v_versions -->|"Verify image…"| v_review
     v_shell -.->|"Resize"| v_guard
 ```
 
 | Source | Action | Destination |
 | --- | --- | --- |
+| bundle | bundle.back | profiles |
+| bundle | bundle.back | runtimes |
+| bundle | bundle.help | help |
+| bundle | bundle.more | more |
+| bundle | bundle.register | review |
+| bundle | resize | guard |
 | cancel | cancel.back | job |
 | cancel | cancel.confirm | job |
 | cancel | resize | guard |
@@ -106,6 +126,7 @@ flowchart LR
 | filter | filter.back | runtimes |
 | filter | resize | guard |
 | guard | guard.quit | quit |
+| guard | restore | bundle |
 | guard | restore | cancel |
 | guard | restore | connect |
 | guard | restore | details |
@@ -125,6 +146,8 @@ flowchart LR
 | guard | restore | reconcile |
 | guard | restore | review |
 | guard | restore | runtimes |
+| guard | restore | versions |
+| help | help.back | bundle |
 | help | help.back | connect |
 | help | help.back | diagnostics |
 | help | help.back | endpoints |
@@ -136,6 +159,7 @@ flowchart LR
 | help | help.back | profiles |
 | help | help.back | review |
 | help | help.back | runtimes |
+| help | help.back | versions |
 | help | resize | guard |
 | instances | resize | guard |
 | instances | shell.connect | connect |
@@ -154,6 +178,7 @@ flowchart LR
 | instances | shell.quit | quit |
 | instances | shell.runtimes | runtimes |
 | instances | shell.stop | review |
+| job | job.back | bundle |
 | job | job.back | connect |
 | job | job.back | endpoints |
 | job | job.back | instances |
@@ -161,6 +186,7 @@ flowchart LR
 | job | job.back | jobs |
 | job | job.back | profiles |
 | job | job.back | runtimes |
+| job | job.back | versions |
 | job | job.cancel | cancel |
 | job | job.help | help |
 | job | job.reconcile | reconcile |
@@ -194,14 +220,17 @@ flowchart LR
 | models | shell.profiles | profiles |
 | models | shell.quit | quit |
 | models | shell.runtimes | runtimes |
+| more | more.back | bundle |
 | more | more.back | instances |
 | more | more.back | jobs |
 | more | more.back | models |
 | more | more.back | profiles |
 | more | more.back | runtimes |
+| more | more.back | versions |
 | more | resize | guard |
 | picker | picker.back | endpoints |
 | picker | picker.back | runtimes |
+| picker | picker.back | versions |
 | picker | picker.choose | review |
 | picker | resize | guard |
 | profiles | resize | guard |
@@ -209,6 +238,7 @@ flowchart LR
 | profiles | shell.diagnostics | diagnostics |
 | profiles | shell.filter | filter |
 | profiles | shell.help | help |
+| profiles | shell.install | bundle |
 | profiles | shell.instances | instances |
 | profiles | shell.jobs | jobs |
 | profiles | shell.models | models |
@@ -228,12 +258,14 @@ flowchart LR
 | reconcile | reconcile.confirm | job |
 | reconcile | resize | guard |
 | review | resize | guard |
+| review | review.back | bundle |
 | review | review.back | connect |
 | review | review.back | endpoints |
 | review | review.back | instances |
 | review | review.back | job |
 | review | review.back | profiles |
 | review | review.back | runtimes |
+| review | review.back | versions |
 | review | review.help | help |
 | review | review.job | job |
 | runtimes | resize | guard |
@@ -242,6 +274,7 @@ flowchart LR
 | runtimes | shell.diagnostics | diagnostics |
 | runtimes | shell.filter | filter |
 | runtimes | shell.help | help |
+| runtimes | shell.install | bundle |
 | runtimes | shell.instances | instances |
 | runtimes | shell.jobs | jobs |
 | runtimes | shell.models | models |
@@ -249,3 +282,13 @@ flowchart LR
 | runtimes | shell.profiles | profiles |
 | runtimes | shell.quit | quit |
 | runtimes | shell.runtimes | runtimes |
+| runtimes | shell.versions | versions |
+| versions | resize | guard |
+| versions | versions.back | runtimes |
+| versions | versions.build | review |
+| versions | versions.build_verify | review |
+| versions | versions.help | help |
+| versions | versions.install | review |
+| versions | versions.more | more |
+| versions | versions.select | picker |
+| versions | versions.verify | review |

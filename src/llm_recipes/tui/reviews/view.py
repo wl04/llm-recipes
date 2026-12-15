@@ -22,6 +22,12 @@ from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 INTENTS = {
     "prepare": ("prepare", "Review preparation"),
     "runtimes.build": ("build", "Review build only"),
+    "runtimes.install": ("register_bundle", "Register trusted runtime bundle"),
+    "models.add": ("reference", "Reference external files"),
+    "models.copy": ("copy", "Copy into managed storage"),
+    "models.acquire": ("download", "Download pinned files"),
+    "instances.start": ("start", "Review instance start"),
+    "instances.verify": ("verify", "Review functional verification"),
     "instances.stop": ("stop", "Review instance stop"),
     "clients.pi": ("pi", "Review Pi configuration"),
     "endpoints.release": ("release", "Review endpoint release"),
@@ -46,6 +52,8 @@ class ReviewScreen(Inspection[Review]):
         operation: str = "prepare",
         subject: str = "",
         pinned: Options = (),
+        guard: Callable[[Review], None] | None = None,
+        purpose: str = "",
     ) -> None:
         super().__init__("review", reads, offline, preview, self.show_review)
         self.commands = commands
@@ -55,6 +63,12 @@ class ReviewScreen(Inspection[Review]):
         self.action, self.heading = (
             ("retry", "Review failed steps") if retry else INTENTS[operation]
         )
+        if purpose:
+            if operation != "prepare" or retry or purpose not in ("verify_image", "build_verify"):
+                raise Problem(Reason.INVALID, "Unexpected preparation purpose")
+            self.action = purpose
+            self.heading = "Review " + purpose.replace("_", " ")
+        self.guard = guard
         self.subject = subject
         self.pinned = pinned
         self.intent: Intent = (target.store, "retry" if retry else operation, target.key)
@@ -89,6 +103,13 @@ class ReviewScreen(Inspection[Review]):
         super().reload(manual=manual)
 
     def show_review(self, review: Review) -> None:
+        if self.guard:
+            try:
+                self.guard(review)
+            except Problem as error:
+                self.evidence.display = False
+                self.present(explain(error), "Approval unavailable / refresh selection", "failed")
+                return
         facts = dict(review.facts)
         if (review.store, review.operation, review.target) != self.scope or any(
             key in facts and facts[key] != value for key, value in self.pinned

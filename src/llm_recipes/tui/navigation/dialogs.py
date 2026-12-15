@@ -43,7 +43,7 @@ def help_options(context: Context) -> tuple[Option, ...]:
     return tuple(
         option(item, context)
         for item in owned(context.owner)
-        if item.destination != "help" and item.availability(context) is not False
+        if item.destination not in ("help", "more") and item.availability(context) is not False
     )
 
 
@@ -102,7 +102,8 @@ class Dialog(ModalScreen[Result]):
         self.dispatch(lookup(f"{self.view}.back"))
 
     def on_input_submitted(self) -> None:
-        self.dispatch(lookup("filter.apply"))
+        if self.view == "filter":
+            self.dispatch(lookup("filter.apply"))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -110,7 +111,12 @@ class Dialog(ModalScreen[Result]):
             self.dispatch(event.button.item)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if self.active and event.option_id and not event.option.disabled:
+        if (
+            self.view in ("help", "more")
+            and self.active
+            and event.option_id
+            and not event.option.disabled
+        ):
             self.dismiss(Result(lookup(event.option_id)))
 
     @property
