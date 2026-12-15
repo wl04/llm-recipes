@@ -87,7 +87,9 @@ def _state(db: sqlite3.Connection, job_id: str, state: JobState) -> None:
 
 def _load(db: sqlite3.Connection, job_id: str) -> Job:
     row = db.execute(
-        "SELECT j.*,r.digest FROM jobs j JOIN receipts r ON r.job=j.id WHERE id=?", (job_id,)
+        "SELECT j.*,r.digest,r.disposition,r.cleared FROM jobs j "
+        "JOIN receipts r ON r.job=j.id WHERE id=?",
+        (job_id,),
     ).fetchone()
     if row is None:
         receipt = db.execute("SELECT cleared FROM receipts WHERE job=?", (job_id,)).fetchone()
@@ -115,21 +117,41 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
     except (TypeError, ValueError, RecursionError) as exc:
         raise Problem(Reason.UNCERTAIN, "Invalid step evidence") from exc
     claims = {r[0] for r in db.execute("SELECT key FROM claims WHERE job=?", (job_id,))}
+    if (
+        row["cleared"]
+        or row["disposition"] != state
+        or state.terminal != (row["ended"] is not None)
+    ):
+        raise Problem(Reason.UNCERTAIN, "Contradictory submission status")
+    if state != JobState.QUEUED and not state.terminal and claims != set(review.claims):
+        raise Problem(Reason.UNCERTAIN, "Missing reservations for active work")
+    for item in steps:
+        unstarted = item["state"] == "unstarted"
+        if unstarted != (item["intent"] is None) or (
+            unstarted
+            and (
+                item["outputs"] != "[]"
+                or item["completed"] is not None
+                or item["total"] is not None
+            )
+        ):
+            raise Problem(Reason.UNCERTAIN, "Contradictory execution evidence")
     actions: tuple[str, ...] = ()
     if state == JobState.QUEUED:
         eligible = (
             row["owner"] is None
             and row["started"] is None
+            and not row["cancel_requested"]
             and claims == set(review.claims)
             and all(
                 s["intent"] is None and s["state"] == "unstarted" and s["outputs"] == "[]"
                 for s in steps
             )
         )
-        actions = ("resume_queued", "cancel") if eligible else ("reconcile",)
+        actions = ("resume_queued", "cancel") if eligible else ()
     elif state == JobState.RUNNING:
-        actions = ("cancel",)
-    elif state == JobState.UNCERTAIN:
+        actions = ("cancel", "reconcile")
+    elif state in (JobState.UNCERTAIN, JobState.CANCELLING):
         actions = ("reconcile",)
     elif state == JobState.BLOCKED:
         actions = ("cancel",)
@@ -145,6 +167,7 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
         row["attempt"],
         row["started"],
         row["ended"],
+        bool(row["cancel_requested"]),
     )
 
 
@@ -202,13 +225,27 @@ class Jobs:
                 state = JobState.BLOCKED
                 if intents:
                     position, token = intents[0]
+                    previous = job.progress[position]
                     outcome = evidence or Progress("uncertain", "External outcome unknown")
-                    validate_options(outcome.outputs)
+                    if job.cancel_requested and outcome.state not in ("cancelled", "failed"):
+                        outcome = Progress("uncertain", "Confirm termination before cancellation")
+                    outputs = outcome.outputs or previous.outputs
+                    validate_options(outputs)
                     if outcome.state not in ("succeeded", "failed", "cancelled", "uncertain"):
                         raise Problem(Reason.INVALID, "Invalid recovery evidence")
                     db.execute(
-                        "UPDATE steps SET state=?,outputs=?,detail=? WHERE intent=? AND job=?",
-                        (outcome.state, canonical(outcome.outputs), outcome.detail, token, job_id),
+                        "UPDATE steps SET state=?,outputs=?,detail=?,"
+                        "completed=COALESCE(?,completed),"
+                        "total=COALESCE(?,total) WHERE intent=? AND job=?",
+                        (
+                            outcome.state,
+                            canonical(outputs),
+                            outcome.detail,
+                            outcome.completed,
+                            outcome.total,
+                            token,
+                            job_id,
+                        ),
                     )
                     if outcome.state == "uncertain":
                         state = JobState.UNCERTAIN
@@ -252,6 +289,14 @@ class Jobs:
                     raise Problem(Reason.CONFLICT, "Submission already used for another approval")
                 return previous, False
             review.require(_store(db), review.digest)
+            active = db.execute(
+                "SELECT id FROM jobs WHERE ended IS NULL OR state NOT IN "
+                "('succeeded','cancelled','failed')"
+            )
+            for row in active:
+                job = _load(db, row[0])
+                if job.state == JobState.QUEUED and "resume_queued" not in job.actions:
+                    raise Problem(Reason.UNCERTAIN, "Inconsistent queued reservation")
             encoded = canonical(asdict(review))
             _decode(encoded, review.store, review.digest)
             job_id = str(uuid4())
@@ -315,10 +360,26 @@ class Jobs:
             job = _owned(db, job_id, owner)
             if progress.state not in ("succeeded", "failed", "uncertain", "cancelled"):
                 raise Problem(Reason.INVALID, "Unsupported step outcome")
+            if job.cancel_requested and progress.state == "succeeded":
+                progress = Progress(
+                    "uncertain",
+                    "Confirm termination before cancellation",
+                    progress.completed,
+                    progress.total,
+                    progress.outputs,
+                )
             changed = db.execute(
-                "UPDATE steps SET state=?,detail=?,outputs=? "
+                "UPDATE steps SET state=?,detail=?,outputs=?,completed=?,total=? "
                 "WHERE job=? AND intent=? AND state='running'",
-                (progress.state, progress.detail, canonical(progress.outputs), job_id, intent),
+                (
+                    progress.state,
+                    progress.detail,
+                    canonical(progress.outputs),
+                    progress.completed,
+                    progress.total,
+                    job_id,
+                    intent,
+                ),
             )
             if changed.rowcount != 1:
                 raise Problem(Reason.CONFLICT, "Mismatched effect receipt")
@@ -351,6 +412,7 @@ class Jobs:
             job = _load(db, job_id)
             if job.revision != revision or "cancel" not in job.actions:
                 raise Problem(Reason.CHANGED, "Cancellation not available")
+            db.execute("UPDATE jobs SET cancel_requested=1 WHERE id=?", (job_id,))
             _state(
                 db,
                 job_id,

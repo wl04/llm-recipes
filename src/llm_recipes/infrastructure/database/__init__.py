@@ -5,6 +5,7 @@ import os
 import pwd
 import sqlite3
 import stat
+import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -107,6 +108,7 @@ class Store:
 
     @contextmanager
     def _guard(self, exclusive: bool) -> Iterator[int]:
+        self._validate_roots()
         with _errors():
             try:
                 fd = os.open(self.authority, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -164,8 +166,7 @@ class Store:
                 raise Problem(Reason.UNSUPPORTED, "Unsupported database journal mode")
             yield db
 
-    def initialize(self) -> str:
-        """Explicitly claim empty storage. Never resume incomplete initialization implicitly."""
+    def _validate_roots(self) -> None:
         roots = (
             self.roots.data,
             self.roots.state,
@@ -178,6 +179,11 @@ class Store:
                 a.is_relative_to(b) or b.is_relative_to(a) for a, b in combinations(roots, 2)
             ):
                 raise Problem(Reason.INVALID, "Overlapping or noncanonical storage roots")
+
+    def initialize(self) -> str:
+        """Explicitly claim empty storage. Never resume incomplete initialization implicitly."""
+        self._validate_roots()
+        with _errors():
             if self.authority.exists():
                 return self.identity()
             for root in (self.roots.state, self.roots.data):
@@ -236,7 +242,14 @@ class Store:
                 copy.execute("PRAGMA foreign_keys=ON")
                 if copy.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                     raise Problem(Reason.UNSUPPORTED, "Backup cannot enforce references")
-                db.backup(copy)
+                deadline = time.monotonic() + self.timeout
+
+                def check_busy(status: int, _remaining: int, _total: int) -> None:
+                    busy = status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                    if busy and time.monotonic() >= deadline:
+                        raise Problem(Reason.BLOCKED, "Database busy during backup")
+
+                db.backup(copy, pages=256, progress=check_busy, sleep=0.01)
                 validate_schema(copy, store)
                 if (
                     copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]

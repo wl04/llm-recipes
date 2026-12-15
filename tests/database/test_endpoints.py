@@ -87,3 +87,43 @@ def test_borrow_rejects_abbreviated_container_identity(endpoints: Endpoints) -> 
         endpoints.borrow(PORT, abbreviated, "verify")
 
     assert endpoints.list()[0].consumers == ()
+
+
+def test_attach_blocks_alias_of_borrowed_instance(endpoints: Endpoints) -> None:
+    alias = InstanceKey("unix:///other", INSTANCE.daemon, INSTANCE.container)
+    endpoints.borrow(PORT, INSTANCE, "verify")
+    token = endpoints.reserve(PORT + 1, SERVICE)
+
+    with pytest.raises(Problem):
+        endpoints.attach(PORT + 1, SERVICE, alias, token)
+
+
+def test_reconcile_exposes_lease_id_and_requires_verified_exit(endpoints: Endpoints) -> None:
+    lease = endpoints.borrow(PORT, INSTANCE, "benchmark")
+    reopened = Endpoints(endpoints.store)
+    assert reopened.list()[0].leases == (lease,)
+
+    with pytest.raises(Problem):
+        reopened.recover_lease(lease, INSTANCE, lambda *_: False)
+    reopened.recover_lease(lease, INSTANCE, lambda *_: True)
+    assert not reopened.list()[0].consumers
+
+
+def test_reconcile_refuses_unknown_start_and_allows_verified_absence(endpoints: Endpoints) -> None:
+    token = endpoints.reserve(PORT + 1, SERVICE)
+    reopened = Endpoints(endpoints.store)
+
+    with pytest.raises(Problem):
+        reopened.abort_start(PORT + 1, token, lambda *_: False)
+    reopened.abort_start(PORT + 1, token, lambda *_: True)
+    assert reopened.reserve(PORT + 1, SERVICE) != token
+
+
+def test_confirm_allows_unchanged_fingerprint_after_failed_edit(endpoints: Endpoints) -> None:
+    token = endpoints.edit(PORT, SERVICE, "key", "", "after")
+
+    Endpoints(endpoints.store).confirm(PORT, token, "")
+
+    assert endpoints.list()[0].clients == ()
+    assert endpoints.list()[0].intent is None
+    assert endpoints.list()[0].instance == INSTANCE.key

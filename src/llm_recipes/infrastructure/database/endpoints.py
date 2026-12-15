@@ -2,11 +2,12 @@
 
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import uuid4
 
 from llm_recipes.application.contracts import InstanceKey
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, digest
 
 from . import Store
 
@@ -20,6 +21,7 @@ class Endpoint:
     revision: int
     clients: tuple[str, ...]
     consumers: tuple[str, ...]
+    leases: tuple[str, ...]
 
 
 def _endpoint(db: sqlite3.Connection, port: int) -> Endpoint:
@@ -27,7 +29,9 @@ def _endpoint(db: sqlite3.Connection, port: int) -> Endpoint:
     if not row:
         raise Problem(Reason.MISSING, "Endpoint not registered")
     clients = db.execute("SELECT key FROM clients WHERE port=? ORDER BY key", (port,))
-    leases = db.execute("SELECT purpose FROM leases WHERE port=? ORDER BY id", (port,))
+    leases = db.execute(
+        "SELECT purpose,id FROM leases WHERE port=? ORDER BY id", (port,)
+    ).fetchall()
     return Endpoint(
         port,
         row["service"],
@@ -36,6 +40,7 @@ def _endpoint(db: sqlite3.Connection, port: int) -> Endpoint:
         row["revision"],
         tuple(c[0] for c in clients),
         tuple(c[0] for c in leases),
+        tuple(c[1] for c in leases),
     )
 
 
@@ -96,8 +101,9 @@ class Endpoints:
             ):
                 raise Problem(Reason.CHANGED, "Start reservation changed")
             db.execute(
-                "UPDATE endpoints SET instance=?,intent=NULL,revision=revision+1 WHERE port=?",
-                (_exact(instance), port),
+                "UPDATE endpoints SET instance=?,docker_object=?,intent=NULL,revision=revision+1 "
+                "WHERE port=?",
+                (_exact(instance), digest((instance.daemon, instance.container)), port),
             )
 
     def begin_stop(self, port: int, instance: InstanceKey) -> str:
@@ -117,7 +123,8 @@ class Endpoints:
                 raise Problem(Reason.CHANGED, "Stop identity changed")
             if endpoint.clients:
                 db.execute(
-                    "UPDATE endpoints SET instance=NULL,intent=NULL,revision=revision+1 "
+                    "UPDATE endpoints SET instance=NULL,docker_object=NULL,intent=NULL,"
+                    "revision=revision+1 "
                     "WHERE port=?",
                     (port,),
                 )
@@ -165,9 +172,10 @@ class Endpoints:
             if _endpoint(db, port).intent != token or not token.startswith("client:"):
                 raise Problem(Reason.CONFLICT, "Client change not owned")
             rows = db.execute(
-                "SELECT key,pending FROM clients WHERE port=? AND pending IS NOT NULL", (port,)
+                "SELECT key,pending,fingerprint FROM clients WHERE port=? AND pending IS NOT NULL",
+                (port,),
             ).fetchall()
-            if len(rows) != 1 or observed != rows[0][1]:
+            if len(rows) != 1 or observed not in (rows[0][1], rows[0][2]):
                 raise Problem(Reason.UNCERTAIN, "Client change requires reconciliation")
             if observed:
                 db.execute(
@@ -176,6 +184,22 @@ class Endpoints:
                 )
             else:
                 db.execute("DELETE FROM clients WHERE key=?", (rows[0][0],))
+            db.execute("UPDATE endpoints SET intent=NULL,revision=revision+1 WHERE port=?", (port,))
+
+    def recover_lease(
+        self, lease: str, instance: InstanceKey, stopped: Callable[[str, InstanceKey], bool]
+    ) -> None:
+        if stopped(lease, instance) is not True:
+            raise Problem(Reason.UNCERTAIN, "Consumer termination unconfirmed")
+        self.finish(lease, instance)
+
+    def abort_start(self, port: int, token: str, absent: Callable[[int, str], bool]) -> None:
+        if not token.startswith("start:") or absent(port, token) is not True:
+            raise Problem(Reason.UNCERTAIN, "Creation or worker termination unconfirmed")
+        with self.store.transaction() as db:
+            endpoint = _endpoint(db, port)
+            if endpoint.intent != token or endpoint.instance or endpoint.consumers:
+                raise Problem(Reason.CHANGED, "Start intent changed")
             db.execute("UPDATE endpoints SET intent=NULL,revision=revision+1 WHERE port=?", (port,))
 
     def release(self, port: int, service: str) -> None:

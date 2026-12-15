@@ -216,3 +216,91 @@ def test_reconcile_refuses_live_worker_without_calling_probe(jobs: Jobs, review:
 
     job = Worker(jobs, _unchanged, inspect).run(receipt.job_id, 1)
     assert job.state == JobState.SUCCEEDED
+
+
+def test_admit_blocks_competitor_after_running_reservation_loss(jobs: Jobs, review: Review) -> None:
+    receipt = jobs.admit(review, "live")
+    assert jobs.claim(receipt.job_id, 1, "owner", review.digest)
+    jobs.begin(receipt.job_id, "owner", 0)
+    with jobs.store.transaction() as db:
+        db.execute("DELETE FROM claims")
+
+    with pytest.raises(Problem):
+        jobs.admit(review, "unsafe")
+    assert jobs.inspect_submission("unsafe") is None
+
+
+def test_cancel_retains_claims_when_start_returns_live_receipt(jobs: Jobs, review: Review) -> None:
+    plan = replace(review, steps=(Step("start", "a"),))
+    receipt = jobs.admit(plan, "start")
+
+    def created(step: Step, token: str) -> Options:
+        job = jobs.inspect_job(receipt.job_id)
+        jobs.cancel(job.id, job.revision)
+        return (("container", "a" * 64),)
+
+    pending = Worker(jobs, _unchanged, created).run(receipt.job_id, 1)
+    assert pending.state == JobState.UNCERTAIN
+    again = jobs.reconcile(pending.id, pending.revision, lambda *_: None)
+    assert again.cancel_requested
+    assert again.progress[0].outputs == (("container", "a" * 64),)
+    with pytest.raises(Problem):
+        jobs.admit(plan, "duplicate")
+    confirmed = jobs.reconcile(again.id, again.revision, lambda *_: Progress("cancelled"))
+    assert confirmed.state == JobState.CANCELLED
+
+
+@pytest.mark.parametrize("corruption", ["intent", "counter", "receipt"])
+def test_resume_refuses_contradictory_evidence(jobs: Jobs, review: Review, corruption: str) -> None:
+    receipt = jobs.admit(review, "damaged")
+    with jobs.store.transaction() as db:
+        if corruption == "counter":
+            db.execute("UPDATE steps SET completed=2 WHERE position=0")
+        elif corruption == "intent":
+            db.execute("UPDATE steps SET intent='foreign' WHERE position=0")
+        else:
+            db.execute("UPDATE receipts SET disposition='succeeded'")
+
+    with pytest.raises(Problem):
+        Worker(jobs, _unchanged, _execute).run(receipt.job_id, 1)
+    with pytest.raises(Problem):
+        jobs.admit(review, "conflict")
+
+
+def test_reconcile_preserves_verified_progress_counters(jobs: Jobs, review: Review) -> None:
+    receipt = jobs.admit(review, "started")
+    jobs.claim(receipt.job_id, 1, "worker", review.digest)
+    jobs.begin(receipt.job_id, "worker", 0)
+    job = jobs.inspect_job(receipt.job_id)
+    assert "reconcile" in job.actions
+
+    jobs.reconcile(job.id, job.revision, lambda *_: Progress("succeeded", completed=5, total=5))
+
+    progress = Jobs(jobs.store).inspect_job(job.id).progress[0]
+    assert (progress.completed, progress.total) == (5, 5)
+
+
+def test_claim_allows_contender_to_win_while_first_revalidates(jobs: Jobs, review: Review) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    paused, resume = Event(), Event()
+    receipt = jobs.admit(review, "racing")
+
+    def revalidate(plan: Review) -> Review:
+        paused.set()
+        assert resume.wait(5)
+        return plan
+
+    with ThreadPoolExecutor(1) as pool:
+        delayed = Worker(jobs, revalidate, _execute)
+        first = pool.submit(delayed.run, receipt.job_id, 1)
+        assert paused.wait(5)
+        try:
+            second = Worker(jobs, _unchanged, _execute).run(receipt.job_id, 1)
+        finally:
+            resume.set()
+        result = first.result(timeout=5)
+
+    assert second.state == JobState.SUCCEEDED
+    assert result == second

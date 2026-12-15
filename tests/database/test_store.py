@@ -160,6 +160,57 @@ def test_migrate_preserves_verified_backup_and_is_restartable(tmp_path: Path) ->
     assert not store.path.is_symlink()
 
 
+def test_open_rejects_cache_overlapping_existing_state(tmp_path: Path) -> None:
+    roots = Roots.resolve()
+    store = Store(roots, tmp_path / "fixed")
+    store.initialize()
+    alternate = Store(replace(roots, cache=roots.state), store.authority)
+
+    with pytest.raises(Problem):
+        alternate.identity()
+
+
+def test_backup_stops_on_busy_deadline_and_preserves_live_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from collections.abc import Callable
+    from functools import partial
+
+    store = Store(Roots.resolve(), tmp_path / "fixed", timeout=0.02)
+    store.initialize()
+    connect = sqlite3.connect
+
+    class Contended(sqlite3.Connection):
+        def backup(
+            self,
+            target: sqlite3.Connection,
+            *,
+            pages: int = -1,
+            progress: Callable[[int, int, int], object] | None = None,
+            name: str = "main",
+            sleep: float = 0.25,
+        ) -> None:
+            with closing(connect(store.path, autocommit=True, check_same_thread=False)) as other:
+                other.execute("BEGIN EXCLUSIVE")
+                release = threading.Timer(1, lambda: other.execute("ROLLBACK"))
+                release.start()
+                try:
+                    super().backup(target, pages=pages, progress=progress, name=name, sleep=sleep)
+                finally:
+                    release.cancel()
+                    release.join()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", partial(connect, factory=Contended))
+        with pytest.raises(Problem) as failure:
+            store.migrate()
+
+    assert failure.value.reason == Reason.BLOCKED
+    with store.read() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
 def test_migrate_rolls_back_ddl_when_index_name_conflicts(tmp_path: Path) -> None:
     store = Store(Roots.resolve(), tmp_path / "fixed")
     store.initialize()

@@ -32,6 +32,7 @@ def initialize_schema(db: sqlite3.Connection, store: str) -> None:
         CREATE TABLE jobs(
             id TEXT PRIMARY KEY REFERENCES receipts(job), review TEXT NOT NULL,
             revision INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL, owner TEXT,
+            cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
             started REAL, ended REAL, attempt INTEGER NOT NULL DEFAULT 1, parent TEXT
         ) STRICT;
         CREATE TABLE steps(
@@ -44,6 +45,7 @@ def initialize_schema(db: sqlite3.Connection, store: str) -> None:
         CREATE INDEX job_claims ON claims(job);
         CREATE TABLE endpoints(
             port INTEGER PRIMARY KEY CHECK(port BETWEEN 1 AND 65535), service TEXT NOT NULL,
+            docker_object TEXT UNIQUE,
             instance TEXT UNIQUE, intent TEXT, revision INTEGER NOT NULL DEFAULT 1
         ) STRICT;
         CREATE TABLE clients(

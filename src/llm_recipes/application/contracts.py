@@ -113,6 +113,7 @@ class Job:
     attempt: int = 1
     started_at: float | None = None
     ended_at: float | None = None
+    cancel_requested: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,5 +1,6 @@
 """Run a single admitted operation. No external work inside database transactions."""
 
+import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -73,20 +74,29 @@ class Worker:
     perform: Callable[[Step, str], Options]
 
     def run(self, job_id: str, revision: int) -> Job:
-        with self.journal.worker_lock(job_id) as acquired:
-            if not acquired:
-                return self.journal.inspect_job(job_id)
-            return self._run_locked(job_id, revision)
-
-    def _run_locked(self, job_id: str, revision: int) -> Job:
         job = self.journal.inspect_job(job_id)
         if job.state != JobState.QUEUED or job.revision != revision:
             return job
         approved = job.review
         self.revalidate(approved).require(approved.store, approved.digest)
+        with self.journal.worker_lock(job_id) as acquired:
+            if not acquired:
+                return self._observe_winner(job_id)
+            return self._run_locked(job_id, revision, approved)
+
+    def _observe_winner(self, job_id: str) -> Job:
+        deadline = time.monotonic() + 2
+        while (job := self.journal.inspect_job(job_id)).state == JobState.QUEUED:
+            if time.monotonic() >= deadline:
+                raise Problem(Reason.UNCERTAIN, "Claim not yet observed", job_id, "Inspect job")
+            time.sleep(0.01)
+        return job
+
+    def _run_locked(self, job_id: str, revision: int, approved: Review) -> Job:
         owner = str(uuid4())
         if not self.journal.claim(job_id, revision, owner, approved.digest):
             return self.journal.inspect_job(job_id)
+        job = self.journal.inspect_job(job_id)
         for position, step in enumerate(approved.steps):
             try:
                 self.revalidate(approved).require(approved.store, approved.digest)
