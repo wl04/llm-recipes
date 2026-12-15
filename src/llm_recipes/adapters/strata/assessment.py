@@ -9,7 +9,7 @@ from llm_recipes.domain.capacity import Allocation, Demand, Device
 from llm_recipes.domain.compatibility import Check
 from llm_recipes.domain.contracts import Options, validate_options
 
-from .conversion import Conversion
+from .conversion import Conversion, PackLayout, pack_layout
 from .mtp import PINS
 
 _TYPES = {
@@ -54,19 +54,10 @@ def _kv(model: Variant) -> int | None:
     return 2 * blocks * (hidden // heads) * kv
 
 
-def _layout(model: Variant) -> bool | None:
-    blocks = _number(model, "block_count")
-    if not blocks or not model.tensors:
+def _layout(model: Variant, layout: PackLayout | None) -> bool | None:
+    if not _number(model, "block_count") or not _number(model, "expert_count") or not model.tensors:
         return None
-    if blocks > 512 or len(set(model.tensors)) != len(model.tensors):
-        return False
-    required = {"token_embd.weight", "output_norm.weight", "per_layer_token_embd.weight"}
-    required.update(
-        f"blk.{layer}.ffn_{part}_exps.weight"
-        for layer in range(blocks)
-        for part in ("gate", "up", "down")
-    )
-    if not required.issubset(model.tensors):
+    if layout is None:
         return False
     ple = dict(model.metadata).get("strata.ple_shard")
     if ple is None:
@@ -114,6 +105,7 @@ def checks(
     options = dict(settings)
     limit = _number(model, "context_length")
     tokenizer = dict(model.metadata).get("tokenizer.ggml.model")
+    layout = pack_layout(model, options["compat_bf16"] is True)
     remedy = "Select a complete Qwen3.8-Flash-Next GGUF variant"
     result = [
         Check("device", len(inputs.devices) == 1, "One HIP device required", "Select one gfx1201"),
@@ -124,7 +116,12 @@ def checks(
             "Expected qwen4exp",
             remedy,
         ),
-        Check("tensors", _layout(model), "Expected native experts and final PLE shard", remedy),
+        Check(
+            "tensors",
+            _layout(model, layout),
+            "Expected dense tensors, native experts and final PLE shard",
+            remedy,
+        ),
         Check(
             "quantization",
             set(model.quantization) <= _TYPES if model.quantization else None,
@@ -174,7 +171,8 @@ def demand(
     host_bytes: int | None,
 ) -> Demand:
     model = inputs.variant
-    kv = _kv(model) if _layout(model) and model.architecture == "qwen4exp" else None
+    supported = _layout(model, conversions[0].layout) and model.architecture == "qwen4exp"
+    kv = _kv(model) if supported else None
     mapped = tuple(f.size for f in model.files)
     # Budget the dense pack plus the entire auto expert cache as a conservative envelope.
     gpu_weights = (conversions[0].size,) if kv else (None,)

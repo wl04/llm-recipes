@@ -65,22 +65,33 @@ def test_resolve_warns_without_incompatibility_on_capacity_overrun(inputs: Input
     assert plan.assessment.estimate.fit == Fit.WARNING
 
 
-def test_verify_outputs_requires_hadamard_and_real_shard_offsets_for_native_v5(
-    inputs: Inputs, tmp_path: Path
+@pytest.mark.parametrize("version", [4, 5])
+def test_verify_outputs_requires_measured_role_shards_for_split_native_experts(
+    inputs: Inputs, tmp_path: Path, version: int
 ) -> None:
-    (pack,) = resolve(_split(inputs, 2)).conversions
+    split = _split(inputs, 2)
+    metadata = dict(split.variant.metadata)
+    for key, value in metadata.items():
+        if key.startswith("strata.expert.") and isinstance(value, str):
+            shard = "2" if key.endswith("blk.0.ffn_up_exps.weight") else "1"
+            metadata[key] = shard + value[1:]
+    model = replace(split.variant, metadata=tuple(metadata.items()))
+    (pack,) = resolve(replace(split, variant=model)).conversions
     write_pack(tmp_path, pack.files)
     index = tmp_path / "pack/native_experts.txt"
-    header = "# strata native experts v5:\n"
+    header, first, second = index.read_text().splitlines()
+    header = header.replace("v3:", f"v{version}:").replace("[shard]", "[shard | gate,up,down]")
     shard = "model-00002-of-00003.gguf"
-    index.write_text(header + f"0 0 0 0 0 0 1 2 {shard}\n")
+    up = "model-00003-of-00003.gguf"
+    index.write_text(f"{header}\n{first} {shard},{up},{shard}\n{second} {shard}\n")
+    if version == 5:
+        with pytest.raises(Problem, match="Missing"):
+            verify_outputs(pack, tmp_path)
+        (tmp_path / "pack/hadamard.txt").write_bytes(b"1")
 
-    with pytest.raises(Problem, match="Missing"):
-        verify_outputs(pack, tmp_path)
-    (tmp_path / "pack/hadamard.txt").write_bytes(b"1")
     verify_outputs(pack, tmp_path)
-    index.write_text(header + f"0 0 0 0 0 0 1 {pack.files[1].size} {shard}\n")
-    with pytest.raises(Problem, match="offset"):
+    index.write_text(index.read_text().replace(up, shard))
+    with pytest.raises(Problem, match="shard"):
         verify_outputs(pack, tmp_path)
 
 

@@ -12,35 +12,46 @@ def _string(text: str) -> bytes:
     return struct.pack("<Q", len(raw)) + raw
 
 
+# All tensors occupy 32 bytes except the final Q8_0 matrix (68 bytes).
+_TENSORS = (
+    ("token_embd.weight", 1, (4, 4)),
+    ("output_norm.weight", 0, (8,)),
+    ("blk.0.ffn_gate_inp.weight", 0, (4, 2)),
+    ("blk.0.ffn_gate_exps.weight", 1, (4, 2, 2)),
+    ("blk.0.ffn_up_exps.weight", 1, (4, 2, 2)),
+    ("blk.0.ffn_down_exps.weight", 1, (2, 4, 2)),
+    ("blk.1.ffn_gate_inp.weight", 0, (4, 2)),
+    ("blk.1.ffn_gate_exps.weight", 1, (4, 2, 2)),
+    ("blk.1.ffn_up_exps.weight", 1, (4, 2, 2)),
+    ("blk.1.ffn_down_exps.weight", 1, (2, 4, 2)),
+    ("per_layer_token_embd.weight", 1, (4, 4)),
+    ("blk.0.attn_q.weight", 8, (32, 2)),
+)
+_PAYLOAD = 11 * 32 + 68
+
+
 def gguf() -> bytes:
-    """Return a one-block structural example using aligned F16 and F32 rows."""
+    """Return two routing blocks with two experts each and one native dense matrix."""
     fields = {
         "general.architecture": "qwen4exp",
         "tokenizer.ggml.model": "gpt2",
         "qwen4exp.context_length": 131072,
-        "qwen4exp.block_count": 1,
+        "qwen4exp.block_count": 2,
+        "qwen4exp.expert_count": 2,
         "qwen4exp.embedding_length": 2560,
         "qwen4exp.attention.head_count": 20,
-        "qwen4exp.attention.head_count_kv": 2,
+        "qwen4exp.attention.head_count_kv": 1,
     }
-    names = (
-        "token_embd.weight",
-        "output_norm.weight",
-        "blk.0.ffn_gate_exps.weight",
-        "blk.0.ffn_up_exps.weight",
-        "blk.0.ffn_down_exps.weight",
-        "per_layer_token_embd.weight",
-    )
-    raw = struct.pack("<4sIQQ", b"GGUF", 3, len(names), len(fields))
+    raw = struct.pack("<4sIQQ", b"GGUF", 3, len(_TENSORS), len(fields))
     for key, value in fields.items():
         raw += _string(key)
         if isinstance(value, str):
             raw += struct.pack("<I", 8) + _string(value)
         else:
             raw += struct.pack("<II", 4, value)
-    for i, name in enumerate(names):
-        raw += _string(name) + struct.pack("<IQIQ", 1, 16 if i else 8, int(i > 0), i * 32)
-    return raw + bytes(-len(raw) % 32 + len(names) * 32)
+    for i, (name, dtype, shape) in enumerate(_TENSORS):
+        raw += _string(name) + struct.pack(f"<I{len(shape)}QIQ", len(shape), *shape, dtype, i * 32)
+    return raw + bytes(-len(raw) % 32 + _PAYLOAD)
 
 
 def write_pack(root: Path, files: tuple[ModelFile, ...], *, compat_bf16: bool = True) -> None:
@@ -49,16 +60,30 @@ def write_pack(root: Path, files: tuple[ModelFile, ...], *, compat_bf16: bool = 
     (pack / "tokenizer").mkdir(parents=True)
     for name in ("vocab.json", "tokenizer.json", "chat_template.jinja"):
         (pack / "tokenizer" / name).write_text("{}")
-    (pack / "dense.bin").write_bytes(b"abcd")
+    (pack / "dense.bin").write_bytes(bytes(256))
     shards = [{"name": Path(file.name).name, "size": file.size} for file in files]
     (pack / "conversions.json").write_text(
         json.dumps({"source_shards": shards, "compat_bf16": compat_bf16})
     )
     if compat_bf16:
         (pack / "compat-bf16.json").write_text("{}")
-    (pack / "index.txt").write_text(
-        f"# strata pack index v3 fixture from {shards[0]['name']}\n"
-        "# align 32 pool 4 tensors 1\n"
-        "token_embd.weight 0 0 0 4" + " 0" * 14 + "\n"
+    first = shards[0]["name"]
+    rows = (
+        "token_embd.weight 0 5 0 32 0 32 4 4 0 0 1",
+        "output_norm.weight 0 2 64 32 64 32 8 0 0 0 1",
+        "blk.0.ffn_gate_inp.weight 0 4 128 16 128 16 4 2 0 0 1",
+        "blk.1.ffn_gate_inp.weight 0 4 192 16 192 16 4 2 0 0 1",
+        "blk.0.attn_q.weight 0 0 0 0 256 0 32 2 8 0 32",
     )
-    (pack / "native_experts.txt").write_text("# strata native experts v4:\n0 0 0 0 0 0 1 2\n")
+    (pack / "index.txt").write_text(
+        f"# strata pack index v3 fixture from {first}\n"
+        "# align 64 pool 256 tensors 5\n" + "".join(row + " 0" * 7 + "\n" for row in rows)
+    )
+    gate = files[0].size - _PAYLOAD + 96
+    (pack / "native_experts.txt").write_text(
+        "# strata native experts v3: layer gu_type d_type offset blob_bytes gate_off up_off "
+        f"down_off [shard] (n_expert 2, total 192; absolute offsets in {first}, "
+        "or in the named shard beside it)\n"
+        f"0 1 1 0 48 {gate} {gate + 32} {gate + 64}\n"
+        f"1 1 1 96 48 {gate + 128} {gate + 160} {gate + 192}\n"
+    )

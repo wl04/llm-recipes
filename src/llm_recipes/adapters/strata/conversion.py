@@ -3,10 +3,11 @@
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from llm_recipes.application.models import ModelFile, Variant
 from llm_recipes.application.runtimes.bundles import Bundle, check_sha256
-from llm_recipes.domain.contracts import Options, Problem, Reason, digest
+from llm_recipes.domain.contracts import Options, Problem, Reason, Scalar, digest
 
 from .mtp import PINS
 
@@ -24,6 +25,158 @@ _PACK = (
 )
 _MTP = ("mtp/experts.bin", "mtp/dense.bin", "mtp/dense.txt", "mtp/draft_vocab.bin")
 
+# Strata v0.2.28 standalone pack kinds. Unlisted roles retain the GGUF representation.
+_FLOAT_KINDS = {0: 2, 1: 5, 30: 4}
+_QUANTIZED = {8, 10, 11, 12, 13, 14, 18, 20, 21, 23}
+_BF16_ROLES = {
+    "ffn_gate_inp.weight",
+    "ffn_gate_inp_shexp.weight",
+    "hc_attn_down.weight",
+    "hc_attn_up.weight",
+    "hc_attn_inject.weight",
+    "hc_ffn_down.weight",
+    "hc_ffn_up.weight",
+    "hc_ffn_inject.weight",
+    "output_hc_down.weight",
+    "output_hc_up.weight",
+    "indexer.k_proj.weight",
+    "indexer.q_proj.weight",
+    "ssm_alpha.weight",
+    "ssm_beta.weight",
+    "ple_key.weight",
+    "ple_value.weight",
+}
+_F32_ROLES = {
+    "attn_q_norm.weight",
+    "attn_k_norm.weight",
+    "hc_attn_norm.weight",
+    "hc_ffn_norm.weight",
+    "output_hc_norm.weight",
+    "indexer.q_norm.weight",
+    "indexer.k_norm.weight",
+    "ple_norm_conv.weight",
+    "ple_norm_key.weight",
+    "ple_norm_query.weight",
+    "ssm_conv1d.weight",
+    "ssm_norm.weight",
+    "ssm_a",
+    "ssm_dt.bias",
+}
+
+
+class DenseTensor(NamedTuple):
+    name: str
+    kind: int
+    shape: tuple[int, ...]
+
+
+class ExpertTensor(NamedTuple):
+    shard: str
+    kind: int
+    offset: int
+    length: int
+
+
+class PackLayout(NamedTuple):
+    dense: tuple[DenseTensor, ...]
+    expert_count: int
+    layers: tuple[tuple[ExpertTensor, ExpertTensor, ExpertTensor], ...]
+
+
+def _dense_kind(name: str, dtype: int, compat: bool) -> int | None:
+    if dtype not in _FLOAT_KINDS and dtype not in _QUANTIZED:
+        return None
+    if name == "blk.1.ple_key.weight" and dtype in {8, 18, 23}:
+        return 0
+    role = re.sub(r"^blk\.[0-9]+\.", "", name)
+    if role in _BF16_ROLES:
+        return 4 if compat or dtype in {0, 30} else None
+    if role in _F32_ROLES:
+        return 2 if compat or dtype in _FLOAT_KINDS else None
+    if role == "ple_conv1d.weight":
+        if dtype == 0:
+            return 3
+        return 5 if compat or dtype == 1 else None
+    return _FLOAT_KINDS.get(dtype, 0)
+
+
+def _dense_tensors(
+    names: set[str], facts: dict[str, Scalar], count: int, compat: bool
+) -> tuple[DenseTensor, ...] | None:
+    dense = []
+    for name in sorted(names):
+        value = facts.get(f"strata.dense.{name}")
+        if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]{1,10}(?::[1-9][0-9]{0,19}){1,3}", value
+        ):
+            return None
+        dtype, *shape = map(int, value.split(":"))
+        kind = _dense_kind(name, dtype, compat)
+        if kind is None or (name.endswith(".ffn_gate_inp.weight") and shape[1:] != [count]):
+            return None
+        dense.append(DenseTensor(name, kind, tuple(shape)))
+    return tuple(dense)
+
+
+def _expert_tensor(files: tuple[ModelFile, ...], span: Scalar, count: int) -> ExpertTensor | None:
+    if not isinstance(span, str) or not re.fullmatch(r"(?:[0-9]{1,20}:){3}[0-9]{1,20}", span):
+        return None
+    shard, kind, offset, length = map(int, span.split(":"))
+    if (
+        shard >= len(files)
+        or (kind not in _FLOAT_KINDS and kind not in _QUANTIZED)
+        or not length
+        or length % count
+        or offset + length > files[shard].size
+    ):
+        return None
+    return ExpertTensor(Path(files[shard].name).name, kind, offset, length)
+
+
+def pack_layout(model: Variant, compat: bool) -> PackLayout | None:
+    """Separate trunk rows from PLE and the gate/up/down spans measured in the GGUF."""
+    facts = dict(model.metadata)
+    blocks = facts.get("qwen4exp.block_count")
+    count = facts.get("qwen4exp.expert_count")
+    draft = facts.get("qwen4exp.nextn_predict_layers", 0)
+    names = set(model.tensors)
+    if (
+        type(blocks) is not int
+        or not 0 < blocks <= 512
+        or type(count) is not int
+        or count <= 0
+        or type(draft) is not int
+        or draft != 0
+        or len(names) != len(model.tensors)
+        or not {"token_embd.weight", "output_norm.weight", "per_layer_token_embd.weight"} <= names
+    ):
+        return None
+    routers = {name for name in names if name.endswith(".ffn_gate_inp.weight")}
+    if not 0 < len(routers) <= blocks:
+        return None
+    # The expert index counts routing blocks from zero, after any dense prefix.
+    routed = range(blocks - len(routers), blocks)
+    if routers != {f"blk.{i}.ffn_gate_inp.weight" for i in routed}:
+        return None
+    experts = {n for n in names if n.startswith("blk.") and n.endswith("_exps.weight")}
+    if len(experts) != 3 * len(routers):
+        return None
+    layers = []
+    for layer in routed:
+        roles = []
+        for role in ("gate", "up", "down"):
+            name = f"blk.{layer}.ffn_{role}_exps.weight"
+            tensor = _expert_tensor(model.files, facts.get(f"strata.expert.{name}"), count)
+            if name not in experts or tensor is None:
+                return None
+            roles.append(tensor)
+        gate, up, down = roles
+        if gate.kind != up.kind or gate.length != up.length:
+            return None
+        layers.append((gate, up, down))
+    dense = _dense_tensors(names - experts - {"per_layer_token_embd.weight"}, facts, count, compat)
+    return PackLayout(dense, count, tuple(layers)) if dense else None
+
 
 @dataclass(frozen=True, slots=True)
 class Conversion:
@@ -37,6 +190,7 @@ class Conversion:
     settings: Options
     size: int
     scratch: int
+    layout: PackLayout | None = None
 
 
 def _conversion(
@@ -47,6 +201,7 @@ def _conversion(
     outputs: tuple[str, ...],
     size: int,
     scratch: int,
+    layout: PackLayout | None = None,
 ) -> Conversion:
     names = [Path(file.name).name for file in variant.files]
     if not names or len(set(names)) != len(names):
@@ -61,10 +216,9 @@ def _conversion(
         check_sha256(file.sha256)
     argv = ("/runtime/convert", "--model", "/model", "--output", "/output", *tokens)
     sources = [(Path(f.name).name, f.sha256, f.size) for f in variant.files]
-    key = digest(
-        ("strata-v1", bundle.sha256, bundle.architecture, sources, argv, settings, outputs)
-    )
-    return Conversion(tokens[0], key, variant.files, argv, outputs, settings, size, scratch)
+    identity = ("strata-v1", bundle.sha256, bundle.architecture, sources, argv, settings, outputs)
+    key = digest((*identity, layout) if tokens[0] == "pack" else identity)
+    return Conversion(tokens[0], key, variant.files, argv, outputs, settings, size, scratch, layout)
 
 
 def pack(bundle: Bundle, variant: Variant, compat_bf16: bool) -> Conversion:
@@ -91,6 +245,7 @@ def pack(bundle: Bundle, variant: Variant, compat_bf16: bool) -> Conversion:
         _PACK + (("pack/compat-bf16.json",) if compat_bf16 else ()),
         size,
         size,
+        pack_layout(variant, compat_bf16),
     )
 
 
