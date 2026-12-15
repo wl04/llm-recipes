@@ -164,9 +164,10 @@ def test_prepare_finishes_temporary_verification_when_base_disappears_after_buil
     assert api.requests
 
 
+@pytest.mark.parametrize("offline", [False, True])
 @pytest.mark.parametrize("version_changed", [False, True])
 def test_retry_runs_only_failed_conversion_after_pruning_build_base(
-    tmp_path: Path, version_changed: bool
+    tmp_path: Path, version_changed: bool, offline: bool
 ) -> None:
     def fail(process: Process) -> None:
         process.exit_code = 1
@@ -178,6 +179,7 @@ def test_retry_runs_only_failed_conversion_after_pruning_build_base(
     assert job.state == JobState.FAILED
     run.after = None
     run.base = False
+    app = replace(app, offline=offline)
 
     if version_changed:
         run.version = "28.1.1"
@@ -189,6 +191,7 @@ def test_retry_runs_only_failed_conversion_after_pruning_build_base(
         retry = app.operations().retry_failed(job.id, job.revision)
 
     assert [step.kind for step in retry.steps] == ["convert"]
+    assert retry.offline is offline
     assert app.run_worker(approve(app, retry, "retry"), 1).state == JobState.SUCCEEDED
     assert run.effects == ["pull", "build", "create", "start", "create", "start"]
 

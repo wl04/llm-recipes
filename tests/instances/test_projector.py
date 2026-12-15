@@ -347,3 +347,25 @@ def test_prepare_reuses_download_and_image_after_interrupted_projector_conversio
     assert run.effects == effects
     assert transfer.offsets == [0]
     assert all(dict(s.inputs).get("role") == "pack" for s in preview(app, prepare).steps)
+
+
+def test_retry_blocks_outstanding_projector_download_when_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, profile, transfer = setup_projector(tmp_path, monkeypatch, External())
+    transfer.body = SOURCE[:16]
+    review = preview(app, Request("prepare", profile.id))
+    failed = app.run_worker(approve(app, review, "truncated"), 1)
+    assert failed.state == JobState.FAILED
+    offline = replace(app, offline=True)
+
+    retry = offline.operations().retry_failed(failed.id, failed.revision)
+
+    assert retry.offline
+    assert [step.kind for step in retry.steps] == ["download"]
+    assert any(PIN.sha256 in reason for reason in retry.blockers)
+    with pytest.raises(Problem) as error:
+        approve(offline, retry, "offline")
+    assert error.value.reason == Reason.BLOCKED
+    assert app.jobs.inspect_submission("offline") is None
+    assert transfer.offsets == [0]

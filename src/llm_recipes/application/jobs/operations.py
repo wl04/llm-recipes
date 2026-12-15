@@ -61,8 +61,6 @@ class Controls:
     def _original(self, review: Review) -> Request:
         if review.store != self.store:
             raise Problem(Reason.CHANGED, "Different resource authority")
-        if self.offline and any("network" in step.access for step in review.steps):
-            raise Problem(Reason.BLOCKED, "Operation requires upstream access")
         if review.operation in INTENTS:
             return replace(original(review), offline=self.offline or review.offline)
         if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS, CLEANUP) or (
@@ -91,6 +89,8 @@ class Controls:
             restricted = replace(self, offline=self.offline or review.offline)
             fresh = restricted.retry_failed(parent, original.revision)
         else:
+            if self.offline and any("network" in step.access for step in review.steps):
+                raise Problem(Reason.BLOCKED, "Operation requires upstream access")
             request = self._original(review)
             if review.operation not in INTENTS:
                 return self.plan(request)
@@ -138,6 +138,8 @@ class Controls:
         if job.review.operation == CLEANUP:
             raise Problem(Reason.BLOCKED, "Select exact remaining items for a new cleanup review")
         request = self._original(job.review)
+        # Only the failed subset needs dispatch. Completed upstream work remains evidence.
+        request = replace(request, offline=self.offline or request.offline)
         failed = tuple(
             step
             for step, progress in zip(job.review.steps, job.progress, strict=True)
