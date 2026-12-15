@@ -11,7 +11,10 @@ from llm_recipes.application.contracts import JobState, Progress, Request
 from llm_recipes.application.removal import removed
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review
+from llm_recipes.infrastructure.docker import Docker, Engine
 from llm_recipes.infrastructure.processes import Result
+from llm_recipes.infrastructure.removal import files
+from llm_recipes.infrastructure.removal._files_manifest import Entry, Store, inventory
 from tests.adapters.strata.fixture import gguf
 from tests.benchmarks.test_workflow import Child, install, workload
 from tests.instances.external import IMAGE, External, Hardware
@@ -141,6 +144,46 @@ def test_approval_refuses_new_container_replacement_or_uncertain_access(
     assert path.exists()
 
 
+@pytest.mark.parametrize("phase", ["original", "quarantine", "recovery"])
+def test_remove_preserves_bytes_when_container_mounts_during_final_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    run = Boundary()
+    app, record, path = blob(tmp_path, run)
+    key = approve(app, preview(app, selection("storage", record.id)), "remove")
+
+    def mounted(
+        store: Store, name: str, approved: list[Entry] | None = None, *, metadata_only: bool = False
+    ) -> list[Entry]:
+        live = inventory(store, name, approved, metadata_only=metadata_only)
+        original = name == path.name
+        if approved and not metadata_only and original == (phase == "original"):
+            source = path.parent / name
+            run.foreign["c" * 64] = [{"Type": "bind", "Source": str(source)}]
+        return live
+
+    def interrupt(*args: object, **kwargs: object) -> None:
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(files, "inventory", mounted)
+
+    if phase == "recovery":
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(files, "inventory", inventory)
+            interrupted.setattr(os, "unlink", interrupt)
+            first = app.run_worker(key, 1)
+        assert first.state == JobState.UNCERTAIN
+        result = app.operations().reconcile(key, first.revision)
+    else:
+        result = app.run_worker(key, 1)
+
+    assert run.foreign
+    assert result.state == (JobState.FAILED if phase == "original" else JobState.UNCERTAIN)
+    retained = path if phase == "original" else next(path.parent.glob(".removing-*"))
+    assert retained.read_bytes() == gguf()
+    assert app.profiles().catalog.get(record.id) == record
+
+
 def test_finish_refuses_to_forget_live_bytes_with_only_an_intent(tmp_path: Path) -> None:
     app, record, path = blob(tmp_path, Boundary())
     review = preview(app, selection("storage", record.id))
@@ -209,6 +252,15 @@ def test_install_reuses_unregistered_bundle_without_claiming_ownership(tmp_path:
 
     assert not app.profiles().catalog.get(release).ownership
     assert preview(app, selection("storage", release)).blockers
+    installed = materials.bundles.verify(bundle.sha256)
+    directory = installed.source
+    original = (directory / "manifest.json").read_bytes()
+
+    execute(app, selection("forget", release), "forget-bundle")
+
+    assert not app.profiles().catalog.list(Kind.RELEASE)
+    assert (directory / "manifest.json").read_bytes() == original
+    assert materials.bundles.verify(bundle.sha256) == installed
 
 
 def test_remove_requires_bundle_identity_even_with_matching_content(tmp_path: Path) -> None:
@@ -250,6 +302,45 @@ def test_remove_refuses_all_container_users_and_foreign_tags_of_owned_image(tmp_
     run.bundle = "c" * 64
     assert preview(app, request).blockers
     assert not run.removed
+
+
+def test_reconcile_releases_maintenance_when_image_probe_fails_before_dispatch(
+    tmp_path: Path,
+) -> None:
+    run = Boundary()
+    app, record = build(tmp_path, run)
+    review = preview(app, selection("installation", record.id))
+    key = approve(app, review, "remove")
+    assert app.jobs.claim(key, 1, "worker", review.digest)
+    intent = app.jobs.begin(key, "worker", 0)
+    assert intent
+
+    class Interrupted(Docker):
+        def require_unused(
+            self,
+            engine: Engine,
+            *,
+            path: Path | None = None,
+            objects: frozenset[tuple[int, int]] = frozenset(),
+            image: str = "",
+        ) -> None:
+            super().require_unused(engine, path=path, objects=objects, image=image)
+            run.accessible = False
+
+    docker = Interrupted(run)
+
+    def dispatch() -> None:
+        app.jobs.guard_removal(intent, review.steps[0], dispatch=True)
+
+    with pytest.raises(Problem):
+        docker.remove_image(docker.access(), IMAGE, dispatch)
+    run.accessible = True
+    recovered = app.operations().reconcile(key, app.jobs.inspect_job(key).revision)
+
+    assert not run.removed
+    assert recovered.state == JobState.FAILED
+    assert app.profiles().catalog.get(record.id) == record
+    execute(app, selection("history", key), "unrelated")
 
 
 @pytest.mark.parametrize("late", ["cancel", "lost", "ordinary"])

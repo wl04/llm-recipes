@@ -180,8 +180,21 @@ class Physical:
         proof = fields.get("inventory")
         if fields.get("path") != str(path) or not isinstance(proof, str):
             raise Problem(Reason.UNCERTAIN, "Storage scope changed")
-        try:
-            self._protect(record, path, proof, engine)
-        except Problem as exc:
-            raise Problem(Reason.UNCERTAIN, "Cannot exclude storage users") from exc
-        files.remove(self.blobs.root, path, proof, guard, recover=recover)
+        objects = files.objects(self.blobs.root, path, proof)
+
+        def guard_storage() -> None:
+            # A container can acquire a bind mount while the inventory is hashed.
+            # Check the original path and approved inodes, including after quarantine.
+            try:
+                docker.require_unused(engine, path=path, objects=objects)
+            except Problem as exc:
+                reason = Reason.UNCERTAIN if sent else Reason.FAILED
+                raise Problem(reason, "Cannot exclude storage users") from exc
+            guard()
+
+        if recover:
+            try:
+                self._protect(record, path, proof, engine)
+            except Problem as exc:
+                raise Problem(Reason.UNCERTAIN, "Cannot exclude storage users") from exc
+        files.remove(self.blobs.root, path, proof, guard_storage, recover=recover)

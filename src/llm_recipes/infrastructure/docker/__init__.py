@@ -171,10 +171,16 @@ class Docker:
             raise Problem(Reason.UNCERTAIN, "Image inventory is inconclusive", image)
 
     def remove_image(self, engine: Engine, image: str, guard: Callable[[], None]) -> None:
-        self.require_unused(engine, image=image)
+        try:
+            self.require_unused(engine, image=image)
+            self._require(engine)
+        except Problem as exc:
+            raise Problem(Reason.FAILED, "Image removal refused before dispatch", image) from exc
         guard()
         try:
-            self._query(engine, "image", "rm", "--no-prune", image)
+            result = self._command(engine.route, "image", "rm", "--no-prune", image)
+            self._require(engine)
+            _read(result, image)
             self.confirm_absent(engine, image)
         except Problem as exc:
             raise Problem(Reason.UNCERTAIN, "Confirm removal of the exact image", image) from exc

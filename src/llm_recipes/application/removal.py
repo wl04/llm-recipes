@@ -27,9 +27,9 @@ class Inventory(Protocol):
 def category(record: Resource) -> str:
     if record.kind == Kind.INSTALLATION:
         return INSTALLATION
-    if record.kind in (Kind.CONVERSION, Kind.REPORT, Kind.RELEASE):
+    if record.kind in (Kind.CONVERSION, Kind.REPORT):
         return STORAGE
-    if record.kind == Kind.ARTIFACT and record.ownership is not None:
+    if record.kind in (Kind.ARTIFACT, Kind.RELEASE) and record.ownership is not None:
         return STORAGE
     if record.kind == Kind.PROFILE:
         raise Problem(Reason.BLOCKED, "Remove profiles separately in Profiles", record.id)
