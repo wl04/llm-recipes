@@ -78,6 +78,26 @@ def test_scan_revalidates_hub_blob_without_adopting_shared_cache(tmp_path: Path)
     assert original.variants[0].files[0].path == str(blob)
 
 
+def test_scan_refuses_snapshot_pivot_before_parent_traversal(tmp_path: Path) -> None:
+    snapshot = tmp_path / "snapshots" / ("c" * 40)
+    snapshot.mkdir(parents=True)
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    (blobs / "weights").write_bytes(gguf("approved"))
+    outside = tmp_path / "outside"
+    (outside / "nested").mkdir(parents=True)
+    (outside / "weights").write_bytes(gguf("foreign"))
+    (blobs / "pivot").symlink_to(outside / "nested")
+    link = snapshot / "model"
+    link.symlink_to("../../blobs/pivot/../weights")
+    assert link.samefile(outside / "weights")
+
+    with pytest.raises(Problem) as rejected:
+        inspect_local(snapshot)
+
+    assert rejected.value.reason == Reason.INVALID
+
+
 @pytest.mark.parametrize("target", ["escape", "cycle", "directory"])
 def test_scan_refuses_unsafe_snapshot_link(tmp_path: Path, target: str) -> None:
     snapshot = tmp_path / "snapshots" / ("a" * 40)

@@ -10,7 +10,15 @@ from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
-from llm_recipes.domain.contracts import Problem, Reason, Review, Step, canonical, validate_options
+from llm_recipes.domain.contracts import (
+    Options,
+    Problem,
+    Reason,
+    Review,
+    Step,
+    canonical,
+    validate_options,
+)
 from llm_recipes.domain.json_input import document
 
 from . import Store
@@ -472,6 +480,16 @@ class Jobs:
 
     def record_staging(self, intent: str, sha256: str, device: int, inode: int) -> None:
         """Bind a verified staging inode before publication, not ownership of the destination."""
+        evidence: Options = (("sha256", sha256), ("device", device), ("inode", inode))
+        self._bind(intent, "download", sha256, evidence)
+
+    def record_registration(self, intent: str, step: Step, key: str, fingerprint: str) -> None:
+        if step.kind not in ("register-cache", "register-external"):
+            raise Problem(Reason.INVALID, "Not a model registration")
+        self._bind(intent, step.kind, step.target, (("model", key), ("proof", fingerprint)))
+
+    def _bind(self, intent: str, kind: str, target: str, evidence: Options) -> None:
+        validate_options(evidence)
         with self.store.transaction() as db:
             row = db.execute(
                 "SELECT job,position,outputs FROM steps WHERE intent=? AND state='running'",
@@ -481,28 +499,39 @@ class Jobs:
                 raise Problem(Reason.CONFLICT, "Missing or reused staging intent")
             job = _load(db, row["job"])
             step = job.review.steps[row["position"]]
-            if job.state != JobState.RUNNING or step.kind != "download" or step.target != sha256:
+            if job.state != JobState.RUNNING or step.kind != kind or step.target != target:
                 raise Problem(Reason.CHANGED, "Staging no longer authorized")
-            evidence = (("sha256", sha256), ("device", device), ("inode", inode))
             db.execute("UPDATE steps SET outputs=? WHERE intent=?", (canonical(evidence), intent))
             _state(db, job.id, job.state)
 
-    def staging(self, intent: str, sha256: str) -> tuple[int, int] | None:
+    def _pending(self, intent: str) -> Options:
         with self.store.read() as db:
             row = db.execute("SELECT job,position FROM steps WHERE intent=?", (intent,)).fetchone()
             if not row:
                 raise Problem(Reason.UNCERTAIN, "Staging journal unavailable")
             job = _load(db, row["job"])
-            progress = job.progress[row["position"]]
+            progress = job.progress[int(row["position"])]
             if progress.state not in ("running", "uncertain"):
                 raise Problem(Reason.CHANGED, "Inactive publication intent")
-            if not progress.outputs:
-                return None
-            fields = dict(progress.outputs)
-            device, inode = fields.get("device"), fields.get("inode")
-            if fields.get("sha256") != sha256 or type(device) is not int or type(inode) is not int:
-                raise Problem(Reason.UNCERTAIN, "Contradictory staging evidence")
-            return device, inode
+            return progress.outputs
+
+    def staging(self, intent: str, sha256: str) -> tuple[int, int] | None:
+        fields = dict(self._pending(intent))
+        if not fields or fields.get("reused") is True:
+            return None
+        device, inode = fields.get("device"), fields.get("inode")
+        if fields.get("sha256") != sha256 or type(device) is not int or type(inode) is not int:
+            raise Problem(Reason.UNCERTAIN, "Contradictory staging evidence")
+        return device, inode
+
+    def registration(self, intent: str) -> tuple[str, str]:
+        fields = dict(self._pending(intent))
+        if not fields:
+            raise Problem(Reason.MISSING, "Registration did not reach publication")
+        key, proof = fields.get("model"), fields.get("proof")
+        if not isinstance(key, str) or not isinstance(proof, str):
+            raise Problem(Reason.UNCERTAIN, "Registration evidence incomplete")
+        return key, proof
 
     def finish(self, job_id: str, owner: str, intent: str, progress: Progress) -> Job:
         _validate_progress(progress)

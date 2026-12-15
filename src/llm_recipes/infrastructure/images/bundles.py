@@ -7,8 +7,8 @@ import os
 import secrets
 import shutil
 import stat
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
@@ -27,16 +27,13 @@ _CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
 
 @contextmanager
-def _directory(path: Path, *, create: bool = False) -> Iterator[int]:
+def _directory(path: Path) -> Iterator[int]:
     if path.anchor != "/" or ".." in path.parts or not str(path).isprintable():
         raise Problem(Reason.INVALID, "Use an absolute bundle directory without traversal")
     try:
         fd = os.open("/", _DIRECTORY)
         try:
             for name in path.parts[1:]:
-                if create:
-                    with suppress(FileExistsError):
-                        os.mkdir(name, 0o700, dir_fd=fd)
                 child = os.open(name, _DIRECTORY, dir_fd=fd)
                 os.close(fd)
                 fd = child
@@ -55,7 +52,11 @@ def _directory(path: Path, *, create: bool = False) -> Iterator[int]:
 
 @contextmanager
 def _regular(parent: int, name: str, mode: int) -> Iterator[BinaryIO]:
-    if not stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+    try:
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError as exc:
+        raise Problem(Reason.MISSING, "Missing declared bundle input") from exc
+    if not stat.S_ISREG(info.st_mode):
         raise Problem(Reason.INVALID, "Expected a regular bundle input")
     with os.fdopen(os.open(name, _READ, dir_fd=parent), "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -111,6 +112,17 @@ def _inventory(bundle: Bundle) -> _Tree:
     return tree
 
 
+def _mkdir(parent: int, name: str, *, exist_ok: bool = False) -> None:
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent)
+    except FileExistsError as exc:
+        if not exist_ok:
+            raise Problem(Reason.CONFLICT, "Bundle staging collision") from exc
+    else:
+        if exist_ok:
+            os.fsync(parent)
+
+
 def _walk(parent: int, tree: _Tree, sealed: bool, output: int | None) -> None:
     if sealed and stat.S_IMODE(os.fstat(parent).st_mode) != 0o555:
         raise Problem(Reason.CHANGED, "Bundle directory is not sealed")
@@ -130,7 +142,7 @@ def _walk(parent: int, tree: _Tree, sealed: bool, output: int | None) -> None:
                 stack.callback(os.close, child)
                 dest = None
                 if output is not None:
-                    os.mkdir(name, 0o700, dir_fd=output)
+                    _mkdir(output, name)
                     dest = os.open(name, _DIRECTORY, dir_fd=output)
                     stack.callback(os.close, dest)
                 _walk(child, item, sealed, dest)
@@ -144,18 +156,29 @@ def _walk(parent: int, tree: _Tree, sealed: bool, output: int | None) -> None:
 @contextmanager
 def _stage(root: int) -> Iterator[tuple[str, int]]:
     name = ".bundle-" + secrets.token_hex(16)
-    os.mkdir(name, 0o700, dir_fd=root)
+    _mkdir(root, name)
+    fd = os.open(name, _DIRECTORY, dir_fd=root)
     try:
-        fd = os.open(name, _DIRECTORY, dir_fd=root)
+        yield name, fd
+    finally:
         try:
-            yield name, fd
+            if _exists(root, name):
+                _require_same(root, name, fd)
+                for _, _, _, directory in os.fwalk(".", dir_fd=fd):
+                    os.fchmod(directory, 0o700)
+                _require_same(root, name, fd)
+                shutil.rmtree(name, dir_fd=root)
         finally:
             os.close(fd)
-    finally:
-        if _exists(root, name):
-            for _, _, _, directory in os.fwalk(name, dir_fd=root):
-                os.fchmod(directory, 0o700)
-            shutil.rmtree(name, dir_fd=root)
+
+
+def _require_same(parent: int, name: str, fd: int) -> None:
+    try:
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError as exc:
+        raise Problem(Reason.UNCERTAIN, "Bundle directory disappeared") from exc
+    if not os.path.samestat(info, os.fstat(fd)):
+        raise Problem(Reason.UNCERTAIN, "Bundle directory replaced; inspect storage")
 
 
 def _exists(parent: int, name: str) -> bool:
@@ -167,9 +190,37 @@ def _exists(parent: int, name: str) -> bool:
 
 
 class LocalBundles:
-    def __init__(self, root: Path, platform: str) -> None:
+    def __init__(
+        self, root: Path, platform: str, *, authorize: Callable[[], None] | None = None
+    ) -> None:
         self._root = root
         self._platform = platform
+        self._authorize = authorize
+
+    def _check(self, parent: int, root: int | None = None) -> None:
+        if self._authorize:
+            self._authorize()
+        if not os.path.samestat(self._root.parent.lstat(), os.fstat(parent)):
+            raise Problem(Reason.CHANGED, "Managed data directory changed")
+        if root is not None:
+            _require_same(parent, self._root.name, root)
+            info = os.fstat(root)
+            if info.st_dev != os.fstat(parent).st_dev or info.st_uid != os.getuid():
+                raise Problem(Reason.CHANGED, "Bundle root identity changed")
+            if self._authorize and info.st_mode & 0o022:
+                raise Problem(Reason.DENIED, "Bundle root is writable by others")
+
+    @contextmanager
+    def _managed(self) -> Iterator[tuple[int, int]]:
+        with _directory(self._root.parent) as parent:
+            self._check(parent)
+            _mkdir(parent, self._root.name, exist_ok=True)
+            root = os.open(self._root.name, _DIRECTORY, dir_fd=parent)
+            try:
+                self._check(parent, root)
+                yield parent, root
+            finally:
+                os.close(root)
 
     def _read(
         self, source: Path, expected: str, *, sealed: bool, output: int | None = None
@@ -198,7 +249,7 @@ class LocalBundles:
 
     def materialize(self, source: Path, expected: str) -> Bundle:
         self.inspect(source, expected)
-        with _directory(self._root, create=True) as root:
+        with self._managed() as (parent, root):
             # Only cooperating publishers can write here. Never rename over an empty directory.
             try:
                 fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -212,13 +263,20 @@ class LocalBundles:
                 return self.verify(expected)
             with _stage(root) as (name, fd):
                 self._read(source, expected, sealed=False, output=fd)
-                if _exists(root, expected) or not os.path.samestat(
-                    os.stat(name, dir_fd=root, follow_symlinks=False), os.fstat(fd)
-                ):
+                self._check(parent, root)
+                _require_same(root, name, fd)
+                if _exists(root, expected):
                     raise Problem(Reason.CONFLICT, "Bundle publication changed")
-                os.rename(name, expected, src_dir_fd=root, dst_dir_fd=root)
+                try:
+                    os.rename(name, expected, src_dir_fd=root, dst_dir_fd=root)
+                except OSError as exc:
+                    if exc.errno == errno.ENOSPC and _exists(root, name):
+                        _require_same(root, name, fd)
+                        raise Problem(Reason.UNAVAILABLE, "Insufficient space for bundle") from exc
+                    raise Problem(Reason.UNCERTAIN, "Check bundle publication", expected) from exc
                 try:
                     os.fsync(root)
+                    self._check(parent, root)
                     return self.verify(expected)
                 except (OSError, Problem) as exc:
                     raise Problem(

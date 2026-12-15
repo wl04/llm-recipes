@@ -129,7 +129,12 @@ class Materials:
     def execute(self, step: Step, intent: str) -> Options:
         if step.kind == "materialize-bundle":
             source = Path(str(dict(step.inputs)["source"]))
-            bundle = self.bundles.materialize(source, step.target)
+            try:
+                bundle = self.bundles.materialize(source, step.target)
+            except Problem as exc:
+                if exc.reason == Reason.UNCERTAIN:
+                    raise
+                raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
             return self._release(bundle, intent)
         return self.models.perform(step, intent)
 

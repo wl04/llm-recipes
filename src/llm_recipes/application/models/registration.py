@@ -87,6 +87,8 @@ class Models:
     available: Callable[[PinnedFile], bool]
     acquired: Callable[[Path, tuple[PinnedFile, ...]], Scan]
     publish_blob: Callable[[PinnedFile, str, bool], tuple[ModelFile, bool]]
+    record_registration: Callable[[str, Step, str, str], None]
+    registration: Callable[[str], tuple[str, str]]
 
     def preview(self, source: Path, offline: bool, *, acquire: bool) -> Review:
         if acquire:
@@ -209,14 +211,28 @@ class Models:
             artifact = _artifact(self.store, verified, intent if created else None)
             if created:
                 publish_missing(self.catalog, (artifact,))
-            return (("sha256", file.sha256), ("size", file.size), ("artifact", artifact.id))
+            return (
+                ("sha256", file.sha256),
+                ("size", file.size),
+                ("artifact", artifact.id),
+                ("device", verified.device),
+                ("inode", verified.inode),
+                ("reused", not created),
+            )
         if step.kind not in ("register-cache", "register-external"):
             raise Problem(Reason.UNSUPPORTED, "Unsupported model operation")
-        pins = str(dict(step.inputs)["files"]) if step.kind == "register-cache" else None
-        records = _records(self.store, self.scan(step), pins, self.catalog)
         if recover:
-            if any(self.catalog.get(record.id) != record for record in records):
+            key, proof = self.registration(intent)
+            model = self.catalog.get(key)
+            if model.kind != Kind.MODEL or model.fingerprint != proof:
                 raise Problem(Reason.CHANGED, "Model registration changed")
         else:
+            pins = str(dict(step.inputs)["files"]) if step.kind == "register-cache" else None
+            try:
+                records = _records(self.store, self.scan(step), pins, self.catalog)
+            except Problem as exc:
+                raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
+            model = records[-1]
+            self.record_registration(intent, step, model.id, model.fingerprint)
             publish_missing(self.catalog, records)
-        return (("model", records[-1].id),)
+        return (("model", model.id), ("proof", model.fingerprint))

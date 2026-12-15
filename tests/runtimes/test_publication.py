@@ -8,6 +8,7 @@ from typing import Literal
 
 import pytest
 
+from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
 from llm_recipes.application.runtimes.acquisition import (
     Facts,
     Image,
@@ -18,7 +19,9 @@ from llm_recipes.application.runtimes.acquisition import (
     preview,
 )
 from llm_recipes.application.runtimes.bundles import Bundle
+from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason, canonical
+from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.images.bundles import LocalBundles
 
 PLATFORM = "linux/amd64"
@@ -196,3 +199,96 @@ def test_execute_uses_only_verified_publication_when_staging_source_has_been_rem
         receipt = execute("store", expected, Strategy.BUILD, True, review.digest, bundles, builder)
 
         assert receipt == builder.receipt
+
+
+def admit(app: Launcher, staged: tuple[Path, str], key: str = "install") -> Receipt:
+    ops = app.operations(spawn=lambda *_: None)
+    request = Request("runtimes.install", str(staged[0]), (("digest", staged[1]),), True)
+    receipt = ops.approve(ops.preview(request, app.observe(Workspace.RUNTIMES)), key)
+    assert isinstance(receipt, Receipt)
+    return receipt
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_materialize_does_not_recreate_or_write_moved_store_after_intent(
+    tmp_path: Path, staged: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, replacement: bool
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "authority")
+    app.store.initialize()
+    receipt = admit(app, staged)
+    data = app.store.roots.data
+    original = Jobs.begin
+
+    def move(jobs: Jobs, job: str, owner: str, position: int) -> str | None:
+        intent = original(jobs, job, owner, position)
+        data.rename(tmp_path / "moved")
+        if replacement:
+            data.mkdir(mode=0o700)
+        return intent
+
+    monkeypatch.setattr(Jobs, "begin", move)
+    with pytest.raises(Problem):
+        app.run_worker(receipt.job_id, 1)
+
+    assert data.exists() == replacement
+    assert not (data / "bundles").exists()
+    assert not (tmp_path / "moved" / "bundles").exists()
+
+
+def test_materialize_preserves_foreign_tree_when_staging_directory_is_replaced(
+    tmp_path: Path, staged: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "managed"
+    bundles = LocalBundles(root, PLATFORM)
+    moved = root / "moved"
+    foreign: list[Path] = []
+    sync = os.fsync
+
+    def replace_stage(fd: int) -> None:
+        sync(fd)
+        if not foreign:
+            for entry in root.glob(".bundle-*"):
+                if os.path.samestat(entry.stat(), os.fstat(fd)):
+                    entry.rename(moved)
+                    entry.mkdir(mode=0o700)
+                    (entry / "private").write_bytes(b"unchanged")
+                    entry.chmod(0o500)
+                    foreign.append(entry)
+
+    monkeypatch.setattr(os, "fsync", replace_stage)
+    with pytest.raises(Problem):
+        bundles.materialize(*staged)
+
+    (replacement,) = foreign
+    assert (replacement / "private").read_bytes() == b"unchanged"
+    assert replacement.stat().st_mode & 0o777 == 0o500
+    assert not (root / staged[1]).exists()
+
+
+@pytest.mark.parametrize("fault", ["contention", "full"])
+def test_worker_releases_claims_after_confirmed_prepublication_failure(
+    tmp_path: Path, staged: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "authority")
+    app.store.initialize()
+    receipt = admit(app, staged)
+    root = app.store.roots.data / "bundles"
+    root.mkdir(mode=0o700)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "failed before rename")
+
+    try:
+        with monkeypatch.context() as patch:
+            if fault == "contention":
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                patch.setattr(os, "rename", full)
+            result = app.run_worker(receipt.job_id, 1)
+    finally:
+        os.close(fd)
+
+    assert result.state == JobState.FAILED
+    assert not (root / staged[1]).exists()
+    assert admit(app, staged, "another").job_id != receipt.job_id

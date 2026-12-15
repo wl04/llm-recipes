@@ -15,7 +15,7 @@ from llm_recipes.application.materials import Materials
 from llm_recipes.application.models import ModelFile
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.sources import PinnedFile
-from llm_recipes.domain.contracts import Problem, digest
+from llm_recipes.domain.contracts import Problem, Reason, digest
 from llm_recipes.infrastructure.database import Store, host_authority
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.jobs import Jobs
@@ -64,8 +64,18 @@ class Launcher:
             blobs.available,
             lambda path, files: inspect_blobs(path, blobs.directory, files),
             publish,
+            self.jobs.record_registration,
+            self.jobs.registration,
         )
-        return Materials(models, LocalBundles(self.store.roots.data / "bundles", "linux/amd64"))
+
+        def authorize() -> None:
+            if self.store.identity() != store:
+                raise Problem(Reason.CHANGED, "Registered data root changed")
+
+        return Materials(
+            models,
+            LocalBundles(self.store.roots.data / "bundles", "linux/amd64", authorize=authorize),
+        )
 
     def _worker_command(self) -> tuple[str, ...]:
         if self.store.authority != host_authority():

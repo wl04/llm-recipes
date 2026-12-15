@@ -45,8 +45,15 @@ def _target(path: Path) -> Path:
     if snapshot.parent.name != "snapshots" or not re.fullmatch("[0-9a-f]{40}", snapshot.name):
         raise Problem(Reason.INVALID, "Only pinned snapshot links are supported")
     blobs = snapshot.parent.parent / "blobs"
-    target = Path(os.path.normpath(snapshot / path.readlink()))
-    if target.parent not in (blobs, snapshot) or target.is_symlink() or target.resolve() != target:
+    link = path.readlink()
+    target = Path(os.path.normpath(snapshot / link))
+    if (
+        target.parent not in (blobs, snapshot)
+        or target.is_symlink()
+        or target.resolve() != target
+        or link not in (target, Path(os.path.relpath(target, snapshot)))
+        or path.resolve(strict=True) != target
+    ):
         raise Problem(Reason.INVALID, "Snapshot link leaves its approved root")
     return target
 
