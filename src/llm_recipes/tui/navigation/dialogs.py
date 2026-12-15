@@ -1,0 +1,158 @@
+"""Read-only details, local filter, action choosers and the safe quit decision."""
+
+from dataclasses import dataclass
+from typing import ClassVar
+
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.binding import Binding, BindingType
+from textual.containers import Vertical, VerticalScroll
+from textual.geometry import Size
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, OptionList, Static
+from textual.widgets.option_list import Option
+
+from llm_recipes.tui.components.bar import ActionBar, ActionButton
+from llm_recipes.tui.navigation.registry import Action, Context, lookup
+
+
+def undersized(size: Size) -> bool:
+    return size.width < 80 or size.height < 24
+
+
+def confirmation_blocked(size: Size) -> bool:
+    return size.width < 40 or size.height < 12
+
+
+@dataclass(frozen=True, slots=True)
+class Result:
+    action: Action
+    value: str = ""
+
+
+def option(item: Action, context: Context) -> Option:
+    reason = item.reason(context)
+    keys = item.binding.replace("question_mark", "?").replace(",", " / ")
+    label = f"{item.label}    {keys}"
+    if reason:
+        label += f"    Disabled: {reason}"
+    return Option(Text(label), id=item.id, disabled=bool(reason))
+
+
+class Dialog(ModalScreen[Result]):
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding(lookup("details.back").binding, "back", show=False)
+    ]
+
+    def __init__(
+        self,
+        view: str,
+        *,
+        text: str = "",
+        choices: tuple[Option, ...] = (),
+        compact_quit: bool = False,
+    ) -> None:
+        # A compact confirmation may cover an existing quit decision.
+        super().__init__(id="compact-quit" if compact_quit else view)
+        self.view = view
+        self.text = text
+        self.choices = choices
+        self.compact_quit = compact_quit
+        self.bar = ActionBar(view)
+        self.body = Static(Text(text))
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static(self.view.title(), classes="title")
+            if self.view in ("more", "help"):
+                if self.view == "help":
+                    yield Static("Tab / Shift+Tab: focus   Arrows: select   Esc: Back")
+                yield OptionList(*self.choices, markup=False, compact=True)
+            elif self.view == "filter":
+                yield Static("Match name, state or summary. Clear the field to see all rows.")
+                yield Input(value=self.text, placeholder="Filter this workspace")
+            elif self.view == "quit":
+                yield Static(
+                    "Quit the launcher? Unsaved input will be lost. "
+                    "Detached jobs continue. Check Jobs after reopening."
+                )
+            else:
+                with VerticalScroll():
+                    yield self.body
+            yield self.bar
+
+    def on_resize(self) -> None:
+        blocked = confirmation_blocked(self.app.size)
+        self.bar.present(Context(self.view, blocked=blocked), "Esc: Back")
+        self.refresh_bindings()
+
+    def action_back(self) -> None:
+        self.dispatch(lookup(f"{self.view}.back"))
+
+    def on_input_submitted(self) -> None:
+        self.dispatch(lookup("filter.apply"))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if isinstance(event.button, ActionButton):
+            self.dispatch(event.button.item)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if self.active and event.option_id and not event.option.disabled:
+            self.dismiss(Result(lookup(event.option_id)))
+
+    @property
+    def active(self) -> bool:
+        return self.app.screen is self and (self.compact_quit or not undersized(self.app.size))
+
+    def dispatch(self, item: Action) -> None:
+        if not self.active or item.availability(self.bar.context) is not True:
+            return
+        if item.command == "back":
+            self.dismiss()
+        elif not self.bar.layout_result.blocked and not confirmation_blocked(self.app.size):
+            if item.command == "apply":
+                self.dismiss(Result(item, self.query_one(Input).value))
+            elif item.command == "exit":
+                self.app.exit()
+
+
+class ResizeGuard(ModalScreen[None]):
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding(lookup("guard.quit").binding, "request_quit", show=False)
+    ]
+    AUTO_FOCUS = ""
+
+    def __init__(self) -> None:
+        super().__init__(id="guard")
+        self.message = Static()
+        self.bar = ActionBar("guard")
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield self.message
+            yield self.bar
+
+    def on_resize(self) -> None:
+        width, height = self.app.size
+        self.message.update(
+            f"Resize: {width}\u00d7{height}\nMinimum: 80\u00d724\nRecommended: 120\u00d730"
+        )
+        blocked = confirmation_blocked(self.app.size)
+        self.bar.present(
+            Context("guard", blocked=blocked),
+            "Resize to quit safely" if blocked else "Ctrl+Q: Quit",
+        )
+        self.refresh_bindings()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.action_request_quit()
+
+    def action_request_quit(self) -> None:
+        if (
+            self.app.screen is self
+            and undersized(self.app.size)
+            and lookup("guard.quit").availability(self.bar.context)
+        ):
+            self.app.push_screen(Dialog("quit", compact_quit=True))

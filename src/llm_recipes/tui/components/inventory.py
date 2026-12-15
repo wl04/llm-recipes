@@ -1,0 +1,152 @@
+"""Keyed inventory with a non-actionable cursor position after selection loss."""
+
+import re
+from dataclasses import dataclass
+
+from rich.text import Text
+from textual.widgets import DataTable
+
+from llm_recipes.application.contracts import Row, Snapshot, Workspace
+
+_CONTROLS = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def plain(value: object) -> str:
+    return _CONTROLS.sub(" ", str(value))
+
+
+def details(row: Row) -> str:
+    return "\n".join(
+        (
+            plain(row.label),
+            plain(row.state),
+            plain(row.summary),
+            *(f"{plain(key)}: {plain(value)}" for key, value in row.details),
+            f"Key: {plain(row.key)}",
+            f"Revision: {plain(row.revision)}",
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    store: str
+    key: str
+    revision: str
+
+
+class InventoryTable(DataTable[Text]):
+    def __init__(self, scope: Workspace) -> None:
+        super().__init__(id=f"{scope}-table", cursor_type="row")
+        self.scope = scope
+        self.snapshot: Snapshot | None = None
+        self.filter_text = ""
+        self.loading = True
+        self.missing: Target | None = None
+        self.visible_rows: tuple[Row | None, ...] = ()
+        self.column_sizes: tuple[int, ...] = ()
+
+    @property
+    def selected(self) -> Row | None:
+        return (
+            self.visible_rows[self.cursor_row] if self.cursor_row < len(self.visible_rows) else None
+        )
+
+    @property
+    def target(self) -> Target | None:
+        row = self.selected
+        if row and self.snapshot:
+            return Target(self.snapshot.store, row.key, row.revision)
+        return self.missing
+
+    @property
+    def reason(self) -> str:
+        snapshot = self.snapshot
+        if self.loading or not snapshot:
+            return "Refreshing inventory"
+        if snapshot.problem:
+            return f"Inspection unavailable: {snapshot.problem}"
+        if self.selected:
+            return ""
+        if self.filter_text and not any(self.visible_rows):
+            return "No matches. Clear the filter to see all rows."
+        if self.missing:
+            return "Selection unavailable. Select a row."
+        if not snapshot.fresh:
+            return "Stale inspection. Refresh to check availability."
+        if self.scope == Workspace.JOBS:
+            return "No jobs. Active and recent jobs appear here."
+        return f"No {self.scope}"
+
+    def observe(self, snapshot: Snapshot) -> None:
+        previous = self.target
+        self.snapshot = snapshot
+        self.loading = False
+        needle = self.filter_text.casefold()
+        rows = tuple(
+            row
+            for row in snapshot.rows
+            if not snapshot.problem
+            and needle in plain(f"{row.label} {row.state} {row.summary}").casefold()
+        )
+        index = 0
+        self.missing = None
+        if previous:
+            match = next(
+                (
+                    i
+                    for i, row in enumerate(rows)
+                    if previous.store == snapshot.store and previous.key == row.key
+                ),
+                None,
+            )
+            if match is None:
+                self.missing = previous
+            else:
+                index = match
+        visible = (None, *rows) if self.missing and rows else rows
+        self.populate(visible, index)
+
+    def on_resize(self) -> None:
+        if self.size.width:
+            self.populate(self.visible_rows, self.cursor_row)
+
+    def populate(self, rows: tuple[Row | None, ...], index: int) -> None:
+        # A stable gutter prevents a growing inventory from hiding the final column.
+        width = self.scrollable_content_region.width
+        extra = 16 if width >= 116 else 0
+        available = max(3, width - 6 - extra)
+        name, state = available // 3, available // 4
+        sizes = (name, state, available - name - state) + ((extra - 2,) if extra else ())
+        labels = (self.scope.title(), "State", "Summary", "Revision")[: len(sizes)]
+        columns_changed = sizes != self.column_sizes
+        keys_changed = tuple(row and row.key for row in rows) != tuple(
+            row and row.key for row in self.visible_rows
+        )
+        scroll = self.scroll_y
+        if columns_changed or keys_changed:
+            self.clear(columns=columns_changed)
+        if columns_changed:
+            self.column_sizes = sizes
+            for label, size in zip(labels, sizes, strict=True):
+                self.add_column(label, key=label, width=size)
+        for position, row in enumerate(rows):
+            values = (
+                (row.label, row.state, row.summary, row.revision)
+                if row
+                else ("Select a row", "Unavailable", "Previous selection unavailable", "")
+            )
+            cells = tuple(
+                Text(plain(value), no_wrap=True, overflow="ellipsis")
+                for value in values[: len(labels)]
+            )
+            if columns_changed or keys_changed:
+                self.add_row(*cells, key=row.key if row else None)
+            elif row and row != self.visible_rows[position]:
+                for label, cell in zip(labels, cells, strict=True):
+                    self.update_cell(row.key, label, cell)
+        self.visible_rows = rows
+        if rows and (columns_changed or keys_changed):
+            self.move_cursor(row=index, scroll=index != self.cursor_row and keys_changed)
+            if not keys_changed:
+                self.scroll_to(y=scroll, animate=False)
