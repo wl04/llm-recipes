@@ -8,9 +8,11 @@ from zipfile import ZipFile
 import pytest
 
 from llm_recipes.application.contracts import Request
+from llm_recipes.benchmarks.betterbench import BetterBench
 from llm_recipes.benchmarks.installation import Tool, wheels
 from llm_recipes.domain.contracts import Problem, Reason, Step
 from llm_recipes.infrastructure.processes import Result
+from tests.benchmarks.test_betterbench import SERVICE
 
 TOOL = "betterbench-26.12.1.1-py3-none-any.whl"
 NUMPY = "numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
@@ -132,9 +134,12 @@ def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Case:
         archive.writestr("numpy.libs/lib.so", b"synthetic")
     for name in (TOOL, NUMPY):
         (source / name).chmod(0o600)
-    python = tmp_path / "python"
+    python = tmp_path / "base/bin/python3.14"
+    python.parent.parent.mkdir(mode=0o700)
+    python.parent.mkdir(mode=0o700)
     python.write_bytes(b"not executable code")
     python.chmod(0o700)
+    monkeypatch.setattr("sys.base_prefix", str(python.parent.parent))
     monkeypatch.setattr("sys.executable", str(python))
     monkeypatch.setattr(
         wheels, "TREE", "849145ad8e670157e82fd114df6228f7348582bb66d1018ebe037b037c3c73f4"
@@ -173,6 +178,31 @@ def test_plan_binds_offline_material_without_side_effects_when_sources_valid(cas
         )
     assert not case.run.calls
     assert not list(case.data.iterdir())
+
+
+def test_inspect_preserves_verified_tool_across_launcher_upgrade_and_rollback(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = (case.data.parent / name / "env/bin/python" for name in ("first", "second"))
+    for executable in (first, second):
+        executable.parents[2].mkdir(mode=0o700)
+        executable.parents[1].mkdir(mode=0o700)
+        executable.parent.mkdir(mode=0o700)
+        executable.write_bytes((case.data.parent / "base/bin/python3.14").read_bytes())
+        executable.chmod(0o700)
+    monkeypatch.setattr("sys.executable", str(first))
+    (step,) = case.tool.plan(case.request).steps
+    receipt = case.tool.perform(step, "operation", recover=False)
+    provider = BetterBench(case.tool.inspect)
+    plan = provider.plan(SERVICE, "quick")
+    calls = case.run.calls.copy()
+
+    for active in (second, first):
+        monkeypatch.setattr("sys.executable", str(active))
+
+        assert provider.plan(SERVICE, "quick") == plan
+        assert case.tool.perform(step, "operation", recover=True) == receipt
+        assert case.run.calls == calls
 
 
 def test_perform_publishes_verified_prefix_and_recovers_without_sources_after_receipt(
@@ -266,7 +296,7 @@ def test_perform_refuses_before_dispatch_when_approval_stale(case: Case, change:
     elif change == "numpy":
         (case.source / NUMPY).write_bytes(b"mutated")
     elif change == "python":
-        (case.data.parent / "python").write_bytes(b"changed")
+        (case.data.parent / "base/bin/python3.14").write_bytes(b"changed")
     elif change == "alias":
         (case.source / "alias").hardlink_to(case.source / TOOL)
     elif change == "step":
@@ -372,7 +402,7 @@ def test_recovery_refuses_when_ownership_no_longer_proven(case: Case, change: st
     elif change == "link":
         python = root / "env/bin/python"
         python.unlink()
-        python.symlink_to(case.data.parent / "python")
+        python.symlink_to(case.data.parent / "base/bin/python3.14")
     elif change == "forged":
         intent = "other"
         receipt = root / "receipt.json"

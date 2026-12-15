@@ -111,7 +111,8 @@ class Tool:
             name: files.read(location / name, limit) for name, limit in wheels.LIMITS.items()
         }
         packages = wheels.verify(archives)
-        python = Path(sys.executable).resolve(strict=True)
+        # A sealed launcher uses its own copy; the tool belongs to the base installation.
+        python = (Path(sys.base_prefix) / "bin/python3.14").resolve(strict=True)
         files.directory(python.parent)
         binary = files.read(python, 128 << 20, interpreter=True)
         version = sys.version.split()[0]
