@@ -36,7 +36,7 @@ Final CPU gate: **446 tests passed in 44.76 s; 46.70 s total**. Locked environme
 
 Use the [backend](launcher-backend.md), [TUI](launcher-tui.md) and [libraries](launcher-libraries.md) plans as acceptance criteria. R1–R6 require integrated proofs at their owning gates. No operator reproduction supplied; synthetic scenarios are not proof of the original preparation failure.
 
-## Wave 2.2 — in progress
+## Wave 2.2 — integrated
 
 Start at `7668d3a`. Lead B2d owns the unified preparation plan, change impact, CLI, bootstrap and integration. `launcher-b2c` and `launcher-u2b` in `~/Dev/worktrees/llm-launcher-{b2c,u2b}` own pure settings/compatibility/estimates and shared Textual components respectively (workflow `f8968b59`). Gate: one reviewed multi-step operation, consistent CLI and UI costs, explicit submission, verified outputs and stable Job identity after restart. No real GPU, Docker or client actions.
 
@@ -54,7 +54,9 @@ Review 1 (`59668e85`) blocked publication. `2eb5ca9` binds each verification to 
 
 Second CPU gate at `c11ed76`: **699 tests in 76.28 s, 78.32 s total**. Locked sync and export, Ruff, strict mypy and format (134 files), typos, ShellCheck, generated documents and isolated distributions passed. Primary LSP: 31 selected files clean.
 
-Round 2 (`d5b82912`, `a8bfd96..c11ed76`) confirmed the original reproductions but blocked on cancellation during approved reuse, unbound pulls, discarded secondary assessment evidence, duplicate bundle requirements and untyped settings display. Twelve regressions reproduced these cases. Reuse records the exact intent that did not start a writer. The normalized graph binds digest-pinned base pulls to the build and daemon. Verification includes per-profile evidence, reservations, warnings and sequential peak costs. Expanded settings preserve scalar types. Pending: review the corrections, rerun the final CPU gate and publish after acceptance.
+Round 2 (`d5b82912`, `a8bfd96..c11ed76`) confirmed the original reproductions but blocked on cancellation during approved reuse, unbound pulls, discarded secondary assessment evidence, duplicate bundle requirements and untyped settings display. Twelve regressions reproduced these cases. Reuse records the exact intent that did not start a writer. The normalized graph binds digest-pinned base pulls to the build and daemon. Verification includes per-profile evidence, reservations, warnings and sequential peak costs. Expanded settings preserve scalar types. Round 3 (`9188e416`) approved `c11ed76..82a9853` with one display note. `b0c5050` preserves case-sensitive profile IDs in verification headings; the regression reproduced `alpha` and `ALPHA` both displayed as `Alpha`.
+
+Final CPU gate at `b0c5050`: **713 tests in 76.59 s, 78.64 s total**. Locked sync/export, Ruff, formatting, strict mypy (134 files), typos, ShellCheck, generated references, isolated sdist and wheel checks passed. The full gate at `82a9853` also passed (712 tests, 78.63 s total). Primary editor checks passed on 33 targeted files and on the final heading change. Next: Wave 3, installed Strata path, real profile and instance services, and Instances → Logs → Back.
 
 ## Operator only
 
