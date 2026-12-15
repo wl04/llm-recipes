@@ -115,6 +115,10 @@ def parser() -> Parser:
         job.add_argument("id")
         if action in ("cancel", "resume", "reconcile", "retry"):
             job.add_argument("--revision", required=action == "cancel", type=int)
+        if action == "resume":
+            job.add_argument(
+                "--foreground", action="store_true", help="Run the queued worker in this terminal"
+            )
         if action == "retry":
             _approval(job)
     return root
@@ -230,6 +234,8 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             job = ops.inspect_job(options.id)
             revision = job.revision if options.revision is None else options.revision
             if options.action == "resume":
+                if options.foreground:
+                    return asdict(app.run_worker(job.id, revision))
                 return asdict(ops.resume(job.id, revision))
             return asdict(ops.reconcile(job.id, revision))
         return asdict(app.jobs.inspect_job(options.id))

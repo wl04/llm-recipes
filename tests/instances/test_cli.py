@@ -97,3 +97,47 @@ def test_start_uses_exact_service_approval_and_exposes_connection_and_logs(
     assert call(tmp_path, "endpoints", "list")["rows"][0]["key"] == "port:5190"
     assert call(tmp_path, "stop", key)["operation"] == "instances.stop"
     assert "stop" not in run.effects
+
+
+def test_resume_runs_queued_worker_in_foreground_when_grant_is_terminal_scoped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from llm_recipes.domain.contracts import Problem, Reason
+    from llm_recipes.infrastructure.processes import Result
+
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    terminal = True
+
+    def runner(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        assert not foreground
+        if argv[0] == "/usr/bin/docker":
+            return Result(1, err="permission denied")
+        assert argv[:4] == ("/usr/bin/sudo", "-n", "-N", "--")
+        if not terminal:
+            return Result(1, err="sudo: a password is required")
+        return run(argv[4:])
+
+    app = replace(app, docker=replace(app.docker, run=runner, long_run=runner))
+    monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
+    args = ("start", profile.id)
+    digest = call(tmp_path, *args)["digest"]
+    receipt = call(tmp_path, *args, "--approve", digest, "--submission-id", "tty")
+    key = receipt["job_id"]
+    terminal = False
+    with pytest.raises(Problem) as refusal:
+        app.run_worker(key, 1)
+    assert refusal.value.reason == Reason.INTERACTIVE
+    assert app.jobs.inspect_job(key).state == JobState.QUEUED
+    terminal = True
+    resume = ("jobs", "resume", key, "--foreground", "--revision", "1")
+
+    result = call(tmp_path, *resume)
+
+    assert result["state"] == "succeeded"
+    assert call(tmp_path, *resume) == result
+    assert run.effects.count("start") == 2
+    assert call(tmp_path, "jobs", "submission", "tty")["job_id"] == key
