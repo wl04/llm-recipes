@@ -1,0 +1,181 @@
+import asyncio
+from dataclasses import replace
+from threading import Event
+
+import pytest
+from textual.widgets import RichLog
+
+from llm_recipes.application.contracts import InstanceKey, Row
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.navigation.registry import edges
+from tests.tui.instances.services import FIRST, SECOND, Services, service
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True])
+def test_logs_restore_exact_instance_after_back_when_inventory_reorders(
+    size: tuple[int, int], pointer: bool
+) -> None:
+    async def run() -> None:
+        services = Services()
+        app = LauncherApp(services, instances=services)
+        async with app.run_test(size=size) as pilot:
+            if pointer:
+                await pilot.click(app.tabs.get_tab("instances"))
+                await pilot.click("#instances-table", offset=(3, 2))
+                if len(app.screen_stack) == 1:
+                    await pilot.click("#shell-logs")
+            else:
+                await pilot.press("alt+4", "down", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.screen.id == "logs"
+            assert services.readers
+            assert all(key == SECOND for key, _ in services.readers)
+            assert "Loading [bold]" in rendered(app)
+            assert "coding" in rendered(app)
+            assert "8112" in rendered(app)
+            assert "loading" in rendered(app)
+            check_bar(app)
+            services.rows = tuple(reversed(services.rows))
+            before = services.readers.copy()
+            if pointer:
+                await pilot.click("#logs-back")
+            else:
+                await pilot.press("escape")
+            await app.workers.wait_for_complete()
+            app.poll()
+            await app.workers.wait_for_complete()
+
+            assert len(app.screen_stack) == 1
+            assert app.table.selected == services.rows[0]
+            assert services.readers == before
+            assert app.focused is app.table or app.focused is app.query_one("#shell-logs")
+            assert ("instances", "shell.logs", "logs") in edges()
+            assert ("logs", "logs.back", "instances") in edges()
+
+    asyncio.run(run())
+
+
+def test_logs_bound_tail_and_suspend_reads_when_paused_or_covered() -> None:
+    async def run() -> None:
+        services = Services()
+        services.history = ("old", *("x" * 2048 for _ in range(400)), "latest")
+        app = LauncherApp(services, instances=services)
+        async with app.run_test() as pilot:
+            await pilot.press("alt+4")
+            await pilot.click("#shell-logs")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            log = app.screen.query_one(RichLog)
+            assert log.max_lines == 200
+            assert len(log.lines) <= 200
+            assert services.readers[-1] == (FIRST, 200)
+            assert "latest" in rendered(app)
+            await pilot.press("p")
+            services.history = ("after pause",)
+            before = services.readers.copy()
+            app.poll()
+            await pilot.press("question_mark", "escape")
+            await pilot.resize_terminal(79, 24)
+            await pilot.press("p", "r")
+            assert app.screen.id == "guard"
+            await pilot.resize_terminal(80, 24)
+            await app.workers.wait_for_complete()
+            assert services.readers == before
+            assert "Paused" in rendered(app)
+            await pilot.click("#logs-follow")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert "after pause" in rendered(app)
+            assert "latest" not in rendered(app)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["gone", "name", "daemon", "endpoint", "denied", "stale"])
+def test_logs_stop_reading_bound_service_when_inspection_loses_identity(change: str) -> None:
+    async def run() -> None:
+        services = Services()
+        app = LauncherApp(services, instances=services)
+        async with app.run_test() as pilot:
+            await pilot.press("alt+4", "enter")
+            before = services.readers.copy()
+            if change == "denied":
+                services.failure = Problem(Reason.DENIED, "Docker unavailable")
+            elif change == "stale":
+                services.fresh = False
+            elif change == "gone":
+                services.rows = ()
+            else:
+                key = SECOND if change == "name" else replace(FIRST, **{change: "other"})
+                services.rows = (service(key),)
+
+            app.poll()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "unavailable" in rendered(app)
+            assert "Loading [bold]" not in rendered(app)
+            assert services.readers == before
+            await pilot.press("escape", "enter")
+            assert len(app.screen_stack) == 1
+            if change != "stale":
+                assert app.table.selected is None
+            assert services.readers == before
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "bad", [service(replace(FIRST, container="a" * 12)), replace(service(FIRST), key=SECOND.key)]
+)
+def test_logs_refuse_dispatch_when_identity_is_short_or_inconsistent(bad: Row) -> None:
+    async def run() -> None:
+        services = Services()
+        services.rows = (bad,)
+        app = LauncherApp(services, instances=services)
+        async with app.run_test() as pilot:
+            await pilot.press("alt+4", "enter")
+
+            assert not services.readers
+            assert app.screen.id != "logs"
+
+    asyncio.run(run())
+
+
+def test_logs_discard_late_callback_when_reader_replaced() -> None:
+    started, release, finished = Event(), Event(), Event()
+
+    class Slow(Services):
+        def logs(self, instance: InstanceKey, limit: int) -> tuple[str, ...]:
+            if instance == FIRST:
+                started.set()
+                assert release.wait(5)
+                finished.set()
+                return ("stale result",)
+            return super().logs(instance, limit)
+
+    async def run() -> None:
+        services = Slow()
+        app = LauncherApp(services, instances=services)
+        async with app.run_test() as pilot:
+            try:
+                await pilot.press("alt+4", "enter")
+                assert await asyncio.to_thread(started.wait, 2)
+                await pilot.press("escape", "down", "enter")
+            finally:
+                release.set()
+            assert await asyncio.to_thread(finished.wait, 2)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Loading [bold]" in rendered(app)
+            assert "stale result" not in rendered(app)
+            assert services.readers[-1][0] == SECOND
+
+    asyncio.run(run())

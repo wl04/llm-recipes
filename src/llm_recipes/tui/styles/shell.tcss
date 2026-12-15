@@ -31,6 +31,8 @@ Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; back
 #guard .dialog, #quit .dialog { height: 11; max-height: 100%; max-width: 60; }
 #guard .dialog { align: center middle; }
 #filter .dialog { height: 12; }
+#logs .dialog { width: 100%; max-width: 100%; height: 100%; }
+#logs RichLog { height: 1fr; color: $text; background: $surface; }
 SettingsEditor Field { height: auto; margin-bottom: 1; }
 .draft-actions { height: 1; }
 .draft-actions Button { height: 1; border: none; }

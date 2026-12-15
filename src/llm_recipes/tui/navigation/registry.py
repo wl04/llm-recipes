@@ -7,7 +7,7 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-INSPECTIONS = ("diagnostics", "job", "review")
+INSPECTIONS = ("diagnostics", "job", "review", "logs")
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
 DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
@@ -32,9 +32,10 @@ class Context:
     blocked: bool = False
     job_rows: bool = False
     interactive: bool = False
-    job_actions: tuple[str, ...] = ()
+    actions: tuple[str, ...] = ()
     prepare: bool = False
     build: bool = False
+    instance_rows: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,10 +51,18 @@ class Action:
     returns: str = "stay"
     recovery: str = "Back"
 
+    @property
+    def requires_row(self) -> bool:
+        return self.context in ("row", "preparable profile", "buildable runtime", "instance")
+
     def availability(self, current: Context) -> bool | None:
         if self.owner != current.owner:
             return False
-        if self.context == "row" and (self.destination == "job") != current.job_rows:
+        if self.context == "row" and (
+            current.instance_rows or (self.destination == "job") != current.job_rows
+        ):
+            return False
+        if self.context == "instance" and not current.instance_rows:
             return False
         if self.context == "preparable profile" and not current.prepare:
             return False
@@ -62,8 +71,8 @@ class Action:
         if self.command == "authenticate" and not current.interactive:
             return False
         if (
-            self.context in ("eligible job", "review state")
-            and self.id.removeprefix(f"{self.owner}.") not in current.job_actions
+            self.context in ("eligible job", "review state", "reader state")
+            and self.id.removeprefix(f"{self.owner}.") not in current.actions
         ):
             return False
         return None if self.reason(current) else True
@@ -71,8 +80,10 @@ class Action:
     def reason(self, current: Context) -> str:
         if current.blocked and self.placement != Placement.BACK:
             return "Resize to continue"
-        if self.context in ("row", "preparable profile", "buildable runtime"):
+        if self.requires_row and current.row_reason:
             return current.row_reason
+        if self.id == "shell.logs" and "logs" not in current.actions:
+            return "Logs unavailable. Refresh to check instance identity and access."
         return ""
 
 
@@ -202,6 +213,27 @@ ACTIONS = (
     ),
     _open("details", "Details", "enter", Placement.PRIMARY),
     _open("job", "Open job", "enter", Placement.PRIMARY),
+    Action(
+        "shell.logs",
+        "shell",
+        "Logs",
+        "enter",
+        Placement.PRIMARY,
+        "instance",
+        destination="logs",
+        returns="origin",
+        recovery="Refresh instances",
+    ),
+    Action(
+        "shell.instance_details",
+        "shell",
+        "Details",
+        "i",
+        Placement.SECONDARY,
+        "instance",
+        destination="details",
+        returns="origin",
+    ),
     _authenticate("shell"),
     _open("filter", "Filter…", "/", Placement.SECONDARY),
     _open("diagnostics", "Diagnostics", "d", Placement.SECONDARY),
@@ -210,6 +242,10 @@ ACTIONS = (
     _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT),
     _refresh("shell"),
     *(_back(dialog) for dialog in DIALOGS),
+    Action("logs.pause", "logs", "Pause", "p", Placement.PRIMARY, "reader state", command="pause"),
+    Action(
+        "logs.follow", "logs", "Follow", "f", Placement.PRIMARY, "reader state", command="follow"
+    ),
     Action("job.steps", "job", "Steps", "s", Placement.PRIMARY, "eligible job", command="steps"),
     Action(
         "job.resume_queued",
@@ -322,6 +358,8 @@ def _sources(item: Action) -> tuple[str, ...]:
         return (Workspace.PROFILES,)
     if item.id == "shell.build":
         return (Workspace.RUNTIMES,)
+    if item.context == "instance":
+        return (Workspace.INSTANCES,)
     return ROOTS if item.owner == "shell" else (item.owner,)
 
 
@@ -352,7 +390,7 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
                     result.append((view, item.id, origin))
     for view in (*ROOTS, *DIALOGS):
         result.extend(((view, "resize", "guard"), ("guard", "restore", view)))
-    return tuple(sorted(result))
+    return tuple(sorted(set(result)))
 
 
 def _destination(item: Action) -> Action:
@@ -361,6 +399,8 @@ def _destination(item: Action) -> Action:
         return _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
     if owner == "guard":
         return lookup("guard.quit")
+    if item.id in ("shell.logs", "shell.instance_details"):
+        return lookup(item.id)
     if owner == "shell" and item.destination == "picker":
         return lookup("shell.build")
     if owner == "picker" and item.destination == "review":
@@ -372,6 +412,7 @@ def _destination(item: Action) -> Action:
         "job": ("help", *DECISIONS),
         "review": ("help", "job"),
         "diagnostics": ("help",),
+        "logs": ("help",),
     }
     if item.destination not in allowed.get(owner, ()) or item.placement == Placement.BACK:
         raise ValueError(f"Invalid destination: {item.id}")
@@ -403,6 +444,8 @@ def _validate_route(item: Action) -> None:
         "changes",
     ):
         expected = lookup(f"review.{item.command}")
+    elif owner == "logs" and item.command in ("pause", "follow"):
+        expected = lookup(f"logs.{item.command}")
     else:
         commands = {
             "apply": ("filter.apply", "dialog", "origin"),
@@ -430,7 +473,8 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
             key_name = {"?": "question_mark", "/": "slash"}.get(key, key)
             previous = shortcuts.get((item.owner, key_name))
             if previous and not (
-                key_name == "enter" and {previous, item.id} == {"shell.details", "shell.job"}
+                key_name == "enter"
+                and {previous, item.id} <= {"shell.details", "shell.job", "shell.logs"}
             ):
                 raise ValueError(f"Duplicate binding: {key}")
             shortcuts[item.owner, key_name] = item.id

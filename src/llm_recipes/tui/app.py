@@ -13,6 +13,7 @@ from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent, TabPane
 
 from llm_recipes.application.contracts import (
+    Instances,
     Observations,
     Operations,
     Request,
@@ -26,6 +27,7 @@ from llm_recipes.tui.components.inventory import InventoryTable, Target, details
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.components.summary import summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
+from llm_recipes.tui.logs.view import Logs
 from llm_recipes.tui.navigation.dialogs import (
     Dialog,
     ResizeGuard,
@@ -39,6 +41,7 @@ from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.inventory import Selection
 from llm_recipes.tui.observations.reads import Reads, active_inventory
 from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.workspaces.instances.identity import Launch, identity
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 
@@ -74,11 +77,13 @@ class LauncherApp(App[None], inherit_bindings=False):
         observations: Observations,
         *,
         operations: Operations | None = None,
+        instances: Instances | None = None,
         authenticate: Callable[[], None] | None = None,
     ) -> None:
         validate()
         super().__init__()
         self.observations = observations
+        self.instances = instances
         self.reads = Reads(self, authenticate)
         self.commands = JobCommands(operations) if operations is not None else None
         self.tabs = TabbedContent(initial="profiles")
@@ -105,7 +110,7 @@ class LauncherApp(App[None], inherit_bindings=False):
     def poll(self) -> None:
         if self.reads.worker or undersized(self.size):
             return
-        if isinstance(self.screen, JobDetail) and self.screen.polling:
+        if isinstance(self.screen, Inspection) and self.screen.polling:
             self.screen.reload()
         elif self.context.owner == "shell" and active_inventory(self.table.snapshot):
             self.refresh_inventory(background=True)
@@ -126,19 +131,22 @@ class LauncherApp(App[None], inherit_bindings=False):
         row = table.selected
         actions = (
             row.actions
-            if self.commands
-            and snapshot
-            and snapshot.scope == table.scope
-            and snapshot.fresh
-            and row
+            if snapshot and snapshot.scope == table.scope and snapshot.fresh and row
             else ()
         )
+        instance_rows = table.scope == Workspace.INSTANCES and self.instances is not None
         return Context(
             "shell",
             table.reason,
             job_rows=table.scope == Workspace.JOBS and self.commands is not None,
-            prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
-            build=table.scope == Workspace.RUNTIMES and "runtimes.build" in actions,
+            instance_rows=instance_rows,
+            actions=actions if instance_rows and row and identity(row) else (),
+            prepare=bool(
+                self.commands and table.scope == Workspace.PROFILES and "prepare" in actions
+            ),
+            build=bool(
+                self.commands and table.scope == Workspace.RUNTIMES and "runtimes.build" in actions
+            ),
             interactive=(
                 not table.loading
                 and self.reads.authenticate is not None
@@ -183,10 +191,8 @@ class LauncherApp(App[None], inherit_bindings=False):
         focus = self.focused
         if not background:
             # Disabling a focused action otherwise transfers Enter to its neighbour.
-            if isinstance(focus, ActionButton) and focus.item.context in (
-                "row",
-                "preparable profile",
-                "interactive-required",
+            if isinstance(focus, ActionButton) and (
+                focus.item.requires_row or focus.item.context == "interactive-required"
             ):
                 self.set_focus(table)
             table.loading = True
@@ -233,7 +239,10 @@ class LauncherApp(App[None], inherit_bindings=False):
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         row = self.table.selected
         if event.data_table is self.table and row and event.row_key.value == row.key:
-            self.action_invoke("shell.job" if self.context.job_rows else "shell.details")
+            for item in owned("shell"):
+                if item.binding == "enter" and item.availability(self.context):
+                    self.action_invoke(item.id)
+                    return
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if isinstance(event.button, ActionButton):
@@ -280,6 +289,18 @@ class LauncherApp(App[None], inherit_bindings=False):
         dialog: Dialog
         if item.destination == "diagnostics":
             dialog = Diagnostics(self.reads, self.observations, table)
+        elif item.destination == "logs":
+            if not self.instances or not table.snapshot or not table.selected:
+                return
+            if not (key := identity(table.selected)):
+                return
+            dialog = Logs(
+                self.reads,
+                self.observations,
+                self.instances,
+                Launch(table.snapshot.store, key),
+                table.snapshot.offline,
+            )
         elif item.destination == "job" and self.commands and table.target and table.snapshot:
             dialog = JobDetail(self.reads, self.commands, table.target, table.snapshot.offline)
         elif item.destination == "picker":
@@ -306,7 +327,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         else:
             text = (
                 details(table.selected)
-                if item.context == "row" and table.selected
+                if item.requires_row and table.selected
                 else table.filter_text
             )
             dialog = Dialog(item.destination, text=text)
@@ -360,10 +381,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         self.set_focus(table if focus and focus.disabled else focus, scroll_visible=False)
         table.scroll_to(y=origin.scroll, animate=False)
         if result and result.action.owner == "shell":
-            if (
-                result.action.context not in ("row", "preparable profile", "buildable runtime")
-                or origin.target == table.target
-            ):
+            if not result.action.requires_row or origin.target == table.target:
                 self.action_invoke(result.action.id)
             return
         if origin.destination == "filter":

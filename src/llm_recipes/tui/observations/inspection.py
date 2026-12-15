@@ -44,6 +44,10 @@ class Inspection[T](Dialog):
         self.context = Context(view)
         self.pending = False
 
+    @property
+    def polling(self) -> bool:
+        return False
+
     def on_mount(self) -> None:
         self.reload()
 
@@ -77,7 +81,7 @@ class Inspection[T](Dialog):
         self.context = Context(
             self.view,
             interactive=interactive and self.reads.authenticate is not None,
-            job_actions=actions,
+            actions=actions,
         )
         self.message = message
         self.tone = tone
