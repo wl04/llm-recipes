@@ -95,7 +95,7 @@ class Artifacts(Inspection[Registration]):
             yield self.viewport
             yield self.bar
 
-    def reload(self, *, manual: bool = False) -> None:
+    def reload(self, *, manual: bool = False, preserve_focus: bool = False) -> None:
         if not self.active:
             return
         if (
@@ -107,7 +107,8 @@ class Artifacts(Inspection[Registration]):
         ):
             self.present("Return to Models and refresh.", "Registration unavailable", "failed")
             return
-        self.present("Reading registration…", "Inspecting…")
+        if not preserve_focus:
+            self.present("Reading registration…", "Inspecting…")
         super().reload(manual=manual)
 
     def show_model(self, model: Registration) -> None:
@@ -168,7 +169,9 @@ class Artifacts(Inspection[Registration]):
             picker = ResourcePicker(replace(self.snapshot, rows=rows), self.selected)
             self.app.push_screen(picker, self.choose)
         elif item.id == "artifacts.new" and self.selected:
-            self.app.push_screen(self.editor(self.selected.key), self.restore)
+            self.app.push_screen(
+                self.editor(self.selected.key), lambda _: self.reload(preserve_focus=True)
+            )
         elif item.id == "artifacts.check":
             self.present("Checking files…", "Verifying this model…")
             query = partial(registration, self.models, self.row.key, verify=True)
