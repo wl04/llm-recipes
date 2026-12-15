@@ -9,6 +9,13 @@ from llm_recipes.domain.contracts import Problem, Reason, canonical, digest
 from llm_recipes.domain.json_input import decode, fields
 
 
+class SelectionChanged(Problem):
+    """The scan succeeded but no longer resolves the exact local selection."""
+
+    def __init__(self) -> None:
+        super().__init__(Reason.CHANGED, "Local variant selection changed or is ambiguous")
+
+
 def selection_key(variant: Variant) -> str:
     return digest(asdict(variant))
 
@@ -43,7 +50,7 @@ def select(scan: Scan, keys: tuple[str, ...]) -> Scan:
     requested = set(keys)
     variants = tuple(v for v in scan.variants if selection_key(v) in requested)
     if len(variants) != len(keys) or {selection_key(v) for v in variants} != requested:
-        raise Problem(Reason.CHANGED, "Local variant selection changed or is ambiguous")
+        raise SelectionChanged()
     # Discovery emits complete variants only. Its blockers describe excluded file sets.
     files = observed(Scan(scan.source, variants, 0))
     unique = {f.sha256: f.size for f in files}

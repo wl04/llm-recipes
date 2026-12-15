@@ -8,6 +8,7 @@ from uuid import UUID, uuid5
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.models import ModelFile, Scan, Variant
 from llm_recipes.application.models.local import (
+    SelectionChanged,
     copy_blockers,
     local_file,
     observed,
@@ -298,7 +299,10 @@ class Models:
         if not parents:
             raise Problem(Reason.MISSING, "No registered source for variant")
         for parent in parents:
-            _, scan = self.inspect_model(parent.id)
+            try:
+                _, scan = self.inspect_model(parent.id)
+            except SelectionChanged:
+                continue
             if scan.blockers:
                 continue
             for candidate in scan.variants:
