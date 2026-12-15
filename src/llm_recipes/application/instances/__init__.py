@@ -39,6 +39,7 @@ class Active:
     revision: str
     state: str
     busy: bool
+    managed: bool = False
 
     @property
     def binding(self) -> Options:
@@ -114,7 +115,7 @@ class Instances:
             else:
                 state = "Ready"
                 actions.append("connect")
-                if not active.busy:
+                if not active.busy and not active.managed:
                     actions.append("pi")
             self._require(active)
         if not active.busy and active.state in ("running", "exited"):

@@ -193,7 +193,7 @@ class Controls:
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 return None
-            cancelled = job.cancel_requested and job.review.operation not in (START, STOP)
+            cancelled = job.cancel_requested and job.review.operation not in (START, STOP, *CLIENTS)
             return Progress("cancelled" if cancelled else "succeeded", outputs=evidence)
 
         return self.jobs.reconcile(job_id, revision, probe)

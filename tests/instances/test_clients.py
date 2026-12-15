@@ -118,3 +118,73 @@ def test_reconcile_locks_old_service_until_interrupted_rebind_is_verified(
     expected = "replacement" if published else "service"
     assert Endpoints(app.store).list()[0].service == dict(review.facts)[expected]
     assert not Endpoints(app.store).list()[0].intent
+
+
+@pytest.mark.parametrize("operation", ["clients.pi", "endpoints.release"])
+def test_reconcile_preserves_applied_client_change_after_late_cancellation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    import os
+
+    if operation == "clients.pi":
+        app, profile = prepared(tmp_path, External())
+        instance = start(app, profile)
+        path = tmp_path / ".pi/agent/models.json"
+        path.parent.mkdir(mode=0o700, parents=True)
+        request = Request(operation, instance.key)
+    else:
+        app, profile, path = bound(tmp_path)
+        request = Request(operation, "port:5190")
+    key = approve(app, preview(app, request), "edit")
+    swap = os.replace
+
+    def lost(src: str, dst: str, *, src_dir_fd: int, dst_dir_fd: int) -> None:
+        swap(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        app.jobs.cancel(key, app.jobs.inspect_job(key).revision)
+        raise OSError("Lost publication acknowledgment")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", lost)
+        pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    before = path.read_bytes()
+
+    result = app.operations().reconcile(key, pending.revision)
+
+    assert result.state == JobState.SUCCEEDED
+    assert path.read_bytes() == before
+    if operation == "clients.pi":
+        assert Endpoints(app.store).list()[0].clients == ("llm-recipes-5190",)
+        assert "pi" not in app.observe(Workspace.INSTANCES).rows[0].actions
+    else:
+        assert not Endpoints(app.store).list()
+
+
+def test_attach_rechecks_live_identity_inside_client_lock_before_reserving(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fcntl
+    import os
+
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    instance = start(app, profile)
+    path = tmp_path / ".pi/agent/models.json"
+    path.parent.mkdir(mode=0o700, parents=True)
+    key = approve(app, preview(app, Request("clients.pi", instance.key)), "pi")
+    lock = fcntl.flock
+
+    def replace_server(fd: int, mode: int) -> None:
+        lock(fd, mode)
+        if mode & fcntl.LOCK_EX and os.path.samestat(os.fstat(fd), path.parent.stat()):
+            run.processes[instance.container].id = "e" * 64
+
+    monkeypatch.setattr(fcntl, "flock", replace_server)
+    result = app.run_worker(key, 1)
+
+    assert not path.exists()
+    assert result.state == JobState.FAILED
+    assert not Endpoints(app.store).list()[0].clients

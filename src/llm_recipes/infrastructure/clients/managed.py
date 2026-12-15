@@ -197,13 +197,21 @@ class Clients:
             raw = document(str(fields["request"]).encode())
             options = tuple((key, str(value)) for key, value in raw.items())
             try:
-                approved, entry, edit = self._resolve(Request(step.kind, step.target, options))
+                request = Request(step.kind, step.target, options)
+                approved, entry, edit = self._resolve(request)
                 if approved != step or not edit:
                     raise Problem(Reason.CHANGED, "Reviewed provider changed")
+
+                def reserve() -> None:
+                    current, _, change = self._resolve(request)
+                    if current != step or change is None:
+                        raise Problem(Reason.CHANGED, "Binding changed while acquiring client lock")
+                    self.bindings.reserve(intent, step, change)
+
                 self.file.apply(
                     edit,
                     entry,
-                    partial(self.bindings.reserve, intent, step, edit),
+                    reserve,
                     partial(self.bindings.confirm, intent, step, edit),
                 )
             except Problem as exc:

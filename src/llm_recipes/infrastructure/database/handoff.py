@@ -5,6 +5,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from llm_recipes.application.catalog import Kind, Resource
+from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import InstanceKey, Job, Progress
 from llm_recipes.domain.contracts import Problem, Reason, Review, canonical, digest
 from llm_recipes.domain.json_input import document
@@ -14,7 +15,7 @@ from .endpoints import Endpoint, _detach, _endpoint, _idle
 
 START = "instances.start"
 STOP = "instances.stop"
-LIFECYCLE = (START, STOP)
+LIFECYCLE = (START, STOP, *CLIENTS)
 
 
 @dataclass(frozen=True)

@@ -93,6 +93,7 @@ class Serving:
             str(endpoint.revision),
             state.status,
             bool(endpoint.intent or endpoint.leases),
+            bool(endpoint.clients),
         )
 
     def logs(self, instance: InstanceKey, limit: int) -> tuple[str, ...]:
@@ -236,6 +237,8 @@ class Serving:
             except Problem as exc:
                 raise Problem(Reason.UNCERTAIN, "Inspect created instance") from exc
         observed = docker.inspect(engine, creation.container, launch)
+        if recover and observed.running and not evidence:
+            raise Problem(Reason.UNCERTAIN, "No receipt for this running container")
         if recover and observed.status == "created" and evidence:
             raise Problem(Reason.UNCERTAIN, "Start might still be pending")
         if observed.status in ("created", "exited") and not observed.running:

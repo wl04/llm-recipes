@@ -145,6 +145,24 @@ def test_reconcile_keeps_claims_when_start_dispatched_but_container_still_create
     assert run.effects.count("start") == 2
 
 
+def test_reconcile_refuses_unowned_running_container_without_creation_receipt(
+    tmp_path: Path,
+) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    run.lost = "create"
+    key = approve(app, preview(app, Request("instances.start", profile.id)), "lost")
+    pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    list(run.processes.values())[-1].status = "running"
+
+    unresolved = app.operations().reconcile(key, pending.revision)
+
+    assert unresolved.state == JobState.UNCERTAIN
+    assert not Endpoints(app.store).list()
+    assert "stop" not in run.effects
+
+
 def test_verify_holds_exact_lease_and_persists_inference_result_without_stopping_borrower(
     tmp_path: Path,
 ) -> None:
