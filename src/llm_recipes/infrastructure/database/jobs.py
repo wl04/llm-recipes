@@ -528,6 +528,13 @@ class Jobs:
             raise Problem(Reason.INVALID, "Unexpected preparation launch")
         self._bind(intent, step.kind, step.target, launch)
 
+    def record_converter(self, intent: str, step: Step, launch: Options, container: str) -> None:
+        if step.kind != "convert" or not launch or "created" in dict(launch):
+            raise Problem(Reason.INVALID, "Expected the original converter launch")
+        self._bind(
+            intent, step.kind, step.target, (*launch, ("created", container)), previous=launch
+        )
+
     def launch(self, intent: str) -> Options:
         return self._pending(intent)
 
@@ -541,14 +548,16 @@ class Jobs:
             raise Problem(Reason.INVALID, "Not a model registration")
         self._bind(intent, step.kind, step.target, (("model", key), ("proof", fingerprint)))
 
-    def _bind(self, intent: str, kind: str, target: str, evidence: Options) -> None:
+    def _bind(
+        self, intent: str, kind: str, target: str, evidence: Options, *, previous: Options = ()
+    ) -> None:
         validate_options(evidence)
         with self.store.transaction() as db:
             row = db.execute(
                 "SELECT job,position,outputs FROM steps WHERE intent=? AND state='running'",
                 (intent,),
             ).fetchone()
-            if not row or row["outputs"] != "[]":
+            if not row or row["outputs"] != canonical(previous):
                 raise Problem(Reason.CONFLICT, "Missing or reused staging intent")
             job = _load(db, row["job"])
             step = job.review.steps[row["position"]]

@@ -206,9 +206,14 @@ class Native:
                 ) != (engine, launch):
                     raise Problem(Reason.CHANGED, "Conversion stage changed")
                 creation = docker.recover(engine, launch)
+                if journal.get("created") != creation.container:
+                    raise Problem(Reason.UNCERTAIN, "Missing or different converter receipt")
             else:
                 self.jobs.record_launch(intent, step, launch.step(engine).inputs)
                 creation = docker.create(engine, launch)
+                self.jobs.record_converter(
+                    intent, step, launch.step(engine).inputs, creation.container
+                )
         except (Problem, OSError) as exc:
             if recover or (isinstance(exc, Problem) and exc.reason == Reason.UNCERTAIN):
                 raise Problem(

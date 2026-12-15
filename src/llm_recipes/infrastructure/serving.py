@@ -105,9 +105,13 @@ class Serving:
     def borrow(self, active: Active, intent: str) -> None:
         self.endpoints.borrow(active.port, active.connection.instance, "verify", intent=intent)
 
-    def finish(self, instance: InstanceKey, intent: str) -> None:
-        if any(intent in endpoint.leases for endpoint in self.endpoints.list()):
-            self.endpoints.finish(intent, instance)
+    def finish(self, key: str, intent: str) -> None:
+        for endpoint in self.endpoints.list():
+            if intent in endpoint.leases:
+                if not endpoint.identity or endpoint.identity.key != key:
+                    raise Problem(Reason.UNCERTAIN, "Verification lease ownership changed")
+                self.endpoints.finish(intent, endpoint.identity)
+                return
 
     def inputs(self, selected: Selected) -> dict[str, Output]:
         target = selected.target
@@ -216,7 +220,10 @@ class Serving:
             str(fields["engine"]), str(fields["launch"]), UUID(intent).hex
         )
         if recover:
-            creation = docker.recover(engine, launch)
+            try:
+                creation = docker.recover(engine, launch)
+            except Problem as exc:
+                raise Problem(Reason.UNCERTAIN, "Cannot confirm the original creation") from exc
             evidence = dict(self.preparation.native.jobs.launch(intent))
             if evidence and evidence.get("created") != creation.container:
                 raise Problem(Reason.UNCERTAIN, "Different container after creation")
@@ -236,7 +243,10 @@ class Serving:
                 docker.start(creation)
             except Problem as exc:
                 raise Problem(Reason.UNCERTAIN, "Inspect created instance") from exc
-        observed = docker.inspect(engine, creation.container, launch)
+        try:
+            observed = docker.inspect(engine, creation.container, launch)
+        except Problem as exc:
+            raise Problem(Reason.UNCERTAIN, "Cannot confirm the service state") from exc
         if recover and observed.running and not evidence:
             raise Problem(Reason.UNCERTAIN, "No receipt for this running container")
         if recover and observed.status == "created" and evidence:

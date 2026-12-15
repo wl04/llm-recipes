@@ -204,9 +204,9 @@ class Temporary:
         catalog = self.preparation.profiles.catalog
         try:
             engine, launch = self._launch(intent)
+            native.jobs.record_launch(intent, self.work.step, launch.step(engine).inputs)
         except Problem as exc:
             raise Problem(Reason.FAILED, "Temporary launch precondition failed") from exc
-        native.jobs.record_launch(intent, self.work.step, launch.step(engine).inputs)
         try:
             creation = docker.create(engine, launch)
         except Problem as exc:

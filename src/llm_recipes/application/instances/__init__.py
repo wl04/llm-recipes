@@ -53,7 +53,7 @@ class Runtime(Protocol):
     def resolve(self, profile: str) -> Step: ...
     def transition(self, step: Step, intent: str, *, recover: bool) -> Options: ...
     def borrow(self, active: Active, intent: str) -> None: ...
-    def finish(self, instance: InstanceKey, intent: str) -> None: ...
+    def finish(self, key: str, intent: str) -> None: ...
 
 
 def _checks(options: Options) -> tuple[str, ...]:
@@ -196,15 +196,20 @@ class Instances:
         key = digest(("verify", self.store, step.target, intent))
         if recover:
             # The worker lock proves the synchronous borrower has stopped. Never replay inference.
-            live = self.runtime.active(step.target)
-            self.runtime.finish(live.connection.instance, intent)
+            if self.catalog.get(step.target).kind != Kind.INSTANCE:
+                raise Problem(Reason.UNCERTAIN, "Missing original launch snapshot")
+            self.runtime.finish(step.target, intent)
             try:
                 record = self.catalog.get(key)
             except Problem as exc:
                 if exc.reason == Reason.MISSING:
                     raise Problem(Reason.FAILED, "Verification interrupted; no result") from exc
                 raise
-            if record.kind != Kind.VERIFICATION or record.inputs != (("instance", step.target),):
+            if (
+                record.kind != Kind.VERIFICATION
+                or record.inputs != (("instance", step.target),)
+                or record.ownership != canonical({"store": self.store, "intent": intent})
+            ):
                 raise Problem(Reason.UNCERTAIN, "Unrelated verification evidence")
             results: Options = tuple(
                 (k, str(v)) for k, v in document(record.payload.encode()).items()
@@ -233,7 +238,7 @@ class Instances:
             except Problem as exc:
                 raise Problem(Reason.FAILED, "Verification interrupted or target changed") from exc
             finally:
-                self.runtime.finish(live.connection.instance, intent)
+                self.runtime.finish(step.target, intent)
         if any(value != "passed" for _, value in results):
             raise Problem(Reason.FAILED, "Verification failed: " + canonical(dict(results)), key)
         return (("verification", key), *results)
