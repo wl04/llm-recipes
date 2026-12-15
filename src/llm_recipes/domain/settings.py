@@ -26,6 +26,9 @@ class Descriptor(Protocol):
     def maximum(self) -> int | None: ...
 
     @property
+    def multiple_of(self) -> int | None: ...
+
+    @property
     def choices(self) -> tuple[Scalar, ...]: ...
 
     @property
@@ -48,6 +51,17 @@ def _check(field: Descriptor, value: Scalar) -> None:
         or (field.maximum is not None and value > field.maximum)
     ):
         raise Problem(Reason.INVALID, "Setting outside release limits", field.key)
+    multiple = field.multiple_of
+    if multiple is not None:
+        if (
+            type(multiple) is not int
+            or multiple < 1
+            or field.kind != "int"
+            or type(value) is not int
+        ):
+            raise Problem(Reason.INVALID, "Invalid setting increment", field.key)
+        if value % multiple:
+            raise Problem(Reason.INVALID, f"Expected a multiple of {multiple}", field.key)
 
 
 def resolve(descriptors: Sequence[Descriptor], overrides: Options) -> Options:

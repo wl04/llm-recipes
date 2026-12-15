@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 
 import pytest
 from textual.widgets import Checkbox, Collapsible, Input, Select
@@ -63,6 +64,25 @@ def test_apply_validates_whole_draft_before_returning_only_explicit_edits(
                 "old": "[blue]value",
             }
             assert draft == (("context", 12), ("old", "[blue]value"))
+
+    asyncio.run(run())
+
+
+def test_apply_requires_release_increment_before_submitting_numeric_edits() -> None:
+    async def run() -> None:
+        results: list[Options | None] = []
+        editor = SettingsEditor((replace(CONTEXT, multiple_of=4),), (), lambda _: None)
+        app = LauncherApp(Catalog())
+        async with app.run_test() as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            app.screen.query_one(Input).value = "9"
+            await pilot.press("ctrl+enter")
+            assert "Multiple of 4" in rendered(app)
+            assert not results
+            app.screen.query_one(Input).value = "12"
+            await pilot.press("ctrl+enter")
+            assert results == [(("context", 12),)]
 
     asyncio.run(run())
 

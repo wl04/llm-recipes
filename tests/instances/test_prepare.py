@@ -14,10 +14,12 @@ from tests.instances.external import DEVICE, External, Hardware, Process
 from tests.instances.test_runtime import approve, install, preview
 
 
-def selected(tmp_path: Path, run: External) -> tuple[Launcher, Profile]:
+def selected(
+    tmp_path: Path, run: External, filename: str = "model.gguf"
+) -> tuple[Launcher, Profile]:
     app = launcher(None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run)
     store = app.store.initialize()
-    source = tmp_path / "model.gguf"
+    source = tmp_path / filename
     source.write_bytes(gguf())
     key = approve(app, preview(app, Request("models.add", str(source))), "register")
     assert app.run_worker(key, 1).state == JobState.SUCCEEDED
@@ -25,6 +27,37 @@ def selected(tmp_path: Path, run: External) -> tuple[Launcher, Profile]:
     release = install(app, tmp_path / "source")
     draft = Draft("Local", variant.id, release, DEVICE.claim, 5190, "local-api")
     return app, app.profiles().create(draft)
+
+
+@pytest.mark.parametrize("name", ["model+variant.gguf", "x" * 250 + ".gguf"])
+def test_prepare_mounts_accepted_model_basenames_through_launch(tmp_path: Path, name: str) -> None:
+    run = External()
+    app, profile = selected(tmp_path, run, name)
+    job = approve(app, preview(app, Request("prepare", profile.id)), "prepare")
+
+    result = app.run_worker(job, 1)
+
+    assert result.state == JobState.SUCCEEDED, result.progress
+    assert "/model/" + name in next(iter(run.processes.values())).mounts
+    assert not preview(app, Request("instances.start", profile.id)).blockers
+
+
+def test_profile_rejects_misaligned_context_on_create_edit_and_import(tmp_path: Path) -> None:
+    from llm_recipes.application.profiles.portable import export_profile, import_profile
+
+    app, profile = selected(tmp_path, External())
+    profiles = app.profiles()
+    invalid = replace(profile.draft, name="Misaligned", settings=(("context", 1025),))
+    portable = export_profile(profiles, profile.id).replace(b'"context":8192', b'"context":1025')
+
+    with pytest.raises(Problem) as error:
+        profiles.create(invalid)
+    assert error.value.reason == Reason.INVALID
+    with pytest.raises(Problem) as error:
+        profiles.edit(profile.id, 1, invalid)
+    assert error.value.reason == Reason.INVALID
+    assert profiles.get(profile.id) == profile
+    assert "Incompatible runtime settings" in import_profile(profiles, portable).blockers
 
 
 def test_memory_requires_one_positive_linux_total_when_assessing_host(tmp_path: Path) -> None:

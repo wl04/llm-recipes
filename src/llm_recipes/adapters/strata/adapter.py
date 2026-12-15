@@ -25,6 +25,7 @@ SETTINGS = (
         "tokens",
         1024,
         131072,
+        multiple_of=256,
     ),
     Setting(
         "vision",
@@ -81,8 +82,8 @@ def resolve(
     settings = effective_settings(SETTINGS, overrides)
     values = dict(settings)
     context = values["context"]
-    if type(context) is not int or context % 256:
-        raise Problem(Reason.INVALID, "Strata context must be a multiple of 256 tokens")
+    if type(context) is not int:
+        raise Problem(Reason.INVALID, "Expected an integer context")
     conversions: tuple[Conversion, ...] = (
         pack(inputs.bundle, inputs.variant, values["compat_bf16"] is True),
     )

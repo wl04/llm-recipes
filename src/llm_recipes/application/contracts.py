@@ -147,6 +147,7 @@ class Setting:
     choices: tuple[Scalar, ...] = ()
     requires: Options = ()
     advanced: bool = False
+    multiple_of: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

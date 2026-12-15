@@ -22,6 +22,8 @@ def bounds(setting: Setting, value: Scalar) -> str:
             return f"Minimum: {setting.minimum}"
         if setting.maximum is not None and value > setting.maximum:
             return f"Maximum: {setting.maximum}"
+        if setting.multiple_of and value % setting.multiple_of:
+            return f"Multiple of {setting.multiple_of} required"
     return ""
 
 
