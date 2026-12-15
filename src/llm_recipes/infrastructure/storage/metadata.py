@@ -179,6 +179,7 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
     names, types = set(), set()
     ranges: list[tuple[int, int]] = []
     experts: dict[str, tuple[int, int, int]] = {}
+    dense: dict[str, str] = {}
     for _ in range(count):
         name, rank = reader.text(), reader.uint(4)
         if (
@@ -202,6 +203,8 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         ranges.append((offset, offset + length))
         if re.fullmatch(r"blk\.[0-9]+\.ffn_(gate|up|down)_exps\.weight", name):
             experts[name] = (dtype, offset, length)
+        elif arch == "qwen4exp":
+            dense[f"strata.dense.{name}"] = ":".join(map(str, (dtype, *shape)))
     data_start = stream.tell() + (-stream.tell() % alignment)
     _layout(ranges, size - data_start, alignment)
     keys = (
@@ -216,6 +219,7 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         "split.tensors.count",
     )
     selected = {k: v for k, v in metadata.items() if k.endswith(keys)}
+    selected.update(dense)
     for name, (dtype, offset, length) in experts.items():
         selected[f"strata.expert.{name}"] = f"{shard}:{dtype}:{data_start + offset}:{length}"
     facts = tuple(sorted(selected.items()))

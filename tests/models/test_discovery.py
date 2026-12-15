@@ -11,6 +11,15 @@ from llm_recipes.infrastructure.storage.discovery import inspect_local
 from tests.models.fixtures import gguf, safetensors
 
 
+def test_scan_exposes_exact_physical_dense_layout_for_native_pack(tmp_path: Path) -> None:
+    source = tmp_path / "trunk.gguf"
+    source.write_bytes(gguf("qwen4exp", tensor="output_norm.weight", dtype=1))
+
+    (variant,) = inspect_local(source).variants
+
+    assert dict(variant.metadata)["strata.dense.output_norm.weight"] == "1:4"
+
+
 def test_scan_uses_measured_shard_extents_instead_of_claimed_expert_offsets(tmp_path: Path) -> None:
     name = "blk.3.ffn_gate_exps.weight"
     key = f"strata.expert.{name}"
