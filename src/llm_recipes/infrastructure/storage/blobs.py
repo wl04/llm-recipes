@@ -1,0 +1,228 @@
+"""Resumable content-addressed staging and no-replace publication on one filesystem."""
+
+import fcntl
+import hashlib
+import os
+import stat
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
+
+from llm_recipes.application.models.sources import PinnedFile
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.downloads import Response
+
+type Fetch = Callable[[PinnedFile, int], AbstractContextManager[Response]]
+_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+def _regular(fd: int, path: Path) -> os.stat_result:
+    info = os.fstat(fd)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_nlink != 1
+        or info.st_mode & 0o022
+        or not os.path.samestat(info, path.lstat())
+    ):
+        raise Problem(Reason.CHANGED, "Unsafe file in managed storage")
+    return info
+
+
+@contextmanager
+def _storage_errors() -> Iterator[None]:
+    try:
+        yield
+    except BlockingIOError as exc:
+        raise Problem(Reason.BLOCKED, "Artifact has an active writer") from exc
+    except OSError as exc:
+        raise Problem(Reason.UNAVAILABLE, "Artifact storage unavailable") from exc
+
+
+@dataclass(frozen=True)
+class Blobs:
+    root: Path
+    identity: Callable[[], str]
+    store: str
+    fetch: Fetch
+
+    @property
+    def directory(self) -> Path:
+        return self.root / "blobs"
+
+    def _check(self, fd: int | None = None) -> None:
+        if self.identity() != self.store or self.directory.resolve() != self.directory:
+            raise Problem(Reason.CHANGED, "Artifact store changed")
+        if fd is not None:
+            info = os.fstat(fd)
+            if (
+                not os.path.samestat(info, self.directory.lstat())
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o022
+                or info.st_dev != self.root.stat().st_dev
+            ):
+                raise Problem(Reason.CHANGED, "Artifact directory changed")
+
+    def available(self, file: PinnedFile) -> bool:
+        path = self.directory / file.sha256
+        with _storage_errors():
+            self._check()
+            try:
+                directory = os.open(self.directory, os.O_DIRECTORY | _FLAGS)
+            except FileNotFoundError:
+                return False
+            try:
+                self._check(directory)
+                try:
+                    fd = os.open(file.sha256, os.O_RDONLY | _FLAGS, dir_fd=directory)
+                except FileNotFoundError:
+                    return False
+                with os.fdopen(fd, "rb") as stream:
+                    before = _regular(fd, path)
+                    if (
+                        before.st_size != file.size
+                        or hashlib.file_digest(stream, "sha256").hexdigest() != file.sha256
+                        or _regular(fd, path).st_ctime_ns != before.st_ctime_ns
+                    ):
+                        raise Problem(Reason.CHANGED, "Cached content changed", file.name)
+                self._check(directory)
+            finally:
+                os.close(directory)
+            return True
+
+    def acquire(
+        self,
+        file: PinnedFile,
+        *,
+        offline: bool = False,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> Path:
+        path = self.directory / file.sha256
+        if self.available(file):
+            return path
+        if offline:
+            raise Problem(Reason.BLOCKED, "Missing offline artifact", file.name)
+        with self._writer(file) as directory:
+            if not self.available(file):
+                self._publish(directory, file, cancelled)
+        if not self.available(file):
+            raise Problem(Reason.UNCERTAIN, "Published file unavailable", file.name)
+        return path
+
+    @contextmanager
+    def _writer(self, file: PinnedFile) -> Iterator[int]:
+        with _storage_errors():
+            self._check()
+            self.directory.mkdir(mode=0o700, exist_ok=True)
+            directory = os.open(self.directory, os.O_DIRECTORY | _FLAGS)
+            try:
+                self._check(directory)
+                lock = os.open(
+                    file.sha256 + ".lock", os.O_CREAT | os.O_RDWR | _FLAGS, 0o600, dir_fd=directory
+                )
+                try:
+                    _regular(lock, self.directory / (file.sha256 + ".lock"))
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    yield directory
+                finally:
+                    os.close(lock)
+            finally:
+                os.close(directory)
+
+    def recover(self, file: PinnedFile) -> None:
+        """Complete the link-to-unlink gap only for two names of the verified inode."""
+        partial = file.sha256 + ".part"
+        with self._writer(file) as directory:
+            fd = os.open(file.sha256, _FLAGS | os.O_RDONLY, dir_fd=directory)
+            with os.fdopen(fd, "rb") as stream:
+                before = os.fstat(fd)
+                if (
+                    not stat.S_ISREG(before.st_mode)
+                    or before.st_nlink != 2
+                    or before.st_uid != os.getuid()
+                    or before.st_mode & 0o022
+                    or before.st_size != file.size
+                    or hashlib.file_digest(stream, "sha256").hexdigest() != file.sha256
+                ):
+                    raise Problem(Reason.CHANGED, "Unproven published content")
+                self._check(directory)
+                try:
+                    for name in (partial, file.sha256):
+                        entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                        if (
+                            not os.path.samestat(before, entry)
+                            or before.st_ctime_ns != entry.st_ctime_ns
+                        ):
+                            raise Problem(Reason.CHANGED, "Published links changed")
+                    os.unlink(partial, dir_fd=directory)
+                    os.fsync(directory)
+                except OSError as exc:
+                    raise Problem(Reason.UNCERTAIN, "Check published links") from exc
+
+    def _publish(self, directory: int, file: PinnedFile, cancelled: Callable[[], bool]) -> None:
+        partial = file.sha256 + ".part"
+        path = self.directory / partial
+        fd = os.open(partial, os.O_RDWR | os.O_CREAT | _FLAGS, 0o600, dir_fd=directory)
+        with os.fdopen(fd, "r+b") as stream:
+            _regular(fd, path)
+            self._transfer(stream, file, cancelled)
+            stream.flush()
+            stream.seek(0)
+            before = _regular(fd, path)
+            if (
+                before.st_size != file.size
+                or hashlib.file_digest(stream, "sha256").hexdigest() != file.sha256
+            ):
+                self._check(directory)
+                _regular(fd, path)
+                stream.truncate(0)
+                raise Problem(Reason.FAILED, "Artifact checksum mismatch", file.name)
+            os.fsync(fd)
+            self._check(directory)
+            if _regular(fd, path).st_ctime_ns != before.st_ctime_ns or cancelled():
+                raise Problem(Reason.UNCERTAIN, "Staging interrupted", file.name)
+            try:
+                os.link(
+                    partial,
+                    file.sha256,
+                    src_dir_fd=directory,
+                    dst_dir_fd=directory,
+                    follow_symlinks=False,
+                )
+            except FileExistsError:
+                return
+            try:
+                os.fsync(directory)
+                if not os.path.samestat(os.fstat(fd), path.lstat()):
+                    raise Problem(Reason.UNCERTAIN, "Partial file changed during publication")
+                os.unlink(partial, dir_fd=directory)
+                os.fsync(directory)
+            except OSError as exc:
+                raise Problem(
+                    Reason.UNCERTAIN, "Check publication before retry", file.name
+                ) from exc
+
+    def _transfer(self, stream: BinaryIO, file: PinnedFile, cancelled: Callable[[], bool]) -> None:
+        offset = stream.seek(0, os.SEEK_END)
+        if offset > file.size:
+            raise Problem(Reason.CHANGED, "Partial content exceeds approved size", file.name)
+        if offset == file.size:
+            return
+        if cancelled():
+            raise Problem(Reason.BLOCKED, "Transfer cancelled", file.name)
+        with self.fetch(file, offset) as response:
+            response.require(file, offset)
+            while True:
+                if cancelled():
+                    raise Problem(Reason.BLOCKED, "Transfer cancelled", file.name)
+                chunk = response.body.read(min(1 << 20, file.size - offset + 1))
+                if not chunk:
+                    break
+                offset += len(chunk)
+                if offset > file.size:
+                    raise Problem(Reason.FAILED, "Download exceeded approved size", file.name)
+                stream.write(chunk)
+        if offset != file.size:
+            raise Problem(Reason.FAILED, "Incomplete download", file.name, "Review retry")
