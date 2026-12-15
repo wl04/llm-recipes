@@ -12,13 +12,14 @@ from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.application.runtimes.workspace import (
     Comparison,
     Family,
+    Release,
     RuntimeWorkspace,
     Selection,
 )
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
-from llm_recipes.tui.navigation.registry import Action
+from llm_recipes.tui.navigation.registry import Action, lookup
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.view import ReviewScreen
@@ -47,6 +48,7 @@ class Versions(Inspection[Family]):
         self.family = family
         self.catalog: Family | None = None
         self.target: Target | None = None
+        self.blocked_comparison: Release | None = None
         self.form = RuntimeChoices()
         self.comparison = Static()
         self.comparison.display = False
@@ -70,6 +72,7 @@ class Versions(Inspection[Family]):
         if not self.active:
             return
         self.catalog = None
+        self.blocked_comparison = None
         self.comparison.display = False
         self.present("Reading registered bundles…", "Checking selection")
         super().reload(manual=manual)
@@ -104,9 +107,18 @@ class Versions(Inspection[Family]):
 
     def update_actions(self) -> None:
         if self.catalog and self.form.display and self.form.release:
+            interactive = (
+                self.blocked_comparison == self.form.release and self.reads.authenticate is not None
+            )
+            if interactive:
+                action = lookup("versions.authenticate")
+                status = f"{action.binding.upper()}: {action.label}"
+            else:
+                status = self.form.status()
             self.present(
                 f"{identity(self.form.release)}\n{overview(self.catalog)}",
-                self.form.status(),
+                status,
+                interactive=interactive,
                 actions=("select", "compare", *self.form.selections()),
             )
 
@@ -126,6 +138,9 @@ class Versions(Inspection[Family]):
     def dispatch(self, item: Action) -> None:
         if not self.active or not item.availability(self.context):
             return
+        if item.command == "authenticate" and self.blocked_comparison:
+            self.authenticate_comparison(self.blocked_comparison)
+            return
         if item.context != "form":
             super().dispatch(item)
             return
@@ -140,22 +155,41 @@ class Versions(Inspection[Family]):
             self.reads.stop()
             self.app.push_screen(ResourcePicker(releases, self.target), self.choose)
         elif item.command == "compare" and self.form.release:
-            self.comparison.update("Comparing preparation evidence…")
-            self.comparison.display = True
             self.set_focus(self.viewport)
             self.viewport.scroll_home(animate=False)
-            self.reads.start(partial(self.workspace.compare, self.form.release), self.compared)
+            self.compare(self.form.release)
         elif selection := self.form.selections().get(item.id.removeprefix("versions.")):
             self.review(selection)
 
-    def compared(self, result: tuple[Comparison, ...] | Problem) -> None:
-        if self.active:
-            text = (
-                f"Cannot compare: {explain(result)}"
-                if isinstance(result, Problem)
-                else comparison_text(result)
-            )
-            self.comparison.update(Text(text))
+    def authenticate_comparison(self, release: Release) -> None:
+        self.reads.stop()
+        error = self.reads.challenge()
+        if not self.active or self.blocked_comparison != release or self.form.release != release:
+            return
+        if error:
+            self.message, self.tone = error, "failed"
+            self.present_bar()
+        else:
+            self.compare(release)
+
+    def compare(self, release: Release) -> None:
+        self.blocked_comparison = None
+        self.update_actions()
+        self.comparison.update("Comparing preparation evidence…")
+        self.comparison.display = True
+        self.reads.start(partial(self.workspace.compare, release), partial(self.compared, release))
+
+    def compared(self, release: Release, result: tuple[Comparison, ...] | Problem) -> None:
+        if not self.active or self.form.release != release:
+            return
+        if isinstance(result, Problem):
+            text = f"Cannot compare: {explain(result)}"
+            if result.reason == Reason.INTERACTIVE:
+                self.blocked_comparison = release
+                self.update_actions()
+        else:
+            text = comparison_text(result)
+        self.comparison.update(Text(text))
 
     def review(self, selection: Selection) -> None:
         purpose = ""

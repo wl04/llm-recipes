@@ -289,6 +289,8 @@ class RuntimeWorkspace:
                 updates.Profile(profile.id, current.runtime), proposal.runtime, resolve
             )
         except Problem as problem:
+            if problem.reason == Reason.INTERACTIVE:
+                raise
             return Comparison(profile, current.id, None, problem.detail)
         reason = "" if impact else "Cannot compare: missing or incompatible preparation evidence"
         return Comparison(profile, current.id, impact, reason)
