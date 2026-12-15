@@ -111,7 +111,7 @@ class Engine:
                 Device(self.gpu, 50000, 100, 10, (71,), 4),
                 Device("host", 10000, 100, 10, (), 0),
             )
-            return Demand(context, 1, 16, "dense", devices, (), "CPU fixture")
+            return Demand(context, 1, 16, "dense", devices, (), "CPU fixture", settings=values)
 
         supported = {"compatible": True, "unsupported": False, "unknown": None}
         assessment = Selection(self.source, self.release, (self.gpu,), SETTINGS).assess(

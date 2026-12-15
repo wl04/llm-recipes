@@ -63,12 +63,22 @@ class Selection:
         )
         request = demand(config.effective)
         devices = tuple(d.name for d in request.devices if d.name != "host")
+        workload = {
+            "context": request.context,
+            "slots": request.slots,
+            "concurrency": request.slots,
+            "cache_bits": request.cache_bits,
+        }
         if (
             devices != self.devices
             or request.model not in ("", self.model)
             or request.runtime not in ("", self.release)
             or request.hardware not in ("", self.target.hardware)
-            or (request.settings and canonical(request.settings) != canonical(config.effective))
+            or canonical(request.settings) != canonical(config.effective)
+            or any(
+                key in workload and canonical(value) != canonical(workload[key])
+                for key, value in config.effective
+            )
         ):
             raise Problem(Reason.CHANGED, "Placement does not match selection")
         constraints = checks(config.effective)

@@ -55,7 +55,7 @@ class Controls:
         if self.offline and any("network" in step.access for step in review.steps):
             raise Problem(Reason.BLOCKED, "Operation requires upstream access")
         if review.operation in INTENTS:
-            return original(review)
+            return replace(original(review), offline=self.offline or review.offline)
         if review.operation == "runtimes.install":
             source = dict(review.steps[0].inputs).get("source")
             if not isinstance(source, str):
@@ -67,11 +67,24 @@ class Controls:
         parent = dict(review.facts).get("retry_job")
         if isinstance(parent, str):
             original = self.inspect_job(parent)
-            return self.retry_failed(parent, original.revision)
-        request = self._original(review)
-        if review.operation in INTENTS:
-            return self._planner().plan(request, approved=review, job=job)
-        return self.plan(request)
+            restricted = replace(self, offline=self.offline or review.offline)
+            fresh = restricted.retry_failed(parent, original.revision)
+        else:
+            request = self._original(review)
+            if review.operation not in INTENTS:
+                return self.plan(request)
+            fresh = self._planner().plan(request, approved=review, job=job)
+        # A stricter caller can execute an unchanged local approval. Resolve under
+        # the effective restriction first, then compare all other material facts.
+        if (
+            self.offline
+            and not review.offline
+            and fresh.offline
+            and replace(fresh, offline=False).digest == review.digest
+            and not any("network" in step.access for step in fresh.steps)
+        ):
+            return review
+        return fresh
 
     @property
     def admission(self) -> Admission:

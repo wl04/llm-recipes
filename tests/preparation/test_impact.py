@@ -72,3 +72,31 @@ def test_compare_reports_per_profile_release_impact_without_switching_profiles()
     assert second.impact is not None
     assert not second.impact.conversions
     assert all(engine.release == CURRENT.bundle for engine in engines.values())
+
+
+@pytest.mark.parametrize("issue", ["unresolved", "unavailable"])
+def test_compare_keeps_other_profile_impacts_when_one_input_is_unresolved(issue: str) -> None:
+    from llm_recipes.application.preparation import Target
+    from llm_recipes.application.preparation.impact import project_update
+    from llm_recipes.domain.contracts import Problem, Reason
+    from llm_recipes.domain.preparation import Need, State
+
+    def resolve(profile: str, runtime: Runtime) -> Target:
+        target = Engine(release=runtime.bundle).resolve(PREPARE)
+        if profile == "one":
+            if issue == "unavailable":
+                raise Problem(Reason.UNAVAILABLE, "Cannot open model")
+            return replace(target, needs=(Need("model", "weights", State.UNKNOWN),))
+        return target
+
+    (proposal,) = compare(
+        (CURRENT,),
+        RELEASES,
+        (Profile("one", CURRENT), Profile("two", CURRENT)),
+        project=lambda profile, runtime: project_update(profile, runtime, resolve),
+    )
+
+    first, second = proposal.profiles
+    assert first.impact is None
+    assert second.impact is not None
+    assert second.impact.restart

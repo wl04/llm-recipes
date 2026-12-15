@@ -51,13 +51,18 @@ def project_update(
     profile: Profile, proposed: Runtime, resolve: Callable[[str, Runtime], Target]
 ) -> Impact | None:
     """Return unknown when either exact selection cannot be established."""
-    current = resolve(profile.id, profile.runtime)
-    candidate = resolve(profile.id, proposed)
-    for target, pin in ((current, profile.runtime), (candidate, proposed)):
-        if (
-            dict(target.identity).get("release") != pin.bundle
-            or target.compatibility in ("unsupported", "unknown")
-            or target.blockers
-        ):
+    try:
+        current = resolve(profile.id, profile.runtime)
+        candidate = resolve(profile.id, proposed)
+        for target, pin in ((current, profile.runtime), (candidate, proposed)):
+            if (
+                dict(target.identity).get("release") != pin.bundle
+                or target.compatibility in ("unsupported", "unknown")
+                or target.blockers
+            ):
+                return None
+        return impact(current, candidate)
+    except Problem as exc:
+        if exc.reason in (Reason.UNAVAILABLE, Reason.MISSING, Reason.CHANGED, Reason.UNSUPPORTED):
             return None
-    return impact(current, candidate)
+        raise

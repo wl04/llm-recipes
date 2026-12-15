@@ -77,3 +77,25 @@ def test_retry_approves_only_confirmed_failure_with_explicit_digest(
     receipt = json.loads(capsys.readouterr().out)["result"]
     assert app.run_worker(receipt["job_id"], 1).state == JobState.SUCCEEDED
     assert [w.step.target for w in engine.attempts] == ["projector", "image", "image"]
+
+
+def test_approve_requires_fresh_digest_when_another_writer_completed_a_reusable_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.preparation.test_execution import admit
+
+    app = start(tmp_path, Engine(reuse=True))
+    monkeypatch.setattr(bootstrap, "launcher", lambda *args, **kwargs: app)
+    args = ["--json", "prepare", "one"]
+    assert main(args, authority=app.store.authority) == 0
+    digest = json.loads(capsys.readouterr().out)["result"]["digest"]
+    other = admit(app, BUILD, "writer")
+    assert app.run_worker(other.job_id, 1).state == JobState.SUCCEEDED
+
+    code = main(
+        [*args, "--approve", digest, "--submission-id", "later"], authority=app.store.authority
+    )
+
+    assert code != 0
+    assert "changed" in capsys.readouterr().out
+    assert not app.jobs.inspect_submission("later")

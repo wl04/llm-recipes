@@ -202,6 +202,11 @@ def _review(
         baseline = sum(item.partial for item in needs)
         budget = replace(budget, peak=peak, additional=None if peak is None else peak - baseline)
     estimate = replace(target.estimate, peak_disk=budget.peak) if target.estimate else None
+    if budget.peak is None:
+        if "Unknown peak staging space" not in blockers:
+            blockers.append("Unknown peak staging space")
+        if estimate:
+            estimate = replace(estimate, fit="unknown")
     facts: Options = (
         ("request", canonical(dict(request.options))),
         ("identity", canonical(dict(target.identity))),
@@ -235,6 +240,24 @@ def _completed(job: Job | None) -> dict[str, Options]:
         for step, progress in zip(job.review.steps, job.progress, strict=True)
         if progress.state == "succeeded"
     }
+
+
+def _projection(approved: Review, item: Need) -> Need:
+    raw = dict(approved.facts).get("resources")
+    if isinstance(raw, str):
+        resources = document(b'{"resources":' + raw.encode() + b"}")["resources"]
+        if isinstance(resources, list):
+            for row in resources:
+                if isinstance(row, dict) and row.get("key") == item.key:
+                    return replace(
+                        item,
+                        state=State(row["state"]),
+                        partial=row["partial"],
+                        reason=row["reason"],
+                        remedy=row["remedy"],
+                        scratch=row["scratch"],
+                    )
+    raise Problem(Reason.CHANGED, "Missing approved resource", item.key)
 
 
 def _retry(parent: Job, needs: list[Need], pinned: list[Output]) -> list[Need]:
@@ -303,6 +326,8 @@ class Planner:
                     # an unproduced dependency of the original review to a new external output.
                     if receipt is not None:
                         observed[item.key] = result
+                        if approved is not None:
+                            resource = _projection(approved, item)
                     elif item.key not in planned or not step.allow_reuse:
                         pinned.append(result)
                         observed[item.key] = result

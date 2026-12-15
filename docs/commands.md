@@ -44,6 +44,8 @@ Managed downloads require a private local filesystem with hard links, advisory l
 
 Compare transfer bytes, peak disk, additional space beyond existing partials, and the per-device memory estimate. An unknown value is not zero. A predicted overrun is a warning; missing critical evidence blocks approval. Review each step's inputs, access and reuse policy. A verified cache hit can make a new review a no-op. No-op and blocked reviews cannot be submitted.
 
+The CLI reconstructs the preview from the current inputs. If a different writer has already completed a reusable step, run the preview again and approve its new digest. An open TUI review retains the original plan and can accept the exact verified output when that plan explicitly permits reuse.
+
 In **Profiles**, select a preparable row and press `p`. Use **Resources & details** to inspect the plan. **Approve preparation** submits exactly that review. If material facts change, use **View changes** and make a new decision. **Check submission** looks up an unanswered submission without creating work. Keep the displayed submission ID for lookup if you leave the application. **History cleared** confirms earlier admission and disposition even though the detail is gone.
 
 Use `jobs retry ID --revision N` or **Jobs → Review failed…** for a confirmed failure. Review the recalculated costs and submit separately. Retry does not run the remaining unstarted steps. If a failed producer or a required input changed, review the full operation instead. The launcher retains the parent detail while an admitted retry needs it.

@@ -147,3 +147,23 @@ def test_plan_preserves_larger_or_unknown_staging_requirement_from_adapter(
     assert dict(review.facts)["peak_disk"] == staging
     assert dict(review.facts)["additional_disk"] == staging
     assert json.loads(str(dict(review.facts)["estimate"]))["peak_disk"] == staging
+    if staging is None:
+        assert json.loads(str(dict(review.facts)["estimate"]))["fit"] == "unknown"
+        assert any("staging" in reason for reason in review.blockers)
+
+
+def test_plan_blocks_fit_when_conversion_scratch_is_unknown() -> None:
+    class UnknownScratch(Engine):
+        def resolve(self, request: Request) -> Target:
+            target = super().resolve(request)
+            needs = tuple(
+                replace(item, scratch=None) if item.key == "packed" else item
+                for item in target.needs
+            )
+            return replace(target, needs=needs)
+
+    review = Planner("store", UnknownScratch()).plan(PREPARE)
+
+    assert json.loads(str(dict(review.facts)["estimate"]))["fit"] == "unknown"
+    assert dict(review.facts)["additional_disk"] is None
+    assert review.blockers

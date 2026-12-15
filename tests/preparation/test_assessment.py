@@ -27,6 +27,7 @@ def demand(options: Options) -> Demand:
         (GPU, HOST),
         (),
         "fixture",
+        settings=options,
         extras=(Allocation("host", "temporary", 1, "metadata", upper_bytes=3),),
     )
 
@@ -94,3 +95,22 @@ def test_assess_refuses_placement_for_other_hardware() -> None:
 
     with pytest.raises(Problem):
         selection.assess((), demand, lambda _: (CHECK,))
+
+
+@pytest.mark.parametrize("wrong", ["context", "slots", "settings"])
+def test_assess_refuses_demand_that_does_not_model_effective_workload(wrong: str) -> None:
+    from llm_recipes.application.preparation.assessment import Selection
+
+    slots = Setting("slots", "Slots", "int", 2, "Parallel requests", ("capacity",))
+    selection = Selection("model", "bundle-1", (GPU.name,), (CONTEXT, slots))
+
+    def stale(options: Options) -> Demand:
+        return replace(
+            demand(options),
+            context=8 if wrong == "context" else 20,
+            slots=1 if wrong == "slots" else 2,
+            settings=() if wrong == "settings" else options,
+        )
+
+    with pytest.raises(Problem):
+        selection.assess((("context", 20),), stale, lambda _: (CHECK,))
