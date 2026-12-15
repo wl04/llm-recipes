@@ -31,6 +31,7 @@ from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation import Provider
 from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.application.profiles import Profiles
+from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.application.runtimes.adapters import Adapter
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
@@ -62,6 +63,7 @@ from llm_recipes.infrastructure.processes import (
     installation_runner,
     require_installation_state,
 )
+from llm_recipes.infrastructure.profile_files import read_profile, welcome, write_profile
 from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
@@ -215,6 +217,19 @@ class Launcher:
             return provider.settings
 
         return Profiles(Catalog(self.store, store), settings, self.host.gpus)
+
+    def editor(self) -> ProfileWorkspace:
+        identity = self.store.identity()
+        catalog = Catalog(self.store, identity)
+        return ProfileWorkspace(
+            self.profiles(),
+            self.materials(identity),
+            _adapter,
+            self.host.memory,
+            partial(welcome, catalog, self.host),
+            read_profile,
+            partial(write_profile, self.store),
+        )
 
     def runtime(self, materials: Materials) -> Preparation:
         images = ManagedImages(

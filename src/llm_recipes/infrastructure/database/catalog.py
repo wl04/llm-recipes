@@ -39,6 +39,18 @@ class Catalog:
         if db.execute("SELECT uuid FROM store").fetchone()[0] != self.identity:
             raise Problem(Reason.CHANGED, "Resource store changed")
 
+    def empty(self) -> bool:
+        """Confirm first use in a single authoritative database snapshot."""
+        with self.store.read() as db:
+            self._require(db)
+            return (
+                db.execute(
+                    "SELECT 1 FROM resources UNION ALL SELECT 1 FROM receipts "
+                    "UNION ALL SELECT 1 FROM jobs UNION ALL SELECT 1 FROM endpoints LIMIT 1"
+                ).fetchone()
+                is None
+            )
+
     def get(self, key: str) -> Resource:
         with self.store.read() as db:
             self._require(db)

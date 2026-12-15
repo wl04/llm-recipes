@@ -2,7 +2,6 @@
 
 import argparse
 import os
-import stat
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -44,32 +43,6 @@ def configure(command: argparse.ArgumentParser) -> None:
             parser.add_argument("--assets", help="Replace role to variant ID mapping (JSON)")
 
 
-def _read(path: Path) -> bytes:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise Problem(Reason.INVALID, "Expected a regular profile file")
-            return stream.read((1 << 20) + 1)
-    except OSError as exc:
-        raise Problem(Reason.UNAVAILABLE, "Cannot read portable profile") from exc
-
-
-def _write(path: Path, content: bytes) -> None:
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(fd)
-    except FileExistsError as exc:
-        raise Problem(Reason.CONFLICT, "Choose a new output file") from exc
-    except OSError as exc:
-        raise Problem(
-            Reason.UNAVAILABLE, "Cannot export profile; check for incomplete output"
-        ) from exc
-
-
 def _draft(profiles: Profiles, args: argparse.Namespace) -> Draft:
     from llm_recipes.application.profiles import Draft
 
@@ -107,7 +80,6 @@ def _draft(profiles: Profiles, args: argparse.Namespace) -> Draft:
 
 def run(app: Launcher, args: argparse.Namespace) -> dict[str, object]:
     from llm_recipes.application.contracts import Workspace
-    from llm_recipes.application.profiles.portable import export_profile, import_profile
 
     profiles = app.profiles()
     match args.action:
@@ -127,9 +99,9 @@ def run(app: Launcher, args: argparse.Namespace) -> dict[str, object]:
             profiles.remove(args.id, args.revision)
             return {"removed": args.id}
         case "export":
-            _write(args.output, export_profile(profiles, args.id))
+            app.editor().export(args.id, None, args.output)
             return {"exported": args.id}
         case "import":
-            return asdict(import_profile(profiles, _read(args.file)))
+            return asdict(app.editor().load(args.file))
         case _:
             raise Problem(Reason.INVALID, "Unknown profile command")

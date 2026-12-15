@@ -7,6 +7,7 @@ from llm_recipes.application.models import Variant
 from llm_recipes.application.preparation import Target, verification_targets
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.profiles import Profile, Profiles
+from llm_recipes.application.profiles.workspace import resolve_plan
 from llm_recipes.application.runtimes.adapters import Plan, Select
 from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Problem, Reason, Step, canonical, digest
@@ -53,23 +54,10 @@ class Preparation:
         devices = tuple(d for d in self.host.gpus() if d.claim == draft.device)
         if devices != (profile.hardware,):
             raise Problem(Reason.CHANGED, "Review the selected GPU again")
-        inputs = materials.inputs(draft.model, draft.release, devices)
-        assets = dict(draft.assets)
-        adapter = self.adapter(inputs.bundle)
-        if assets.keys() - dict(adapter.assets).keys():
-            raise Problem(Reason.UNSUPPORTED, "Unexpected assets for selected runtime")
-        variants = {"pack": inputs.variant}
-        ids = {"pack": draft.model, **assets}
-        for role, setting in adapter.assets:
-            if dict(profile.effective).get(setting) and role in assets:
-                variants[role] = materials.variant(assets[role])
-        plan = adapter.resolve(
-            inputs, draft.settings, variants, self.host.memory(), draft.served_id
-        )
-        if plan.model_id != draft.served_id:
-            raise Problem(Reason.CHANGED, "Different model identifier selected")
-        if canonical(plan.assessment.configuration.effective) != canonical(profile.effective):
-            raise Problem(Reason.CHANGED, "Effective settings changed; review profile")
+        evidence, adapter, plan = resolve_plan(materials, profile, self.adapter, self.host.memory)
+        inputs = evidence.inputs
+        variants = {"pack": inputs.variant, **dict(evidence.assets)}
+        ids = {"pack": draft.model, **dict(draft.assets)}
         engine = images.docker.access()
         runtime = images.target(draft.release, inputs.bundle, engine)
         installation = runtime.needs[-1].key

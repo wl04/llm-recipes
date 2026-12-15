@@ -29,6 +29,7 @@ class Imported:
     draft: Draft | None
     blockers: tuple[str, ...]
     requirements: str
+    matches: tuple[tuple[str, str], ...] = ()
 
 
 def _settings(raw: object) -> Options:
@@ -74,8 +75,10 @@ def _files(catalog: Resources, variant: Resource) -> list[dict[str, object]]:
     return sorted(files, key=canonical)
 
 
-def export_profile(profiles: Profiles, key: str) -> bytes:
+def export_profile(profiles: Profiles, key: str, revision: int | None = None) -> bytes:
     profile = profiles.get(key)
+    if revision is not None and profile.revision != revision:
+        raise Problem(Reason.CHANGED, "Profile changed before export")
     draft = profile.draft
     catalog = profiles.catalog
     assets = {
@@ -161,6 +164,11 @@ def import_profile(profiles: Profiles, content: bytes) -> Imported:
     devices = [g.claim for g in profiles.devices() if g.gfx == gfx and g.vram_bytes >= vram]
     if len(devices) != 1:
         blockers.append("Select one matching device" if devices else "No matching device")
+    resolved = dict(local)
+    if len(releases) == 1:
+        resolved["release"] = releases[0]
+    if len(devices) == 1:
+        resolved["device"] = devices[0]
     draft = None
     if not blockers:
         draft = Draft(
@@ -173,4 +181,4 @@ def import_profile(profiles: Profiles, content: bytes) -> Imported:
             settings,
             tuple(sorted(local.items())),
         )
-    return Imported(draft, tuple(blockers), canonical(raw))
+    return Imported(draft, tuple(blockers), canonical(raw), tuple(sorted(resolved.items())))
