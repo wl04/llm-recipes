@@ -13,11 +13,32 @@ The following contracts govern the implementation lanes. Commands appear in help
 | Intent | Syntax |
 | --- | --- |
 | Storage and inspection | `init`, `doctor [--profile ID]`, `tui` |
-| Models | `models add PATH`, `models acquire ID` |
-| Runtimes | `runtimes install BUNDLE --digest SHA256 [--strategy auto\|prebuilt\|build]` |
+| Models | `models list`, `models add PATH`, `models acquire MANIFEST.json` |
+| Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256` |
 | Profiles | `profiles create NAME --model ID --runtime ID`, `profiles export ID --output FILE`, `profiles import FILE` |
 | Lifecycle | `prepare PROFILE`, `start PROFILE [--dry-run]`, `instances logs ID`, `instances stop ID` |
 | Evidence | `verify INSTANCE`, `benchmark INSTANCE [--preset NAME]` |
-| Jobs | `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID`, `jobs reconcile ID` |
+| Jobs | `jobs list`, `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID`, `jobs reconcile ID`, `jobs retry ID` |
 
 IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused default, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.
+
+## Local registration and acquisition
+
+Use `models add PATH` for a local file or directory. Check the candidate formats, architectures, quantization, missing shards and duplicate bytes. The operation registers external references. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
+
+For `models acquire MANIFEST.json`, supply an independently verified set of public HTTPS files. Each name is a single filename, not a relative path. Each size is an exact byte count. Supply the SHA-256 of the file body, not an ETag. This example illustrates the schema; it is not a downloadable model:
+
+```json
+{"schema":1,"files":[{"name":"weights.gguf","url":"https://example.invalid/revision/weights.gguf","size":240,"sha256":"bf22fbc05de8d23a452f4192614be1066c1f5964f92dd0a9da29f97ee416f486"}]}
+```
+
+Do not include secrets in paths or URLs. Redirects, credentials, query strings and unpinned repository downloads are unsupported. `--offline` blocks missing transfers but permits verified local reuse. The launcher does not treat equal content as proof of ownership. If publication stops between filesystem and database writes, inspect the Job and use **Reconcile**. A confirmed intermediate result does not authorize the remaining steps. Cancel blocked work and review a new operation to reuse verified bytes.
+
+`runtimes install BUNDLE --digest SHA256` accepts a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
+
+## Recover an interrupted submission
+
+1. Inspect the preview. For example, run `llm-recipes --offline --json models add /absolute/path/to/model`.
+2. To approve, repeat the same command with `--approve DIGEST --submission-id KEY`. Use the preview digest and a fresh key for this operation. Admission does not mean execution succeeded.
+3. If the response is lost, run `llm-recipes --json jobs submission KEY`. Keep the same key and digest. Do not resubmit if the store cannot confirm absence.
+4. Use `jobs show ID` or open the Job from the Jobs tab. `jobs resume ID` rechecks an eligible unclaimed operation. It cannot restart an uncertain effect. `jobs retry ID` previews only confirmed failures. `jobs reconcile ID` checks external evidence and can complete an interrupted publication. Cancelling a Job never deletes the registered source.

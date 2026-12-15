@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `c6aaeee` (Wave 0); planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Last verified on origin: `381bd3df57159c3dbd18f681fc5bbb2be51e2293` (Wave 1); planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -16,9 +16,15 @@ Review 2 (`2a0bd522`) confirmed six fixes and blocked on four remaining cases. `
 
 R1–R5 have database-level proofs. R1 cross-store removal and R3 activation are B6 checks. R2 client behavior and explicit transfer to a serving instance are B3b work. The installed shell is read-only. The worker race uses three process clients; CLI/UI-triggered recovery and effect-specific worker wiring are Wave 2.1 gates. No real adapter workflow has been established.
 
-## Wave 2.1 — next gate
+## Wave 2.1 — in progress
 
-Lead B2a and CLI/worker composition, B2b bundle and update comparison, U2a Jobs and observation/access policy. Freeze the resource snapshots after the offline inventory, trusted source and fake recovery matrix passes.
+Lead B2a and CLI/worker composition, `launcher-b2b` bundle and update comparison, `launcher-u2a` Jobs and observation/access policy. Both worker checkouts start at `381bd3d` in `~/Dev/worktrees/llm-launcher-{b2b,u2a}`, workflow `d443726d`. Freeze the resource snapshots after the offline inventory, trusted source and fake recovery matrix passes.
+
+Integrated B2b `4ab7772`–`b672efc` as `c3befb6`–`69da120` and U2a `32dd2f5`–`f541f67` as `7999f86`–`ce6c669`. Verified both owned trees matched the worker tips. B2a `bfe0ce6`, `f31115e`, `53b716d` and `fe794f4` cover bounded GGUF/safetensors reads, external snapshots, exact HTTPS pins and durable publication. See [dependency trials](launcher-dependency-evidence.md) and [command contracts](../commands.md). No new runtime dependencies. `488fb94` connects Jobs and foreground access. R4: Pilot and CLI race an intentionally delayed original against one durable approval. A separate process test exercises detached resume using an isolated authority. R6: local materialization is independent of Docker; image and update providers use CPU fixtures. Per-profile impacts are B2d work.
+
+Snapshot contract at `b39b2bb`: `Launcher.observe` gives local `Row` summaries without opening every model. Model details include `variants`, `bytes`, `ownership`, `profiles` and variant ID / label pairs. Runtime details include `releases`, `installations`, `profiles` and release ID / label pairs. `Launcher.materials(store).variant(id)` and `.release(id)` revalidate selected `Variant` and `Bundle` inputs. Job details include `steps`, `attempt`, `completed`, `started_at` and `ended_at`. `Operations` supplies review, admission, lookup and recovery to both interfaces.
+
+First gate: 421 passed in 43.66 s; 45.44 s total. Ruff lint/format, typos, ShellCheck, strict mypy (97 files), generated navigation and isolated sdist/wheel smoke passed. Auxiliary editor findings for older Python compatibility do not apply to 3.14. Bundle I/O exceptions propagate to the enclosing directory context manager. Some auxiliary checks remain inconclusive. Independent review `763bc99f` covers `381bd3d..b39b2bb`.
 
 Use the [backend](launcher-backend.md), [TUI](launcher-tui.md) and [libraries](launcher-libraries.md) plans as acceptance criteria. R1–R6 require integrated proofs at their owning gates. No operator reproduction supplied; synthetic scenarios are not proof of the original preparation failure.
 
