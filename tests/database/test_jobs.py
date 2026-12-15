@@ -31,6 +31,22 @@ def review(jobs: Jobs) -> Review:
     )
 
 
+def test_recent_includes_all_active_jobs_outside_the_terminal_window(
+    jobs: Jobs, review: Review
+) -> None:
+    history = jobs.admit(review, "completed")
+    jobs.cancel(history.job_id, 1)
+    active = {
+        jobs.admit(replace(review, claims=(f"image:{n}",)), f"queued-{n}").job_id
+        for n in range(101)
+    }
+
+    observed = jobs.recent()
+
+    assert {job.id for job in observed if not job.state.terminal} == active
+    assert observed[-1].id == history.job_id
+
+
 def _unchanged(review: Review) -> Review:
     return review
 

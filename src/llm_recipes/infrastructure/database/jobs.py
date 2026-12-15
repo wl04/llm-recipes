@@ -425,9 +425,14 @@ class Jobs:
         with self.store.read() as db:
             rows = db.execute(
                 "SELECT job FROM receipts JOIN jobs ON job=id "
-                "ORDER BY ended IS NULL DESC, admitted DESC LIMIT 100"
+                "WHERE ended IS NULL ORDER BY admitted DESC, job"
             )
-            return tuple(_load(db, row[0]) for row in rows)
+            active = tuple(_load(db, row[0]) for row in rows)
+            rows = db.execute(
+                "SELECT job FROM receipts JOIN jobs ON job=id "
+                "WHERE ended IS NOT NULL ORDER BY ended DESC, admitted DESC, job LIMIT 100"
+            )
+            return active + tuple(_load(db, row[0]) for row in rows)
 
     def admit(self, review: Review, submission_id: str) -> Receipt:
         receipt, _ = self.submit(review, submission_id)
