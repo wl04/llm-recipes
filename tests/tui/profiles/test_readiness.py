@@ -9,6 +9,7 @@ from llm_recipes.tui.observations.reads import active_inventory
 from tests.instances.external import External
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import approve, preview
+from tests.preparation.fixtures import Engine
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import rendered
@@ -88,3 +89,28 @@ def test_prepare_completion_restores_start_without_a_second_admission(tmp_path: 
 
     asyncio.run(exercise())
     assert len([j for j in backend.jobs.recent() if j.review.operation == "prepare"]) == 1
+
+
+def test_profile_requires_full_preparation_after_successful_image_only_retry(
+    tmp_path: Path,
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    engine = Engine(fail="image")
+    worker = replace(backend, preparation=engine)
+    review = preview(worker, Request("prepare", profile.id))
+    failure = worker.run_worker(approve(worker, review, "prepare"), 1)
+    assert failure.state == JobState.FAILED
+    engine.fail = ""
+    retry = worker.operations().retry_failed(failure.id, failure.revision)
+
+    result = worker.run_worker(approve(worker, retry, "retry"), 1)
+    (row,) = backend.observe(Workspace.PROFILES).rows
+
+    assert result.state == JobState.SUCCEEDED
+    assert [step.target for step in result.review.steps] == ["image"]
+    assert "packed" not in engine.outputs
+    assert row.key == profile.id
+    assert "Prepared" not in row.state
+    assert "Retry succeeded" in row.state
+    assert "Check preparation" in row.state
+    assert "prepare" in row.actions

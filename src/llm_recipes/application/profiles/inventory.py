@@ -53,7 +53,9 @@ def inventory(catalog: Resources, recent: tuple[Job, ...]) -> tuple[Row, ...]:
         job = _preparation(profile, recent)
         active = job is not None and not job.state.terminal
         state = "Check preparation"
-        if job:
+        if job and job.attempt > 1:
+            state = f"Retry {job.state}" + ("" if active else " / Check preparation")
+        elif job:
             state = (
                 "Prepared / recheck at Start"
                 if job.state == JobState.SUCCEEDED
