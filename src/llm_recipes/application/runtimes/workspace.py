@@ -236,6 +236,33 @@ class RuntimeWorkspace:
         )
         return Family(family.id, family.label, availability, tuple(rows))
 
+    def release(self, key: str) -> Release:
+        record = self.materials.models.catalog.get(key)
+        if record.kind != Kind.RELEASE:
+            raise Problem(Reason.INVALID, "Expected a runtime release")
+        family = self.family(_text(dict(record.inputs).get("family")))
+        for release in family.releases:
+            if release.id == key:
+                return release
+        raise Problem(Reason.CHANGED, "Selected release is no longer available")
+
+    def select(
+        self,
+        key: str,
+        strategy: Strategy,
+        targets: tuple[str, ...],
+        installation: str | None,
+    ) -> Selection:
+        release = self.release(key)
+        consumers = {p.id: p for p in release.profiles}
+        images = {i.id: i for i in release.installations}
+        try:
+            profiles = tuple(consumers[target] for target in targets)
+            image = images[installation] if installation is not None else None
+        except KeyError as exc:
+            raise Problem(Reason.CHANGED, "Select profiles and an image from this release") from exc
+        return Selection(release, strategy, profiles, image)
+
     def compare(self, release: Release) -> tuple[Comparison, ...]:
         """Compare an explicit local proposal without implying it is newer or stable."""
         record = self.materials.models.catalog.get(release.id)
@@ -308,9 +335,13 @@ class RuntimeWorkspace:
     ) -> Review:
         request = Request("runtimes.install", str(source), (("digest", check_sha256(digest)),))
         review = operations.preview(request, snapshot)
+        self.guard_register(source, digest, review)
+        return review
+
+    def guard_register(self, source: Path, digest: str, review: Review) -> None:
         if (
             review.store != self.materials.models.store
-            or review.operation != request.operation
+            or review.operation != "runtimes.install"
             or review.target != digest
             or len(review.steps) != 1
             or review.steps[0].kind != "materialize-bundle"
@@ -319,4 +350,3 @@ class RuntimeWorkspace:
             or dict(review.steps[0].inputs).get("source") != str(source)
         ):
             raise Problem(Reason.CHANGED, "Bundle registration changed")
-        return review

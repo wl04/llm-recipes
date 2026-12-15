@@ -67,6 +67,8 @@ def test_register_reviews_only_trusted_bundle_before_publication(tmp_path: Path)
 
     assert mismatch.value.reason == Reason.CHANGED
     assert review == bundle.review(snapshot.store, offline=False)
+    with pytest.raises(Problem, match="registration changed"):
+        service.guard_register(path / "other", bundle.sha256, review)
     assert not service.profiles.catalog.list(Kind.RUNTIME)
     result = app.run_worker(approve(app, review, "bundle"), 1)
     assert result.state == JobState.SUCCEEDED
