@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -43,14 +44,43 @@ def inventory(directory: Path) -> Path:
 def smoke(work: Path) -> None:
     subprocess.run(["uv", "build", "--out-dir", work], cwd=ROOT, check=True)
     wheel = inventory(work)
+    kit = work / "kit"
+    house = os.getenv("LLM_RECIPES_WHEELHOUSE")
+    builder = ROOT / "scripts/build_release.py"
+    trusted = subprocess.run(
+        [
+            sys.executable,
+            builder,
+            "--dist",
+            work,
+            "--output",
+            kit,
+            *(["--wheelhouse", house] if house else ["--fetch"]),
+        ],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+        timeout=360,
+    ).stdout.strip()
     env = work / "isolated"
     python = env / "bin/python"
     cli = env / "bin/llm-recipes"
     subprocess.run(["uv", "venv", "--python", "3.14", env], cwd=work, check=True)
-    install = ["uv", "pip", "install", "--python", str(python)]
+    install = [
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        str(python),
+        "--no-index",
+        "--find-links",
+        str(kit),
+    ]
     subprocess.run(
         [
             *install,
+            "--offline",
             "--require-hashes",
             "--only-binary=:all:",
             "-r",
@@ -103,6 +133,38 @@ def smoke(work: Path) -> None:
     assert first == second
     assert '"store":' in first
     assert '"jobs":[]' in run(python, "-I", "-c", isolated, "jobs", "list", "--json")
+    commands = work / "commands"
+    commands.mkdir(mode=0o700)
+    shim = commands / "llm-recipes"
+    uv = shutil.which("uv")
+    assert uv
+    selected = run(
+        python,
+        "-I",
+        "-B",
+        "-c",
+        isolated,
+        "launcher",
+        "install",
+        kit,
+        "--bin",
+        commands,
+        "--digest",
+        trusted,
+        "--uv",
+        Path(uv).resolve(strict=True),
+        "--json",
+    )
+    assert trusted in selected
+    assert run(shim, "--version") == run(cli, "--version")
+    assert run(shim, "--help") == run(cli, "--help")
+    assert run(shim, "init", "--json") == first
+    assert '"jobs":[]' in run(shim, "jobs", "list", "--json")
+    assert trusted in run(shim, "launcher", "status", "--json")
+    assert trusted in run(shim, "launcher", "uninstall", "--current", trusted, "--json")
+    assert not shim.exists()
+    assert run(python, "-I", "-c", isolated, "init", "--json") == first
+    print("Offline release activation, stable entry, shared authority and uninstall passed.")
     fixtures = work / "harness"
     for source in (
         "scripts/installed_workflow.py",

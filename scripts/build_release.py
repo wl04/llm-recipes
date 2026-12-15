@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from llm_recipes.domain.contracts import Problem, Reason, canonical
-from llm_recipes.infrastructure.database.schema import MAX_SCHEMA, MIN_SCHEMA
+from llm_recipes.infrastructure.database.schema import MAX_SCHEMA, MIN_SCHEMA, WRITER_SCHEMA
 from llm_recipes.infrastructure.releases import _files, distribution
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,7 +109,7 @@ def _publish(output: Path, version: str, files: dict[str, bytes]) -> str:
             "version": version,
             "minimum": MIN_SCHEMA,
             "maximum": MAX_SCHEMA,
-            "writer": MAX_SCHEMA,
+            "writer": WRITER_SCHEMA,
             "files": {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()},
         }
     ).encode()
