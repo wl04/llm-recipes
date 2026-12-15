@@ -1,0 +1,237 @@
+"""Read the explicitly selected directory or file without adopting its contents."""
+
+import hashlib
+import os
+import re
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+
+from llm_recipes.application.models import ModelFile, Scan, Variant
+from llm_recipes.domain.contracts import Problem, Reason, Scalar
+from llm_recipes.domain.json_input import document
+
+from .metadata import LIMIT, Header, inspect_header, invalid
+
+_SUPPORT = frozenset(
+    {
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "tokenizer.model",
+        "special_tokens_map.json",
+        "chat_template.jinja",
+        "generation_config.json",
+        "vocab.json",
+        "merges.txt",
+        "model.safetensors.index.json",
+    }
+)
+
+
+@dataclass(frozen=True)
+class _Part:
+    file: ModelFile
+    header: Header
+
+
+def _target(path: Path) -> Path:
+    if not path.is_symlink():
+        if path.resolve(strict=True) != path:
+            raise Problem(Reason.CHANGED, "Model directory changed")
+        return path
+    snapshot = path.parent
+    if snapshot.parent.name != "snapshots" or not re.fullmatch("[0-9a-f]{40}", snapshot.name):
+        raise Problem(Reason.INVALID, "Only pinned snapshot links are supported")
+    blobs = snapshot.parent.parent / "blobs"
+    target = Path(os.path.normpath(snapshot / path.readlink()))
+    if target.parent not in (blobs, snapshot) or target.is_symlink() or target.resolve() != target:
+        raise Problem(Reason.INVALID, "Snapshot link leaves its approved root")
+    return target
+
+
+def _read(path: Path) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
+    target = _target(path)
+    before = target.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise Problem(Reason.INVALID, "Expected a regular model file")
+    if not path.name.isprintable() or not str(target).isprintable():
+        raise invalid()
+    meta: dict[str, object] = {}
+    fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        stat_before = os.fstat(fd)
+        if not os.path.samestat(before, stat_before) or not stat.S_ISREG(stat_before.st_mode):
+            raise Problem(Reason.CHANGED, "Model file changed before opening")
+        if path.name in _SUPPORT:
+            header = None
+            if path.name in {"config.json", "model.safetensors.index.json"}:
+                meta = document(stream.read(LIMIT + 1), limit=LIMIT)
+        else:
+            header = inspect_header(stream, before.st_size)
+            if header is None:
+                if path.suffix in (".safetensors", ".gguf"):
+                    raise invalid()
+                return None
+        stream.seek(0)
+        sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        after = os.fstat(fd)
+        if (
+            _target(path) != target
+            or not os.path.samestat(after, target.lstat())
+            or after.st_ctime_ns != before.st_ctime_ns
+            or after.st_size != before.st_size
+        ):
+            raise Problem(Reason.CHANGED, "Model file changed during inspection")
+    file = ModelFile(path.name, str(target), sha, before.st_size, before.st_dev, before.st_ino)
+    return file, header, meta
+
+
+def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, object]) -> Variant:
+    first = parts[0].header
+    names = [name for part in parts for name in part.header.tensors]
+    if len(set(names)) != len(names):
+        raise invalid()
+    types = {kind for part in parts for kind in part.header.types}
+    architecture = first.architecture
+    metadata: dict[str, Scalar] = {}
+    if first.format == "gguf":
+        for part in parts:
+            for key, value in part.header.metadata:
+                if key in metadata and metadata[key] != value:
+                    raise invalid()
+                metadata[key] = value
+        if metadata.get("split.tensors.count", len(names)) != len(names):
+            raise invalid()
+    else:
+        model_type = config.get("model_type")
+        if model_type is not None:
+            if not isinstance(model_type, str) or not model_type.isprintable():
+                raise invalid()
+            architecture = model_type
+        for key in (
+            "num_hidden_layers",
+            "hidden_size",
+            "num_attention_heads",
+            "num_key_value_heads",
+            "max_position_embeddings",
+        ):
+            if key in config:
+                number = config[key]
+                if type(number) is not int or number <= 0:
+                    raise invalid()
+                metadata[key] = number
+    files = (*(part.file for part in parts), *support)
+    return Variant(
+        first.format,
+        architecture,
+        tuple(sorted(types)),
+        tuple(sorted(names)),
+        files,
+        tuple(sorted(metadata.items())),
+    )
+
+
+def _assemble(source: Path, paths: list[Path]) -> Scan:
+    variants: list[Variant] = []
+    blockers: list[str] = []
+    split: list[_Part] = []
+    safe: list[_Part] = []
+    support: list[ModelFile] = []
+    seen: set[str] = set()
+    identities: set[tuple[int, int]] = set()
+    duplicates = 0
+    index: dict[str, object] | None = None
+    config: dict[str, object] = {}
+    for path in sorted(paths):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        result = _read(path)
+        if not result:
+            continue
+        file, header, info = result
+        if (file.device, file.inode) in identities:
+            raise Problem(Reason.INVALID, "Aliased model files")
+        identities.add((file.device, file.inode))
+        if file.sha256 in seen:
+            duplicates += file.size
+        seen.add(file.sha256)
+        if header is None:
+            support.append(file)
+            if path.name == "config.json":
+                config = info
+            elif path.name.endswith(".index.json"):
+                index = info
+        elif header.format == "safetensors":
+            safe.append(_Part(file, header))
+        elif header.count > 1:
+            split.append(_Part(file, header))
+        else:
+            variants.append(_variant([_Part(file, header)], [], {}))
+    if split:
+        split.sort(key=lambda x: x.header.shard)
+        first = split[0].header
+        if any(
+            x.header.count != first.count or x.header.architecture != first.architecture
+            for x in split
+        ) or len({x.header.shard for x in split}) != len(split):
+            raise invalid()
+        if len(split) != first.count:
+            blockers.append(f"Missing GGUF shards: found {len(split)} of {first.count}")
+        else:
+            variants.append(_variant(split, [], {}))
+    if index is not None:
+        mapping = index.get("weight_map")
+        if (
+            not isinstance(mapping, dict)
+            or not mapping
+            or not all(
+                isinstance(name, str)
+                and name not in (".", "..")
+                and Path(name).name == name
+                and name
+                and "\\" not in name
+                for name in mapping.values()
+            )
+        ):
+            raise invalid()
+        actual = {name: part.file.name for part in safe for name in part.header.tensors}
+        missing = set(mapping.values()) - {part.file.name for part in safe}
+        if missing:
+            blockers.append("Missing safetensors shards: " + ", ".join(sorted(missing)))
+        elif actual != mapping:
+            raise invalid()
+        else:
+            variants.append(_variant(safe, support, config))
+    elif len(safe) > 1:
+        blockers.append("Multiple safetensors files require a shard index")
+    elif safe:
+        variants.append(_variant(safe, support, config))
+    if not variants and not blockers:
+        blockers.append("No supported model data found")
+    return Scan(str(source), tuple(variants), duplicates, tuple(blockers))
+
+
+def inspect_local(source: Path) -> Scan:
+    try:
+        if not source.is_absolute() or source.resolve(strict=True) != source or source == Path("/"):
+            raise Problem(Reason.INVALID, "Select a canonical local model path")
+        if not source.is_dir():
+            return _assemble(source, [source])
+        before = source.stat()
+        paths: list[Path] = []
+        for entry in source.iterdir():
+            if len(paths) >= 4096:
+                raise Problem(Reason.BLOCKED, "Select a smaller model directory")
+            paths.append(entry)
+        scan = _assemble(source, paths)
+        after = source.stat()
+        if before.st_ctime_ns != after.st_ctime_ns or not os.path.samestat(before, after):
+            raise Problem(Reason.CHANGED, "Directory changed during inspection")
+    except FileNotFoundError as exc:
+        raise Problem(Reason.MISSING, "Model source missing") from exc
+    except PermissionError as exc:
+        raise Problem(Reason.DENIED, "Model source inaccessible") from exc
+    except OSError as exc:
+        raise Problem(Reason.UNAVAILABLE, "Could not inspect local model") from exc
+    return scan

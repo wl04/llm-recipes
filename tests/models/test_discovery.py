@@ -1,0 +1,121 @@
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.storage.discovery import inspect_local
+from tests.models.fixtures import gguf, safetensors
+
+
+def test_scan_finds_verified_variants_without_inferring_format_from_name(tmp_path: Path) -> None:
+    raw = gguf("tiny", tensor="query")
+    (tmp_path / "Q8.txt").write_bytes(raw)
+    (tmp_path / "copy.gguf").write_bytes(raw)
+
+    scan = inspect_local(tmp_path)
+
+    assert len(scan.variants) == 2
+    assert scan.duplicate_bytes == len(raw)
+    variant = scan.variants[0]
+    assert variant.architecture == "tiny"
+    assert variant.quantization == ("F32",)
+    assert variant.tensors == ("query",)
+    assert variant.format == "gguf"
+    assert variant.files[0].size == len(raw)
+    assert variant.files[0].ownership == "external"
+    assert scan.blockers == ()
+
+
+def test_scan_combines_split_tensors_and_reports_missing_shard(tmp_path: Path) -> None:
+    (tmp_path / "one").write_bytes(gguf("tiny", shard=0, count=2))
+
+    incomplete = inspect_local(tmp_path)
+
+    assert incomplete.blockers
+    assert "shard" in incomplete.blockers[0].lower()
+    (tmp_path / "another").write_bytes(gguf("tiny", shard=1, count=2, tensor="v", dtype=1))
+    complete = inspect_local(tmp_path)
+    assert complete.blockers == ()
+    assert complete.variants[0].quantization == ("F16", "F32")
+    assert len(complete.variants[0].files) == 2
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "contradiction", "tensor", "count", "truncated"])
+def test_scan_rejects_inconsistent_binary_metadata(tmp_path: Path, fault: str) -> None:
+    first = gguf("tiny", shard=0, count=2)
+    (tmp_path / "one").write_bytes(first)
+    (tmp_path / "two").write_bytes(
+        {
+            "duplicate": first,
+            "contradiction": gguf("other", shard=1, count=2, tensor="q"),
+            "tensor": gguf("tiny", shard=1, count=2),
+            "count": first[:8] + struct.pack("<Q", 2**50) + first[16:],
+            "truncated": first[:-1],
+        }[fault]
+    )
+
+    with pytest.raises(Problem) as error:
+        inspect_local(tmp_path)
+    assert error.value.reason == Reason.INVALID
+
+
+def test_scan_revalidates_hub_blob_without_adopting_shared_cache(tmp_path: Path) -> None:
+    snapshot = tmp_path / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    blob = blobs / "b"
+    blob.write_bytes(gguf("tiny"))
+    (snapshot / "a").symlink_to(blob)
+    original = inspect_local(snapshot)
+
+    blob.write_bytes(gguf("tiny", tensor="k"))
+
+    assert original != inspect_local(snapshot)
+    assert (snapshot / "a").is_symlink()
+    assert original.variants[0].files[0].path == str(blob)
+
+
+@pytest.mark.parametrize("target", ["escape", "cycle", "directory"])
+def test_scan_refuses_unsafe_snapshot_link(tmp_path: Path, target: str) -> None:
+    snapshot = tmp_path / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    (tmp_path / "blobs").mkdir()
+    outside = tmp_path / "unapproved"
+    outside.write_bytes(gguf("tiny"))
+    path = snapshot / "file"
+    path.symlink_to({"escape": outside, "cycle": path, "directory": snapshot}[target])
+
+    with pytest.raises(Problem):
+        inspect_local(snapshot)
+
+
+def test_scan_validates_safetensors_index_and_optional_metadata(tmp_path: Path) -> None:
+    (tmp_path / "a.safetensors").write_bytes(safetensors("a"))
+    index = {"weight_map": {"a": "a.safetensors", "b": "b.safetensors"}}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index))
+    assert inspect_local(tmp_path).blockers
+    (tmp_path / "b.safetensors").write_bytes(safetensors("b"))
+    (tmp_path / "config.json").write_text('{"model_type":"tiny","num_hidden_layers":2}')
+
+    scan = inspect_local(tmp_path)
+
+    assert not scan.blockers
+    variant = scan.variants[0]
+    assert variant.format == "safetensors"
+    assert variant.architecture == "tiny"
+    assert variant.tensors == ("a", "b")
+    assert len(variant.files) == 4
+
+
+def test_scan_distinguishes_unknown_metadata_from_corrupt_input(tmp_path: Path) -> None:
+    path = tmp_path / "model.safetensors"
+    path.write_bytes(safetensors("test"))
+    assert inspect_local(path).variants[0].architecture is None
+
+    path.write_bytes(safetensors("test")[:-1])
+    with pytest.raises(Problem) as error:
+        inspect_local(path)
+    assert error.value.reason == Reason.INVALID
