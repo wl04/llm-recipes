@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `7668d3a765167cdadf2f3e4465bdeb56e019bd9e` (Wave 2.1); Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Last verified on origin: `b35fe738a487d096c20c571374f5892641be21e2` (Wave 2.2); Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -57,6 +57,10 @@ Second CPU gate at `c11ed76`: **699 tests in 76.28 s, 78.32 s total**. Locked sy
 Round 2 (`d5b82912`, `a8bfd96..c11ed76`) confirmed the original reproductions but blocked on cancellation during approved reuse, unbound pulls, discarded secondary assessment evidence, duplicate bundle requirements and untyped settings display. Twelve regressions reproduced these cases. Reuse records the exact intent that did not start a writer. The normalized graph binds digest-pinned base pulls to the build and daemon. Verification includes per-profile evidence, reservations, warnings and sequential peak costs. Expanded settings preserve scalar types. Round 3 (`9188e416`) approved `c11ed76..82a9853` with one display note. `b0c5050` preserves case-sensitive profile IDs in verification headings; the regression reproduced `alpha` and `ALPHA` both displayed as `Alpha`.
 
 Final CPU gate at `b0c5050`: **713 tests in 76.59 s, 78.64 s total**. Locked sync/export, Ruff, formatting, strict mypy (134 files), typos, ShellCheck, generated references, isolated sdist and wheel checks passed. The full gate at `82a9853` also passed (712 tests, 78.63 s total). Primary editor checks passed on 33 targeted files and on the final heading change. Next: Wave 3, installed Strata path, real profile and instance services, and Instances → Logs → Back.
+
+## Wave 3 — in progress
+
+Start at `b35fe73`. Workflow `9c1aaf1a`: `launcher-b3a` owns the real Strata adapter and separately staged runtime, `launcher-u3` owns the Instances and Logs UI. Isolated checkouts: `~/Dev/worktrees/llm-launcher-{b3a,u3}`. Lead B3b owns profile persistence and portability, preparation and execution wiring, lifecycle and exact endpoint transfer, verification, clients, shared contracts, CLI, bootstrap, generated outputs and installed integration. Gate: use real services outside the checkout and fake only execution and hardware. Register → install → create → prepare → start → verify → logs → stop, plus drift, interruption, reinstallation and endpoint lifetime tests.
 
 ## Operator only
 

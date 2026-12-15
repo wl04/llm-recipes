@@ -63,17 +63,46 @@ class Catalog:
             rows = db.execute("SELECT * FROM resources WHERE kind=? ORDER BY label,id", (kind,))
             return tuple(_load(db, row) for row in rows)
 
+    def save_profile(self, record: Resource, source: Resource | None = None) -> None:
+        if record.kind != Kind.PROFILE:
+            raise Problem(Reason.INVALID, "Expected a profile")
+        with self.store.transaction() as db:
+            self._require(db)
+            if source is not None:
+                row = db.execute("SELECT * FROM resources WHERE id=?", (source.id,)).fetchone()
+                if not row or source.kind != Kind.PROFILE or _load(db, row) != source:
+                    raise Problem(Reason.CHANGED, "Source profile changed", source.id)
+            names = db.execute(
+                "SELECT label FROM resources WHERE kind=? AND id<>?", (Kind.PROFILE, record.id)
+            )
+            if any(name.casefold() == record.label.casefold() for (name,) in names):
+                raise Problem(Reason.CONFLICT, "Choose a unique profile name")
+            self._publish(db, (record,))
+
+    def remove_profile(self, key: str, revision: int) -> None:
+        with self.store.transaction() as db:
+            self._require(db)
+            row = db.execute("SELECT * FROM resources WHERE id=?", (key,)).fetchone()
+            if not row or type(revision) is not int or row["revision"] != revision:
+                raise Problem(Reason.CHANGED, "Profile revision changed", key)
+            if _load(db, row).kind != Kind.PROFILE:
+                raise Problem(Reason.INVALID, "Expected a profile")
+            db.execute("DELETE FROM resources WHERE id=?", (key,))
+
     def publish(self, records: tuple[Resource, ...]) -> None:
         if not records or len({record.id for record in records}) != len(records):
             raise Problem(Reason.INVALID, "Expected distinct resources")
         with self.store.transaction() as db:
             self._require(db)
-            for record in records:
-                self._save(db, record)
-            db.executemany(
-                "INSERT INTO edges(consumer,role,input) VALUES (?,?,?)",
-                ((record.id, role, key) for record in records for role, key in record.inputs),
-            )
+            self._publish(db, records)
+
+    def _publish(self, db: sqlite3.Connection, records: tuple[Resource, ...]) -> None:
+        for record in records:
+            self._save(db, record)
+        db.executemany(
+            "INSERT INTO edges(consumer,role,input) VALUES (?,?,?)",
+            ((record.id, role, key) for record in records for role, key in record.inputs),
+        )
 
     @staticmethod
     def _save(db: sqlite3.Connection, record: Resource) -> None:
