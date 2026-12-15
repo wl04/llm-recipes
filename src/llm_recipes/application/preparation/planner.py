@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass, replace
 
 from llm_recipes.application.contracts import Job, Request
+from llm_recipes.application.runtimes.bundles import check_reference
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Need, Output, State, Work, costs, ordered
@@ -42,9 +43,16 @@ def _verification(step: Step, profile: str, assessed: Target) -> None:
         raise Problem(Reason.CHANGED, "Verification does not match assessed profile", profile)
 
 
-def _build(step: Step, request: Request, target: Target) -> None:
+def _build(request: Request, target: Target, needs: tuple[Need, ...]) -> None:
+    builds = [n for n in needs if n.producer and n.producer.kind == "build-image"]
+    pulls = [n for n in needs if n.producer and n.producer.kind == "pull-base"]
+    if not builds and not pulls and request.operation != "runtimes.build":
+        return
+    if len(builds) != 1 or builds[0].role != "runtime" or not builds[0].producer:
+        raise Problem(Reason.INVALID, "Expected one runtime build with its base images")
+    step = builds[0].producer
     identity, fields = dict(target.identity), dict(step.inputs)
-    bundles = [n for n in target.needs if n.role == "bundle" and n.state == State.VERIFIED]
+    bundles = [n for n in needs if n.role == "bundle" and n.state == State.VERIFIED]
     if (
         len(bundles) != 1
         or bundles[0].key not in step.requires
@@ -60,6 +68,15 @@ def _build(step: Step, request: Request, target: Target) -> None:
         )
     ):
         raise Problem(Reason.INVALID, "Expected a pinned build closure and daemon", step.target)
+    for base in pulls:
+        pull = base.producer
+        if (
+            not pull
+            or base.role != "base"
+            or check_reference(base.key) not in step.requires
+            or dict(pull.inputs).get("daemon") != identity["daemon"]
+        ):
+            raise Problem(Reason.INVALID, "Unbound base image", base.key)
 
 
 def _require_inputs(step: Step, assessed: Target, needs: tuple[Need, ...]) -> None:
@@ -80,10 +97,11 @@ def _require_inputs(step: Step, assessed: Target, needs: tuple[Need, ...]) -> No
 
 def _validate(
     request: Request, target: Target, needs: tuple[Need, ...], provider: Provider
-) -> None:
+) -> dict[str, Target]:
     expected = verification_targets(request)
     allowed = _BUILD if request.operation == "runtimes.build" else _PREPARE
-    tests = []
+    _build(request, target, needs)
+    tests: dict[str, Target] = {}
     images = {
         item.key
         for item in needs
@@ -106,8 +124,6 @@ def _validate(
             or ("gpu" in step.access and step.kind not in ("verify", "convert"))
         ):
             raise Problem(Reason.INVALID, "Inconsistent preparation access", step.target)
-        if step.kind == "build-image":
-            _build(step, request, target)
         if step.kind == "verify":
             if len(images) != 1 or not images.issubset(step.requires):
                 raise Problem(Reason.INVALID, "Verification requires one shared runtime image")
@@ -124,9 +140,10 @@ def _validate(
                 raise Problem(Reason.CHANGED, "Requested test uses a different runtime", profile)
             _verification(step, profile, assessed)
             _require_inputs(step, assessed, needs)
-            tests.append(profile)
+            tests[profile] = assessed
     if tuple(sorted(tests)) != expected:
         raise Problem(Reason.CHANGED, "Verification targets changed")
+    return tests
 
 
 def original(review: Review) -> Request:
@@ -160,6 +177,7 @@ def _review(
     target: Target,
     needs: tuple[Need, ...],
     pinned: tuple[Output, ...],
+    tests: dict[str, Target],
 ) -> Review:
     steps = tuple(item.producer for item in needs if item.producer)
     blockers = list(target.blockers)
@@ -184,6 +202,9 @@ def _review(
         if not item.producer and item.state not in (State.VERIFIED, State.DISABLED):
             blockers.append(f"{item.role}: {item.reason or item.state}. {item.remedy}".strip())
     claims = set(target.claims)
+    warnings = list(target.warnings)
+    verification: list[tuple[str, str]] = []
+    estimates = [target.estimate] if target.estimate else []
     for step in steps:
         claims.add(f"slot:{step.target}")
         if "gpu" in step.access:
@@ -192,16 +213,33 @@ def _review(
                 raise Problem(Reason.INVALID, "Missing exclusive GPU identity", step.target)
             claims.add(device)
         if step.kind == "verify":
-            claims.add(f"port:{dict(step.inputs)['port']}")
+            fields = dict(step.inputs)
+            claims.add(f"port:{fields['port']}")
+            profile = str(fields["profile"])
+            assessed = tests[profile]
+            claims.update(assessed.claims)
+            if profile != request.target:
+                warnings.extend(f"{profile}: {warning}" for warning in assessed.warnings)
+            if assessed.estimate:
+                estimates.append(assessed.estimate)
+                verification.extend(
+                    (
+                        (f"verify:{profile}:identity", canonical(dict(assessed.identity))),
+                        (f"verify:{profile}:estimate", canonical(asdict(assessed.estimate))),
+                        (f"verify:{profile}:compatibility", assessed.compatibility),
+                    )
+                )
         if request.offline and "network" in step.access:
             blockers.append(f"Offline: missing {step.target}")
     budget = costs(needs)
-    if target.estimate and steps:
-        native = target.estimate.peak_disk
-        peak = None if native is None or budget.peak is None else max(native, budget.peak)
+    if estimates and steps:
+        peaks = [budget.peak, *(item.peak_disk for item in estimates)]
+        peak = None if None in peaks else max(value for value in peaks if value is not None)
         baseline = sum(item.partial for item in needs)
         budget = replace(budget, peak=peak, additional=None if peak is None else peak - baseline)
     estimate = replace(target.estimate, peak_disk=budget.peak) if target.estimate else None
+    if estimate and estimate.fit == "fits" and any(e.fit == "warning" for e in estimates):
+        estimate = replace(estimate, fit="warning")
     if budget.peak is None:
         if "Unknown peak staging space" not in blockers:
             blockers.append("Unknown peak staging space")
@@ -216,6 +254,7 @@ def _review(
         ("peak_disk", budget.peak),
         ("additional_disk", budget.additional),
         ("estimate", canonical(asdict(estimate)) if estimate else None),
+        *verification,
         ("resources", canonical([_breakdown(item) for item in needs])),
         ("inputs", canonical({p.key: [p.proof, p.producer] for p in pinned})),
     )
@@ -228,7 +267,7 @@ def _review(
         tuple(sorted(claims)),
         request.offline,
         tuple(blockers),
-        target.warnings,
+        tuple(warnings),
     )
 
 
@@ -236,7 +275,7 @@ def _completed(job: Job | None) -> dict[str, Options]:
     if job is None:
         return {}
     return {
-        step.target: progress.outputs
+        step.target: tuple(pair for pair in progress.outputs if pair[0] != "reused_by")
         for step, progress in zip(job.review.steps, job.progress, strict=True)
         if progress.state == "succeeded"
     }
@@ -299,7 +338,7 @@ class Planner:
         verification_targets(request)
         target = self.provider.resolve(request)
         needs = ordered(target.needs)
-        _validate(request, target, needs, self.provider)
+        tests = _validate(request, target, needs, self.provider)
         planned = {s.target: s for s in approved.steps} if approved else {}
         completed = _completed(job)
         observed: dict[str, Output] = {}
@@ -335,7 +374,7 @@ class Planner:
             projected.append(resource)
         if failed_job is not None:
             projected = _retry(failed_job, projected, pinned)
-        return _review(self.store, request, target, tuple(projected), tuple(pinned))
+        return _review(self.store, request, target, tuple(projected), tuple(pinned), tests)
 
     def perform(self, job: Job, step: Step, intent: str, *, recover: bool = False) -> Options:
         work = _bind(job, step)
@@ -348,7 +387,7 @@ class Planner:
                     if not step.allow_reuse:
                         raise Problem(Reason.CHANGED, "Reuse not approved", step.target)
                     work.require(found)
-                    return found.receipt()
+                    return (*found.receipt(), ("reused_by", intent))
             except Problem as exc:
                 if exc.reason == Reason.UNCERTAIN:
                     raise

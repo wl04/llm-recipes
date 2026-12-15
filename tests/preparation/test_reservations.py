@@ -6,8 +6,8 @@ import pytest
 from llm_recipes.application.contracts import JobState, Request
 from llm_recipes.application.preparation import Target
 from llm_recipes.application.preparation.planner import Planner
-from llm_recipes.domain.contracts import Problem, Reason, Scalar, digest
-from llm_recipes.domain.preparation import Output, Work
+from llm_recipes.domain.contracts import Problem, Reason, Scalar, Step, digest
+from llm_recipes.domain.preparation import Need, Output, State, Work
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.database.jobs import Jobs
 from tests.preparation.fixtures import Engine
@@ -172,3 +172,131 @@ def test_plan_rejects_secondary_test_when_shared_image_is_for_another_release() 
 
     with pytest.raises(Problem):
         Planner("store", OtherRelease()).plan(VERIFY)
+
+
+@pytest.mark.parametrize("issue", ["unrelated", "unpinned", "daemon", "orphan", "duplicate"])
+def test_build_refuses_extraneous_or_unbound_effects(issue: str) -> None:
+    class Extra(Engine):
+        def resolve(self, request: Request) -> Target:
+            target = super().resolve(request)
+            runtime, bundle = target.needs
+            assert runtime.producer
+            ref = "registry.example.org/base@sha256:" + "a" * 64
+            if issue == "unpinned":
+                ref = "registry.example.org/base:latest"
+            daemon = "other" if issue == "daemon" else "cpu-fixture"
+            pull = Step(
+                "pull-base", ref, (("daemon", daemon),), size=8, access=("network", "docker")
+            )
+            base = Need("base", ref, State.MISSING, pull)
+            build = replace(runtime.producer, requires=("bundle", ref))
+            needs: tuple[Need, ...] = (base, bundle, replace(runtime, producer=build))
+            if issue == "unrelated":
+                needs = (base, bundle, runtime)
+            elif issue == "orphan":
+                needs = (base, bundle)
+            elif issue == "duplicate":
+                needs += (Need("runtime", "extra", State.MISSING, replace(build, target="extra")),)
+            return replace(target, needs=needs)
+
+    with pytest.raises(Problem):
+        Planner("store", Extra()).plan(replace(BUILD, offline=False))
+
+
+@pytest.mark.parametrize("scope", ["hardware", "estimate", "claims"])
+def test_approve_requires_new_decision_when_secondary_evidence_changes(
+    tmp_path: Path, scope: str
+) -> None:
+    from llm_recipes.application.contracts import Workspace
+    from llm_recipes.domain.contracts import Review
+
+    class Secondary(Engine):
+        changed = False
+
+        def resolve(self, request: Request) -> Target:
+            target = super().resolve(request)
+            if not self.changed or request.target != "two":
+                return target
+            if scope == "hardware":
+                return replace(target, identity=(*target.identity, ("hardware", digest("other"))))
+            if scope == "claims":
+                return replace(target, claims=("secondary:lock",))
+            assert target.estimate
+            return replace(target, estimate=replace(target.estimate, fit="warning"))
+
+    engine = Secondary()
+    app = start(tmp_path, engine)
+    ops = app.operations(spawn=lambda *_: pytest.fail("unexpected dispatch"))
+    before = ops.preview(VERIFY, app.observe(Workspace.PROFILES))
+    engine.changed = True
+
+    after = ops.approve(before, "test")
+
+    assert isinstance(after, Review)
+    assert before.digest != after.digest
+    if scope == "claims":
+        assert "secondary:lock" in after.claims
+    assert not app.jobs.recent()
+
+
+def test_build_deduplicates_identical_bundle_requirements_before_validating_closure() -> None:
+    class Shared(Engine):
+        def resolve(self, request: Request) -> Target:
+            target = super().resolve(request)
+            image, bundle = target.needs
+            return replace(target, needs=(image, bundle, bundle))
+
+    review = Planner("store", Shared()).plan(BUILD)
+
+    assert [step.target for step in review.steps] == ["image"]
+    assert not review.blockers
+
+
+def test_worker_releases_claims_when_cancellation_races_verified_reuse(tmp_path: Path) -> None:
+    class Reusing(Engine):
+        def inspect(self, work: Work) -> Output | None:
+            recent = app.jobs.recent()
+            if recent and recent[0].progress[0].state == "running":
+                app.jobs.cancel(recent[0].id, recent[0].revision)
+                return Output(work.step.target, digest("other"), work.identity)
+            return None
+
+    engine = Reusing(vision=False, reuse=True)
+    app = start(tmp_path, engine)
+    receipt = admit(app)
+    job = app.run_worker(receipt.job_id, 1)
+    assert not engine.attempts
+    restarted = replace(app, preparation=Engine()).operations()
+
+    result = restarted.reconcile(job.id, job.revision)
+
+    assert result.state == JobState.CANCELLED
+    assert not engine.intents
+    assert admit(app, key="other").job_id != job.id
+
+
+def test_build_pulls_exact_required_base_before_building_on_selected_daemon(tmp_path: Path) -> None:
+    ref = "registry.example.org/base@sha256:" + "c" * 64
+
+    class WithBase(Engine):
+        def resolve(self, request: Request) -> Target:
+            target = super().resolve(request)
+            image, bundle = target.needs
+            assert image.producer is not None
+            build = replace(image.producer, requires=(bundle.key, ref))
+            pull = Step(
+                "pull-base", ref, (("daemon", "cpu-fixture"),), size=8, access=("docker", "network")
+            )
+            base = Need("base", ref, State.MISSING, pull)
+            return replace(target, needs=(replace(image, producer=build), bundle, base))
+
+    engine = WithBase()
+    app = start(tmp_path, engine)
+    assert Planner("store", engine).plan(BUILD).blockers
+    receipt = admit(app, replace(BUILD, offline=False))
+
+    job = app.run_worker(receipt.job_id, 1)
+
+    assert job.state == JobState.SUCCEEDED
+    assert [work.step.target for work in engine.attempts] == [ref, "image"]
+    assert engine.attempts[-1].inputs[-1] == engine.outputs[ref]

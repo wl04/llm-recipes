@@ -149,9 +149,19 @@ class Controls:
                     if (
                         approved == step
                         and progress.state == "uncertain"
-                        and progress.outputs == proof
+                        and (
+                            progress.outputs == proof
+                            or (
+                                job.review.operation in INTENTS
+                                and step.allow_reuse
+                                and dict(progress.outputs).get("reused_by") == intent
+                                and dict(progress.outputs).get("slot") == step.target
+                            )
+                        )
                     ):
-                        return Progress("cancelled", "No outstanding effect", outputs=proof)
+                        return Progress(
+                            "cancelled", "No outstanding effect", outputs=progress.outputs
+                        )
             try:
                 if job.review.operation in INTENTS:
                     evidence = self._planner().perform(job, step, intent, recover=True)

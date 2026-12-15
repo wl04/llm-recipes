@@ -57,3 +57,44 @@ def test_details_preserves_unrecognized_fields_without_reinterpreting_user_text(
     assert "not json" in evidence
     assert "[0m" in evidence
     assert "\x1b" not in evidence
+
+
+def test_details_distinguishes_integer_and_string_choices_with_equal_labels() -> None:
+    plan = Planner("store", Engine()).plan(PREPARE)
+    number = replace(plan, facts=(("settings", canonical({"mode": 1})),))
+    text = replace(plan, facts=(("settings", canonical({"mode": "1"})),))
+
+    assert "mode: 1" in details(number)
+    assert 'mode: "1"' in details(text)
+
+
+def test_summary_exposes_larger_staging_and_memory_warning_for_secondary_profile() -> None:
+    from llm_recipes.application.contracts import Request
+    from llm_recipes.application.preparation import Target
+
+    class Larger(Engine):
+        def resolve(self, request: Request) -> Target:
+            if request.target == "two":
+                secondary = Engine(context=8192).resolve(request)
+                assert secondary.estimate
+                return replace(secondary, estimate=replace(secondary.estimate, peak_disk=500))
+            target = super().resolve(request)
+            needs = []
+            for item in target.needs:
+                step = item.producer
+                if step and item.key == "check:two":
+                    settings = canonical({**dict(target.settings), "context": 8192})
+                    fields = {**dict(step.inputs), "settings": settings}
+                    step = replace(step, inputs=tuple(fields.items()))
+                needs.append(replace(item, producer=step))
+            return replace(target, needs=tuple(needs))
+
+    plan = Planner("store", Larger()).plan(VERIFY)
+    text = summary(plan, False)
+
+    assert "Peak disk: 500 B" in text
+    assert "Memory: warning" in text
+    assert "Warning: two:" in text
+    assert "exceeds" in text
+    assert "two" in details(plan)
+    assert "context: 8192" in details(plan)

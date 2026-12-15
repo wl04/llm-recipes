@@ -15,7 +15,8 @@ def size(value: object) -> str:
 
 
 def _unpack(key: str, value: object) -> object:
-    if key in _STRUCTURED and isinstance(value, str):
+    field = key.rsplit(":", 1)[-1] if key.startswith("verify:") else key
+    if field in _STRUCTURED and isinstance(value, str):
         try:
             return json.loads(value)
         except ValueError, RecursionError:
@@ -105,9 +106,8 @@ def fact_text(key: str, value: object) -> str:
             elif isinstance(item, list) and name in ("assumptions", "recommendations"):
                 lines.extend(plain(f"  {text}") for text in item)
             else:
-                lines.append(
-                    plain(f"  {name}: {item if isinstance(item, str) else canonical(item)}")
-                )
+                unquoted = isinstance(item, str) and key != "settings"
+                lines.append(plain(f"  {name}: {item if unquoted else canonical(item)}"))
     else:
         return plain(f"{key}: {canonical(value)}")
     return "\n".join(lines)
