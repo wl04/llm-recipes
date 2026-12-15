@@ -203,6 +203,29 @@ def test_build_refuses_extraneous_or_unbound_effects(issue: str) -> None:
         Planner("store", Extra()).plan(replace(BUILD, offline=False))
 
 
+@pytest.mark.parametrize("issue", ["unknown", "unsupported", "capacity", "blocker"])
+def test_plan_keeps_secondary_blockers_in_non_admissible_verification_review(issue: str) -> None:
+    class Secondary(Engine):
+        def resolve(self, request: Request) -> Target:
+            target = super().resolve(request)
+            if request.target != "two":
+                return target
+            if issue == "capacity":
+                return replace(target, estimate=None)
+            if issue == "blocker":
+                return replace(target, blockers=("Missing explicit selection",))
+            return replace(target, compatibility=issue)
+
+    review = Planner("store", Secondary()).plan(VERIFY)
+
+    assert "verify:two:identity" in dict(review.facts)
+    expected = "Missing explicit selection" if issue == "blocker" else issue
+    assert any("two" in text and expected in text for text in review.blockers)
+    with pytest.raises(Problem) as blocked:
+        review.require("store", review.digest)
+    assert blocked.value.reason == Reason.BLOCKED
+
+
 @pytest.mark.parametrize("scope", ["hardware", "estimate", "claims"])
 def test_approve_requires_new_decision_when_secondary_evidence_changes(
     tmp_path: Path, scope: str

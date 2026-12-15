@@ -35,10 +35,6 @@ def _verification(step: Step, profile: str, assessed: Target) -> None:
             not fields.get(k) or fields[k] != identity.get(k)
             for k in ("model", "release", "revision", "device", "daemon")
         )
-        or assessed.compatibility in ("unknown", "unsupported")
-        or assessed.blockers
-        or not assessed.estimate
-        or assessed.estimate.fit not in ("fits", "warning")
     ):
         raise Problem(Reason.CHANGED, "Verification does not match assessed profile", profile)
 
@@ -208,6 +204,17 @@ def _review(
         blockers.append(f"Compatibility {compatibility}: check model and runtime constraints")
     elif any(step.kind != "verify" for step in steps):
         compatibility = "preparation_required"
+    for profile, assessed in tests.items():
+        reasons = list(assessed.blockers)
+        if assessed.compatibility in ("unknown", "unsupported"):
+            reasons.append(
+                f"Compatibility {assessed.compatibility}: check model and runtime constraints"
+            )
+        if not assessed.estimate or assessed.estimate.fit not in ("fits", "warning"):
+            reasons.append("Missing or unresolved capacity estimate")
+        for reason in reasons:
+            if profile != request.target or reason not in blockers:
+                blockers.append(f"{profile}: {reason}")
     for item in needs:
         if not item.producer and item.state not in (State.VERIFIED, State.DISABLED):
             blockers.append(f"{item.role}: {item.reason or item.state}. {item.remedy}".strip())
@@ -234,13 +241,16 @@ def _review(
                 warnings.extend(f"{profile}: {warning}" for warning in assessed.warnings)
             if assessed.estimate:
                 estimates.append(assessed.estimate)
-                verification.extend(
+            verification.extend(
+                (
+                    (f"verify:{profile}:identity", canonical(dict(assessed.identity))),
                     (
-                        (f"verify:{profile}:identity", canonical(dict(assessed.identity))),
-                        (f"verify:{profile}:estimate", canonical(asdict(assessed.estimate))),
-                        (f"verify:{profile}:compatibility", assessed.compatibility),
-                    )
+                        f"verify:{profile}:estimate",
+                        canonical(asdict(assessed.estimate)) if assessed.estimate else "null",
+                    ),
+                    (f"verify:{profile}:compatibility", assessed.compatibility),
                 )
+            )
         if request.offline and "network" in step.access:
             blockers.append(f"Offline: missing {step.target}")
     budget = costs(needs)
