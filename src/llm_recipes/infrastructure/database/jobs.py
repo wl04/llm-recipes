@@ -22,6 +22,7 @@ from llm_recipes.domain.contracts import (
 from llm_recipes.domain.json_input import document
 
 from . import Store
+from .handoff import LIFECYCLE, check_claims, reserve_stop, transfer
 
 
 def _decode(text: str, store: str, digest: str) -> Review:
@@ -106,10 +107,10 @@ def _live_effects(db: sqlite3.Connection, job_id: str) -> tuple[tuple[Step, str]
 
 
 def _state(
-    db: sqlite3.Connection, job_id: str, state: JobState, *, verified_exit: bool = False
+    db: sqlite3.Connection, job_id: str, state: JobState, *, effects_accounted: bool = False
 ) -> None:
     pending = None
-    if state.terminal and not verified_exit and _live_effects(db, job_id):
+    if state.terminal and not effects_accounted and _live_effects(db, job_id):
         pending, state = state, JobState.UNCERTAIN
     db.execute(
         "UPDATE jobs SET state=?,pending_terminal=?,revision=revision+1,ended=? WHERE id=?",
@@ -350,7 +351,7 @@ class Jobs:
                         or (job.state == JobState.UNCERTAIN and not effects)
                     ):
                         raise Problem(Reason.CHANGED, "Live effects changed during inspection")
-                    _state(db, job_id, JobState(pending), verified_exit=verified)
+                    _state(db, job_id, JobState(pending), effects_accounted=verified)
                     return _load(db, job_id)
             evidence = None
             if intents:
@@ -367,7 +368,9 @@ class Jobs:
                     previous = job.progress[position]
                     outcome = evidence or Progress("uncertain", "External outcome unknown")
                     _validate_progress(outcome)
-                    if job.cancel_requested and outcome.state != "cancelled":
+                    outcome = transfer(db, job, token, outcome)
+                    transferred = job.review.operation in LIFECYCLE and outcome.state == "succeeded"
+                    if job.cancel_requested and outcome.state != "cancelled" and not transferred:
                         outcome = Progress(
                             "uncertain",
                             "Confirm termination before cancellation",
@@ -400,7 +403,14 @@ class Jobs:
                         state = JobState(outcome.state)
                 elif job.state == JobState.UNCERTAIN:
                     raise Problem(Reason.UNCERTAIN, "Missing external intent")
-                _state(db, job_id, state)
+                _state(
+                    db,
+                    job_id,
+                    state,
+                    effects_accounted=(
+                        job.review.operation in LIFECYCLE and state == JobState.SUCCEEDED
+                    ),
+                )
                 return _load(db, job_id)
 
     def inspect_submission(self, submission_id: str) -> Receipt | None:
@@ -435,13 +445,7 @@ class Jobs:
                 return previous, False
             review.require(_store(db), review.digest)
             parent, attempt = _lineage(db, review)
-            for claim in review.claims:
-                if claim.startswith("port:"):
-                    port = claim.removeprefix("port:")
-                    if not re.fullmatch(r"[1-9][0-9]{0,4}", port) or int(port) > 65535:
-                        raise Problem(Reason.INVALID, "Expected a canonical host port")
-                    if db.execute("SELECT 1 FROM endpoints WHERE port=?", (int(port),)).fetchone():
-                        raise Problem(Reason.CONFLICT, "Managed endpoint already reserved", claim)
+            check_claims(db, review)
             active = db.execute(
                 "SELECT r.job FROM receipts r LEFT JOIN jobs j ON j.id=r.job "
                 "WHERE r.disposition NOT IN ('succeeded','cancelled','failed') "
@@ -502,6 +506,15 @@ class Jobs:
                 _state(db, job_id, JobState.CANCELLED)
                 return None
             intent = str(uuid4())
+            try:
+                reserve_stop(db, job.review, intent)
+            except Problem as exc:
+                db.execute(
+                    "UPDATE steps SET detail=? WHERE job=? AND position=?",
+                    (exc.detail, job_id, position),
+                )
+                _state(db, job_id, JobState.BLOCKED)
+                return None
             db.execute(
                 "UPDATE steps SET intent=?,state='running' WHERE job=? AND position=?",
                 (intent, job_id, position),
@@ -571,7 +584,9 @@ class Jobs:
             job = _owned(db, job_id, owner)
             if progress.state not in ("succeeded", "failed", "uncertain", "cancelled"):
                 raise Problem(Reason.INVALID, "Unsupported step outcome")
-            if job.cancel_requested and progress.state != "cancelled":
+            progress = transfer(db, job, intent, progress)
+            transferred = job.review.operation in LIFECYCLE and progress.state == "succeeded"
+            if job.cancel_requested and progress.state != "cancelled" and not transferred:
                 progress = Progress(
                     "uncertain",
                     "Confirm termination before cancellation",
@@ -599,13 +614,15 @@ class Jobs:
                 state = JobState.UNCERTAIN
             elif progress.state == "failed":
                 state = JobState.FAILED
-            elif progress.state == "cancelled" or job.state == JobState.CANCELLING:
+            elif progress.state == "cancelled" or (
+                job.state == JobState.CANCELLING and not transferred
+            ):
                 state = JobState.CANCELLED
             elif any(step.state == "unstarted" for step in job.progress):
                 state = JobState.RUNNING
             else:
                 state = JobState.SUCCEEDED
-            _state(db, job_id, state)
+            _state(db, job_id, state, effects_accounted=transferred)
             return _load(db, job_id)
 
     def block(self, job_id: str, owner: str, position: int, detail: str) -> Job:

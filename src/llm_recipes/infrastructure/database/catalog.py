@@ -96,9 +96,10 @@ class Catalog:
             self._require(db)
             self._publish(db, records)
 
-    def _publish(self, db: sqlite3.Connection, records: tuple[Resource, ...]) -> None:
+    @staticmethod
+    def _publish(db: sqlite3.Connection, records: tuple[Resource, ...]) -> None:
         for record in records:
-            self._save(db, record)
+            Catalog._save(db, record)
         db.executemany(
             "INSERT INTO edges(consumer,role,input) VALUES (?,?,?)",
             ((record.id, role, key) for record in records for role, key in record.inputs),

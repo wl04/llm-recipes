@@ -58,6 +58,8 @@ def _endpoint(db: sqlite3.Connection, port: int) -> Endpoint:
 
 def _idle(db: sqlite3.Connection, port: int) -> Endpoint:
     endpoint = _endpoint(db, port)
+    if db.execute("SELECT 1 FROM claims WHERE key=?", (f"port:{port}",)).fetchone():
+        raise Problem(Reason.CONFLICT, "Port reserved by a Job")
     if endpoint.intent or endpoint.consumers:
         raise Problem(Reason.BLOCKED, "Endpoint has pending work or an active consumer")
     return endpoint
@@ -67,6 +69,17 @@ def _intent(db: sqlite3.Connection, port: int, operation: str) -> str:
     token = f"{operation}:{uuid4()}"
     db.execute("UPDATE endpoints SET intent=?,revision=revision+1 WHERE port=?", (token, port))
     return token
+
+
+def _detach(db: sqlite3.Connection, endpoint: Endpoint) -> None:
+    if endpoint.clients:
+        db.execute(
+            "UPDATE endpoints SET instance=NULL,docker_object=NULL,intent=NULL,"
+            "uri=NULL,daemon=NULL,container=NULL,revision=revision+1 WHERE port=?",
+            (endpoint.port,),
+        )
+    else:
+        db.execute("DELETE FROM endpoints WHERE port=?", (endpoint.port,))
 
 
 def _exact(instance: InstanceKey) -> str:
@@ -145,15 +158,7 @@ class Endpoints:
                 or not token.startswith("stop:")
             ):
                 raise Problem(Reason.CHANGED, "Stop identity changed")
-            if endpoint.clients:
-                db.execute(
-                    "UPDATE endpoints SET instance=NULL,docker_object=NULL,intent=NULL,"
-                    "uri=NULL,daemon=NULL,container=NULL,revision=revision+1 "
-                    "WHERE port=?",
-                    (port,),
-                )
-            else:
-                db.execute("DELETE FROM endpoints WHERE port=?", (port,))
+            _detach(db, endpoint)
 
     def borrow(self, port: int, instance: InstanceKey, purpose: str) -> str:
         if purpose not in ("verify", "benchmark"):
