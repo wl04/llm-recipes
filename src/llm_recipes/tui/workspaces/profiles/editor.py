@@ -146,9 +146,13 @@ class Editor(Inspection[Choices]):
             return
         if self.pending or not self.active:
             return
+        self.confirming = ""
+        self.catalog = None
+        self.resources.update("Reading available choices…")
+        self.context_input.placeholder = "Checking runtime…"
         self.cached = None
         self.projection = None
-        self.present("Reading available choices…", "Reading catalog…")
+        self.present("Checking selected references…", "Reading catalog…")
         super().reload(manual=manual)
 
     def populate(self, choices: Choices) -> None:
@@ -233,7 +237,11 @@ class Editor(Inspection[Choices]):
 
     def on_input_changed(self) -> None:
         if self.active and self.initial and not self.pending:
-            self.recalculate()
+            if self.catalog:
+                self.recalculate()
+            elif self.confirming:
+                self.confirming = ""
+                self.reload()
 
     def describe(self, text: str, message: str, tone: str = "normal") -> None:
         if not self.catalog:
@@ -251,8 +259,6 @@ class Editor(Inspection[Choices]):
             actions.append("save")
             if self.projection.preset:
                 actions.append("preset")
-        if self.confirming == "discard":
-            actions = ["discard"]
         notes = list(self.catalog.warnings)
         if self.imported:
             notes.extend(f"At import: {plain(x)}" for x in self.imported.blockers)
@@ -363,23 +369,29 @@ class Editor(Inspection[Choices]):
         if item.command == "back" and self.initial and self.initial != self.fingerprint():
             self.reads.stop()
             self.confirming = "discard"
-            self.describe("Keep editing or discard this draft.", "Unsaved changes", "warning")
+            self.present(
+                "Keep editing or discard this draft.",
+                "Unsaved changes",
+                "warning",
+                actions=("discard",),
+            )
             return
         if item.context != "form":
             super().dispatch(item)
             return
+        action = item.id.split(".")[1]
+        if action == "discard" and self.confirming == action:
+            self.dismiss()
+            return
         catalog = self.catalog
         if not catalog:
             return
-        action = item.id.split(".")[1]
         if action == "rank":
             self.rank(catalog)
         elif item.destination == "picker":
             self.pick(action, catalog)
         elif action == "settings":
             self.edit_settings(catalog)
-        elif action == "discard" and self.confirming == action:
-            self.dismiss()
         elif action == "reset":
             if self.confirming != action:
                 self.confirming = action
