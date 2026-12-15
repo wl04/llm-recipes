@@ -1,11 +1,12 @@
 """Translate one verified Strata selection into immutable, reviewable commands."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from llm_recipes.application.contracts import Setting
 from llm_recipes.application.models import Variant
 from llm_recipes.application.preparation.assessment import Assessment, Inputs
+from llm_recipes.domain.capacity import Demand
 from llm_recipes.domain.contracts import Options, Problem, Reason
 from llm_recipes.domain.settings import resolve as effective_settings
 
@@ -77,7 +78,8 @@ def resolve(
     build(inputs.bundle)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", served_id):
         raise Problem(Reason.INVALID, "Invalid Strata API model identifier")
-    values = dict(effective_settings(SETTINGS, overrides))
+    settings = effective_settings(SETTINGS, overrides)
+    values = dict(settings)
     context = values["context"]
     if type(context) is not int or context % 256:
         raise Problem(Reason.INVALID, "Strata context must be a multiple of 256 tokens")
@@ -88,11 +90,21 @@ def resolve(
         conversions += (projector_conversion(inputs.bundle, projector),)
     if values["mtp"] and mtp:
         conversions += (draft_conversion(inputs.bundle, mtp),)
-    assessment = inputs.selection(SETTINGS).assess(
-        overrides,
-        lambda effective: demand(inputs, context, effective, conversions, host_bytes),
-        lambda effective: checks(inputs, context, effective, projector, mtp),
+    constraints = checks(inputs, context, settings, projector, mtp)
+
+    def placement(effective: Options) -> Demand:
+        request = demand(inputs, context, effective, conversions, host_bytes)
+        if all(check.supported for check in constraints):
+            return request
+        return replace(request, layout=None)
+
+    assessment = inputs.selection(SETTINGS).assess(overrides, placement, lambda _: constraints)
+    # The domain treats fixed reservations as exact; Strata's buffer budget is a projection.
+    allocations = tuple(
+        replace(item, confidence="calculated") if item.component == "buffers" else item
+        for item in assessment.estimate.allocations
     )
+    assessment = replace(assessment, estimate=replace(assessment.estimate, allocations=allocations))
     argv = (
         "/runtime/start",
         "--model",
