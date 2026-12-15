@@ -1,0 +1,110 @@
+"""Validate Docker inspection evidence before handing a container to the worker."""
+
+import json
+import re
+from dataclasses import dataclass
+
+from llm_recipes.application.contracts import InstanceKey
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.docker.policy import ENVIRONMENT, LABEL, Engine, Launch
+
+
+@dataclass(frozen=True, slots=True)
+class Container:
+    instance: InstanceKey
+    image: str
+    status: str
+    running: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Creation:
+    engine: Engine
+    launch: Launch
+    container: str
+
+    @property
+    def instance(self) -> InstanceKey:
+        return InstanceKey(self.engine.endpoint, self.engine.daemon, self.container)
+
+    @property
+    def claim(self) -> str:
+        return f"docker:{self.engine.daemon}:{self.container}"
+
+
+def _require(matches: bool) -> None:
+    if not matches:
+        raise Problem(Reason.CHANGED, "Container does not match the reviewed launch")
+
+
+def parse(engine: Engine, identity: str, output: str, launch: Launch | None) -> Container:
+    try:
+        rows = json.loads(output)
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise ValueError
+        item = rows[0]
+        _require(item["Id"] == identity)
+        image = item["Image"]
+        state = item["State"]
+        running = state["Running"]
+        status = state["Status"]
+        if (
+            not re.fullmatch("sha256:[a-f0-9]{64}", image)
+            or type(running) is not bool
+            or status
+            not in ("created", "running", "paused", "restarting", "exited", "removing", "dead")
+        ):
+            raise ValueError
+        if launch:
+            _require(image == launch.image)
+            config = item["Config"]
+            _require(config["Labels"][LABEL] == launch.operation)
+            _require(config["User"] == f"{launch.uid}:{launch.gid}")
+            _require(config["Entrypoint"] == [launch.command[0]])
+            _require((config["Cmd"] or []) == list(launch.command[1:]))
+            for expected in ENVIRONMENT:
+                key = expected.split("=")[0] + "="
+                _require([v for v in config["Env"] if v.startswith(key)] == [expected])
+            mounts = item["Mounts"]
+            _require(len(mounts) == len(launch.mounts))
+            for mount in launch.mounts:
+                _require(
+                    any(
+                        m["Type"] == "bind"
+                        and m["Source"] == mount.source
+                        and m["Destination"] == mount.target
+                        and m["RW"] is mount.writable
+                        for m in mounts
+                    )
+                )
+            host = item["HostConfig"]
+            _require(host["ReadonlyRootfs"] is True and host["Privileged"] is False)
+            _require(host["CapDrop"] == ["ALL"] and not host.get("CapAdd"))
+            _require(host["SecurityOpt"] == ["no-new-privileges"])
+            _require((host["GroupAdd"] or []) == list(launch.groups))
+            _require(not host.get("DeviceRequests") and not host.get("DeviceCgroupRules"))
+            _require(
+                (host["Devices"] or [])
+                == [
+                    {"PathOnHost": path, "PathInContainer": path, "CgroupPermissions": "rw"}
+                    for path in launch.devices
+                ]
+            )
+            serving = launch.kind == "serve"
+            _require(host["NetworkMode"] == ("bridge" if serving else "none"))
+            bindings = (
+                {
+                    f"{launch.container_port}/tcp": [
+                        {"HostIp": "127.0.0.1", "HostPort": str(launch.host_port)}
+                    ]
+                }
+                if serving
+                else {}
+            )
+            _require(not host.get("PublishAllPorts") and (host["PortBindings"] or {}) == bindings)
+            if running:
+                ports = item["NetworkSettings"]["Ports"] or {}
+                _require({p: v for p, v in ports.items() if v} == bindings)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise Problem(Reason.FAILED, "Invalid Docker inspection evidence") from error
+    return Container(InstanceKey(engine.endpoint, engine.daemon, identity), image, status, running)

@@ -1,0 +1,200 @@
+"""Local Docker CLI boundary. A reviewed engine never renegotiates access."""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from llm_recipes.application.diagnostics import Check
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.docker.policy import Engine as Engine
+from llm_recipes.infrastructure.docker.policy import Launch, Mount, Route
+from llm_recipes.infrastructure.docker.receipt import Container, Creation, parse
+from llm_recipes.infrastructure.hardware import GPU
+from llm_recipes.infrastructure.processes import Result, Runner
+
+_SUDO = ("/usr/bin/sudo", "-n", "-N", "--")
+_SOCKET = "unix:///var/run/docker.sock"
+
+
+def _read(result: Result, resource: str = "docker") -> str:
+    if result.code == 0:
+        return result.out.strip()
+    message = result.err.lower().strip()
+    if message.startswith("sudo:") and "password is required" in message:
+        raise Problem(
+            Reason.INTERACTIVE,
+            "Docker requires foreground access",
+            resource,
+            "Authenticate and inspect in the foreground",
+        )
+    if "permission denied" in message or message.startswith("sudo:"):
+        raise Problem(Reason.DENIED, "Docker access denied", resource, "Check local permissions")
+    if re.search(
+        r"^(?:error(?: response from daemon)?: )?no such (?:container|image|object):", message
+    ):
+        raise Problem(Reason.MISSING, "Local Docker resource missing", resource)
+    raise Problem(Reason.UNAVAILABLE, "Docker inspection unavailable", resource, "Retry inspection")
+
+
+@dataclass(frozen=True, slots=True)
+class Docker:
+    run: Runner
+    endpoint: str = _SOCKET
+    context: str = "default"
+    gpus: Callable[[], tuple[GPU, ...]] | None = None
+
+    def _command(self, route: Route, *args: str) -> Result:
+        if self.context != "default" or self.endpoint not in (_SOCKET, "unix:///run/docker.sock"):
+            raise Problem(Reason.UNSUPPORTED, "Only the local system Docker socket is supported")
+        if route not in ("direct", "cached"):
+            raise Problem(Reason.INVALID, "Unknown Docker access route")
+        prefix = _SUDO if route == "cached" else ()
+        # Avoid reading the user's or root's config, credentials, proxies and contexts.
+        return self.run(
+            (*prefix, "/usr/bin/docker", "--config", "/proc/self", "--host", self.endpoint, *args)
+        )
+
+    def _probe(self, route: Route) -> Engine:
+        info = _read(self._command(route, "info", "--format", "{{.ID}} {{.ServerVersion}}"))
+        match = re.fullmatch(
+            r"([a-zA-Z0-9][a-zA-Z0-9:-]{0,127}) ([0-9]{1,3}\.[0-9]+\.[0-9]+[a-zA-Z0-9.+~-]*)", info
+        )
+        if not match:
+            raise Problem(Reason.FAILED, "Invalid Docker identity")
+        return Engine(self.endpoint, match[1], route, match[2])
+
+    def access(self) -> Engine:
+        try:
+            return self._probe("direct")
+        except Problem as error:
+            if error.reason != Reason.DENIED:
+                raise
+        try:
+            return self._probe("cached")
+        except Problem as blocked:
+            if blocked.reason == Reason.MISSING:
+                raise Problem(Reason.DENIED, "Access denied; sudo unavailable") from blocked
+            raise
+
+    def authenticate(self) -> Engine:
+        """Explicit foreground operation. Repeat access inspection, never pending work."""
+        try:
+            return self.access()
+        except Problem as error:
+            if error.reason != Reason.INTERACTIVE:
+                raise
+        if self.run(("/usr/bin/sudo", "-v"), foreground=True).code:
+            raise Problem(Reason.DENIED, "Foreground authentication failed")
+        return self.access()
+
+    def check(self) -> Check:
+        def inspect() -> str:
+            engine = self.access()
+            return f"{engine.endpoint} {engine.daemon} {engine.version} {engine.route}"
+
+        return Check("docker", inspect)
+
+    def _require(self, engine: Engine) -> None:
+        if engine.endpoint != self.endpoint or self._probe(engine.route) != engine:
+            raise Problem(Reason.CHANGED, "Docker engine changed", "docker", "Review again")
+
+    def _query(self, engine: Engine, *args: str, resource: str = "docker") -> str:
+        self._require(engine)
+        result = self._command(engine.route, *args)
+        self._require(engine)
+        return _read(result, resource)
+
+    def inventory(self, engine: Engine) -> tuple[str, ...]:
+        rows = self._query(engine, "container", "ls", "--all", "--no-trunc", "--quiet").splitlines()
+        if len(set(rows)) != len(rows) or any(
+            not re.fullmatch("[0-9a-f]{64}", row) for row in rows
+        ):
+            raise Problem(Reason.FAILED, "Invalid Docker inventory")
+        return tuple(rows)
+
+    def image(self, engine: Engine, reference: str) -> str:
+        if not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9./_:-]{0,511}(?:@sha256:[0-9a-f]{64})?", reference
+        ):
+            raise Problem(Reason.INVALID, "Invalid local image reference")
+        identity = self._query(
+            engine, "image", "inspect", "--format", "{{.Id}}", reference, resource=reference
+        )
+        if not re.fullmatch("sha256:[0-9a-f]{64}", identity):
+            raise Problem(Reason.FAILED, "Invalid Docker image identity")
+        if reference.startswith("sha256:") and reference != identity:
+            raise Problem(Reason.CHANGED, "Docker image changed", reference)
+        return identity
+
+    def inspect(self, engine: Engine, identity: str, launch: Launch | None = None) -> Container:
+        if not re.fullmatch("[0-9a-f]{64}", identity):
+            raise Problem(Reason.INVALID, "Full container ID required")
+        output = self._query(engine, "container", "inspect", identity, resource=identity)
+        return parse(engine, identity, output, launch)
+
+    def _require_inputs(self, launch: Launch) -> None:
+        for mount in launch.mounts:
+            if Mount.capture(Path(mount.source), mount.target) != mount:
+                raise Problem(Reason.CHANGED, "Bind source changed", mount.target)
+        if launch.gpu:
+            if self.gpus is None:
+                raise Problem(Reason.UNAVAILABLE, "No device probe configured")
+            if launch.gpu not in self.gpus():
+                raise Problem(Reason.CHANGED, "GPU selection changed", launch.gpu.claim)
+
+    def create(self, engine: Engine, launch: Launch) -> Creation:
+        """Call only after recording durable intent for this unique operation label."""
+        launch.step(engine)
+        self.image(engine, launch.image)
+        self._require_inputs(launch)
+        argv = launch.argv()
+        self._require(engine)
+        try:
+            identity = _read(self._command(engine.route, *argv))
+            created = self.inspect(engine, identity, launch)
+            self._require_inputs(launch)
+            if created.status != "created" or created.running:
+                raise Problem(Reason.CHANGED, "Unexpected container state")
+        except Problem as error:
+            raise Problem(
+                Reason.UNCERTAIN,
+                "Cannot confirm creation",
+                launch.operation,
+                "Reconcile the operation label before continuing",
+            ) from error
+        return Creation(engine, launch, identity)
+
+    def start(self, creation: Creation) -> None:
+        self._transition(creation, "start")
+
+    def stop(self, creation: Creation) -> None:
+        self._transition(creation, "stop")
+
+    def _transition(self, creation: Creation, action: Literal["start", "stop"]) -> None:
+        engine, identity, launch = creation.engine, creation.container, creation.launch
+        launch.step(engine)
+        current = self.inspect(engine, identity, launch)
+        start = action == "start"
+        if current.running == start or current.status != ("created" if start else "running"):
+            raise Problem(Reason.CHANGED, "Unexpected container state", identity)
+        if start:
+            self._require_inputs(launch)
+        self._require(engine)
+        try:
+            receipt = _read(self._command(engine.route, "container", action, identity))
+            if receipt != identity:
+                raise Problem(Reason.CHANGED, "Container receipt mismatch")
+            observed = self.inspect(engine, identity, launch)
+            if start:
+                self._require_inputs(launch)
+            if observed.running != start or observed.status != ("running" if start else "exited"):
+                raise Problem(Reason.CHANGED, "Container state not confirmed")
+        except Problem as error:
+            raise Problem(
+                Reason.UNCERTAIN,
+                f"Cannot confirm container {action}",
+                identity,
+                "Reconcile the exact container",
+            ) from error
