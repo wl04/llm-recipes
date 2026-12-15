@@ -3,16 +3,14 @@
 import hashlib
 import os
 import stat
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import UUID
 
-from llm_recipes.adapters.strata import Conversion
 from llm_recipes.application.catalog import Kind, Resource
-from llm_recipes.application.models import Variant
 from llm_recipes.application.models.registration import publish_missing
-from llm_recipes.application.runtimes.bundles import Bundle, check_sha256
+from llm_recipes.application.runtimes.adapters import Select
+from llm_recipes.application.runtimes.bundles import check_sha256
 from llm_recipes.domain.contracts import Problem, Reason, canonical, digest
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Output, Work
@@ -98,8 +96,7 @@ def _inventory(root: Path, role: str, *, seal: bool) -> str:
 class Native:
     images: ManagedImages
     jobs: Jobs
-    conversion: Callable[[Bundle, Variant, str, bool], Conversion]
-    validate: Callable[[Conversion, Path], None]
+    adapter: Select
 
     def _root(self, operation: str, *, create: bool = False) -> Path:
         if self.jobs.store.identity() != self.images.materials.models.store:
@@ -180,10 +177,24 @@ class Native:
                 or digest(asdict(variant)) != source.proof
             ):
                 raise Problem(Reason.CHANGED, "Conversion inputs changed")
-            conversion = self.conversion(bundle, variant, role, fields["compat_bf16"] is True)
+            convert = self.adapter(bundle).convert
+            if convert is None:
+                raise Problem(Reason.UNSUPPORTED, "Runtime does not support conversion")
+            params = document(str(fields["conversion_settings"]).encode())
+            settings = tuple(
+                (key, value)
+                for key, value in params.items()
+                if isinstance(value, str | int | float | None)
+            )
+            if len(settings) != len(params):
+                raise Problem(Reason.INVALID, "Invalid conversion settings")
+            conversion, validate = convert(bundle, variant, role, settings)
             if (
                 check_sha256(conversion.key) != fields["conversion"]
                 or canonical(conversion.argv) != fields["argv"]
+                or canonical(dict(conversion.settings)) != fields["conversion_settings"]
+                or canonical(conversion.outputs) != fields["outputs"]
+                or conversion.files != variant.files
             ):
                 raise Problem(Reason.CHANGED, "Conversion recipe changed")
             root = self._root(operation, create=not recover)
@@ -227,7 +238,7 @@ class Native:
             if Mount.capture(root, "/output") != launch.mounts[-1]:
                 raise Problem(Reason.CHANGED, "Converter stage replaced")
             proof = _inventory(root, role, seal=True)
-            self.validate(conversion, root)
+            validate(root)
             if materials.variant(source.key) != variant or materials.release(release) != bundle:
                 raise Problem(Reason.CHANGED, "Input changed during conversion")
         except (Problem, OSError) as exc:

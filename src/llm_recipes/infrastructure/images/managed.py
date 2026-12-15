@@ -4,12 +4,12 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from uuid import UUID
 
-from llm_recipes.adapters.strata import Build
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import Request
 from llm_recipes.application.materials import Materials
 from llm_recipes.application.models.registration import publish_missing
 from llm_recipes.application.preparation import Target
+from llm_recipes.application.runtimes.adapters import Build
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical, digest
 from llm_recipes.domain.json_input import document

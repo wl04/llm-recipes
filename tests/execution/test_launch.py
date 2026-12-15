@@ -185,6 +185,33 @@ def test_argv_accepts_only_explicit_strata_conversions(
         replace(launch, command=(*command, "unexpected")).argv()
 
 
+@pytest.mark.parametrize("fault", ["basename", "context", "port", "token", "extra"])
+def test_argv_rejects_mismatched_model_and_authority_for_rad(
+    tmp_path: Path, serving: Launch, fault: str
+) -> None:
+    path = tmp_path / "f.rad"
+    path.write_bytes(b"fixture")
+    argv = (*serving.command, "radiance", "4096", "f.rad", "local")
+    launch = replace(
+        serving,
+        command=argv,
+        container_port=8090,
+        mounts=(Mount.capture(path, "/model/f.rad"), serving.mounts[1]),
+    )
+    assert "radiance" in launch.argv()
+
+    invalid = {
+        "basename": replace(launch, command=(*argv[:-2], "different.rad", "local")),
+        "context": replace(launch, command=(*argv[:4], "4097", *argv[5:])),
+        "port": replace(launch, container_port=8000),
+        "token": replace(launch, command=(*argv[:-1], "--key=secret")),
+        "extra": replace(launch, mounts=(*launch.mounts, serving.mounts[2])),
+    }[fault]
+
+    with pytest.raises(Problem):
+        invalid.argv()
+
+
 @pytest.mark.parametrize("target", ["/model/../runtime", "/model/m,ro", "/model/.env", "/output"])
 def test_capture_refuses_unsafe_or_writable_file_mount(tmp_path: Path, target: str) -> None:
     source = tmp_path / "input"

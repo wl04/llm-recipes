@@ -23,7 +23,7 @@ def connection(instance: InstanceKey, port: int, command: Launch) -> Connection:
         instance,
         f"http://127.0.0.1:{port}/v1",
         command.command[-1],
-        int(command.command[3]),
+        int(command.command[3] if command.command[3].isdecimal() else command.command[4]),
         None,
         (
             ("streaming", "configured"),

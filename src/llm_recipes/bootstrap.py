@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 
-from llm_recipes.adapters import strata
+from llm_recipes.adapters import radiance, strata
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
@@ -30,6 +30,7 @@ from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation import Provider
 from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.application.profiles import Profiles
+from llm_recipes.application.runtimes.adapters import Adapter
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, digest
@@ -60,17 +61,55 @@ def _request(port: int, path: str, body: bytes) -> bytes:
     return Loopback(timeout=60 if body else 2)(port, path, body)
 
 
-def _conversion(bundle: Bundle, variant: Variant, role: str, compat: bool) -> strata.Conversion:
+def _strata_conversion(
+    bundle: Bundle, variant: Variant, role: str, settings: Options
+) -> tuple[strata.Conversion, Callable[[Path], None]]:
     strata.build(bundle)
     match role:
         case "pack":
-            return pack(bundle, variant, compat)
+            result = pack(bundle, variant, dict(settings).get("compat_bf16") is True)
         case "projector":
-            return projector_conversion(bundle, variant)
+            result = projector_conversion(bundle, variant)
         case "mtp":
-            return draft_conversion(bundle, variant)
+            result = draft_conversion(bundle, variant)
         case _:
             raise Problem(Reason.UNSUPPORTED, "Unknown conversion role")
+    return result, partial(strata.verify_outputs, result)
+
+
+_ADAPTERS = {
+    "strata": Adapter(
+        strata.SETTINGS,
+        strata.build,
+        lambda inputs, settings, assets, host, name: strata.resolve(
+            inputs,
+            settings,
+            projector=assets.get("projector"),
+            mtp=assets.get("mtp"),
+            host_bytes=host,
+            served_id=name,
+        ),
+        (("projector", "vision"), ("mtp", "mtp")),
+        _strata_conversion,
+    ),
+    "radiance": Adapter(
+        radiance.SETTINGS,
+        radiance.build,
+        lambda inputs, settings, assets, host, name: radiance.resolve(
+            inputs,
+            settings,
+            host_bytes=host,
+            served_id=name,
+        ),
+    ),
+}
+
+
+def _adapter(bundle: Bundle) -> Adapter:
+    try:
+        return _ADAPTERS[bundle.family]
+    except KeyError as exc:
+        raise Problem(Reason.UNSUPPORTED, "Runtime family is not installed") from exc
 
 
 @dataclass(frozen=True)
@@ -127,15 +166,19 @@ class Launcher:
         materials = self.materials(store)
 
         def settings(release: str) -> tuple[Setting, ...]:
-            strata.build(materials.release(release))
-            return strata.SETTINGS
+            bundle = materials.release(release)
+            provider = _adapter(bundle)
+            provider.build(bundle)
+            return provider.settings
 
         return Profiles(Catalog(self.store, store), settings, self.host.gpus)
 
     def runtime(self, materials: Materials) -> Preparation:
-        images = ManagedImages(materials, self.docker, strata.build)
-        native = Native(images, self.jobs, _conversion, strata.verify_outputs)
-        return Preparation(self.profiles(), self.host, native, strata.resolve, self.verifier)
+        images = ManagedImages(
+            materials, self.docker, lambda bundle: _adapter(bundle).build(bundle)
+        )
+        native = Native(images, self.jobs, _adapter)
+        return Preparation(self.profiles(), self.host, native, _adapter, self.verifier)
 
     def _worker_command(self) -> tuple[str, ...]:
         if self.store.authority != host_authority():

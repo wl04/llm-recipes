@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from llm_recipes.adapters.radiance import valid_command as radiance_command
 from llm_recipes.domain.contracts import Problem, Reason, Step, canonical
 from llm_recipes.infrastructure.hardware import GPU
 
@@ -145,6 +146,11 @@ class Launch:
             )
         if self.command[:3] != _START or len(self.command) != 7:
             return False
+        if radiance_command(self.command):
+            return self.container_port == 8090 and tuple(m.target for m in self.mounts) == (
+                "/model/" + self.command[5],
+                "/runtime",
+            )
         context, vision, draft, served = self.command[3:]
         return (
             bool(re.fullmatch(r"[1-9][0-9]{3,5}", context))

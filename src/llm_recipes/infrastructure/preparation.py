@@ -1,34 +1,19 @@
 """Resolve a saved selection into the shared preparation graph and exact launch inputs."""
 
 from dataclasses import asdict, dataclass, replace
-from typing import Protocol
 
-from llm_recipes.adapters.strata import Plan
 from llm_recipes.application.contracts import Request
-from llm_recipes.application.models import Variant
 from llm_recipes.application.preparation import Target, verification_targets
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.profiles import Profile, Profiles
+from llm_recipes.application.runtimes.adapters import Plan, Select
 from llm_recipes.application.verification import Verifier
-from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical, digest
+from llm_recipes.domain.contracts import Problem, Reason, Step, canonical, digest
 from llm_recipes.domain.preparation import Need, Output, State, Work, ordered
 from llm_recipes.infrastructure.docker.policy import Engine
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.storage.native import Native
 from llm_recipes.infrastructure.temporary import Temporary, verification_step
-
-
-class Resolve(Protocol):
-    def __call__(
-        self,
-        inputs: Inputs,
-        overrides: Options,
-        *,
-        projector: Variant | None,
-        mtp: Variant | None,
-        host_bytes: int | None,
-        served_id: str,
-    ) -> Plan: ...
 
 
 @dataclass(frozen=True)
@@ -47,7 +32,7 @@ class Preparation:
     profiles: Profiles
     host: LinuxHost
     native: Native
-    adapter: Resolve
+    adapter: Select
     verifier: Verifier
 
     def select(self, key: str) -> Selected:
@@ -60,21 +45,19 @@ class Preparation:
             raise Problem(Reason.CHANGED, "Review the selected GPU again")
         inputs = materials.inputs(draft.model, draft.release, devices)
         assets = dict(draft.assets)
-        if assets.keys() - {"projector", "mtp"}:
+        adapter = self.adapter(inputs.bundle)
+        if assets.keys() - dict(adapter.assets).keys():
             raise Problem(Reason.UNSUPPORTED, "Unexpected assets for selected runtime")
         variants = {"pack": inputs.variant}
         ids = {"pack": draft.model, **assets}
-        for setting, role in (("vision", "projector"), ("mtp", "mtp")):
+        for role, setting in adapter.assets:
             if dict(profile.effective).get(setting) and role in assets:
                 variants[role] = materials.variant(assets[role])
-        plan = self.adapter(
-            inputs,
-            draft.settings,
-            projector=variants.get("projector"),
-            mtp=variants.get("mtp"),
-            host_bytes=self.host.memory(),
-            served_id=draft.served_id,
+        plan = adapter.resolve(
+            inputs, draft.settings, variants, self.host.memory(), draft.served_id
         )
+        if plan.model_id != draft.served_id:
+            raise Problem(Reason.CHANGED, "Different model identifier selected")
         if canonical(plan.assessment.configuration.effective) != canonical(profile.effective):
             raise Problem(Reason.CHANGED, "Effective settings changed; review profile")
         engine = images.docker.access()
@@ -85,6 +68,9 @@ class Preparation:
                 raise Problem(Reason.CHANGED, "Different runtime installation selected")
             images.installation(installation, engine)
         needs = list(runtime.needs)
+        for role, variant in variants.items():
+            label = "model" if role == "pack" else role
+            needs.append(Need(label, ids[role], State.VERIFIED, proof=digest(asdict(variant))))
         conversions = []
         for conversion in plan.conversions:
             role = conversion.role
@@ -92,14 +78,6 @@ class Preparation:
             variant = variants[role]
             if conversion.files != variant.files:
                 raise Problem(Reason.CHANGED, "Conversion inputs differ from selection")
-            needs.append(
-                Need(
-                    "model" if role == "pack" else role,
-                    source,
-                    State.VERIFIED,
-                    proof=digest(asdict(variant)),
-                )
-            )
             slot = digest(("conversion", installation, source, conversion.key))
             step = Step(
                 "convert",
@@ -110,7 +88,7 @@ class Preparation:
                     ("release_id", draft.release),
                     ("role", role),
                     ("conversion", conversion.key),
-                    ("compat_bf16", dict(conversion.settings).get("compat_bf16")),
+                    ("conversion_settings", canonical(dict(conversion.settings))),
                     ("argv", canonical(conversion.argv)),
                     ("outputs", canonical(conversion.outputs)),
                     ("inputs", canonical([f.name for f in conversion.files])),
@@ -122,7 +100,7 @@ class Preparation:
             )
             needs.append(Need("conversion", slot, State.REQUIRED, step, scratch=conversion.scratch))
             conversions.append((role, slot))
-        for role in ("projector", "mtp"):
+        for role, _ in adapter.assets:
             if role not in variants:
                 needs.append(Need(role, "disabled:" + role, State.DISABLED))
         identity = (

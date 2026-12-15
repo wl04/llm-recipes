@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from llm_recipes.adapters import strata
 from llm_recipes.application.contracts import JobState, Request
 from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Problem, Reason, Step, canonical
@@ -97,7 +98,7 @@ def test_inspect_refuses_historical_base_when_build_recipe_changes(tmp_path: Pat
     app, profile = prepared(tmp_path, run)
     run.base = False
     images = app.runtime(app.materials(app.store.identity())).native.images
-    changed = replace(images, describe=lambda b: replace(images.describe(b), recipe="other"))
+    changed = replace(images, describe=lambda b: replace(strata.build(b), recipe="other"))
     target = changed.resolve(Request("runtimes.build", profile.draft.release))
     pull = next(need.producer for need in target.needs if need.role == "base")
     assert pull
