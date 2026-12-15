@@ -33,6 +33,7 @@ _PUBLIC = {
     "endpoint",
     "context",
     "scope",
+    "measurement_started_unix_ns",
     "telemetry_samples",
     "telemetry_warning",
     "tool_sha256",

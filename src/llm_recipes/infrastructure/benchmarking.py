@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 from typing import Protocol
 from uuid import UUID
 
@@ -12,6 +12,7 @@ from llm_recipes.application.benchmarking import RUN, Evidence, Plan, Provider
 from llm_recipes.application.benchmarking.review import Selection, review
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import Connection, InstanceKey, Request
+from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, digest
 from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.docker.receipt import Creation, restore_launch
@@ -162,23 +163,26 @@ class Benchmarks:
         evidence = native.jobs.launch(intent)
         if not evidence and recovering:
             return  # Creation is forbidden before the durable launch journal.
-        created = dict(evidence).get("created")
-        if not isinstance(created, str):
-            raise Problem(Reason.UNCERTAIN, "Temporary creation not confirmed")
-        creation = Creation.restore(
-            str(fields["engine"]), str(fields["launch"]), UUID(intent).hex, created
-        )
-        authorized = dict(evidence).get("start_authorized")
-        expected = (*creation.launch.step(creation.engine).inputs, ("created", created))
-        if type(authorized) is not bool or evidence != (
-            *expected,
-            ("start_authorized", authorized),
-        ):
-            raise Problem(Reason.UNCERTAIN, "Temporary creation differs from approval")
         docker = native.images.docker
-        if recovering:
-            engine = docker.reconnect(creation.engine, creation.launch)
-            creation = replace(creation, engine=engine)
+        engine, launch = str(fields["engine"]), str(fields["launch"])
+        operation = UUID(intent).hex
+        created = dict(evidence).get("created")
+        authorized = dict(evidence).get("start_authorized")
+        if isinstance(created, str) and type(authorized) is bool:
+            creation = Creation.restore(engine, launch, operation, created)
+            expected = (*creation.launch.step(creation.engine).inputs, ("created", created))
+            if evidence != (*expected, ("start_authorized", authorized)):
+                raise Problem(Reason.UNCERTAIN, "Temporary creation differs from approval")
+            if recovering:
+                current = docker.reconnect(creation.engine, creation.launch)
+                creation = replace(creation, engine=current)
+        else:
+            # No Start authorization exists. Only one exact never-started match is safe.
+            original, command = restore_launch(engine, launch, operation)
+            if not recovering or evidence != command.step(original).inputs:
+                raise Problem(Reason.UNCERTAIN, "Temporary creation not confirmed")
+            creation = docker.recover(docker.reconnect(original, command), command)
+            authorized = False
         if not authorized:
             state = docker.inspect(creation.engine, creation.container, creation.launch)
             if not recovering or state.running or state.status != "created":
@@ -195,6 +199,8 @@ class Benchmarks:
         state = docker.inspect(creation.engine, creation.container, creation.launch)
         if not state.running or state.status != "running":
             raise Problem(Reason.CHANGED, "Benchmark instance not running")
+        if self.cancelled():
+            raise Problem(Reason.FAILED, "Benchmark cancelled")
 
     def _ready(self, creation: Creation, service: Connection, *, wait: bool = False) -> None:
         deadline = monotonic() + 600
@@ -225,8 +231,14 @@ class Benchmarks:
             dispatched = True
             return self.process.run(argv, root, self.cancelled, lambda: self._guard(creation))
 
+        def probe(port: int, path: str, body: bytes) -> bytes:
+            if port != creation.launch.host_port:
+                raise Problem(Reason.CHANGED, "Unexpected benchmark probe endpoint")
+            self._ready(creation, plan.service)
+            return self.serving.preparation.verifier.request(port, path, body)
+
         execute = work.selection.provider.execute
-        code = execute(plan, self.serving.preparation.verifier, run)
+        code = execute(plan, Verifier(probe), run)
         if not dispatched or type(code) is not int:
             raise Problem(Reason.FAILED, "No benchmark dispatch receipt")
         self._ready(creation, plan.service)
@@ -244,6 +256,7 @@ class Benchmarks:
             raise Problem(Reason.CHANGED, "Benchmark service differs from approval")
         code = None
         outcome = "failed"
+        started = time_ns()
         with self.monitor.record(root / "telemetry.jsonl", gpu) as recording:
             try:
                 code = self._measure(work, plan, creation, root)
@@ -278,6 +291,7 @@ class Benchmarks:
             ("endpoint", service.url),
             ("model", service.served_id),
             ("context", service.context),
+            ("measurement_started_unix_ns", started),
             ("telemetry_samples", recording.samples),
             ("telemetry_warning", recording.warning or None),
         )

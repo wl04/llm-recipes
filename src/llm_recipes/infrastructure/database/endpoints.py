@@ -167,6 +167,8 @@ class Endpoints:
             endpoint = _endpoint(db, port)
             if endpoint.instance != _exact(instance) or endpoint.intent:
                 raise Problem(Reason.CHANGED, "Endpoint unavailable or changed")
+            if endpoint.leases:
+                raise Problem(Reason.CONFLICT, "Endpoint already has a consumer")
             lease = intent or str(uuid4())
             if db.execute("SELECT 1 FROM leases WHERE id=?", (lease,)).fetchone():
                 raise Problem(Reason.CONFLICT, "Consumer already active")

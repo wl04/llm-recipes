@@ -117,3 +117,38 @@ def test_reconcile_retains_claims_when_created_contradicts_start_dispatch(
     assert result.state == JobState.FAILED
     assert run.effects.count("stop") == 1
     assert not child.calls
+
+
+@pytest.mark.parametrize("observation", ["created", "running", "exited", "ambiguous", "absent"])
+def test_reconcile_releases_lost_creation_only_for_unique_never_started_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observation: str
+) -> None:
+    run, child = Boundary(), Child()
+    app, profile = prepared(tmp_path, run)
+    install(monkeypatch, child)
+    review = preview(app, workload(profile.id, temporary=True))
+    key = approve(app, review, "temporary")
+    run.effects.clear()
+    run.lost = "create"
+    pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    (process,) = (p for p in run.processes.values() if p.status == "created")
+    if observation == "ambiguous":
+        run.processes["duplicate"] = process
+    elif observation == "absent":
+        del run.processes[process.id]
+    else:
+        process.status = observation
+
+    result = app.operations().reconcile(key, pending.revision)
+
+    if observation == "created":
+        assert result.state == JobState.FAILED
+        assert approve(app, review, "retry") != key
+    else:
+        assert result.state == JobState.UNCERTAIN
+        with pytest.raises(Problem) as blocked:
+            app.jobs.submit(review, "retry")
+        assert blocked.value.reason == Reason.CONFLICT
+    assert run.effects == ["create"]
+    assert not child.calls

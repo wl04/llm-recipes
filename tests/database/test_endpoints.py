@@ -112,6 +112,21 @@ def test_reconcile_exposes_lease_id_and_requires_verified_exit(endpoints: Endpoi
     assert not reopened.list()[0].consumers
 
 
+@pytest.mark.parametrize(("first", "second"), [("benchmark", "verify"), ("verify", "benchmark")])
+def test_borrow_refuses_second_consumer_while_first_lease_is_active(
+    endpoints: Endpoints, first: str, second: str
+) -> None:
+    lease = endpoints.borrow(PORT, INSTANCE, first)
+
+    with pytest.raises(Problem) as blocked:
+        endpoints.borrow(PORT, INSTANCE, second)
+
+    assert blocked.value.reason == Reason.CONFLICT
+    assert endpoints.list()[0].leases == (lease,)
+    endpoints.finish(lease, INSTANCE)
+    assert endpoints.borrow(PORT, INSTANCE, second)
+
+
 def test_reconcile_refuses_unknown_start_and_allows_verified_absence(endpoints: Endpoints) -> None:
     token = endpoints.reserve(PORT + 1, SERVICE)
     reopened = Endpoints(endpoints.store)

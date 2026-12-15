@@ -77,7 +77,7 @@ def review(
     claims: tuple[str, ...] = ("benchmark:consumer", "benchmark:" + plan.provider)
     actions: tuple[str, ...]
     if instance:
-        claims += ("instance:" + instance,)
+        claims += ("instance:" + instance, "verify:" + instance)
         actions = ("borrow",)
     else:
         claims += (str(fields["device"]), f"port:{fields['port']}")

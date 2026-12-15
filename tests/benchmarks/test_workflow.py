@@ -1,7 +1,9 @@
 import json
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -19,7 +21,7 @@ from llm_recipes.application.contracts import Connection, JobState, Request
 from llm_recipes.application.verification import Verifier
 from llm_recipes.benchmarks.betterbench import BetterBench
 from llm_recipes.bootstrap import Launcher
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.infrastructure.benchmarking import Benchmarks
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.reports import Reports
@@ -151,6 +153,11 @@ def test_benchmark_protects_exact_endpoint_and_exports_durable_evidence(
     assert ("teardown" in str(review)) == temporary
     assert not child.calls
     key = approve(app, review, "benchmark")
+    monkeypatch.setattr(
+        "llm_recipes.infrastructure.benchmarking.time_ns",
+        lambda: 1788000000123456789,
+        raising=False,
+    )
 
     result = app.run_worker(key, 1)
 
@@ -176,6 +183,8 @@ def test_benchmark_protects_exact_endpoint_and_exports_durable_evidence(
     assert "results.html" not in saved["artifacts"]
     reports.export(report, tmp_path / "export")
     assert (tmp_path / "export/results.json").read_bytes() == child.payload
+    exported = json.loads((tmp_path / "export/benchmark.json").read_bytes())
+    assert exported["identity"]["measurement_started_unix_ns"] == 1788000000123456789
     with pytest.raises(Problem):
         reports.export(report, tmp_path / "export")
 
@@ -311,4 +320,86 @@ def test_benchmark_preserves_native_results_without_inventing_success(
         outcome, outcome
     )
     assert bool(result["metrics"]) == (outcome in ("complete", "partial"))
+    assert not Endpoints(app.store).list()[0].leases
+
+
+@pytest.mark.parametrize("change", ["cancel", "exit"])
+def test_benchmark_prevents_probe_when_target_changes_during_tool_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    run, child = External(), Child()
+    app, profile = prepared(tmp_path, run)
+    instance = start(app, profile)
+    posts = []
+    ready_seen = False
+
+    def request(port: int, path: str, body: bytes) -> bytes:
+        nonlocal ready_seen
+        if not body:
+            ready_seen = bool(Endpoints(app.store).list()[0].leases)
+            return ready(port, path, body)
+        posts.append(path)
+        return (CONTENT + STOP + USAGE + DONE).replace(b"model-id", b"local-api")
+
+    def inspect() -> tuple[tuple[str, ...], str]:
+        if ready_seen:
+            if change == "cancel":
+                app.jobs.cancel(key, app.jobs.inspect_job(key).revision)
+            else:
+                run.processes[instance.container].status = "exited"
+        return ("/tool",), "a" * 64
+
+    app = replace(app, verifier=Verifier(request))
+    install(monkeypatch, child, BetterBench(inspect))
+    review = preview(
+        app, Request("benchmark", instance.key, (("provider", "betterbench"), ("preset", "quick")))
+    )
+    key = approve(app, review, "probe")
+
+    job = app.run_worker(key, 1)
+
+    assert ready_seen
+    assert not posts
+    assert not child.calls
+    assert job.state == (JobState.CANCELLED if change == "cancel" else JobState.FAILED)
+    assert not Endpoints(app.store).list()[0].leases
+
+
+def test_admission_allows_one_consumer_when_verify_races_benchmark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = Child()
+    app, profile = prepared(tmp_path, External())
+    instance = start(app, profile)
+    install(monkeypatch, child)
+    requests = []
+
+    def api(port: int, path: str, body: bytes) -> bytes:
+        if not body:
+            return ready(port, path, body)
+        requests.append(path)
+        return b'{"model":"local-api","choices":[{"message":{"role":"assistant","content":"ok"}}]}'
+
+    app = replace(app, verifier=Verifier(api))
+    reviews = (
+        preview(app, workload(instance.key)),
+        preview(app, Request("instances.verify", instance.key)),
+    )
+    barrier = Barrier(2, timeout=5)
+
+    def admit(review: Review) -> str | None:
+        barrier.wait()
+        try:
+            return approve(app, review, review.operation)
+        except Problem as error:
+            if error.reason != Reason.CONFLICT:
+                raise
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        admitted = tuple(pool.map(admit, reviews, timeout=10))
+
+    (winner,) = (key for key in admitted if key)
+    assert app.run_worker(winner, 1).state == JobState.SUCCEEDED
+    assert len(requests) + len(child.calls) == 1
     assert not Endpoints(app.store).list()[0].leases
