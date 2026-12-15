@@ -45,3 +45,11 @@ The installer uses a copied interpreter, no pip bootstrap, and pinned offline uv
 The staging receipt binds the approved step, effect intent and directory identity in SQLite and on disk. Publication requires [Linux renameat2](https://man7.org/linux/man-pages/man2/rename.2.html) with `RENAME_NOREPLACE` through the local C library. No ordinary rename fallback is safe. Trusted direct installer commands inherit an exclusive lock on the registered state directory through `pass_fds`. Recovery requires that lock, including after cancellation.
 
 The CPU gate uses synthetic wheels, controlled runners and native-format fixtures. It does not prove a real operator build, upstream runtime compatibility or an actual workload. Verify the wheel pair, stream options, usage, skipped depths, output files and telemetry on each authorized workstation. The launcher does not bundle BetterBench or import its modules.
+
+## B6 — Offline launcher and visual evidence
+
+The kit builder checks `requirements-runtime.txt` against the locked non-development export. Each of the nine pure runtime wheels must match its locked filename, size and SHA-256. Online assembly uses only pinned `files.pythonhosted.org` URLs without redirects. The source distribution, launcher wheel, requirements and wheels are bound to the authenticated `release.json` digest. No public index is an installation authority. See [installation and trust](../operator-guide.md).
+
+The isolated CPU check uses CPython 3.14, a copied environment without pip, and uv 0.11.20 with offline, binary-only local inputs. It checks installed distribution contents, command parity, activation, startup and uninstall. Two-client upgrade and rollback tests use synthetic clients with real SQLite. The stage is not relocatable. Storage and version management require a trusted account, cooperating writers and Linux advisory locks. Cleanup also requires [statx](https://man7.org/linux/man-pages/man2/statx.2.html) birth time and live mount IDs.
+
+Textual and Rich render [eight synthetic screens](../operator-guide.md#terminal-reference) without a browser dependency. The drift check normalizes generated identifiers and removes remote font rules. A separate visual check rendered the navigation graph with Mermaid 12.4.1 and inspected rasterized SVGs. Neither Mermaid nor a rasterizer is required by the installed launcher.

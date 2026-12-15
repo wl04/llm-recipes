@@ -6,9 +6,9 @@ Run `llm-recipes tui` for the [interactive workspaces](ui/navigation.md). See th
 
 Exit status: 0 success, 2 invalid input, 3 blocked or unavailable, 4 uncertain effect, 5 confirmed failure. JSON output is one object with `schema: 1` and either `result` or `error` (`reason`, `resource`, `detail`, `remedy`). Human diagnostics go to stderr. Help and version are plain text. Never include credentials in commands or request documents.
 
-## Integration vocabulary
+## Commands
 
-The following contracts govern the implementation lanes. Commands appear in help only when wired. Long operations default to preview. Submit the same arguments with `--approve DIGEST --submission-id ID`. A lost response requires lookup by that ID, not a fresh submission. `--dry-run` never submits.
+Reviewed Jobs default to preview. To submit, repeat the same arguments with `--approve DIGEST --submission-id ID`. A lost response requires lookup by that ID, not a fresh submission. `--dry-run` never submits. Profile edits, exports, store initialization and launcher management are direct commands, not Job previews.
 
 | Intent | Syntax |
 | --- | --- |
@@ -23,6 +23,8 @@ The following contracts govern the implementation lanes. Commands appear in help
 | Benchmarking | `benchmark providers`, `benchmark install WHEEL_DIRECTORY`, `benchmark run INSTANCE_OR_PROFILE [--provider NAME] [--preset NAME] [--instance ID \| --temporary]` |
 | Reports | `reports list`, `reports show REPORT`, `reports export REPORT --output NEW_DIRECTORY` |
 | Jobs | `jobs list`, `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID [--revision N] [--foreground]`, `jobs reconcile ID`, `jobs retry ID [--revision N]` |
+| Cleanup | `cleanup list CATEGORY`, `cleanup CATEGORY ID...` where CATEGORY is `history`, `forget`, `storage` or `installation` |
+| Launcher | `launcher status`, `launcher install KIT --bin DIR --digest SHA256 --uv ABSOLUTE_UV [--current SHA256]`, `launcher rollback --current SHA256 --digest SHA256`, `launcher uninstall --current SHA256` |
 
 IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused default, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.
 
@@ -132,6 +134,29 @@ A borrowed instance stays running. Verify, another benchmark, Stop, rebind and r
 BetterBench defaults to **quick**: decode only, eight categories, one warmup and five measured passes each. **full** requests three warmups and 20 passes each, prefill at 2000, 8000, 16000, 32000 and 64000 tokens (two warmups and eight measured passes per depth), and 48 requests at each concurrency of 1, 2, 4 and 8. Depths require 272 additional tokens of headroom. Skipped or missing measurements leave incomplete evidence. Estimated throughput is not measured usage. No benchmark result proves readiness.
 
 `reports list` shows catalog entries. `reports show REPORT` verifies the files before returning the normalized result. `identity.measurement_started_unix_ns` records the start of the measurement attempt in nanoseconds since the Unix epoch. Use `reports export REPORT --output /private/new-directory` to copy sensitive native evidence, not to open HTML. Export never overwrites a directory. An interrupted export may leave a partial directory. Host-wide telemetry is optional and is not per-process usage. Storage allows 32 attempt directories including incomplete attempts. Each allows up to 16 MiB each of JSON and optional HTML, 8 MiB of telemetry, a 128 KiB summary and a 1 KiB execution record. Clearing a Job does not remove its report.
+
+### Performance in the terminal
+
+In **Instances**, use `z` for Monitor or `h` for a separate functional Verify review. Use `k` on an eligible instance or saved profile for Benchmark. Select the provider and preset. On a profile, explicitly choose an idle matching service or a temporary GPU start with teardown. To install a missing tool, enter the local wheel directory and use `Ctrl+T` for a separate review. To review the workload, use `Ctrl+S`. Check the target, load and lifetime before choosing **Run benchmark**.
+
+Open **View job** and use `t` for that Job's result when a report is available. From **Jobs**, `Ctrl+T` opens Results and `F2` chooses a report. Check the completed phases, sample quality, units and warnings before comparing results. Enter a new absolute directory and press `Ctrl+S` to export. A changed receipt requires a fresh selection.
+
+## Cleanup and retention
+
+In **Jobs**, use `Ctrl+G` for Manage. Choose one category, select up to 32 exact items and use `Ctrl+S` for review. Check the count, IDs, references, protected items and reclaimable bytes. Unknown space is not zero. Export needed reports first. **Remove selected items** is irreversible. Back does not submit. A changed selection or reference requires a new decision.
+
+| Category | What removal does | What it keeps |
+| --- | --- | --- |
+| `history` | Clear selected completed Job details | Submission receipts, resources, reports and their ownership evidence |
+| `forget` | Retire eligible catalog records without removing bytes | External files and separately registered resources |
+| `storage` | Remove verified, owned blobs, bundles, conversions or report trees | External files and other physical objects |
+| `installation` | Remove an eligible, untagged managed image by immutable ID without forcing or pruning parents | Runtime bundle and models |
+
+For example, use `llm-recipes cleanup list history` and `llm-recipes cleanup history "$JOB_ID"` to inspect a preview. Approve only the exact digest with a new submission ID. Remove a profile separately with `profiles remove ID --revision N`. Use [launcher uninstall](operator-guide.md#upgrade-rollback-and-uninstall) only for the managed command. No option cascades into model deletion.
+
+The launcher retains up to 512 completed Job details plus parents needed for active retries. Receipts survive automatic and manual clearing. A cleared key confirms admission and disposition, but cannot restore details or authorize another execution. Reports have their own count and size limits; there is no automatic report eviction.
+
+Finish or reconcile active work before cleanup. References, leases, stopped containers, unknown Docker state, path changes or insufficient ownership evidence can block removal. Reusing a directory does not grant ownership. Physical file cleanup needs Linux `statx` birth time and mount IDs plus no-replace rename support. Keep other writers away from managed storage. An interrupted batch can remove some items and retain others. Reconcile its Job; recovery cannot start an undispatched item. Do not manually remove quarantine entries or reset claims. Review any remaining items separately.
 
 ## Recover an interrupted submission
 
