@@ -1,3 +1,4 @@
+import os
 import shutil
 import sqlite3
 from contextlib import closing
@@ -19,6 +20,26 @@ def test_open_does_not_initialize_missing_authority(tmp_path: Path) -> None:
 
     assert failure.value.reason == Reason.MISSING
     assert not list(tmp_path.iterdir())
+
+
+def test_initialize_creates_private_missing_parents_without_changing_existing_permissions(
+    tmp_path: Path,
+) -> None:
+    shared = tmp_path / "existing"
+    shared.mkdir()
+    shared.chmod(0o775)
+    data = shared / "one" / "two" / "data"
+    store = Store(replace(Roots.resolve(), data=data), tmp_path / "fixed")
+
+    previous = os.umask(0o002)
+    try:
+        store.initialize()
+    finally:
+        os.umask(previous)
+
+    for directory in (data, data.parent, data.parent.parent):
+        assert directory.stat().st_mode & 0o777 == 0o700
+    assert shared.stat().st_mode & 0o777 == 0o775
 
 
 def test_initialize_refuses_second_store_under_alternate_xdg(tmp_path: Path) -> None:

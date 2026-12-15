@@ -25,6 +25,16 @@ def host_authority() -> Path:
     return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".llm-recipes-authority"
 
 
+def _create_parents(root: Path) -> None:
+    missing = []
+    for parent in root.parents:
+        if parent.exists():
+            break
+        missing.append(parent)
+    for parent in reversed(missing):
+        parent.mkdir(mode=0o700)
+
+
 def _identity(path: Path, *, directory: bool = True) -> list[int]:
     info = path.lstat()
     valid = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
@@ -191,10 +201,12 @@ class Store:
             for root in (self.roots.state, self.roots.data):
                 if root.exists() and any(root.iterdir()):
                     raise Problem(Reason.CONFLICT, "Refusing to adopt an existing directory")
-            self.authority.mkdir(mode=0o700, parents=True)
+            _create_parents(self.authority)
+            self.authority.mkdir(mode=0o700)
             with self._guard(True) as fd:
                 for root in (self.roots.state, self.roots.data):
-                    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    _create_parents(root)
+                    root.mkdir(mode=0o700, exist_ok=True)
                     _identity(root)
                     if any(root.iterdir()):
                         raise Problem(Reason.CONFLICT, "Storage no longer empty")
