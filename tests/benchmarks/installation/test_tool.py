@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from zipfile import ZipFile
@@ -59,6 +60,7 @@ class Commands:
     mutate_after_version: bool = False
     unavailable: bool = False
     redirect: Path | None = None
+    probed: dict[str, os.stat_result] = field(default_factory=dict)
 
     def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
         assert not foreground
@@ -87,6 +89,7 @@ class Commands:
             (env / "bin").mkdir(parents=True)
             (env / "bin/python").write_bytes(Path(argv[0]).read_bytes())
         elif argv[-1] == "--version":
+            self.probed = {path: Path(path).stat() for path in (argv[0], argv[3])}
             if self.mutate_after_version:
                 Path(argv[3]).write_bytes(b"injected")
             return Result(0, self.version)
@@ -173,7 +176,11 @@ def test_perform_publishes_verified_prefix_and_recovers_without_sources_after_re
     assert case.run.calls == calls
     assert not any(path.is_symlink() for path in env.rglob("*"))
     assert not list(env.rglob("*.pth"))
-    assert calls[-2:] == [(*prefix, "--version"), (*prefix, "run", "--no-update-check", "--help")]
+    staged = calls[-2][:-1]
+    assert staged != prefix
+    assert calls[-2:] == [(*staged, "--version"), (*staged, "run", "--no-update-check", "--help")]
+    for index in (0, 3):
+        assert os.path.samestat(case.run.probed[staged[index]], Path(prefix[index]).stat())
     (install,) = [argv for argv in calls if "install" in argv]
     assert install[0] == "/usr/bin/uv"
     assert {
@@ -276,18 +283,24 @@ def test_perform_withholds_receipt_and_never_replays_when_install_invalid(
     with pytest.raises(Problem) as error:
         case.tool.perform(step, "operation", recover=False)
     calls = case.run.calls.copy()
+    assert error.value.reason == Reason.FAILED
     assert "secret" not in str(error.value)
+    assert not (case.data / "betterbench").exists()
     if failure == "corrupt":
         assert not any("-B" in argv and "venv" not in argv for argv in calls)
-    with pytest.raises(Problem):
+    with pytest.raises(Problem) as missing:
         case.tool.inspect()
+    assert missing.value.reason == Reason.MISSING
     with pytest.raises(Problem) as recovery:
         case.tool.perform(step, "operation", recover=True)
-    assert recovery.value.reason == Reason.UNCERTAIN
+    assert recovery.value.reason == Reason.FAILED
     assert case.run.calls == calls
+    fresh = Tool(case.data, "store", Commands())
+    (retry,) = fresh.plan(case.request).steps
+    assert fresh.perform(retry, "retry", recover=False)
 
 
-def test_inspect_distinguishes_missing_tool_from_unknown_effect_when_never_published(
+def test_inspect_reports_missing_and_recovery_confirms_failure_when_never_published(
     case: Case,
 ) -> None:
     (step,) = case.tool.plan(case.request).steps
@@ -296,7 +309,7 @@ def test_inspect_distinguishes_missing_tool_from_unknown_effect_when_never_publi
     with pytest.raises(Problem) as recovery:
         case.tool.perform(step, "operation", recover=True)
     assert missing.value.reason == Reason.MISSING
-    assert recovery.value.reason == Reason.UNCERTAIN
+    assert recovery.value.reason == Reason.FAILED
     assert not case.run.calls
 
 
@@ -381,7 +394,7 @@ def test_perform_leaves_destination_absent_when_uv_unavailable(case: Case) -> No
 
     with pytest.raises(Problem) as error:
         case.tool.perform(step, "operation", recover=False)
-    assert error.value.reason == Reason.MISSING
+    assert error.value.reason == Reason.FAILED
     assert not list(case.data.iterdir())
 
 
@@ -435,6 +448,7 @@ def test_perform_refuses_before_write_when_data_redirected_after_installer_probe
     (step,) = case.tool.plan(case.request).steps
     case.run.redirect = case.data
 
-    with pytest.raises(Problem):
+    with pytest.raises(Problem) as error:
         case.tool.perform(step, "operation", recover=False)
+    assert error.value.reason == Reason.UNCERTAIN
     assert not list(case.data.iterdir())

@@ -5,12 +5,14 @@ import json
 import os
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from llm_recipes.application.contracts import Request
 from llm_recipes.benchmarks.installation import files, wheels
+from llm_recipes.benchmarks.installation.publication import Publication, stage_path
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.infrastructure.processes import Runner
 
@@ -57,20 +59,21 @@ def _changed() -> Problem:
     return Problem(Reason.CHANGED, "BetterBench installation or approval does not match")
 
 
+def _prefix(root: Path) -> tuple[str, ...]:
+    bin_dir = root / "env/bin"
+    return (str(bin_dir / "python"), "-I", "-B", str(bin_dir / "betterbench"))
+
+
 @dataclass(frozen=True, slots=True)
 class Tool:
     data: Path
     store: str
     run: Runner
+    cancelled: Callable[[], bool] = lambda: False
 
     @property
     def _root(self) -> Path:
         return self.data / "betterbench"
-
-    @property
-    def _prefix(self) -> tuple[str, ...]:
-        bin_dir = self._root / "env/bin"
-        return (str(bin_dir / "python"), "-I", "-B", str(bin_dir / "betterbench"))
 
     def _authority(self) -> os.stat_result:
         if not self.store or not os.getuid() or os.geteuid() != os.getuid():
@@ -115,6 +118,7 @@ class Tool:
             "env/pyvenv.cfg": config,
             **{_SITE + name: body for name, body in packages.items()},
         }
+        probes = _prefix(stage_path(self.data))
         step = Step(
             _OPERATION,
             target,
@@ -135,8 +139,8 @@ class Tool:
                 ("python_sha256", hashlib.sha256(binary).hexdigest()),
                 ("installer", f"{_UV[0]} {_UV_VERSION}"),
                 ("entrypoint_sha256", hashlib.sha256(_ENTRY).hexdigest()),
-                ("effect", "Stage local copies, create private venv, retain wheels and receipt"),
-                ("probes", canonical(((*self._prefix, "--version"), (*self._prefix, *_HELP)))),
+                ("effect", "Stage private venv, retain intent, publish wheels and receipt once"),
+                ("probes", canonical(((*probes, "--version"), (*probes, *_HELP)))),
                 ("policy", "offline; no index, source builds, extra dependencies or updates"),
                 ("required_flags", canonical(sorted(_FLAGS))),
             ),
@@ -164,8 +168,14 @@ class Tool:
             request.offline,
         )
 
+    def _check_cancelled(self) -> None:
+        if self.cancelled():
+            raise Problem(Reason.FAILED, "BetterBench installation cancelled before publication")
+
     def _command(self, *argv: str) -> str:
+        self._check_cancelled()
         result = self.run(argv)
+        self._check_cancelled()
         if result.code:
             raise Problem(Reason.FAILED, "BetterBench installation command failed")
         return result.out.strip()
@@ -181,45 +191,61 @@ class Tool:
         ):
             raise _changed()
 
-    def _stage(self, material: _Material, work: Path) -> None:
-        root = files.directory(self._root, private=True)
+    def _stage(self, material: _Material, publication: Publication) -> None:
+        root = publication.stage
         python = str(material.python)
+        scratch = TemporaryDirectory(dir=root, delete=False)
+        work = Path(scratch.name)
+        identity = files.directory(work, private=True)
         venv, target = work / "venv", work / "packages"
-        self._command(
-            python, "-I", "-B", "-S", "-m", "venv", "--copies", "--without-pip", str(venv)
-        )
-        self._require_current(material)
-        if not os.path.samestat(root, files.directory(self._root, private=True)):
-            raise _changed()
-        if (
-            files.read(self._root / wheels.NUMPY, wheels.LIMITS[wheels.NUMPY])
-            != material.expected[wheels.NUMPY]
-        ):
-            raise _changed()
-        wheels.stage_build(work / wheels.TOOL, material.packages)
-        self._command(
-            *_UV,
-            "pip",
-            "install",
-            "--python",
-            python,
-            "--target",
-            str(target),
-            "--no-index",
-            "--no-deps",
-            "--only-binary",
-            ":all:",
-            "--link-mode",
-            "copy",
-            str(work / wheels.TOOL),
-            str(self._root / wheels.NUMPY),
-        )
-        self._require_current(material)
-        if not os.path.samestat(root, files.directory(self._root, private=True)):
-            raise _changed()
+
+        def require_scratch() -> None:
+            publication.require_stage()
+            if not os.path.samestat(identity, files.directory(work, private=True)):
+                raise _changed()
+
+        try:
+            self._command(
+                python, "-I", "-B", "-S", "-m", "venv", "--copies", "--without-pip", str(venv)
+            )
+            self._require_current(material)
+            require_scratch()
+            if (
+                files.read(root / wheels.NUMPY, wheels.LIMITS[wheels.NUMPY])
+                != material.expected[wheels.NUMPY]
+            ):
+                raise _changed()
+            self._check_cancelled()
+            wheels.stage_build(work / wheels.TOOL, material.packages)
+            self._command(
+                *_UV,
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--target",
+                str(target),
+                "--no-index",
+                "--no-deps",
+                "--only-binary",
+                ":all:",
+                "--link-mode",
+                "copy",
+                str(work / wheels.TOOL),
+                str(root / wheels.NUMPY),
+            )
+            self._require_current(material)
+            require_scratch()
+            self._copy_verified(material, root, venv, target)
+        finally:
+            require_scratch()
+            scratch.cleanup()
+
+    def _copy_verified(self, material: _Material, root: Path, venv: Path, target: Path) -> None:
         parents = {parent for name in material.expected for parent in Path(name).parents}
         for parent in sorted(parents - {Path(".")}):
-            (self._root / parent).mkdir(mode=0o700)
+            self._check_cancelled()
+            (root / parent).mkdir(mode=0o700)
         # Never publish generated scripts, startup hooks or uv's rewritten RECORD files.
         for name, body in material.expected.items():
             if name in wheels.LIMITS:
@@ -232,30 +258,42 @@ class Tool:
                 staged = None
             if staged is not None and files.read(staged, len(body), staged=True) != body:
                 raise _changed()
-            files.create(self._root, name, body)
+            self._check_cancelled()
+            files.create(root, name, body)
 
-    def _install(self, material: _Material, intent: str) -> bytes:
+    def _install(self, material: _Material, publication: Publication) -> bytes:
         version = self._command(*_UV, "--version")
         if not re.fullmatch(rf"uv {re.escape(_UV_VERSION)}(?: \([^()\n]+\))?", version):
             raise Problem(Reason.UNSUPPORTED, "Expected the pinned uv installer")
         self._require_current(material)
-        self._root.mkdir(mode=0o700)
+        self._check_cancelled()
+        publication.create()
+        root = publication.stage
         for name in wheels.LIMITS:
-            files.create(self._root, name, material.expected[name])
-        with TemporaryDirectory(dir=self._root) as work:
-            self._stage(material, Path(work))
-        before = files.inventory(self._root, material.expected)
-        if self._command(*self._prefix, "--version") != f"BetterBench {wheels.VERSION}":
+            self._check_cancelled()
+            files.create(root, name, material.expected[name])
+        self._check_cancelled()
+        self._stage(material, publication)
+        before = files.inventory(root, material.expected)
+        prefix = _prefix(root)
+        if self._command(*prefix, "--version") != f"BetterBench {wheels.VERSION}":
             raise Problem(Reason.UNSUPPORTED, "Incompatible BetterBench version")
-        if files.inventory(self._root, material.expected) != before:
+        publication.require_stage()
+        if files.inventory(root, material.expected) != before:
             raise _changed()
-        help_text = self._command(*self._prefix, *_HELP)
+        help_text = self._command(*prefix, *_HELP)
         if not _FLAGS.issubset(re.findall(r"--[\w-]+", help_text)):
             raise Problem(Reason.UNSUPPORTED, "Incompatible BetterBench run options")
-        if files.inventory(self._root, material.expected) != before:
+        self._require_current(material)
+        publication.require_stage()
+        if files.inventory(root, material.expected) != before:
             raise _changed()
-        receipt = _receipt(material, intent, before)
-        files.create(self._root, "receipt.json", receipt)
+        receipt = _receipt(material, publication.intent, before)
+        self._check_cancelled()
+        files.create(root, "receipt.json", receipt)
+        if files.inventory(root, {**material.expected, "receipt.json": receipt}) != before:
+            raise _changed()
+        publication.publish(self._check_cancelled)
         return receipt
 
     def _verify(self, step: Step | None = None, intent: str | None = None) -> bytes:
@@ -284,27 +322,44 @@ class Tool:
 
     def perform(self, step: Step, intent: str, *, recover: bool) -> Options:
         """Create once, or confirm the exact completed publication without replaying commands."""
+        publication = None
         try:
+            data = self._authority()
+            inputs = dict(step.inputs)
             if (
                 not isinstance(intent, str)
                 or not intent
                 or len(intent) > 128
                 or step.kind != _OPERATION
+                or inputs.get("store") != self.store
+                or inputs.get("destination") != str(self._root)
+                or inputs.get("data_identity") != f"{data.st_dev}:{data.st_ino}"
             ):
                 raise _changed()
+            publication = Publication(self._root, data, step, intent)
             if recover:
                 receipt = self._verify(step, intent)
             else:
+                publication.require_fresh()
                 material = self._material(step.target, published=False)
                 if digest(asdict(step)) != digest(asdict(material.step)):
                     raise _changed()
-                receipt = self._install(material, intent)
+                receipt = self._install(material, publication)
+                if self._verify(step, intent) != receipt:
+                    raise _changed()
         except (Problem, OSError, ValueError, RecursionError) as error:
-            if recover:
+            try:
+                absent = publication is not None and publication.unpublished()
+            except (Problem, OSError, ValueError) as failure:
+                raise Problem(Reason.UNCERTAIN, "Cannot confirm BetterBench staging") from failure
+            if not absent:
                 raise Problem(Reason.UNCERTAIN, "Cannot confirm BetterBench publication") from error
-            if isinstance(error, Problem):
-                raise
-            raise Problem(Reason.UNCERTAIN, "Cannot complete BetterBench installation") from error
+            detail = "BetterBench installation failed before publication"
+            if recover:
+                detail = "BetterBench was not published"
+            elif isinstance(error, Problem):
+                detail = error.detail
+            raise Problem(Reason.FAILED, detail) from error
         return (("installation", hashlib.sha256(receipt).hexdigest()), ("operation", intent))
 
     def inspect(self) -> tuple[tuple[str, ...], str]:
@@ -317,4 +372,4 @@ class Tool:
             raise _changed() from error
         except OSError as error:
             raise Problem(Reason.UNAVAILABLE, "Cannot inspect BetterBench installation") from error
-        return self._prefix, hashlib.sha256(receipt).hexdigest()
+        return _prefix(self._root), hashlib.sha256(receipt).hexdigest()
