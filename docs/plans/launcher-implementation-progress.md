@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `89dad66d1420996b5f8ec20b2ea3c5036368570f` (Wave 3); Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Last verified on origin: `5f2f1708179074456f90bcbc0d0347c57cefddf7` (Wave 4); Wave 3 `89dad66`; Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -84,7 +84,7 @@ G3 gate `29b09ee`: **1,151 passed in 167.41 s, 170.98 s total**. Ruff and format
 
 Final G3 **OK**, independent review 3 (`3fdcfac7`) confirmed all six remaining closures and the original 14 findings. `bash scripts/check.sh` at `8fb8778`: **1,174 passed in 172.07 s, 175.78 s total**, 207 formatted files, strict mypy on 205, locked environment and export, lint, typos, ShellCheck, isolated Python 3.12.13 helper, UI references, sdist and wheel inventory and installed workflow passed. Targeted primary LSP passed; some auxiliary scans were inconclusive. Verified the origin hash. Next: B4a TabbyAPI/ExLlamaV3, B4b Radiance and B4c BetterBench with shared provider tests.
 
-## Wave 4 — in progress
+## Wave 4 — integrated
 
 Remote start: `89dad66` (G3 evidence; 13 boundary tests). Workflow `fc5c0ffd` in isolated worktrees `~/Dev/worktrees/llm-launcher-{b4a,b4b}`. B4a owns TabbyAPI / ExLlamaV3, B4b owns Radiance; each owns its adapter, runtime directory and fixture tests. Lead owns provider registration and shared contracts, discovery, Docker policy, installed suites and B4c benchmarking, monitoring and CLI. Only the approved runtime lock artifacts may be copied from the archive, with byte equality verified. No real service, GPU, Pi or benchmark use.
 
@@ -101,6 +101,10 @@ Review 1 `2d7d8a27` blocked publication. Three red reproductions: failed tempora
 `9295a83` restores G3 Strata conversion receipts and approved plans (349 focused tests). `f192420` and `955829b` bind offline installation to exact stages, no-replace publication and Job cancellation (12 red cases, then 459 integrated tests). `80e4015` exposes read-only host monitoring separately from Verify and Benchmark. Second G4 gate: **1,584 tests in 196.48 s, 204.01 s total**. Strict mypy (265), Ruff and formatting (270), locked export, typos, ShellCheck, Python 3.12.13, generated references, installation and all three simulated runtime workflows passed.
 
 Review 2 `fd4efd82` confirmed the original corrections and blocked five more cases. `acaa854` covers exact recovery after lost temporary creation, competing verification/benchmark Jobs and leases, cancellation and identity before the inference probe, and retained measurement time (466 tests). Worker `launcher-install-process` (`2877ff4` → `2568ca4`) proves inherited exclusion with a surviving synthetic installer child. `d47fcc3` checks the lock on execution and recovery and journals the staging identity independently of the stage and marker. Six failing Job and direct recovery regressions, then 104 focused tests and **490 integrated tests in 24.77 s**. Next: final independent G4 review and serial gate. No Wave 4 publication yet.
+
+Third CPU gate `d1cf2df`: **1,613 passed in 200.22 s, 207.67 s total**. Independent review 3 `f905c715` verified the five prior closures and report timestamp, with no R1 regressions. Verdict **BLOCK** on one new issue: an existing `0750` state directory could pass admission but not execution or reconciliation. Reproduced for both preview and changed permissions after preview. `5f2f170` uses the lock's static policy before approval, without chmod or locking on read. **53 focused tests passed**. The three-round limit applies: the lead verified this final correction; there was no fourth verdict. Include it in the Wave 7 product audit.
+
+Final G4 gate `5f2f170`: **1,615 tests in 200.47 s, 207.61 s total**, formatting (271), strict mypy (266), lint, locked export, typos, ShellCheck, isolated 3.12.13 helper, generated references and all three installed workflows with reinstallation, recovery, simulated benchmarks and distribution checks passed. Ten targeted primary diagnostic probes passed; inactive archive diagnostics excluded. Verified remote hash. Next: shared workspace integration, Profiles, Models and Runtimes at G5.
 
 ## Operator only
 
