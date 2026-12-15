@@ -6,7 +6,7 @@ import pytest
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
-from tests.tui.shell.test_shell import PRINCIPAL, Catalog, check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, Catalog, check_bar, rendered
 
 
 def test_guard_blocks_root_and_revalidates_after_repeated_small_resizes() -> None:
@@ -86,6 +86,7 @@ class Recovering(Catalog):
         return replace(snapshot, offline=True, blockers=("Blocked " + "界" * 150,))
 
 
+@pytest.mark.layout
 @pytest.mark.parametrize("theme", ["textual-light", "textual-dark"])
 def test_render_exposes_untrusted_diagnostics_and_focus_without_color(
     theme: str,
@@ -99,18 +100,20 @@ def test_render_exposes_untrusted_diagnostics_and_focus_without_color(
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.pause()
-            assert "[red]No access" in rendered(app)
-            assert "[31m" not in rendered(app)
-            assert "denied" in rendered(app)
-            check_bar(app)
+            for size in [(80, 24), *BREAKPOINTS]:
+                if size != (80, 24):
+                    await pilot.resize_terminal(*size)
+                screen = check_bar(app)
+                assert "[red]No access" in screen
+                assert "[31m" not in screen
+                assert "denied" in screen
+            await pilot.resize_terminal(80, 24)
             await pilot.press("r")
-            assert "Offline / Blocked" in rendered(app)
-            check_bar(app)
+            assert "Offline / Blocked" in check_bar(app)
             await pilot.click(app.table, offset=(3, 2))
             await pilot.click(app.table, offset=(3, 2))
             assert "exact" in rendered(app)
             await pilot.press("escape", "ctrl+q")
-            assert "> Back" in rendered(app)
-            check_bar(app)
+            assert "> Back" in check_bar(app)
 
     asyncio.run(run())

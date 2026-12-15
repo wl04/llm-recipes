@@ -7,9 +7,10 @@ from llm_recipes.tui.app import LauncherApp
 from tests.tui.instances.test_endpoints import BINDING, Endpoints
 from tests.tui.instances.test_lifecycle import Live
 from tests.tui.reviews.test_review import Planner
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, check_bar, rendered
 
 
+@pytest.mark.layout
 @pytest.mark.parametrize("theme", ["textual-light", "textual-dark"])
 def test_render_preserves_plain_output_and_focus_without_color(
     theme: str, monkeypatch: pytest.MonkeyPatch
@@ -22,17 +23,23 @@ def test_render_preserves_plain_output_and_focus_without_color(
         app.theme = theme
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.press("alt+4", "down", "enter")
-            assert "Loading [bold]" in rendered(app)
-            assert "[31m" not in rendered(app)
-            assert "\u202e" not in rendered(app)
-            assert "Following" in rendered(app)
+            screen = rendered(app)
+            assert "Loading [bold]" in screen
+            assert "[31m" not in screen
+            assert "\u202e" not in screen
+            assert "Following" in screen
             await pilot.click("#logs-pause")
-            assert "Paused" in rendered(app)
-            assert "> Back" in rendered(app)
-            check_bar(app)
+            for size in [(80, 24), *BREAKPOINTS]:
+                if size != (80, 24):
+                    await pilot.resize_terminal(*size)
+                screen = check_bar(app)
+                assert "Paused" in screen
+                assert "> Back" in screen
+                assert "Loading [bold]" in screen
+                assert "[31m" not in screen
+            await pilot.resize_terminal(80, 24)
             await pilot.press("escape", "c")
-            assert "[red]model-id" in rendered(app)
-            check_bar(app)
+            assert "[red]model-id" in check_bar(app)
 
     asyncio.run(run())
 

@@ -60,6 +60,7 @@ def test_review_refuses_rebuild_when_verify_only_selection_would_change(initial:
     asyncio.run(exercise())
 
 
+@pytest.mark.policy
 def test_navigation_limits_workspace_actions_to_matching_resource_context() -> None:
     validate()
     routes = edges()

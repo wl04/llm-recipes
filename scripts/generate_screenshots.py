@@ -39,7 +39,7 @@ from tests.instances.external import DEVICE, External, Hardware
 from tests.tui.instances.services import FIRST, Services, service
 from tests.tui.instances.test_managed import settle
 from tests.tui.jobs.test_detail import Jobs
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import check_bar
 
 DEFAULT = Path(__file__).resolve().parents[1] / "docs/ui/screens"
 STEPS = (
@@ -131,11 +131,10 @@ class SampleReports:
 
 
 def screenshot(app: App[None], *labels: str) -> bytes:
-    check_bar(app)
-    text = " ".join(rendered(app).split())
+    svg = app.export_screenshot(title="llm-recipes / synthetic example")
+    text = " ".join(check_bar(app, snapshot=svg).split())
     for label in labels:
         assert label in text, (label, text)
-    svg = app.export_screenshot(title="llm-recipes / synthetic example")
     # Rich embeds optional web fonts. Documentation must render without remote requests.
     svg = re.sub(r"@font-face\s*\{[^}]*\}", "", svg)
     svg = re.sub(r"terminal-\d+", "terminal", svg)
@@ -284,6 +283,11 @@ def main() -> int:
         with patch.dict(os.environ, {**env, "HOME": root, "TERM": "xterm-256color"}, clear=True):
             images = asyncio.run(capture(Path(root)))
     stale = False
+    if args.check:
+        for path in sorted(args.output.glob("*.svg")):
+            if path.stem not in images:
+                print(f"Unexpected screenshot: {path}", file=sys.stderr)
+                stale = True
     for name, image in images.items():
         path = args.output / f"{name}.svg"
         if args.check:

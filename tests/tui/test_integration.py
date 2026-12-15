@@ -145,6 +145,7 @@ def test_resume_runs_one_effect_when_cli_tui_and_delayed_worker_compete(
         assert db.execute("SELECT count(*) FROM resources WHERE kind='model'").fetchone()[0] == 1
 
 
+@pytest.mark.layout
 def test_generate_detects_stale_navigation_without_rewriting_it(tmp_path: Path) -> None:
     script = Path(__file__).resolve().parents[2] / "scripts/generate_ui_graph.py"
     command = [sys.executable, str(script), "--output", str(tmp_path)]

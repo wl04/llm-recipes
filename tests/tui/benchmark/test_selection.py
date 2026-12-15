@@ -100,6 +100,7 @@ def test_benchmark_excludes_running_instance_of_older_saved_profile(
     asyncio.run(run())
 
 
+@pytest.mark.integration
 def test_candidates_require_idle_ready_matching_instances_with_integer_profile_revision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -129,6 +130,7 @@ def test_candidates_require_idle_ready_matching_instances_with_integer_profile_r
         candidates(replace(service, store="other"), profiles, profiles.rows[0])
 
 
+@pytest.mark.integration
 def test_guard_refuses_changed_workload_or_running_binding_in_replacement_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -154,6 +156,7 @@ def test_guard_refuses_changed_workload_or_running_binding_in_replacement_review
             selection.guard(replace(review, facts=facts, steps=(replace(step, inputs=inputs),)))
 
 
+@pytest.mark.integration
 def test_guard_install_refuses_change_of_provider_version_or_directory(
     tmp_path: Path, case: Case
 ) -> None:

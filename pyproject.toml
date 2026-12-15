@@ -28,6 +28,11 @@ dev = [
 testpaths = ["tests"]
 addopts = "--strict-markers --import-mode=importlib"
 norecursedirs = [".*", "dist"]
+markers = [
+    "layout: terminal geometry, rendering, resize or hit targets",
+    "policy: pure decision or contract without terminal or external effects",
+    "integration: filesystem, SQLite, process or CLI checks in mixed modules",
+]
 
 [tool.ruff]
 line-length = 100

@@ -10,9 +10,9 @@ from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
 from tests.tui.instances.services import FIRST, SECOND, Services, service
 from tests.tui.reviews.test_review import Planner
-from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
-SIZES = [*PRINCIPAL, (110, 28), (100, 26), (160, 45)]
+SIZES = [*PRINCIPAL, *BREAKPOINTS]
 
 
 class Live(Services):
@@ -47,6 +47,7 @@ class Live(Services):
         return self.descriptor
 
 
+@pytest.mark.layout
 @pytest.mark.parametrize("size", SIZES)
 def test_instances_show_launch_revision_and_elapsed_without_readiness_while_loading(
     size: tuple[int, int],
@@ -119,6 +120,7 @@ def test_stop_reviews_exact_launch_and_recovers_receipt_when_response_lost(
     asyncio.run(run())
 
 
+@pytest.mark.layout
 @pytest.mark.parametrize("size", SIZES)
 def test_connect_presents_selectable_examples_and_evidence_for_exact_launch(
     size: tuple[int, int],

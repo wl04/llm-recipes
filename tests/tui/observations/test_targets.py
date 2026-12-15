@@ -49,6 +49,7 @@ async def inspect_selected(app: LauncherApp, pilot: Pilot[None]) -> str:
     return text
 
 
+@pytest.mark.integration
 def test_doctor_reports_missing_profile_instead_of_skipping_unknown_identifier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
