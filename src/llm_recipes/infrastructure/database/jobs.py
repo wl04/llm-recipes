@@ -470,6 +470,40 @@ class Jobs:
             _state(db, job_id, JobState.RUNNING)
             return intent
 
+    def record_staging(self, intent: str, sha256: str, device: int, inode: int) -> None:
+        """Bind a verified staging inode before publication, not ownership of the destination."""
+        with self.store.transaction() as db:
+            row = db.execute(
+                "SELECT job,position,outputs FROM steps WHERE intent=? AND state='running'",
+                (intent,),
+            ).fetchone()
+            if not row or row["outputs"] != "[]":
+                raise Problem(Reason.CONFLICT, "Missing or reused staging intent")
+            job = _load(db, row["job"])
+            step = job.review.steps[row["position"]]
+            if job.state != JobState.RUNNING or step.kind != "download" or step.target != sha256:
+                raise Problem(Reason.CHANGED, "Staging no longer authorized")
+            evidence = (("sha256", sha256), ("device", device), ("inode", inode))
+            db.execute("UPDATE steps SET outputs=? WHERE intent=?", (canonical(evidence), intent))
+            _state(db, job.id, job.state)
+
+    def staging(self, intent: str, sha256: str) -> tuple[int, int] | None:
+        with self.store.read() as db:
+            row = db.execute("SELECT job,position FROM steps WHERE intent=?", (intent,)).fetchone()
+            if not row:
+                raise Problem(Reason.UNCERTAIN, "Staging journal unavailable")
+            job = _load(db, row["job"])
+            progress = job.progress[row["position"]]
+            if progress.state not in ("running", "uncertain"):
+                raise Problem(Reason.CHANGED, "Inactive publication intent")
+            if not progress.outputs:
+                return None
+            fields = dict(progress.outputs)
+            device, inode = fields.get("device"), fields.get("inode")
+            if fields.get("sha256") != sha256 or type(device) is not int or type(inode) is not int:
+                raise Problem(Reason.UNCERTAIN, "Contradictory staging evidence")
+            return device, inode
+
     def finish(self, job_id: str, owner: str, intent: str, progress: Progress) -> Job:
         _validate_progress(progress)
         with self.store.transaction() as db:
@@ -485,12 +519,12 @@ class Jobs:
                     progress.outputs,
                 )
             changed = db.execute(
-                "UPDATE steps SET state=?,detail=?,outputs=?,completed=?,total=? "
+                "UPDATE steps SET state=?,detail=?,outputs=COALESCE(?,outputs),completed=?,total=? "
                 "WHERE job=? AND intent=? AND state='running'",
                 (
                     progress.state,
                     progress.detail,
-                    canonical(progress.outputs),
+                    canonical(progress.outputs) if progress.outputs else None,
                     progress.completed,
                     progress.total,
                     job_id,

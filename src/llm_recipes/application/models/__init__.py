@@ -14,6 +14,7 @@ class ModelFile:
     device: int
     inode: int
     ownership: str = "external"
+    changed_ns: int = 0
 
 
 @dataclass(frozen=True, slots=True)

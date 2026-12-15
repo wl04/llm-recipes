@@ -71,7 +71,7 @@ def _read(path: Path, name: str) -> tuple[ModelFile, Header | None, dict[str, ob
         else:
             header = inspect_header(stream, before.st_size)
             if header is None:
-                if path.suffix in (".safetensors", ".gguf"):
+                if Path(name).suffix in (".safetensors", ".gguf"):
                     raise invalid()
                 return None
         stream.seek(0)
@@ -84,7 +84,15 @@ def _read(path: Path, name: str) -> tuple[ModelFile, Header | None, dict[str, ob
             or after.st_size != before.st_size
         ):
             raise Problem(Reason.CHANGED, "Model file changed during inspection")
-    file = ModelFile(name, str(target), sha, before.st_size, before.st_dev, before.st_ino)
+    file = ModelFile(
+        name,
+        str(target),
+        sha,
+        before.st_size,
+        before.st_dev,
+        before.st_ino,
+        changed_ns=before.st_ctime_ns,
+    )
     return file, header, meta
 
 

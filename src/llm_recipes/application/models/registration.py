@@ -6,8 +6,8 @@ from pathlib import Path
 from uuid import UUID, uuid5
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
-from llm_recipes.application.models import Scan
-from llm_recipes.application.models.sources import PinnedFile
+from llm_recipes.application.models import ModelFile, Scan
+from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.domain.json_input import document
 
@@ -16,18 +16,33 @@ def _key(store: str, *values: str) -> str:
     return str(uuid5(UUID(store), canonical(values)))
 
 
-def _records(store: str, scan: Scan, acquired: bool) -> tuple[Resource, ...]:
+def _artifact(store: str, file: ModelFile, intent: str | None = None) -> Resource:
+    payload = asdict(file)
+    payload.pop("name")
+    payload.pop("ownership")
+    key = _key(store, "file", digest(payload))
+    receipt = canonical({**payload, "store": store, "intent": intent}) if intent else None
+    return Resource(key, Kind.ARTIFACT, Path(file.path).name, canonical(payload), ownership=receipt)
+
+
+def _records(store: str, scan: Scan, pins: str | None, catalog: Resources) -> tuple[Resource, ...]:
     artifacts: dict[str, Resource] = {}
     variants = []
     for variant in scan.variants:
         inputs = []
         for file in variant.files:
-            key = _key(store, "file", file.path, file.sha256, str(file.device), str(file.inode))
-            payload = asdict(file)
-            payload.pop("name")
-            payload["ownership"] = "verified-cache" if acquired else "external"
-            artifacts[key] = Resource(key, Kind.ARTIFACT, Path(file.path).name, canonical(payload))
-            inputs.append((file.name, key))
+            artifact = _artifact(store, file)
+            try:
+                saved = catalog.get(artifact.id)
+            except Problem as error:
+                if error.reason != Reason.MISSING:
+                    raise
+            else:
+                if saved.kind != Kind.ARTIFACT or saved.payload != artifact.payload:
+                    raise Problem(Reason.CHANGED, "Artifact identity changed")
+                artifact = saved
+            artifacts[artifact.id] = artifact
+            inputs.append((file.name, artifact.id))
         material = asdict(variant)
         material.pop("files")
         key = _key(store, "variant", digest(asdict(variant)))
@@ -38,10 +53,10 @@ def _records(store: str, scan: Scan, acquired: bool) -> tuple[Resource, ...]:
         )
     proof = digest(asdict(scan))
     model = Resource(
-        _key(store, "model", proof),
+        _key(store, "model", proof, pins or ""),
         Kind.MODEL,
         Path(scan.source).name,
-        canonical({"source": scan.source, "proof": proof, "acquired": acquired}),
+        canonical({"source": scan.source, "proof": proof, "pins": pins}),
         tuple(sorted(("variant", variant.id) for variant in variants)),
     )
     return (*artifacts.values(), *variants, model)
@@ -71,7 +86,7 @@ class Models:
     manifest: Callable[[Path], tuple[PinnedFile, ...]]
     available: Callable[[PinnedFile], bool]
     acquired: Callable[[Path, tuple[PinnedFile, ...]], Scan]
-    download: Callable[[PinnedFile], Path]
+    publish_blob: Callable[[PinnedFile, str, bool], tuple[ModelFile, bool]]
 
     def preview(self, source: Path, offline: bool, *, acquire: bool) -> Review:
         if acquire:
@@ -120,6 +135,20 @@ class Models:
             ("variants", len(scan.variants)),
             ("duplicate_bytes", scan.duplicate_bytes),
             ("ownership", "external"),
+            (
+                "candidates",
+                canonical(
+                    [
+                        {
+                            "files": [f.name for f in variant.files],
+                            "format": variant.format,
+                            "architecture": variant.architecture,
+                            "quantization": variant.quantization,
+                        }
+                        for variant in scan.variants
+                    ]
+                ),
+            ),
         )
         return Review(
             self.store, "models.add", str(source), (step,), facts, claims, offline, scan.blockers
@@ -145,30 +174,32 @@ class Models:
             raise Problem(Reason.INVALID, "Expected a model")
         payload = document(record.payload.encode())
         source = Path(str(payload["source"]))
-        if payload["acquired"]:
-            scan = self.acquired(source, self.manifest(source))
+        if isinstance(pins := payload["pins"], str):
+            files = read_manifest(('{"schema":1,"files":' + pins + "}").encode())
+            for file in files:
+                if not self.available(file):
+                    raise Problem(Reason.MISSING, "Acquired file missing", file.name)
+            scan = self.acquired(source, files)
         else:
             scan = self.inspect(source)
         return str(payload["proof"]), digest(asdict(scan))
 
-    def perform(self, step: Step, *, observe_only: bool = False) -> Options:
+    def perform(self, step: Step, intent: str, *, recover: bool = False) -> Options:
         if step.kind == "download":
-            from llm_recipes.application.models.sources import read_manifest
-
             raw = str(dict(step.inputs)["file"])
             (file,) = read_manifest(('{"schema":1,"files":[' + raw + "]}").encode())
             if file.sha256 != step.target:
                 raise Problem(Reason.CHANGED, "Download identity changed")
-            if observe_only:
-                if not self.available(file):
-                    raise Problem(Reason.MISSING, "Artifact not published")
-            else:
-                self.download(file)
-            return (("sha256", file.sha256), ("size", file.size))
+            verified, created = self.publish_blob(file, intent, recover)
+            artifact = _artifact(self.store, verified, intent if created else None)
+            if created:
+                publish_missing(self.catalog, (artifact,))
+            return (("sha256", file.sha256), ("size", file.size), ("artifact", artifact.id))
         if step.kind not in ("register-cache", "register-external"):
             raise Problem(Reason.UNSUPPORTED, "Unsupported model operation")
-        records = _records(self.store, self.scan(step), step.kind == "register-cache")
-        if observe_only:
+        pins = str(dict(step.inputs)["files"]) if step.kind == "register-cache" else None
+        records = _records(self.store, self.scan(step), pins, self.catalog)
+        if recover:
             if any(self.catalog.get(record.id) != record for record in records):
                 raise Problem(Reason.CHANGED, "Model registration changed")
         else:

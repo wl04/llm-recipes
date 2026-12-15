@@ -36,7 +36,7 @@ class Materials:
             return self.bundles.inspect(source, expected).review(self.models.store, request.offline)
         raise Problem(Reason.UNSUPPORTED, "Unsupported operation or options")
 
-    def _release(self, bundle: Bundle, intent: str, *, observed: bool) -> Options:
+    def _release(self, bundle: Bundle, intent: str) -> Options:
         family_id = str(uuid5(UUID(self.models.store), "runtime:" + bundle.family))
         release_id = str(uuid5(UUID(family_id), bundle.sha256))
         family = Resource(family_id, Kind.RUNTIME, bundle.family, "{}")
@@ -45,21 +45,17 @@ class Materials:
         release = Resource(
             release_id, Kind.RELEASE, bundle.release, canonical(payload), (("family", family_id),)
         )
-        if observed:
-            if self.models.catalog.get(release_id) != release:
-                raise Problem(Reason.CHANGED, "Runtime identity changed")
-        else:
-            publish_missing(self.models.catalog, (family, release))
+        publish_missing(self.models.catalog, (family, release))
         return (("release", release_id), ("bundle", bundle.sha256), ("operation", intent))
 
     def execute(self, step: Step, intent: str) -> Options:
         if step.kind == "materialize-bundle":
             source = Path(str(dict(step.inputs)["source"]))
             bundle = self.bundles.materialize(source, step.target)
-            return self._release(bundle, intent, observed=False)
-        return self.models.perform(step)
+            return self._release(bundle, intent)
+        return self.models.perform(step, intent)
 
     def observe(self, step: Step, intent: str) -> Options:
         if step.kind == "materialize-bundle":
-            return self._release(self.bundles.verify(step.target), intent, observed=True)
-        return self.models.perform(step, observe_only=True)
+            return self._release(self.bundles.verify(step.target), intent)
+        return self.models.perform(step, intent, recover=True)

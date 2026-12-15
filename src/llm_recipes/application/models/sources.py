@@ -36,6 +36,7 @@ def read_manifest(raw: bytes) -> tuple[PinnedFile, ...]:
         raise Problem(Reason.INVALID, "Expected a bounded model file set")
     files = []
     seen: set[str] = set()
+    destinations: set[str] = set()
     for index, entry in enumerate(entries):
         row = fields(entry, {"name", "url", "size", "sha256"}, f"files[{index}]")
         name, url, sha = row["name"], row["url"], row["sha256"]
@@ -44,8 +45,10 @@ def read_manifest(raw: bytes) -> tuple[PinnedFile, ...]:
             or not isinstance(url, str)
             or not isinstance(sha, str)
             or name.casefold() in seen
+            or sha in destinations
         ):
             raise Problem(Reason.INVALID, "Missing or ambiguous model file")
         seen.add(name.casefold())
+        destinations.add(sha)
         files.append(PinnedFile(name, url, positive_integer(row["size"], "size"), sha))
     return tuple(files)

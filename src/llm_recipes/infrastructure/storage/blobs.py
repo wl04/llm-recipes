@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from llm_recipes.application.models import ModelFile
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.downloads import Response
@@ -98,6 +99,7 @@ class Blobs:
         *,
         offline: bool = False,
         cancelled: Callable[[], bool] = lambda: False,
+        staging: Callable[[int, int], None] | None = None,
     ) -> Path:
         path = self.directory / file.sha256
         if self.available(file):
@@ -106,7 +108,7 @@ class Blobs:
             raise Problem(Reason.BLOCKED, "Missing offline artifact", file.name)
         with self._writer(file) as directory:
             if not self.available(file):
-                self._publish(directory, file, cancelled)
+                self._publish(directory, file, cancelled, staging)
         if not self.available(file):
             raise Problem(Reason.UNCERTAIN, "Published file unavailable", file.name)
         return path
@@ -131,7 +133,37 @@ class Blobs:
             finally:
                 os.close(directory)
 
-    def recover(self, file: PinnedFile) -> None:
+    def inspect(
+        self, file: PinnedFile, expected: tuple[int, int] | None, *, reconcile: bool
+    ) -> ModelFile:
+        path = self.directory / file.sha256
+        with _storage_errors():
+            self._check()
+            try:
+                info = path.lstat()
+            except FileNotFoundError as exc:
+                if not self.available(file):
+                    raise Problem(Reason.MISSING, "Artifact not published") from exc
+                raise Problem(Reason.CHANGED, "Publication changed") from exc
+            if reconcile and expected is not None:
+                if (info.st_dev, info.st_ino) != expected:
+                    raise Problem(Reason.CHANGED, "Published inode does not match staging")
+                if info.st_nlink == 2:
+                    self.recover(file, expected)
+                    info = path.lstat()
+            if not self.available(file) or path.lstat().st_ctime_ns != info.st_ctime_ns:
+                raise Problem(Reason.CHANGED, "Publication changed during inspection")
+            return ModelFile(
+                file.name,
+                str(path),
+                file.sha256,
+                file.size,
+                info.st_dev,
+                info.st_ino,
+                changed_ns=info.st_ctime_ns,
+            )
+
+    def recover(self, file: PinnedFile, expected: tuple[int, int] | None = None) -> None:
         """Complete the link-to-unlink gap only for two names of the verified inode."""
         partial = file.sha256 + ".part"
         with self._writer(file) as directory:
@@ -140,6 +172,7 @@ class Blobs:
                 before = os.fstat(fd)
                 if (
                     not stat.S_ISREG(before.st_mode)
+                    or (expected is not None and expected != (before.st_dev, before.st_ino))
                     or before.st_nlink != 2
                     or before.st_uid != os.getuid()
                     or before.st_mode & 0o022
@@ -161,7 +194,13 @@ class Blobs:
                 except OSError as exc:
                     raise Problem(Reason.UNCERTAIN, "Check published links") from exc
 
-    def _publish(self, directory: int, file: PinnedFile, cancelled: Callable[[], bool]) -> None:
+    def _publish(
+        self,
+        directory: int,
+        file: PinnedFile,
+        cancelled: Callable[[], bool],
+        staging: Callable[[int, int], None] | None,
+    ) -> None:
         partial = file.sha256 + ".part"
         path = self.directory / partial
         fd = os.open(partial, os.O_RDWR | os.O_CREAT | _FLAGS, 0o600, dir_fd=directory)
@@ -181,6 +220,9 @@ class Blobs:
                 raise Problem(Reason.FAILED, "Artifact checksum mismatch", file.name)
             os.fsync(fd)
             self._check(directory)
+            if staging:
+                staging(before.st_dev, before.st_ino)
+                self._check(directory)
             if _regular(fd, path).st_ctime_ns != before.st_ctime_ns or cancelled():
                 raise Problem(Reason.UNCERTAIN, "Staging interrupted", file.name)
             try:

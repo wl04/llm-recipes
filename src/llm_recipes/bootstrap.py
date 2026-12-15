@@ -11,7 +11,9 @@ from llm_recipes.application.contracts import Finding, Job, Row, Snapshot, Works
 from llm_recipes.application.diagnostics import Check, Doctor
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.materials import Materials
+from llm_recipes.application.models import ModelFile
 from llm_recipes.application.models.registration import Models
+from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.domain.contracts import Problem, digest
 from llm_recipes.infrastructure.database import Store, host_authority
 from llm_recipes.infrastructure.database.catalog import Catalog
@@ -38,6 +40,21 @@ class Launcher:
 
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
+
+        def publish(file: PinnedFile, intent: str, recover: bool) -> tuple[ModelFile, bool]:
+            if not recover:
+                blobs.acquire(
+                    file,
+                    offline=self.offline,
+                    cancelled=lambda: self.jobs.inspect_job(job_id).cancel_requested,
+                    staging=lambda dev, ino: self.jobs.record_staging(
+                        intent, file.sha256, dev, ino
+                    ),
+                )
+            expected = self.jobs.staging(intent, file.sha256)
+            verified = blobs.inspect(file, expected, reconcile=recover)
+            return verified, expected == (verified.device, verified.inode)
+
         models = Models(
             store,
             Catalog(self.store, store),
@@ -45,11 +62,7 @@ class Launcher:
             manifest,
             blobs.available,
             lambda path, files: inspect_blobs(path, blobs.directory, files),
-            lambda file: blobs.acquire(
-                file,
-                offline=self.offline,
-                cancelled=lambda: bool(job_id) and self.jobs.inspect_job(job_id).cancel_requested,
-            ),
+            publish,
         )
         return Materials(models, LocalBundles(self.store.roots.data / "bundles", "linux/amd64"))
 
