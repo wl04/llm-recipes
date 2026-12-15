@@ -122,8 +122,12 @@ def isolation(event: str, args: tuple[object, ...]) -> None:
         raise AssertionError("Checkout access from installed workflow")
 
 
-def strata_workflow(home: Path, phase: str) -> None:
+def workflow(home: Path, phase: str, family: str) -> None:
+    from llm_recipes.benchmarks.installation import Tool
+    from llm_recipes.infrastructure.consumer import Consumer
     from tests.adapters.strata.fixture import gguf
+    from tests.adapters.tabbyapi.fixture import write_model
+    from tests.benchmarks.fixture import USAGE, native
     from tests.instances.external import DEVICE, External, Hardware
 
     runner = External()
@@ -138,6 +142,15 @@ def strata_workflow(home: Path, phase: str) -> None:
             return b'{"data":[{"id":"installed-api"}]}'
         assert path == "/v1/chat/completions"
         assert decoded(body)["model"] == "installed-api"
+        if decoded(body).get("stream"):
+            assert decoded(body)["stream_options"]["include_usage"]
+            return (
+                b'data: {"model":"installed-api","choices":[{"delta":{"content":"ok"}}]}\n\n'
+                b'data: {"model":"installed-api","choices":[{"delta":{},'
+                b'"finish_reason":"stop"}]}\n\n'
+                + USAGE.replace(b"model-id", b"installed-api")
+                + b"data: [DONE]\n\n"
+            )
         return (
             b'{"model":"installed-api","choices":[{"finish_reason":"stop",'
             b'"message":{"role":"assistant","content":"Hello"}}]}'
@@ -173,14 +186,20 @@ def strata_workflow(home: Path, phase: str) -> None:
         job = app.run_worker(job_id, 1)
         assert job.state == JobState.SUCCEEDED, job.progress
 
-    source = home / "strata-release"
+    source = home / "release"
     if phase == "queue":
-        model = home / "arbitrary.gguf"
-        model.write_bytes(gguf())
-        finish(submit("gguf", "models", "add", str(model)))
-        (variant,) = [v for v in catalog.list(Kind.VARIANT) if v.label.endswith("gguf")]
+        if family == "strata":
+            model = home / "arbitrary.gguf"
+            model.write_bytes(gguf())
+        elif family == "tabbyapi":
+            model = write_model(home / "selected", split=True)
+        else:
+            model = home / "selected.rad"
+        prior = catalog.list(Kind.VARIANT)
+        finish(submit("model", "models", "add", str(model)))
+        (variant,) = [v for v in catalog.list(Kind.VARIANT) if v not in prior]
         install = ("runtimes", "install", str(source), "--digest")
-        sha = sys.argv[3]
+        sha = sys.argv[4]
         invoke(*install, "0" * 64, refused=True)
         helper = source / "start"
         helper.rename(home / "missing")
@@ -191,7 +210,7 @@ def strata_workflow(home: Path, phase: str) -> None:
         manifest.write_text(json.dumps({**decoded(content), "interface": 999}))
         invoke(*install, hashlib.sha256(manifest.read_bytes()).hexdigest(), refused=True)
         manifest.write_bytes(content)
-        finish(submit("strata", *install, sha))
+        finish(submit("runtime", *install, sha))
         source.rename(home / "retired-source")
         (release,) = [r for r in catalog.list(Kind.RELEASE) if r.label != "1.0"]
         profile = invoke(
@@ -226,7 +245,8 @@ def strata_workflow(home: Path, phase: str) -> None:
     assert saved["review"]["target"] == profile_id
     assert not runner.effects
     finish(queued)
-    assert runner.effects == ["pull", "build", "create", "start"]
+    conversion = ["create", "start"] if family == "strata" else []
+    assert runner.effects == ["pull", "build", *conversion]
     repeat = invoke("--offline", "prepare", profile_id)
     assert not repeat["steps"]
     assert not repeat["blockers"]
@@ -236,16 +256,47 @@ def strata_workflow(home: Path, phase: str) -> None:
     assert uncertain.state == JobState.UNCERTAIN
     runner.lost = ""
     assert invoke("jobs", "reconcile", start)["state"] == "succeeded"
-    assert runner.effects.count("start") == 2
+    assert runner.effects.count("start") == 1 + int(family == "strata")
     (instance,) = invoke("instances", "list")["rows"]
     assert instance["state"] == "Ready"
     assert "/v1/chat/completions" not in calls
     key = instance["key"]
-    invoke("profiles", "edit", profile_id, "--revision", "1", "--settings", '{"context":4096}')
-    assert invoke("connect", key)["context"] == 8192
+    invoke("profiles", "edit", profile_id, "--revision", "1", "--settings", '{"context":2048}')
+    assert (
+        invoke("connect", key)["context"]
+        == {"strata": 8192, "tabbyapi": 4096, "radiance": 266240}[family]
+    )
     finish(submit("check", "verify", key))
     assert calls.count("/v1/chat/completions") == 1
     assert invoke("logs", key)["lines"] == ["loading", "ready"]
+    benchmark = ("benchmark", "run", key)
+    missing = invoke(*benchmark, refused=True)
+    assert missing["reason"] == "missing", missing
+
+    def load(argv: tuple[str, ...], root: Path, cancelled: object, guard: object) -> int:
+        assert argv[:5] == ("/fixture", "run", "--decode", "--quick", "--no-update-check")
+        assert callable(guard)
+        assert callable(cancelled)
+        assert not cancelled()
+        guard()
+        url = argv[argv.index("--endpoint") + 1]
+        assert url == "http://127.0.0.1:5190/v1"
+        assert dict(invoke("endpoints", "list")["rows"][0]["details"])["leases"]
+        target = root / "results.json"
+        target.write_bytes(native(url, "installed-api"))
+        target.chmod(0o600)
+        return 0
+
+    with (
+        patch.object(Tool, "inspect", return_value=(("/fixture",), "f" * 64)),
+        patch.object(Consumer, "run", side_effect=load) as child,
+    ):
+        finish(submit("measure", *benchmark))
+        child.assert_called_once()
+    (report,) = invoke("reports", "list")["reports"]
+    assert invoke("reports", "show", report["id"])["result"]["outcome"] == "complete"
+    invoke("reports", "export", report["id"], "--output", str(home / "results"))
+    assert (home / "results/results.json").is_file()
     proc = runner.processes[dict(instance["details"])["container"]]
     original = proc.id
     proc.id = "e" * 64
@@ -292,4 +343,16 @@ if __name__ == "__main__":
         exercise(Path.home())
     else:
         sys.path.append(str(Path(__file__).resolve().parents[1]))
-        strata_workflow(Path.home(), sys.argv[1])
+        selected = sys.argv[3]
+        if selected == "radiance":
+            from llm_recipes.adapters.radiance import adapter
+            from tests.adapters.radiance.fixture import create_model
+
+            sample = Path.home() / "selected.rad"
+            if sys.argv[1] == "queue":
+                create_model(sample)
+            pin = (sample.stat().st_size, hashlib.sha256(sample.read_bytes()).hexdigest())
+            with patch.object(adapter, "MODEL_PIN", pin):
+                workflow(Path.home(), sys.argv[1], selected)
+        else:
+            workflow(Path.home(), sys.argv[1], selected)

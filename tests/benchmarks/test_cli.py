@@ -6,9 +6,9 @@ import pytest
 from llm_recipes import bootstrap
 from llm_recipes.application.contracts import JobState
 from llm_recipes.application.verification import Verifier
+from tests.benchmarks.fixture import USAGE, native
 from tests.benchmarks.installation.test_tool import Case
 from tests.benchmarks.installation.test_tool import case as case
-from tests.benchmarks.test_betterbench import USAGE, native
 from tests.benchmarks.test_workflow import Child, install, workload
 from tests.instances.external import External
 from tests.instances.test_cli import call
@@ -22,7 +22,7 @@ def test_benchmark_requires_separately_approved_install_before_inspected_quick_r
 ) -> None:
     app, profile = prepared(tmp_path, External())
     live = start(app, profile)
-    child = Child(native().replace(b"5353", b"5190").replace(b"model-id", b"local-api"))
+    child = Child(native("http://127.0.0.1:5190/v1", "local-api"))
 
     def api(port: int, path: str, body: bytes) -> bytes:
         if not body:

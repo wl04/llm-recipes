@@ -10,7 +10,7 @@ import zipfile
 from importlib.metadata import version
 from pathlib import Path
 
-from llm_recipes.adapters import strata
+from llm_recipes.adapters import radiance, strata, tabbyapi
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,7 +61,7 @@ def smoke(work: Path) -> None:
     )
     subprocess.run([*install, "--offline", "--no-deps", wheel], cwd=work, check=True)
     home = work / "empty"
-    home.mkdir()
+    home.mkdir(mode=0o700)
     clean = {"PATH": "", "HOME": str(home), "LANG": "C.UTF-8"}
 
     def run(*args: str | Path) -> str:
@@ -108,6 +108,9 @@ def smoke(work: Path) -> None:
         "scripts/installed_workflow.py",
         "tests/instances/external.py",
         "tests/adapters/strata/fixture.py",
+        "tests/adapters/tabbyapi/fixture.py",
+        "tests/adapters/radiance/fixture.py",
+        "tests/benchmarks/fixture.py",
     ):
         target = fixtures / source
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -135,13 +138,25 @@ async def check():
 asyncio.run(check())
 """,
     )
-    staged = home / "strata-release"
-    staged.mkdir(mode=0o700)
-    release = strata.stage(ROOT / "runtimes/strata", staged)
-    run(python, "-I", driver, "queue", ROOT, release.sha256)
-    subprocess.run([*install, "--offline", "--no-deps", "--reinstall", wheel], cwd=work, check=True)
-    run(python, "-I", driver, "resume", ROOT)
-    print("Installed Strata CPU workflow, bundle refusal, reinstallation and recovery passed.")
+    for family, stage in (
+        ("strata", strata.stage),
+        ("radiance", radiance.stage),
+        ("tabbyapi", tabbyapi.stage),
+    ):
+        if family != "strata":
+            home = work / family
+            home.mkdir(mode=0o700)
+            clean["HOME"] = str(home)
+            run(python, "-I", "-c", isolated, "init", "--json")
+        staged = home / "release"
+        staged.mkdir(mode=0o700)
+        release = stage(ROOT / "runtimes" / family, staged)
+        run(python, "-I", driver, "queue", ROOT, family, release.sha256)
+        subprocess.run(
+            [*install, "--offline", "--no-deps", "--reinstall", wheel], cwd=work, check=True
+        )
+        run(python, "-I", driver, "resume", ROOT, family)
+        print(f"Installed {family} CPU workflow, reinstallation, recovery and benchmark passed.")
     print("Isolated wheel and sdist inventories, resources and command parity passed.")
 
 

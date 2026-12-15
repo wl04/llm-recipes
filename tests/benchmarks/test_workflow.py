@@ -4,7 +4,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
-from llm_recipes.infrastructure.benchmarking import Benchmarks
 
 from llm_recipes.application.benchmarking import (
     Descriptor,
@@ -21,11 +20,12 @@ from llm_recipes.application.verification import Verifier
 from llm_recipes.benchmarks.betterbench import BetterBench
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.benchmarking import Benchmarks
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.telemetry import Monitor
-from tests.benchmarks.test_betterbench import USAGE, native
+from tests.benchmarks.fixture import USAGE, native
 from tests.instances.external import DEVICE, IMAGE, External
 from tests.instances.test_lifecycle import prepared, ready, start
 from tests.instances.test_runtime import approve, preview
@@ -287,7 +287,7 @@ def test_benchmark_preserves_native_results_without_inventing_success(
 
     app = replace(app, verifier=Verifier(request))
     install(monkeypatch, child, BetterBench(lambda: (("/tool",), "a" * 64)))
-    raw = native().replace(b"5353", b"5190").replace(b"model-id", b"local-api")
+    raw = native("http://127.0.0.1:5190/v1", "local-api")
     child.payload = {
         "partial": raw.replace(b'"ok":true', b'"ok":false', 1),
         "unsupported": raw.replace(b'"schema":2', b'"schema":88'),
