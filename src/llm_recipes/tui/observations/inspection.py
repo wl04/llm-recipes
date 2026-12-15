@@ -16,9 +16,10 @@ from llm_recipes.tui.observations.reads import Reads, explain
 
 def bindings(view: str) -> list[BindingType]:
     return [
-        Binding(item.binding, f"inspect_action('{item.id}')", item.label, show=False)
+        Binding(key, f"inspect_action('{item.id}', '{key}')", item.label, show=False)
         for item in owned(view)
         if item.binding and item.command != "back"
+        for key in item.binding.split(",")
     ]
 
 
@@ -99,14 +100,16 @@ class Inspection[T](Dialog):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "inspect_action":
+            if len(parameters) != 2:
+                return False
             if isinstance(self.focused, Input):
-                keys = lookup(str(parameters[0])).binding.split(",")
-                if any(len(key) == 1 or key == "question_mark" for key in keys):
+                key = str(parameters[1])
+                if len(key) == 1 or key == "question_mark":
                     return False
             return self.active and lookup(str(parameters[0])).availability(self.context)
         return super().check_action(action, parameters)
 
-    def action_inspect_action(self, identifier: str) -> None:
+    def action_inspect_action(self, identifier: str, _key: str) -> None:
         self.dispatch(lookup(identifier))
 
     def dispatch(self, item: Action) -> None:

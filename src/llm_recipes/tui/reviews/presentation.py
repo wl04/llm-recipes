@@ -39,6 +39,16 @@ def step_summary(index: int, step: Step) -> str:
 def summary(review: Review, retry: bool) -> str:
     facts = dict(review.facts)
     lines = [plain(f"{review.operation}: {review.target}")]
+    if review.operation == "instances.start":
+        lines.extend(
+            (
+                plain(f"127.0.0.1:{facts.get('port')} / API model: {facts.get('served_id')}"),
+                plain(f"Device: {facts.get('device')} / daemon: {facts.get('daemon')}"),
+                plain(f"Image: {facts.get('image')}"),
+                plain(f"Settings: {facts.get('settings')}"),
+                "Start does not verify inference. Check API readiness in Instances.",
+            )
+        )
     if retry:
         lines.append("Only confirmed failures will run. Completed steps are excluded.")
     if review.offline:

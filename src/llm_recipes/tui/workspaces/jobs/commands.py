@@ -2,7 +2,14 @@
 
 from dataclasses import dataclass, field
 
-from llm_recipes.application.contracts import Job, JobState, Operations, Receipt
+from llm_recipes.application.contracts import (
+    Instances,
+    Job,
+    JobState,
+    Observations,
+    Operations,
+    Receipt,
+)
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target
 from llm_recipes.tui.reviews.submission import Intent, Submission
@@ -40,6 +47,7 @@ class JobCommands:
     pending: set[tuple[str, str]] = field(default_factory=set)
     unanswered: dict[Intent, Submission] = field(default_factory=dict)
     cleared: dict[tuple[str, str], Receipt] = field(default_factory=dict)
+    launches: tuple[Observations, Instances] | None = None
 
     def inspect(self, target: Target) -> Job:
         return checked(self.operations.inspect_job(target.key), target)

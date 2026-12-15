@@ -71,6 +71,7 @@ flowchart LR
     v_guard -->|"Quit…"| v_quit
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"? Help"| v_help
+    v_job -->|"View instance"| v_logs
     v_job -->|"Reconcile…"| v_reconcile
     v_job -->|"Review failed…"| v_review
     v_logs -->|"? Help"| v_help
@@ -108,6 +109,7 @@ flowchart LR
     v_shell -->|"Quit…"| v_quit
     v_profiles -->|"Remove profile…"| v_remove
     v_shell -->|"Runtimes"| v_runtimes
+    v_profiles -->|"Start…"| v_review
     v_instances -->|"Stop…"| v_review
     v_models -->|"Variants…"| v_artifacts
     v_runtimes -->|"Versions…"| v_versions
@@ -279,6 +281,7 @@ flowchart LR
 | job | job.back | versions |
 | job | job.cancel | cancel |
 | job | job.help | help |
+| job | job.instance | logs |
 | job | job.reconcile | reconcile |
 | job | job.retry_failed | review |
 | job | resize | guard |
@@ -296,6 +299,7 @@ flowchart LR
 | jobs | shell.quit | quit |
 | jobs | shell.runtimes | runtimes |
 | logs | logs.back | instances |
+| logs | logs.back | job |
 | logs | logs.help | help |
 | logs | resize | guard |
 | models | resize | guard |
@@ -359,6 +363,7 @@ flowchart LR
 | profiles | shell.quit | quit |
 | profiles | shell.remove | remove |
 | profiles | shell.runtimes | runtimes |
+| profiles | shell.start | review |
 | quit | quit.back | guard |
 | quit | quit.back | instances |
 | quit | quit.back | jobs |

@@ -31,6 +31,7 @@ from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation import Provider
 from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.application.profiles import Profiles
+from llm_recipes.application.profiles.inventory import inventory as profile_inventory
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.application.runtimes.adapters import Adapter
 from llm_recipes.application.runtimes.bundles import Bundle
@@ -471,6 +472,8 @@ class Launcher:
             return self.materials(store).inventory(Kind(scope.value.removesuffix("s")), build=True)
         if scope == Workspace.INSTANCES:
             return self.instances().rows()
+        if self.preparation is None:
+            return profile_inventory(Catalog(self.store, store), self.jobs.recent())
         return tuple(
             Row(
                 item.id,

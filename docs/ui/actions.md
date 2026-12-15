@@ -27,6 +27,7 @@
 | connect.pi | Configure Pi… | connect | live connection | p | primary | review | origin | Inspect connection |
 | connect.refresh | Refresh | connect | dialog | r | help | refresh | stay | Retry refresh |
 | details.back | Back | details | dialog | escape | back | back | origin | Restore focus |
+| details.preview | Launch preview | details | form | v | primary | preview | stay | Check selection |
 | diagnostics.authenticate | Authenticate and inspect | diagnostics | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | diagnostics.back | Back | diagnostics | dialog | escape | back | back | origin | Restore focus |
 | diagnostics.help | ? Help | diagnostics | dialog | question_mark,ctrl+p | hint | help | origin | Back |
@@ -79,6 +80,7 @@
 | job.back | Back | job | dialog | escape | back | back | origin | Restore focus |
 | job.cancel | Cancel job… | job | eligible job | c | secondary | cancel | origin | Back |
 | job.help | ? Help | job | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| job.instance | View instance | job | form | v | primary | logs | origin | Check selection |
 | job.reauthenticate | Reauthenticate and resume | job | eligible job | g | secondary | reauthenticate | stay | Inspect job |
 | job.reconcile | Reconcile… | job | eligible job | e | secondary | reconcile | origin | Back |
 | job.refresh | Refresh | job | dialog | r | help | refresh | stay | Retry refresh |
@@ -162,6 +164,7 @@
 | shell.refresh | Refresh | shell | workspace | r | help | refresh | stay | Retry refresh |
 | shell.remove | Remove profile… | shell | selection | delete | secondary | remove | origin | Refresh inventory |
 | shell.runtimes | Runtimes | shell | workspace | alt+3 | tab | runtimes | retain selection | Choose tab |
+| shell.start | Start… | shell | selection | g | primary | review | origin | Refresh inventory |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
 | shell.variants | Variants… | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
 | shell.versions | Versions… | shell | selection | v | secondary | versions | origin | Refresh inventory |

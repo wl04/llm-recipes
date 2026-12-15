@@ -3,7 +3,7 @@
 import re
 from datetime import UTC, datetime
 
-from llm_recipes.application.contracts import Job, JobState, Progress, Row
+from llm_recipes.application.contracts import InstanceKey, Job, JobState, Progress, Row
 from llm_recipes.domain.contracts import Step
 from llm_recipes.tui.components.inventory import plain
 
@@ -50,6 +50,34 @@ def progress_label(progress: Progress) -> str:
     return plain(f"{progress.state}{count} {progress.detail}").strip()
 
 
+def launched(job: Job) -> InstanceKey | None:
+    review = job.review
+    if (
+        review.operation != "instances.start"
+        or job.state != JobState.SUCCEEDED
+        or len(review.steps) != 1
+        or review.steps[0].kind != "start"
+        or len(job.progress) != 1
+        or job.progress[0].state != "succeeded"
+    ):
+        return None
+    receipt, facts = dict(job.progress[0].outputs), dict(review.facts)
+    endpoint, daemon = receipt.get("endpoint"), receipt.get("daemon")
+    container = receipt.get("container")
+    if (
+        not isinstance(endpoint, str)
+        or not endpoint
+        or endpoint != facts.get("endpoint")
+        or not isinstance(daemon, str)
+        or not daemon
+        or daemon != facts.get("daemon")
+        or not isinstance(container, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", container)
+    ):
+        return None
+    return InstanceKey(endpoint, daemon, container)
+
+
 def job_text(job: Job, now: float, *, expanded: bool, resumable: bool = False) -> str:
     review = job.review
     lines = [
@@ -57,6 +85,14 @@ def job_text(job: Job, now: float, *, expanded: bool, resumable: bool = False) -
         plain(f"Store: {review.store} / Job: {job.id}"),
         f"Attempt: {job.attempt} / Revision: {job.revision}",
     ]
+    if instance := launched(job):
+        lines.extend(
+            (
+                plain(f"Launch: {instance.endpoint} / {instance.daemon}"),
+                instance.container,
+                "Start recorded / inspect the instance for current readiness.",
+            )
+        )
     if (
         resumable
         and any("docker" in step.access for step in review.steps)

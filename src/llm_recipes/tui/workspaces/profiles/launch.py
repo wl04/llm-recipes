@@ -1,0 +1,88 @@
+"""Read launch evidence without carrying an approval from Details to Start."""
+
+from textual.widgets import Static
+
+from llm_recipes.application.contracts import Request, Row, Snapshot
+from llm_recipes.application.instances import START
+from llm_recipes.domain.contracts import Problem, Reason, Review
+from llm_recipes.tui.components.inventory import Target, details, plain
+from llm_recipes.tui.navigation.registry import Action
+from llm_recipes.tui.observations.inspection import Inspection, bindings
+from llm_recipes.tui.observations.reads import Reads
+from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+
+
+def _guard(snapshot: Snapshot, row: Row, review: Review) -> None:
+    fields = dict(review.facts)
+    revision = fields.get("profile_revision")
+    if (
+        review.operation != START
+        or review.store != snapshot.store
+        or review.target != row.key
+        or row not in snapshot.rows
+        or type(revision) is not int
+        or str(revision) != row.revision
+        or len(review.steps) != 1
+        or review.steps[0].kind != "start"
+        or review.steps[0].target != row.key
+        or dict(review.steps[0].inputs).get("profile_revision") != revision
+    ):
+        raise Problem(Reason.CHANGED, "Profile revision changed. Return and refresh profiles.")
+
+
+def start(reads: Reads, commands: JobCommands, snapshot: Snapshot, row: Row) -> ReviewScreen:
+    request = Request(START, row.key)
+    return ReviewScreen(
+        reads,
+        commands,
+        Target(snapshot.store, row.key, row.revision),
+        snapshot.offline,
+        lambda: commands.operations.preview(request, snapshot),
+        operation=START,
+        subject=plain(f"{row.label} / saved revision {row.revision}"),
+        guard=lambda review: _guard(snapshot, row, review),
+    )
+
+
+class ProfileDetails(Inspection[Review]):
+    BINDINGS = bindings("details")
+
+    def __init__(self, reads: Reads, commands: JobCommands, snapshot: Snapshot, row: Row) -> None:
+        def preview() -> Review:
+            review = commands.operations.preview(Request(START, row.key), snapshot)
+            _guard(snapshot, row, review)
+            return review
+
+        super().__init__("details", reads, snapshot.offline, preview, self.show_preview)
+        self.body = Static(id="profile-facts")
+        self.row = row
+        self.requested = False
+
+    def reload(self, *, manual: bool = False) -> None:
+        if self.requested:
+            self.present("Checking the saved launch specification…", "Preview only")
+            super().reload(manual=manual)
+        else:
+            self.present(
+                details(self.row), "Saved profile / V: preview launch", actions=("preview",)
+            )
+
+    def show_preview(self, review: Review) -> None:
+        facts = dict(review.facts)
+        self.present(
+            "Preview only / Docker arguments / operation label assigned at execution\n"
+            + plain(facts["argv"])
+            + "\nAccess: "
+            + plain(", ".join(review.steps[0].access))
+            + "\n"
+            + details(self.row),
+            "No work submitted / Back to Profiles for a fresh Start review",
+        )
+
+    def dispatch(self, item: Action) -> None:
+        if item.id == "details.preview" and self.active and item.availability(self.context):
+            self.requested = True
+            self.reload()
+        else:
+            super().dispatch(item)

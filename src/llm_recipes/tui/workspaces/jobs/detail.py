@@ -6,13 +6,15 @@ import time
 from llm_recipes.application.contracts import Job
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.logs.view import Logs
 from llm_recipes.tui.navigation.dialogs import Decision, Result
 from llm_recipes.tui.navigation.registry import DECISIONS, Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.workspaces.instances.identity import Launch
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text, launched
 
 
 class JobDetail(Inspection[Job]):
@@ -55,6 +57,8 @@ class JobDetail(Inspection[Job]):
     def show_job(self, job: Job) -> None:
         self.job = job
         actions = eligible(job, self.offline) if self.identity not in self.commands.pending else ()
+        if self.commands.launches and launched(job):
+            actions += ("instance",)
         resumable = "resume_queued" in actions
         if self.challenge_for != job or not resumable:
             self.challenge_for = None
@@ -72,6 +76,12 @@ class JobDetail(Inspection[Job]):
         if not self.active or not item.availability(self.context):
             return
         job = self.job
+        if item.id == "job.instance" and job and self.commands.launches and (key := launched(job)):
+            self.reads.stop()
+            launch = Launch(self.target.store, key)
+            logs = Logs(self.reads, *self.commands.launches, launch, self.offline)
+            self.app.push_screen(logs, self.restore)
+            return
         if item.context != "eligible job" or job is None:
             if item.command == "refresh":
                 self.outcome = ""

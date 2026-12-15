@@ -45,6 +45,7 @@ from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
+from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails
 from llm_recipes.tui.workspaces.profiles.presentation import introductory
 from llm_recipes.tui.workspaces.resources import Resources
 
@@ -91,7 +92,11 @@ class LauncherApp(App[None], inherit_bindings=False):
         self.locate: Target | None = None
         self.welcome: Welcome | None = None
         self.reads = Reads(self, authenticate)
-        self.commands = JobCommands(operations) if operations is not None else None
+        self.commands = (
+            JobCommands(operations, launches=(observations, instances) if instances else None)
+            if operations
+            else None
+        )
         self.resources = (
             Resources(self.reads, self.commands, profiles, runtimes)
             if self.commands and profiles and runtimes
@@ -337,6 +342,17 @@ class LauncherApp(App[None], inherit_bindings=False):
         dialog: Dialog | None
         if item.destination == "diagnostics":
             dialog = Diagnostics(self.reads, self.observations, table)
+        elif (
+            item.id == "shell.details"
+            and self.resources
+            and table.scope == Workspace.PROFILES
+            and table.snapshot
+            and table.selected
+            and "start" in table.selected.actions
+        ):
+            dialog = ProfileDetails(
+                self.reads, self.resources.commands, table.snapshot, table.selected
+            )
         elif item.scopes and self.resources:
             dialog = self.resources.dialog(item, table)
             if not dialog:
