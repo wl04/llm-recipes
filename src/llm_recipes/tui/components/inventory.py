@@ -71,7 +71,7 @@ class InventoryTable(DataTable[Text]):
             return ""
         if self.filter_text and not any(self.visible_rows):
             return "No matches. Clear the filter to see all rows."
-        if self.missing:
+        if self.missing and snapshot.rows:
             return "Selection unavailable. Select a row."
         if not snapshot.fresh:
             return "Stale inspection. Refresh to check availability."

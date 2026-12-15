@@ -150,6 +150,8 @@ def test_instances_preserve_launch_through_logs_connect_and_reviewed_stop_after_
             assert ui.table.snapshot.fresh
             assert not ui.table.snapshot.problem
             assert not ui.table.snapshot.rows
+            assert "No instances" in rendered(ui)
+            assert "Select a row" not in rendered(ui)
 
     asyncio.run(exercise())
 
