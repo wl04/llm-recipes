@@ -147,6 +147,10 @@ class Allocation:
     bytes: int | None
     confidence: str
     source: str = ""
+    upper_bytes: int | None = None
+    fresh: bool = True
+    shared_id: str = ""
+    calibration: str = ""
 
 
 @dataclass(frozen=True, slots=True)

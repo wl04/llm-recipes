@@ -2,10 +2,10 @@ import json
 from dataclasses import replace
 
 import pytest
-from llm_recipes.application.preparation.planner import Planner
 
 from llm_recipes.application.contracts import Request
 from llm_recipes.application.preparation import Target
+from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.domain.contracts import Problem, Reason, Step
 from llm_recipes.domain.preparation import Need, State
 from tests.preparation.fixtures import Engine
@@ -94,3 +94,39 @@ def test_plan_refuses_missing_test_instead_of_downgrading_to_prepare() -> None:
 
     with pytest.raises(Problem):
         Planner("store", IgnoresTests()).plan(VERIFY)
+
+
+@pytest.mark.parametrize(
+    "scope", ["estimate", "device", "model", "release", "revision", "endpoint"]
+)
+def test_plan_refuses_execution_without_critical_profile_facts(scope: str) -> None:
+    class Incomplete(Engine):
+        def resolve(self, request: Request) -> Target:
+            target = super().resolve(request)
+            if scope == "estimate":
+                return replace(target, estimate=None)
+            identity = tuple(item for item in target.identity if item[0] != scope)
+            return replace(target, identity=identity)
+
+    review = Planner("store", Incomplete()).plan(PREPARE)
+
+    assert any(scope in blocker for blocker in review.blockers)
+
+
+def test_plan_recomputes_fit_from_bound_context_and_rejects_invalid_settings() -> None:
+    engine = Engine()
+    planner = Planner("store", engine)
+    initial = planner.plan(PREPARE)
+    engine.context = 8192
+
+    updated = planner.plan(PREPARE)
+
+    assert initial.digest != updated.digest
+    first = json.loads(str(dict(initial.facts)["estimate"]))
+    second = json.loads(str(dict(updated.facts)["estimate"]))
+    assert first["fit"] == "fits"
+    assert second["fit"] == "warning"
+    assert updated.warnings
+    engine.context = 0
+    with pytest.raises(Problem):
+        planner.plan(PREPARE)

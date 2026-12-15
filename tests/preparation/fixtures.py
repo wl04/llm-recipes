@@ -2,10 +2,19 @@
 
 from dataclasses import dataclass, field
 
-from llm_recipes.application.contracts import Allocation, Estimate, Request
+from llm_recipes.application.contracts import Request, Setting
 from llm_recipes.application.preparation import Target, verification_targets
-from llm_recipes.domain.contracts import Problem, Reason, Step, digest
+from llm_recipes.application.preparation.assessment import Selection
+from llm_recipes.domain.capacity import Demand, Device
+from llm_recipes.domain.compatibility import Check
+from llm_recipes.domain.contracts import Options, Problem, Reason, Step, digest
 from llm_recipes.domain.preparation import Need, Output, State, Work
+
+SETTINGS = (
+    Setting("context", "Context", "int", 4096, "Window", ("capacity",), "tokens", 1, 16384),
+    Setting("vision", "Vision", "bool", False, "Projector", ("prepare",)),
+    Setting("mtp", "MTP", "bool", False, "Additional head", ("prepare",)),
+)
 
 
 @dataclass
@@ -101,19 +110,37 @@ class Engine:
                 access=("docker", "gpu"),
             )
             needs.append(Need("verification", key, State.REQUIRED, step))
-        return Target(
+
+        def demand(values: Options) -> Demand:
+            context = dict(values)["context"]
+            assert type(context) is int
+            devices = (
+                Device(self.gpu, 50000, 100, 10, (71,), 4),
+                Device("host", 10000, 100, 10, (), 0),
+            )
+            return Demand(context, 1, 16, "dense", devices, (), "CPU fixture")
+
+        supported = {"compatible": True, "unsupported": False, "unknown": None}
+        assessment = Selection(self.source, self.release, (self.gpu,), SETTINGS).assess(
+            (("context", self.context), ("vision", self.vision), ("mtp", self.mtp)),
+            demand,
+            lambda _: (
+                Check("layout", supported[self.compatibility], self.compatibility, "Check"),
+            ),
+        )
+        target = Target(
             tuple(needs),
             (
                 *identity,
+                ("model", self.source),
                 ("revision", self.revision),
                 ("endpoint", self.endpoint),
                 ("device", self.gpu),
             ),
-            settings=(("context", self.context), ("vision", self.vision), ("mtp", self.mtp)),
-            compatibility=self.compatibility,
-            estimate=Estimate((Allocation(self.gpu, "weights", 71, "calculated"),), 0, "fits"),
+            settings=assessment.configuration.effective,
             claims=(self.gpu,) if targets else (),
         )
+        return assessment.apply(target)
 
     def inspect(self, work: Work) -> Output | None:
         return self.outputs.get(work.step.target)

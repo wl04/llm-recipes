@@ -71,6 +71,18 @@ def _review(
 ) -> Review:
     steps = tuple(item.producer for item in needs if item.producer)
     blockers = list(target.blockers)
+    identity = dict(target.identity)
+    if request.operation == "prepare":
+        for key in ("model", "device", "endpoint", "release", "revision"):
+            value = identity.get(key)
+            if key == "revision":
+                valid = type(value) is int and value > 0
+            else:
+                valid = isinstance(value, str) and bool(value.strip())
+            if not valid:
+                blockers.append(f"Missing or invalid profile {key}")
+        if not target.estimate or target.estimate.fit not in ("fits", "warning"):
+            blockers.append("Missing or unresolved capacity estimate")
     compatibility = target.compatibility
     if compatibility in ("unknown", "unsupported"):
         blockers.append(f"Compatibility {compatibility}: check model and runtime constraints")
