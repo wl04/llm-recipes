@@ -79,6 +79,8 @@ class Editor(Inspection[Choices]):
         self.served = Input(value="local-api", id="profile-served", compact=True, max_length=96)
         self.context_input = Input(id="profile-context", compact=True, max_length=9)
         self.controls = (self.name_input, self.served, self.port, self.context_input)
+        for control in self.controls:
+            control.disabled = True
         self.body = Static(id="profile-estimate")
         self.resources = Static(classes="selectors")
         self.initial = ""
@@ -172,6 +174,9 @@ class Editor(Inspection[Choices]):
             if value is not None:
                 self.context_input.value = str(value)
             self.initial = self.fingerprint()
+            for control in self.controls:
+                control.disabled = False
+            self.set_focus(self.name_input, scroll_visible=False)
         self.context_input.placeholder = self.default_context()
         self.resources.update(Text(self.selection_text(choices)))
         self.recalculate()

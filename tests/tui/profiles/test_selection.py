@@ -132,3 +132,44 @@ def test_save_refuses_replaced_gpu_with_same_claim_after_selection(
             assert backend.profiles().get(app.table.selected.key).hardware == replacement
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("key", ["u", "n"])
+def test_editor_defers_typing_until_catalog_establishes_the_draft_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    started, resume = Event(), Event()
+
+    def inventory(_host: Hardware) -> tuple[GPU, ...]:
+        started.set()
+        assert resume.wait(5)
+        return (DEVICE,)
+
+    monkeypatch.setattr(Hardware, "gpus", inventory)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            try:
+                await pilot.press(key)
+                assert await asyncio.to_thread(started.wait, 2)
+                editor = app.screen
+                assert isinstance(editor, Editor)
+                await pilot.press("z")
+                assert editor.name_input.value == ""
+                assert all(control.disabled for control in editor.controls)
+            finally:
+                resume.set()
+            await settle(pilot)
+
+            assert editor.name_input.value == (profile.draft.name if key == "u" else "")
+            assert app.focused is editor.name_input
+            await pilot.press("end", "x", "escape")
+            await settle(pilot)
+            assert editor.name_input.value.endswith("x")
+            assert editor.query_one("#editor-discard").display
+
+    asyncio.run(exercise())
+    assert backend.profiles().get(profile.id) == profile
