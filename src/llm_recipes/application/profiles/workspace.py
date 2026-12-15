@@ -117,12 +117,28 @@ class ProfileWorkspace:
     welcome: Callable[[], Welcome | None]
     read_file: Callable[[Path], bytes]
     write_file: Callable[[Path, bytes], None]
+    inspect_file: Callable[[Path], str | None] | None = None
+    replace_file: Callable[[Path, bytes, str], None] | None = None
 
     def load(self, path: Path) -> Imported:
         return import_profile(self.profiles, self.read_file(path))
 
     def export(self, key: str, revision: int | None, path: Path) -> None:
         self.write_file(path, export_profile(self.profiles, key, revision))
+
+    def destination(self, path: Path) -> str | None:
+        """Return an opaque proof for confirmation, or None only for a missing file."""
+        if self.inspect_file is None:
+            raise Problem(Reason.UNAVAILABLE, "Cannot inspect export destination")
+        return self.inspect_file(path)
+
+    def replace_export(self, key: str, revision: int, path: Path, proof: str) -> None:
+        """Replace only the reviewed document with the selected profile revision."""
+        if self.replace_file is None:
+            raise Problem(Reason.UNAVAILABLE, "Cannot replace profile export")
+        if type(revision) is not int or not proof:
+            raise Problem(Reason.CHANGED, "Review profile and destination before replacing")
+        self.replace_file(path, export_profile(self.profiles, key, revision), proof)
 
     def choices(self, role: str) -> tuple[Row, ...]:
         if role == "device":

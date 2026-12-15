@@ -119,7 +119,21 @@ def _assets(raw: object) -> dict[str, str]:
     return result
 
 
-def import_profile(profiles: Profiles, content: bytes) -> Imported:
+@dataclass(frozen=True, slots=True)
+class PortableProfile:
+    name: str
+    port: int
+    served_id: str
+    settings: Options
+    assets: tuple[tuple[str, str], ...]
+    runtime: str
+    gfx: str
+    vram: int
+    requirements: str
+
+
+def parse_portable(content: bytes) -> PortableProfile:
+    """Validate the complete portable document without resolving local resources."""
     raw = fields(document(content), _KEYS, "profile")
     if type(raw["schema"]) is not int or raw["schema"] != 1:
         raise Problem(Reason.UNSUPPORTED, "Unknown portable profile schema")
@@ -137,31 +151,51 @@ def import_profile(profiles: Profiles, content: bytes) -> Imported:
     hardware = fields(raw["hardware"], {"gfx", "vram"}, "hardware")
     gfx = _label(hardware["gfx"])
     vram = positive_integer(hardware["vram"], "vram")
+    return PortableProfile(
+        name,
+        port,
+        served,
+        settings,
+        tuple(requirements.items()),
+        canonical(runtime),
+        gfx,
+        vram,
+        canonical(raw),
+    )
 
+
+def import_profile(profiles: Profiles, content: bytes) -> Imported:
+    portable = parse_portable(content)
     catalog = profiles.catalog
     blockers: list[str] = []
-    if any(r.label.casefold() == name.casefold() for r in catalog.list(Kind.PROFILE)):
+    if any(r.label.casefold() == portable.name.casefold() for r in catalog.list(Kind.PROFILE)):
         blockers.append("Profile name in use")
     variants: dict[str, list[str]] = {}
     for record in catalog.list(Kind.VARIANT):
         variants.setdefault(canonical(_files(catalog, record)), []).append(record.id)
     local = {}
-    for role, pins in requirements.items():
+    for role, pins in portable.assets:
         matches = variants.get(pins, [])
         if len(matches) == 1:
             local[role] = matches[0]
         else:
             blockers.append(f"Ambiguous {role}" if matches else f"Missing {role}")
-    releases = [r.id for r in catalog.list(Kind.RELEASE) if _runtime(r) == runtime]
+    releases = [
+        r.id for r in catalog.list(Kind.RELEASE) if canonical(_runtime(r)) == portable.runtime
+    ]
     if len(releases) != 1:
         blockers.append("Ambiguous runtime" if releases else "Missing runtime")
     else:
         try:
-            if resolve(profiles.descriptors(releases[0]), settings) != settings:
+            if resolve(profiles.descriptors(releases[0]), portable.settings) != portable.settings:
                 blockers.append("Incomplete settings")
         except Problem:
             blockers.append("Incompatible runtime settings")
-    devices = [g.claim for g in profiles.devices() if g.gfx == gfx and g.vram_bytes >= vram]
+    devices = [
+        g.claim
+        for g in profiles.devices()
+        if g.gfx == portable.gfx and g.vram_bytes >= portable.vram
+    ]
     if len(devices) != 1:
         blockers.append("Select one matching device" if devices else "No matching device")
     resolved = dict(local)
@@ -172,13 +206,13 @@ def import_profile(profiles: Profiles, content: bytes) -> Imported:
     draft = None
     if not blockers:
         draft = Draft(
-            name,
+            portable.name,
             local.pop("model"),
             releases[0],
             devices[0],
-            port,
-            served,
-            settings,
+            portable.port,
+            portable.served_id,
+            portable.settings,
             tuple(sorted(local.items())),
         )
-    return Imported(draft, tuple(blockers), canonical(raw), tuple(sorted(resolved.items())))
+    return Imported(draft, tuple(blockers), portable.requirements, tuple(sorted(resolved.items())))
