@@ -103,7 +103,13 @@ def _shared_inputs(
     return devices, workspace.memory(), records
 
 
-def compare(workspace: ProfileWorkspace, draft: Draft, choices: tuple[Row, ...]) -> tuple[Row, ...]:
+def compare(
+    workspace: ProfileWorkspace,
+    draft: Draft,
+    choices: tuple[Row, ...],
+    *,
+    expected_hardware: GPU | None = None,
+) -> tuple[Row, ...]:
     """Verify all registered models against one explicit draft and hardware snapshot."""
     current = workspace.choices("model")
     if len(current) != len(choices) or set(current) != set(choices):
@@ -118,6 +124,8 @@ def compare(workspace: ProfileWorkspace, draft: Draft, choices: tuple[Row, ...])
         rows = tuple(_unverified(row, error) for row in choices)
     else:
         devices, memory, _ = shared
+        if expected_hardware is not None and devices != (expected_hardware,):
+            raise Problem(Reason.CHANGED, "Selected device was replaced", draft.device)
         pinned = replace(
             workspace,
             profiles=replace(workspace.profiles, devices=lambda: devices),

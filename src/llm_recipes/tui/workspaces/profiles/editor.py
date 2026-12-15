@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -72,7 +72,7 @@ class Editor(Inspection[Choices]):
         self.cached: Evidence | None = None
         self.projection: Projection | None = None
         self.selected: dict[str, str] = {"model": variant} if variant else {}
-        self.device_revision = imported.device_revision if imported else ""
+        self.device = imported.hardware if imported else None
         self.overrides: Options = ()
         self.name_input = Input(id="profile-name", compact=True, max_length=128)
         self.port = Input(value="5190", id="profile-port", compact=True, max_length=5)
@@ -168,7 +168,7 @@ class Editor(Inspection[Choices]):
                 self.port.value = str(draft.port)
                 self.served.value = draft.served_id
                 self.selected = {**dict(draft.references), "device": draft.device}
-                self.device_revision = str(self.previous.hardware.unique_id)
+                self.device = self.previous.hardware
                 self.overrides = draft.settings
             value = dict(self.overrides).get("context")
             if value is not None:
@@ -204,7 +204,12 @@ class Editor(Inspection[Choices]):
 
     def fingerprint(self) -> str:
         return canonical(
-            ([control.value for control in self.controls], self.selected, self.overrides)
+            (
+                [control.value for control in self.controls],
+                self.selected,
+                self.overrides,
+                asdict(self.device) if self.device else None,
+            )
         )
 
     def options(self) -> Options:
@@ -290,21 +295,18 @@ class Editor(Inspection[Choices]):
             return
         cached = self.cached
         previous = self.previous
+        device = self.device
         self.describe("Checking selected inputs…", "Estimating…")
         self.reads.start(
-            lambda: self.service.inspect(draft, previous, cached=cached), self.projected
+            lambda: self.service.inspect(draft, previous, cached=cached, expected_hardware=device),
+            self.projected,
         )
 
     def projected(self, result: Projection | Problem) -> None:
         if not self.active:
             return
         if isinstance(result, Problem):
-            self.describe(explain(result), "Check selection and settings", "warning")
-            return
-        if str(result.hardware.unique_id) != self.device_revision:
-            self.describe(
-                "Selected device was replaced. Choose again with F4.", "Device changed", "warning"
-            )
+            self.describe(explain(result), "Check settings and selection / F4 device", "warning")
             return
         self.projection = result
         self.cached = result.inputs
@@ -321,27 +323,35 @@ class Editor(Inspection[Choices]):
             if not self.active:
                 return
             if isinstance(result, Problem):
+                if result.reason == Reason.CHANGED:
+                    self.projection = None
+                    self.cached = None
                 self.describe(explain(result), "Comparison unavailable / check inputs", "warning")
             else:
                 self.pick("model", replace(catalog, rows={**catalog.rows, "model": result}))
 
         self.present("Verifying registered variants and enabled assets…", "Comparing variants…")
-        self.reads.start(lambda: compare(self.service, draft, catalog.rows["model"]), compared)
+        device = self.device
+        self.reads.start(
+            lambda: compare(self.service, draft, catalog.rows["model"], expected_hardware=device),
+            compared,
+        )
 
     def choose_device(self, catalog: Choices) -> None:
-        def observed(rows: tuple[Row, ...] | Problem) -> None:
+        def observed(devices: tuple[tuple[Row, GPU], ...] | Problem) -> None:
             if not self.active:
                 return
-            if isinstance(rows, Problem):
-                self.describe(explain(rows), "Device inspection unavailable", "warning")
+            if isinstance(devices, Problem):
+                self.describe(explain(devices), "Device inspection unavailable", "warning")
                 return
-            self.pick("device", replace(catalog, rows={**catalog.rows, "device": rows}))
+            rows = tuple(row for row, _ in devices)
+            self.pick("device", replace(catalog, rows={**catalog.rows, "device": rows}), devices)
 
         self.projection = None
         self.present("Inspecting available devices…", "Reading devices…")
-        self.reads.start(lambda: self.service.choices("device"), observed)
+        self.reads.start(self.service.device_choices, observed)
 
-    def pick(self, key: str, catalog: Choices) -> None:
+    def pick(self, key: str, catalog: Choices, devices: tuple[tuple[Row, GPU], ...] = ()) -> None:
         rows = catalog.rows.get(key, catalog.rows["model"])
         scope = Workspace.RUNTIMES if key == "release" else Workspace.MODELS
         current = self.selected.get(key)
@@ -349,7 +359,7 @@ class Editor(Inspection[Choices]):
         if current:
             revision = next((r.revision for r in rows if r.key == current), "")
             if key == "device":
-                revision = self.device_revision
+                revision = str(self.device.unique_id) if self.device else ""
             target = Target(self.snapshot.store, current, revision)
         picker = ResourcePicker(replace(self.snapshot, scope=scope, rows=rows), target)
         picker.heading = "Choose " + {"model": "primary model", "release": "runtime release"}.get(
@@ -364,7 +374,11 @@ class Editor(Inspection[Choices]):
             ):
                 self.selected[key] = value.key
                 if key == "device":
-                    self.device_revision = value.revision
+                    self.device = next(
+                        gpu
+                        for row, gpu in devices
+                        if row.key == value.key and row.revision == value.revision
+                    )
             self.reload()
 
         self.reads.stop()

@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
+from llm_recipes.application.contracts import GPU
 from llm_recipes.application.runtimes.bundles import check_sha256
 from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
 from llm_recipes.domain.json_input import document, fields, positive_integer
@@ -30,7 +31,11 @@ class Imported:
     blockers: tuple[str, ...]
     requirements: str
     matches: tuple[tuple[str, str], ...] = ()
-    device_revision: str = ""
+    hardware: GPU | None = None
+
+    @property
+    def device_revision(self) -> str:
+        return str(self.hardware.unique_id) if self.hardware else ""
 
 
 def _settings(raw: object) -> Options:
@@ -230,5 +235,5 @@ def import_profile(profiles: Profiles, content: bytes) -> Imported:
         tuple(blockers),
         portable.requirements,
         tuple(sorted(resolved.items())),
-        str(devices[0].unique_id) if len(devices) == 1 else "",
+        devices[0] if len(devices) == 1 else None,
     )

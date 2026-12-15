@@ -173,28 +173,32 @@ class Profiles:
             raise Problem(Reason.UNAVAILABLE, "Select one observed device", draft.device)
         return Profile(key, revision, draft, effective, matches[0])
 
-    def preview(self, draft: Draft, previous: Profile | None = None) -> Profile:
-        """Resolve a draft without saving it or authorizing any work."""
+    def preview(
+        self, draft: Draft, previous: Profile | None = None, *, expected_hardware: GPU | None = None
+    ) -> Profile:
+        """Resolve a draft against the selected device, defaulting to the saved identity."""
         if previous is None:
-            return self._resolve("draft", 1, draft)
-        profile = self._resolve(previous.id, previous.revision + 1, draft)
-        if draft.device == previous.draft.device and profile.hardware != previous.hardware:
+            profile = self._resolve("draft", 1, draft)
+        else:
+            profile = self._resolve(previous.id, previous.revision + 1, draft)
+            if draft.device == previous.draft.device and expected_hardware is None:
+                expected_hardware = previous.hardware
+        if expected_hardware is not None and profile.hardware != expected_hardware:
             raise Problem(Reason.CHANGED, "Selected device was replaced", draft.device)
         return profile
 
     def create(self, draft: Draft, *, expected_hardware: GPU | None = None) -> Profile:
-        profile = self._resolve(str(uuid4()), 1, draft)
-        return self._save(profile, None, expected_hardware)
+        profile = self.preview(draft, expected_hardware=expected_hardware)
+        return self._save(replace(profile, id=str(uuid4())), None)
 
     def edit(
         self, key: str, revision: int, draft: Draft, *, expected_hardware: GPU | None = None
     ) -> Profile:
         previous = self._current(key, revision)
-        return self._save(self.preview(draft, previous), previous, expected_hardware)
+        profile = self.preview(draft, previous, expected_hardware=expected_hardware)
+        return self._save(profile, previous)
 
-    def _save(self, profile: Profile, previous: Profile | None, expected: GPU | None) -> Profile:
-        if expected is not None and profile.hardware != expected:
-            raise Problem(Reason.CHANGED, "Selected device was replaced", profile.draft.device)
+    def _save(self, profile: Profile, previous: Profile | None) -> Profile:
         self.catalog.save_profile(profile.record(), previous.record() if previous else None)
         return profile
 

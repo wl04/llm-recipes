@@ -63,6 +63,20 @@ def test_estimate_tracks_context_and_conversion_without_mutating_profile_or_cont
     assert not run.effects
 
 
+def test_edit_refuses_implicit_gpu_replacement_even_if_the_claim_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    replacement = replace(DEVICE, unique_id=270)
+    monkeypatch.setattr(Hardware, "gpus", lambda _host: (replacement,))
+
+    with pytest.raises(Problem) as changed:
+        backend.profiles().edit(profile.id, 1, profile.draft)
+
+    assert changed.value.reason == Reason.CHANGED
+    assert backend.profiles().get(profile.id) == profile
+
+
 def test_preset_binds_selection_and_preserves_explicit_context_override(tmp_path: Path) -> None:
     app, profile = selected(tmp_path, External())
     service = app.editor()

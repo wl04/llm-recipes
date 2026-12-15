@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Event
 
 import pytest
+from textual.widgets import Input
 
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU
@@ -173,3 +174,92 @@ def test_editor_defers_typing_until_catalog_establishes_the_draft_baseline(
 
     asyncio.run(exercise())
     assert backend.profiles().get(profile.id) == profile
+
+
+@pytest.mark.parametrize("replaced_again", [False, True])
+def test_edit_binds_reselected_gpu_at_same_pci_address_through_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced_again: bool
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    current = replace(DEVICE, unique_id=206)
+    monkeypatch.setattr(Hardware, "gpus", lambda _host: (current,))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        nonlocal current
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            editor = app.screen
+            assert isinstance(editor, Editor)
+            assert "device was replaced" in str(editor.body.content)
+            assert not editor.query_one("#editor-save").display
+
+            await pilot.press("f4")
+            await settle(pilot)
+            await pilot.press("end", "enter")
+            await settle(pilot)
+            assert editor.query_one("#editor-save").display
+            assert "Changes: preparation, relaunch, verification" in str(editor.body.content)
+            if replaced_again:
+                current = replace(current, unique_id=207)
+            await pilot.press("ctrl+s")
+            await settle(pilot)
+
+            saved = backend.profiles().get(profile.id)
+            if replaced_again:
+                assert saved == profile
+                assert "device was replaced" in str(editor.body.content)
+                assert not editor.query_one("#editor-save").display
+            else:
+                assert saved.hardware == current
+                assert saved.revision == 2
+                assert saved.draft == profile.draft
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("imported", [True, False])
+def test_compare_refuses_ranking_after_selected_gpu_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, imported: bool
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    current = DEVICE
+    monkeypatch.setattr(Hardware, "gpus", lambda _host: (current,))
+    path = tmp_path / "portable.json"
+    if imported:
+        backend.editor().export(profile.id, 1, path)
+        backend.profiles().remove(profile.id, 1)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        nonlocal current
+        async with app.run_test(size=(120, 30)) as pilot:
+            await settle(pilot)
+            await pilot.press("o" if imported else "u")
+            await settle(pilot)
+            if imported:
+                app.screen.query_one(Input).value = str(path)
+                await pilot.press("ctrl+s")
+                await settle(pilot)
+            editor = app.screen
+            assert isinstance(editor, Editor)
+            assert editor.query_one("#editor-save").display
+
+            current = replace(current, unique_id=113)
+            await pilot.press("f11")
+            await settle(pilot)
+
+            assert app.screen.id == "editor"
+            assert "device was replaced" in str(editor.body.content)
+            assert not editor.query_one("#editor-save").display
+            await pilot.press("f4")
+            await settle(pilot)
+            await pilot.press("end", "enter")
+            await settle(pilot)
+            await pilot.press("f11")
+            await settle(pilot)
+            assert app.screen.id == "picker"
+
+    asyncio.run(exercise())

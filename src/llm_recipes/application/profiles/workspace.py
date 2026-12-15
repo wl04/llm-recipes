@@ -145,12 +145,15 @@ class ProfileWorkspace:
             raise Problem(Reason.CHANGED, "Review profile and destination before replacing")
         self.replace_file(path, export_profile(self.profiles, key, revision), proof)
 
+    def device_choices(self) -> tuple[tuple[Row, GPU], ...]:
+        return tuple(
+            (Row(g.claim, str(g.unique_id), g.gfx, g.pci, f"{g.vram_bytes} B VRAM"), g)
+            for g in self.profiles.devices()
+        )
+
     def choices(self, role: str) -> tuple[Row, ...]:
         if role == "device":
-            return tuple(
-                Row(g.claim, str(g.unique_id), g.gfx, g.pci, f"{g.vram_bytes} B VRAM")
-                for g in self.profiles.devices()
-            )
+            return tuple(row for row, _ in self.device_choices())
         kind = Kind.RELEASE if role == "release" else Kind.VARIANT
         rows = []
         for item in self.profiles.catalog.list(kind):
@@ -171,18 +174,22 @@ class ProfileWorkspace:
         previous: Profile | None = None,
         *,
         cached: Evidence | None = None,
+        expected_hardware: GPU | None = None,
     ) -> Projection:
-        profile = self.profiles.preview(draft, previous)
+        profile = self.profiles.preview(draft, previous, expected_hardware=expected_hardware)
         evidence, adapter, plan = resolve_plan(
             self.materials, profile, self.adapter, self.memory, cached
         )
         preparation = restart = True
         if previous:
             old = previous.draft
-            restart = replace(old, name=draft.name, settings=()) != replace(draft, settings=()) or (
-                previous.effective != profile.effective
+            hardware_changed = previous.hardware != profile.hardware
+            restart = (
+                hardware_changed
+                or replace(old, name=draft.name, settings=()) != replace(draft, settings=())
+                or previous.effective != profile.effective
             )
-            preparation = old.references != draft.references or old.device != draft.device
+            preparation = old.references != draft.references or hardware_changed
             if not preparation and previous.effective != profile.effective:
                 before, after = dict(previous.effective), dict(profile.effective)
                 preparation = any(
