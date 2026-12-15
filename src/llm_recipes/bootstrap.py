@@ -53,6 +53,7 @@ from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.detached import Detached
+from llm_recipes.infrastructure.diagnostics import target_checks
 from llm_recipes.infrastructure.docker import Docker
 from llm_recipes.infrastructure.downloads import https
 from llm_recipes.infrastructure.hardware import LinuxHost
@@ -410,12 +411,23 @@ class Launcher:
     def _check_release(materials: Materials, key: str) -> str:
         return materials.release(key).sha256
 
+    def _host_checks(self) -> tuple[Check, ...]:
+        return (
+            Check("store", self.store.identity),
+            *self.host.checks(self.store.roots.data, optional_tools=("pi", "betterbench")),
+            self.docker.check(),
+        )
+
     def _checks(self, scope: str, target: str) -> tuple[Check, ...]:
         if scope == "job" and target:
             return (Check("job", lambda: self.jobs.inspect_job(target).state),)
-        if scope in ("model", "runtime") and target:
+        if scope in ("model", "runtime", "profile", "instance") and target:
+            host = self._host_checks() if scope == "profile" else ()
             try:
                 materials = self.materials(self.store.identity())
+                if scope in ("profile", "instance"):
+                    runtime = self.runtime(materials)
+                    return (*host, *target_checks(runtime, self.clients(), scope, target))
                 if scope == "model":
                     expected, scan = materials.models.inspect_model(target)
                     return (Check("model", lambda: digest(asdict(scan)), expected),)
@@ -429,15 +441,8 @@ class Launcher:
                 def failure(error: Problem = exc) -> str:
                     raise error
 
-                return (Check(scope, failure),)
-        checks = (
-            Check("store", self.store.identity),
-            *self.host.checks(self.store.roots.data, optional_tools=("pi", "betterbench")),
-            self.docker.check(),
-        )
-        if scope == "profile" and target:
-            return (*checks, Check("profile", None))
-        return checks
+                return (*host, Check(scope, failure))
+        return self._host_checks()
 
     def diagnose(self, scope: str, target: str = "") -> tuple[Finding, ...]:
         return Doctor(self._checks).diagnose(scope, target)
