@@ -21,7 +21,7 @@ def test_dependencies_preserve_domain_and_application_boundaries() -> None:
                 continue
             for name in names:
                 parts = name.split(".")
-                assert not {"scripts", "legacy"}.intersection(parts), source
+                assert "scripts" not in parts, source
                 if layer in {"domain", "application"}:
                     assert not {
                         "infrastructure",
@@ -61,7 +61,6 @@ def test_links_resolve_in_active_documentation(path: Path) -> None:
         target = (path.parent / unquote(parsed.path)).resolve() if parsed.path else path
         assert target.is_relative_to(ROOT), link
         assert target.is_file(), link
-        assert "legacy" not in target.relative_to(ROOT).parts
         if parsed.fragment:
             headers = re.findall(r"^#+ (.+)", target.read_text(), re.M)
             slugs = {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-") for title in headers}

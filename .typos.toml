@@ -1,5 +1,5 @@
 [files]
-extend-exclude = ["legacy/", "uv.lock", "requirements-runtime.txt"]
+extend-exclude = ["uv.lock", "requirements-runtime.txt"]
 
 [default.extend-words]
 suh = "suh"

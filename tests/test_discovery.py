@@ -3,10 +3,10 @@ import sys
 from pathlib import Path
 
 
-def test_discovery_includes_fresh_active_module_and_excludes_archive(tmp_path: Path) -> None:
+def test_discovery_limits_collection_to_tests_by_default(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     (tmp_path / "pyproject.toml").write_bytes((root / "pyproject.toml").read_bytes())
-    for name in ("tests", "legacy/tests"):
+    for name in ("tests", "scripts"):
         directory = tmp_path / name
         directory.mkdir(parents=True)
         (directory / "test_fresh.py").write_text("def test_new_gate_case(): pass\n")
@@ -20,7 +20,7 @@ def test_discovery_includes_fresh_active_module_and_excludes_archive(tmp_path: P
     )
 
     assert "tests/test_fresh.py::test_new_gate_case" in result.stdout
-    assert "legacy/" not in result.stdout
+    assert "scripts/test_fresh.py" not in result.stdout
 
 
 def test_distribution_gate_rejects_disabled_assertions(tmp_path: Path) -> None:

@@ -51,4 +51,4 @@ bash scripts/check.sh
 
 The CPU gate builds and installs a wheel outside the checkout. Set `LLM_RECIPES_WHEELHOUSE` to a directory of locked runtime wheels for offline kit assembly. Otherwise the builder fetches those specific wheels. Docker, hardware, client writes and workload execution are simulated in the tests.
 
-See [project instructions](docs/project-instructions.md) and [implementation status](docs/plans/launcher-implementation-progress.md). The unsupported reference in `legacy/` is not installed or tested.
+See [project instructions](docs/project-instructions.md) and [implementation status](docs/plans/launcher-implementation-progress.md). The [legacy-final tag](https://github.com/wl04/llm-recipes/tree/legacy-final) preserves the pre-redesign source for reference only.

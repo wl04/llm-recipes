@@ -1,6 +1,6 @@
 {
   "include": ["src", "scripts", "tests", "runtimes"],
-  "exclude": ["legacy", "**/__pycache__", "**/.*"],
+  "exclude": ["**/__pycache__", "**/.*"],
   "venvPath": ".",
   "venv": ".venv-launcher",
   "extraPaths": ["src"],

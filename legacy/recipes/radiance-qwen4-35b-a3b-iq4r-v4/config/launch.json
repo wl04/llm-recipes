@@ -1,7 +1,0 @@
-{
-  "runtime": "radiance/releases/v2.9.0",
-  "port": 8090,
-  "context": 266240,
-  "draft": "off",
-  "vision": "off"
-}

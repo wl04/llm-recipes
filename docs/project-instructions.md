@@ -1,6 +1,6 @@
 # llm-recipes project instructions
 
-Follow the general rules in `~/Dev/AGENTS.md` and the [backend](plans/launcher-backend.md), [TUI](plans/launcher-tui.md) and [library](plans/launcher-libraries.md) contracts. See [delivery evidence](plans/launcher-implementation-progress.md). Use only our own code, our repository's applicable reference code and public APIs of approved dependencies. Preserve provenance. Never import, execute, package or scan `legacy/` in active checks. Consult specific archived files for extraction only; never run the archived tests.
+Follow the general rules in `~/Dev/AGENTS.md` and the [backend](plans/launcher-backend.md), [TUI](plans/launcher-tui.md) and [library](plans/launcher-libraries.md) contracts. See [delivery evidence](plans/launcher-implementation-progress.md). Use only our own code, our repository's applicable reference code and public APIs of approved dependencies. Preserve provenance. Consult individual files at the `legacy-final` Git tag for reference only. Never import, execute, package or scan the tagged tree in active checks.
 
 ## Boundaries
 

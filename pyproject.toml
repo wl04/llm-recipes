@@ -26,13 +26,12 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--strict-markers --import-mode=importlib --ignore=legacy"
-norecursedirs = ["legacy", ".*", "dist"]
+addopts = "--strict-markers --import-mode=importlib"
+norecursedirs = [".*", "dist"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py314"
-extend-exclude = ["legacy"]
 force-exclude = true
 
 [tool.ruff.per-file-target-version]
@@ -49,6 +48,5 @@ python_version = "3.14"
 python_executable = ".venv-launcher/bin/python"
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
 files = ["src", "scripts", "tests"]
-exclude = ["^legacy/"]
 explicit_package_bases = true
 strict = true
