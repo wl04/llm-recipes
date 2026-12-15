@@ -1,0 +1,310 @@
+"""Atomic admission, claim and effect receipts for one resource authority."""
+
+import json
+import re
+import sqlite3
+import time
+from dataclasses import asdict, dataclass
+from uuid import uuid4
+
+from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step, canonical, validate_options
+from llm_recipes.domain.json_input import document
+
+from . import Store
+
+
+def _decode(text: str, store: str, digest: str) -> Review:
+    raw = document(text.encode())
+    try:
+        encoded = raw.pop("steps")
+        if not isinstance(encoded, list):
+            raise TypeError
+        steps = tuple(
+            Step(
+                item["kind"],
+                item["target"],
+                tuple(map(tuple, item["inputs"])),
+                tuple(item["requires"]),
+                item["size"],
+                tuple(item["access"]),
+                item["allow_reuse"],
+            )
+            for item in encoded
+        )
+        # Restore only arrays owned by our versioned, canonical record.
+        decoded = json.loads(text)
+        review = Review(
+            decoded["store"],
+            decoded["operation"],
+            decoded["target"],
+            steps,
+            tuple(map(tuple, decoded["facts"])),
+            tuple(decoded["claims"]),
+            decoded["offline"],
+            tuple(decoded["blockers"]),
+            tuple(decoded["warnings"]),
+            decoded["schema"],
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Problem(Reason.INVALID, "Invalid saved approval") from exc
+    if canonical(asdict(review)) != text:
+        raise Problem(Reason.CHANGED, "Approval encoding changed")
+    review.require(store, digest)
+    return review
+
+
+def _store(db: sqlite3.Connection) -> str:
+    return str(db.execute("SELECT uuid FROM store").fetchone()[0])
+
+
+def _receipt(db: sqlite3.Connection, submission: str) -> Receipt | None:
+    row = db.execute("SELECT * FROM receipts WHERE submission=?", (submission,)).fetchone()
+    if row is None:
+        return None
+    return Receipt(
+        _store(db),
+        submission,
+        row["digest"],
+        row["job"],
+        row["admitted"],
+        row["disposition"],
+        bool(row["cleared"]),
+    )
+
+
+def _state(db: sqlite3.Connection, job_id: str, state: JobState) -> None:
+    db.execute(
+        "UPDATE jobs SET state=?,revision=revision+1,ended=? WHERE id=?",
+        (state, time.time() if state.terminal else None, job_id),
+    )
+    db.execute("UPDATE receipts SET disposition=? WHERE job=?", (state, job_id))
+    if state.terminal:
+        db.execute("DELETE FROM claims WHERE job=?", (job_id,))
+
+
+def _load(db: sqlite3.Connection, job_id: str) -> Job:
+    row = db.execute(
+        "SELECT j.*,r.digest FROM jobs j JOIN receipts r ON r.job=j.id WHERE id=?", (job_id,)
+    ).fetchone()
+    if row is None:
+        receipt = db.execute("SELECT cleared FROM receipts WHERE job=?", (job_id,)).fetchone()
+        if receipt and not receipt[0]:
+            raise Problem(Reason.UNCERTAIN, "Admitted job detail unavailable")
+        raise Problem(Reason.MISSING, "History cleared" if receipt else "Job not found", job_id)
+    review = _decode(row["review"], _store(db), row["digest"])
+    steps = db.execute("SELECT * FROM steps WHERE job=? ORDER BY position", (job_id,)).fetchall()
+    if [s["position"] for s in steps] != list(range(len(review.steps))):
+        raise Problem(Reason.UNCERTAIN, "Incomplete step journal")
+    try:
+        progress = tuple(
+            Progress(
+                s["state"],
+                s["detail"],
+                s["completed"],
+                s["total"],
+                tuple(map(tuple, json.loads(s["outputs"]))),
+            )
+            for s in steps
+        )
+        state = JobState(row["state"])
+        for step in progress:
+            validate_options(step.outputs)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise Problem(Reason.UNCERTAIN, "Invalid step evidence") from exc
+    claims = {r[0] for r in db.execute("SELECT key FROM claims WHERE job=?", (job_id,))}
+    actions: tuple[str, ...] = ()
+    if state == JobState.QUEUED:
+        eligible = (
+            row["owner"] is None
+            and row["started"] is None
+            and claims == set(review.claims)
+            and all(
+                s["intent"] is None and s["state"] == "unstarted" and s["outputs"] == "[]"
+                for s in steps
+            )
+        )
+        actions = ("resume_queued", "cancel") if eligible else ("reconcile",)
+    elif state == JobState.RUNNING:
+        actions = ("cancel",)
+    elif state == JobState.UNCERTAIN:
+        actions = ("reconcile",)
+    elif state == JobState.BLOCKED:
+        actions = ("cancel",)
+    elif state == JobState.FAILED:
+        actions = ("retry_failed",)
+    return Job(
+        job_id,
+        review,
+        state,
+        row["revision"],
+        progress,
+        actions,
+        row["attempt"],
+        row["started"],
+        row["ended"],
+    )
+
+
+def _owned(db: sqlite3.Connection, job_id: str, owner: str) -> Job:
+    job = _load(db, job_id)
+    row = db.execute("SELECT owner FROM jobs WHERE id=?", (job_id,)).fetchone()
+    claims = {r[0] for r in db.execute("SELECT key FROM claims WHERE job=?", (job_id,))}
+    if (
+        not owner
+        or owner != row[0]
+        or claims != set(job.review.claims)
+        or job.state not in (JobState.RUNNING, JobState.CANCELLING)
+    ):
+        raise Problem(Reason.CONFLICT, "Worker no longer owns this operation")
+    return job
+
+
+@dataclass(frozen=True)
+class Jobs:
+    store: Store
+
+    def inspect_submission(self, submission_id: str) -> Receipt | None:
+        with self.store.read() as db:
+            return _receipt(db, submission_id)
+
+    def inspect_job(self, job_id: str) -> Job:
+        with self.store.read() as db:
+            return _load(db, job_id)
+
+    def recent(self) -> tuple[Job, ...]:
+        with self.store.read() as db:
+            rows = db.execute(
+                "SELECT job FROM receipts JOIN jobs ON job=id "
+                "ORDER BY ended IS NULL DESC, admitted DESC LIMIT 100"
+            )
+            return tuple(_load(db, row[0]) for row in rows)
+
+    def admit(self, review: Review, submission_id: str) -> Receipt:
+        receipt, _ = self.submit(review, submission_id)
+        return receipt
+
+    def submit(self, review: Review, submission_id: str) -> tuple[Receipt, bool]:
+        """Only the admission winner may request the initial worker."""
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", submission_id):
+            raise Problem(Reason.INVALID, "Invalid submission key")
+        with self.store.transaction() as db:
+            previous = _receipt(db, submission_id)
+            if previous:
+                if previous.digest != review.digest:
+                    raise Problem(Reason.CONFLICT, "Submission already used for another approval")
+                return previous, False
+            review.require(_store(db), review.digest)
+            encoded = canonical(asdict(review))
+            _decode(encoded, review.store, review.digest)
+            job_id = str(uuid4())
+            admitted = time.time()
+            db.execute(
+                "INSERT INTO receipts VALUES (?,?,?,?,?,0)",
+                (submission_id, review.digest, job_id, admitted, JobState.QUEUED),
+            )
+            db.execute(
+                "INSERT INTO jobs(id,review,state) VALUES (?,?,?)",
+                (job_id, encoded, JobState.QUEUED),
+            )
+            db.executemany(
+                "INSERT INTO steps(job,position) VALUES (?,?)",
+                ((job_id, i) for i in range(len(review.steps))),
+            )
+            db.executemany(
+                "INSERT INTO claims VALUES (?,?)", ((key, job_id) for key in sorted(review.claims))
+            )
+            receipt = Receipt(
+                review.store, submission_id, review.digest, job_id, admitted, "queued"
+            )
+            return receipt, True
+
+    def claim(self, job_id: str, revision: int, owner: str, digest: str) -> bool:
+        with self.store.transaction() as db:
+            job = _load(db, job_id)
+            if job.state != JobState.QUEUED or job.revision != revision:
+                return False
+            if not owner or "resume_queued" not in job.actions or digest != job.review.digest:
+                raise Problem(Reason.UNCERTAIN, "Approval, owner or claims changed")
+            db.execute(
+                "UPDATE jobs SET owner=?, started=? WHERE id=?", (owner, time.time(), job_id)
+            )
+            _state(db, job_id, JobState.RUNNING)
+            return True
+
+    def begin(self, job_id: str, owner: str, position: int) -> str | None:
+        with self.store.transaction() as db:
+            job = _owned(db, job_id, owner)
+            if (
+                not 0 <= position < len(job.progress)
+                or any(p.state != "succeeded" for p in job.progress[:position])
+                or any(p.state != "unstarted" for p in job.progress[position:])
+            ):
+                raise Problem(Reason.CONFLICT, "Step not eligible")
+            if job.state == JobState.CANCELLING:
+                _state(db, job_id, JobState.CANCELLED)
+                return None
+            intent = str(uuid4())
+            db.execute(
+                "UPDATE steps SET intent=?,state='running' WHERE job=? AND position=?",
+                (intent, job_id, position),
+            )
+            _state(db, job_id, JobState.RUNNING)
+            return intent
+
+    def finish(self, job_id: str, owner: str, intent: str, progress: Progress) -> Job:
+        validate_options(progress.outputs)
+        with self.store.transaction() as db:
+            job = _owned(db, job_id, owner)
+            if progress.state not in ("succeeded", "failed", "uncertain", "cancelled"):
+                raise Problem(Reason.INVALID, "Unsupported step outcome")
+            changed = db.execute(
+                "UPDATE steps SET state=?,detail=?,outputs=? "
+                "WHERE job=? AND intent=? AND state='running'",
+                (progress.state, progress.detail, canonical(progress.outputs), job_id, intent),
+            )
+            if changed.rowcount != 1:
+                raise Problem(Reason.CONFLICT, "Mismatched effect receipt")
+            if progress.state == "uncertain":
+                state = JobState.UNCERTAIN
+            elif progress.state == "failed":
+                state = JobState.FAILED
+            elif progress.state == "cancelled" or job.state == JobState.CANCELLING:
+                state = JobState.CANCELLED
+            elif any(step.state == "unstarted" for step in job.progress):
+                state = JobState.RUNNING
+            else:
+                state = JobState.SUCCEEDED
+            _state(db, job_id, state)
+            return _load(db, job_id)
+
+    def block(self, job_id: str, owner: str, position: int, detail: str) -> Job:
+        with self.store.transaction() as db:
+            job = _owned(db, job_id, owner)
+            if any(step.state == "running" for step in job.progress):
+                raise Problem(Reason.UNCERTAIN, "Cannot block an active effect")
+            db.execute(
+                "UPDATE steps SET detail=? WHERE job=? AND position=?", (detail, job_id, position)
+            )
+            _state(db, job_id, JobState.BLOCKED)
+            return _load(db, job_id)
+
+    def cancel(self, job_id: str, revision: int) -> Job:
+        with self.store.transaction() as db:
+            job = _load(db, job_id)
+            if job.revision != revision or "cancel" not in job.actions:
+                raise Problem(Reason.CHANGED, "Cancellation not available")
+            _state(
+                db,
+                job_id,
+                JobState.CANCELLING if job.state == JobState.RUNNING else JobState.CANCELLED,
+            )
+            return _load(db, job_id)
+
+    def clear(self, job_id: str, revision: int) -> None:
+        with self.store.transaction() as db:
+            job = _load(db, job_id)
+            if not job.state.terminal or job.revision != revision:
+                raise Problem(Reason.BLOCKED, "Cannot clear active or changed job")
+            db.execute("UPDATE receipts SET cleared=1 WHERE job=?", (job_id,))
+            db.execute("DELETE FROM jobs WHERE id=?", (job_id,))

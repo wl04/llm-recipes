@@ -1,0 +1,178 @@
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from llm_recipes.application.contracts import JobState, Receipt, SubmissionState
+from llm_recipes.application.jobs import Worker
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
+from llm_recipes.infrastructure.database import Store
+from llm_recipes.infrastructure.database.jobs import Jobs
+from llm_recipes.infrastructure.paths import Roots
+
+
+@pytest.fixture
+def jobs(tmp_path: Path) -> Jobs:
+    store = Store(Roots.resolve(), tmp_path / "authority")
+    store.initialize()
+    return Jobs(store)
+
+
+@pytest.fixture
+def review(jobs: Jobs) -> Review:
+    return Review(
+        jobs.store.identity(),
+        "prepare",
+        "profile",
+        (Step("build", "image"), Step("verify", "model", requires=("image",))),
+        claims=("gpu:0000:03:00.0", "image:123"),
+    )
+
+
+def _unchanged(review: Review) -> Review:
+    return review
+
+
+def _execute(step: Step, intent: str) -> Options:
+    return (("target", step.target), ("intent", intent))
+
+
+def _race(jobs: Jobs, receipt: Receipt, output: Path) -> str:
+    def record(step: Step, intent: str) -> Options:
+        with output.open("a") as stream:
+            stream.write(step.kind + "\n")
+        return _execute(step, intent)
+
+    return Worker(jobs, _unchanged, record).run(receipt.job_id, 1).state
+
+
+def test_resume_executes_each_effect_once_after_interrupted_spawn(
+    jobs: Jobs, review: Review, tmp_path: Path
+) -> None:
+    receipt = jobs.admit(review, "one")
+    output = tmp_path / "effects"
+    assert "resume_queued" in jobs.inspect_job(receipt.job_id).actions
+
+    with ProcessPoolExecutor(3, mp_context=multiprocessing.get_context("spawn")) as pool:
+        contenders = [pool.submit(_race, jobs, receipt, output) for _ in range(3)]
+        results = [future.result(timeout=10) for future in contenders]
+
+    assert JobState.SUCCEEDED in results
+    assert output.read_text().splitlines() == ["build", "verify"]
+    job = jobs.inspect_job(receipt.job_id)
+    assert [step.state for step in job.progress] == ["succeeded", "succeeded"]
+    assert job.progress[0].outputs != job.progress[1].outputs
+
+
+def test_admit_conflicting_gpu_rolls_back_entire_submission(jobs: Jobs, review: Review) -> None:
+    original = jobs.admit(review, "one")
+    other = replace(review, claims=("image:other", "gpu:0000:03:00.0"))
+
+    with pytest.raises(Problem) as failure:
+        jobs.admit(other, "two")
+
+    assert failure.value.reason == Reason.CONFLICT
+    assert jobs.inspect_submission("two") is None
+    assert jobs.admit(review, "one") == original
+    assert jobs.admit(replace(other, claims=("image:other",)), "three").job_id != original.job_id
+
+
+def test_clear_preserves_submission_and_conflict_after_lost_response(
+    jobs: Jobs, review: Review
+) -> None:
+    receipt = jobs.admit(review, "lost")
+    finished = Worker(jobs, _unchanged, _execute).run(receipt.job_id, 1)
+
+    jobs.clear(receipt.job_id, finished.revision)
+
+    confirmed = jobs.inspect_submission("lost")
+    assert confirmed is not None
+    assert confirmed.state == SubmissionState.CLEARED
+    assert confirmed.job_id == receipt.job_id
+    assert confirmed.disposition == "succeeded"
+    assert jobs.admit(review, "lost") == confirmed
+    with pytest.raises(Problem) as failure:
+        jobs.admit(replace(review, target="other"), "lost")
+    assert failure.value.reason == Reason.CONFLICT
+    with pytest.raises(Problem, match="cleared"):
+        jobs.inspect_job(receipt.job_id)
+
+
+def test_worker_refuses_effects_on_material_change(jobs: Jobs, review: Review) -> None:
+    receipt = jobs.admit(review, "changed")
+    worker = Worker(jobs, lambda plan: replace(plan, target="different"), _execute)
+
+    with pytest.raises(Problem) as failure:
+        worker.run(receipt.job_id, 1)
+
+    assert failure.value.reason == Reason.CHANGED
+    assert jobs.inspect_job(receipt.job_id).progress[0].state == "unstarted"
+
+
+def test_cancel_keeps_reservation_until_external_stop_confirmed(jobs: Jobs, review: Review) -> None:
+    receipt = jobs.admit(review, "start")
+
+    def lost_contact(step: Step, intent: str) -> Options:
+        running = jobs.inspect_job(receipt.job_id)
+        cancelling = jobs.cancel(running.id, running.revision)
+        assert cancelling.state == JobState.CANCELLING
+        raise Problem(Reason.UNAVAILABLE, "Cannot inspect external work")
+
+    result = Worker(jobs, _unchanged, lost_contact).run(receipt.job_id, 1)
+
+    assert result.state == JobState.UNCERTAIN
+    assert "resume_queued" not in result.actions
+    with pytest.raises(Problem):
+        jobs.admit(review, "conflict")
+    with pytest.raises(Problem):
+        jobs.clear(result.id, result.revision)
+
+
+def test_worker_preserves_verified_step_after_confirmed_failure(jobs: Jobs, review: Review) -> None:
+    receipt = jobs.admit(review, "partial")
+
+    def fail_check(step: Step, intent: str) -> Options:
+        if step.kind == "verify":
+            raise Problem(Reason.FAILED, "Wrong model")
+        return _execute(step, intent)
+
+    job = Worker(jobs, _unchanged, fail_check).run(receipt.job_id, 1)
+
+    assert job.state == JobState.FAILED
+    assert [step.state for step in job.progress] == ["succeeded", "failed"]
+    assert jobs.admit(review, "another").job_id != job.id
+
+
+def test_cancel_prevents_delayed_claim_when_worker_never_started(
+    jobs: Jobs, review: Review
+) -> None:
+    receipt = jobs.admit(review, "cancelled")
+    jobs.cancel(receipt.job_id, 1)
+
+    job = Worker(jobs, _unchanged, _execute).run(receipt.job_id, 1)
+
+    assert job.state == JobState.CANCELLED
+    assert job.progress[0].state == "unstarted"
+
+
+def test_resume_refuses_claim_loss_even_when_job_is_queued(jobs: Jobs, review: Review) -> None:
+    receipt = jobs.admit(review, "broken")
+    with jobs.store.transaction() as db:
+        db.execute("DELETE FROM claims WHERE job=?", (receipt.job_id,))
+
+    assert "resume_queued" not in jobs.inspect_job(receipt.job_id).actions
+    with pytest.raises(Problem):
+        Worker(jobs, _unchanged, _execute).run(receipt.job_id, 1)
+
+
+def test_submit_returns_spawn_permission_only_once(jobs: Jobs, review: Review) -> None:
+    receipt, admitted = jobs.submit(review, "one")
+
+    repeated, spawn = jobs.submit(review, "one")
+
+    assert admitted
+    assert not spawn
+    assert receipt == repeated
+    assert [job.id for job in jobs.recent()] == [receipt.job_id]

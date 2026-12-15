@@ -1,0 +1,142 @@
+import shutil
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from llm_recipes.infrastructure.database import Store
+
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.paths import Roots
+
+
+def test_open_does_not_initialize_missing_authority(tmp_path: Path) -> None:
+    store = Store(Roots.resolve(), tmp_path / "fixed")
+
+    with pytest.raises(Problem) as failure:
+        store.identity()
+
+    assert failure.value.reason == Reason.MISSING
+    assert not list(tmp_path.iterdir())
+
+
+def test_initialize_refuses_second_store_under_alternate_xdg(tmp_path: Path) -> None:
+    roots = Roots.resolve()
+    original = Store(roots, tmp_path / "fixed")
+    identity = original.initialize()
+    alternate = Store(replace(roots, state=tmp_path / "other"), tmp_path / "fixed")
+
+    with pytest.raises(Problem) as failure:
+        alternate.initialize()
+
+    assert failure.value.reason == Reason.CONFLICT
+    assert not alternate.path.exists()
+    assert original.identity() == identity
+
+
+def test_identity_rejects_database_clone_even_with_same_uuid(tmp_path: Path) -> None:
+    store = Store(Roots.resolve(), tmp_path / "fixed")
+    store.initialize()
+    old = store.path.rename(tmp_path / "previous")
+    shutil.copyfile(old, store.path)
+
+    with pytest.raises(Problem) as failure:
+        store.identity()
+
+    assert failure.value.reason == Reason.CHANGED
+
+
+@pytest.mark.parametrize("substitution", ["missing", "directory", "symlink"])
+def test_open_refuses_replaced_data_root_without_reinitializing(
+    tmp_path: Path, substitution: str
+) -> None:
+    roots = Roots.resolve()
+    store = Store(roots, tmp_path / "fixed")
+    store.initialize()
+    old = roots.data.rename(tmp_path / "old")
+    if substitution == "symlink":
+        roots.data.symlink_to(old)
+    if substitution == "directory":
+        roots.data.mkdir()
+
+    with pytest.raises(Problem):
+        store.identity()
+    with pytest.raises(Problem):
+        store.initialize()
+
+    assert roots.data.exists() == (substitution != "missing")
+
+
+def test_initialize_rejects_overlapping_managed_roots(tmp_path: Path) -> None:
+    roots = Roots.resolve()
+    store = Store(replace(roots, data=roots.state / "models"), tmp_path / "fixed")
+
+    with pytest.raises(Problem):
+        store.initialize()
+
+    assert not store.path.exists()
+
+
+def test_initialize_preserves_external_files_in_nonempty_root(tmp_path: Path) -> None:
+    roots = Roots.resolve()
+    roots.data.mkdir(parents=True)
+    external = roots.data / "existing"
+    external.write_bytes(b"external")
+
+    with pytest.raises(Problem):
+        Store(roots, tmp_path / "fixed").initialize()
+
+    assert external.read_bytes() == b"external"
+
+
+def test_write_rolls_back_on_exception_and_enforces_foreign_keys(tmp_path: Path) -> None:
+    store = Store(Roots.resolve(), tmp_path / "fixed")
+    store.initialize()
+
+    def abort() -> None:
+        with store.transaction() as db:
+            assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            db.execute("CREATE TABLE extra(id INTEGER)")
+            raise RuntimeError("abort")
+
+    with pytest.raises(RuntimeError, match="abort"):
+        abort()
+
+    with store.read() as db:
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='extra'").fetchone() is None
+        assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+def test_open_rejects_incompatible_schema_without_writes(tmp_path: Path) -> None:
+    store = Store(Roots.resolve(), tmp_path / "fixed")
+    store.initialize()
+    with closing(sqlite3.connect(store.path, autocommit=True)) as db:
+        db.execute("PRAGMA user_version=999")
+    contents = store.path.read_bytes()
+
+    with pytest.raises(Problem) as failure:
+        store.identity()
+
+    assert failure.value.reason == Reason.UNSUPPORTED
+    assert store.path.read_bytes() == contents
+
+
+def test_writer_refuses_admission_during_upgrade(tmp_path: Path) -> None:
+    store = Store(Roots.resolve(), tmp_path / "fixed")
+    store.initialize()
+
+    with store.upgrade_lock(), pytest.raises(Problem) as failure, store.transaction():
+        pytest.fail("Writer entered under upgrade lock")
+
+    assert failure.value.reason == Reason.BLOCKED
+
+
+def test_transaction_exposes_contention_without_partial_writes(tmp_path: Path) -> None:
+    store = Store(Roots.resolve(), tmp_path / "fixed", timeout=0.01)
+    store.initialize()
+
+    with store.transaction(), pytest.raises(Problem) as failure, store.transaction():
+        pytest.fail("Writer entered during conflicting operation")
+
+    assert failure.value.reason == Reason.BLOCKED
