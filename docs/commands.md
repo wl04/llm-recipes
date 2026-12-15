@@ -84,3 +84,5 @@ A managed reservation survives Stop. Inspect `endpoints list` for the current re
 4. Use `jobs show ID` or open the Job from the Jobs tab. `jobs resume ID` rechecks an eligible unclaimed operation. It cannot restart an uncertain effect. `jobs retry ID` previews only confirmed failures. `jobs reconcile ID` checks external evidence and can complete an interrupted publication. Cancelling a Job never deletes the registered source.
 
 If a detached worker cannot use a terminal-scoped Docker grant, check `jobs show ID`. For a queued Job, run `jobs resume ID --revision N --foreground` in the authorized terminal. Keep it open until the worker returns. This uses the same approval, worker lock and conditional claim. It neither prompts for credentials nor repeats an uncertain effect.
+
+In Job details, **Resume queued job** checks the original approval. If that check requests interactive access, use **Reauthenticate and resume** (`g`) to authorize the challenge and repeat the check. A changed Job or cancelled challenge does not start work. **Authenticate and inspect** repeats only a read.

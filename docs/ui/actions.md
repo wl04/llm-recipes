@@ -31,6 +31,7 @@
 | job.back | Back | job | dialog | escape | back | back | origin | Restore focus |
 | job.cancel | Cancel job… | job | eligible job | c | secondary | cancel | origin | Back |
 | job.help | ? Help | job | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| job.reauthenticate | Reauthenticate and resume | job | eligible job | g | secondary | reauthenticate | stay | Inspect job |
 | job.reconcile | Reconcile… | job | eligible job | e | secondary | reconcile | origin | Back |
 | job.refresh | Refresh | job | dialog | r | help | refresh | stay | Retry refresh |
 | job.resume_queued | Resume queued job | job | eligible job | u | secondary | resume_queued | stay | Inspect job |

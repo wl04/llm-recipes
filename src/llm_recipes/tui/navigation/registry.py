@@ -290,6 +290,16 @@ ACTIONS = (
         recovery="Inspect job",
     ),
     Action(
+        "job.reauthenticate",
+        "job",
+        "Reauthenticate and resume",
+        "g",
+        Placement.SECONDARY,
+        "eligible job",
+        command="reauthenticate",
+        recovery="Inspect job",
+    ),
+    Action(
         "job.retry_failed",
         "job",
         "Review failed…",
@@ -502,7 +512,10 @@ def _validate_route(item: Action) -> None:
             "apply": ("filter.apply", "dialog", "origin"),
             "exit": ("quit.confirm", "dialog", "exit"),
             **{decision: (f"{decision}.confirm", "dialog", "origin") for decision in DECISIONS},
-            **{key: (f"job.{key}", "eligible job", "stay") for key in ("steps", "resume_queued")},
+            **{
+                key: (f"job.{key}", "eligible job", "stay")
+                for key in ("steps", "resume_queued", "reauthenticate")
+            },
         }
         if commands.get(item.command) != (item.id, item.context, item.returns):
             raise ValueError(f"Invalid command or return: {item.id}")

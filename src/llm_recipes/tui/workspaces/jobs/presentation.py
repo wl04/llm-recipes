@@ -1,5 +1,6 @@
 """Display job journal evidence without inferring outcomes from elapsed time."""
 
+import re
 from datetime import UTC, datetime
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Row
@@ -49,13 +50,24 @@ def progress_label(progress: Progress) -> str:
     return plain(f"{progress.state}{count} {progress.detail}").strip()
 
 
-def job_text(job: Job, now: float, *, expanded: bool) -> str:
+def job_text(job: Job, now: float, *, expanded: bool, resumable: bool = False) -> str:
     review = job.review
     lines = [
         plain(f"{review.operation}: {review.target} / {job.state}"),
         plain(f"Store: {review.store} / Job: {job.id}"),
         f"Attempt: {job.attempt} / Revision: {job.revision}",
     ]
+    if (
+        resumable
+        and any("docker" in step.access for step in review.steps)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", job.id)
+    ):
+        lines.extend(
+            (
+                "If Docker access is terminal-only, keep the authorized terminal open and run:",
+                f"llm-recipes jobs resume {job.id} --revision {job.revision} --foreground",
+            )
+        )
     if job.started_at is not None:
         end = job.ended_at if job.ended_at is not None else now
         lines.append(f"Started: {timestamp(job.started_at)} / Elapsed: {end - job.started_at:.0f}s")

@@ -4,7 +4,7 @@ import asyncio
 import time
 
 from llm_recipes.application.contracts import Job
-from llm_recipes.domain.contracts import Problem
+from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import Decision, Result
 from llm_recipes.tui.navigation.registry import DECISIONS, Action
@@ -39,6 +39,7 @@ class JobDetail(Inspection[Job]):
         self.target = target
         self.identity = (target.store, target.key)
         self.job: Job | None = None
+        self.challenge_for: Job | None = None
         self.expanded = False
         self.outcome = ""
 
@@ -54,8 +55,13 @@ class JobDetail(Inspection[Job]):
     def show_job(self, job: Job) -> None:
         self.job = job
         actions = eligible(job, self.offline) if self.identity not in self.commands.pending else ()
+        resumable = "resume_queued" in actions
+        if self.challenge_for != job or not resumable:
+            self.challenge_for = None
+        if self.challenge_for and self.reads.authenticate:
+            actions = tuple("reauthenticate" if a == "resume_queued" else a for a in actions)
         self.present(
-            job_text(job, time.time(), expanded=self.expanded),
+            job_text(job, time.time(), expanded=self.expanded, resumable=resumable),
             self.outcome or STATUS[job.state],
             "warning" if self.outcome else "normal",
             actions=("steps", *actions),
@@ -73,6 +79,14 @@ class JobDetail(Inspection[Job]):
         elif item.command == "steps":
             self.expanded = not self.expanded
             self.show_job(job)
+        elif item.command == "reauthenticate" and self.challenge_for == job:
+            self.reads.stop()
+            error = self.reads.challenge()
+            if self.active and error:
+                self.outcome = error
+                self.show_job(job)
+            elif self.active and item.availability(self.context):
+                self.request_command("resume_queued", job)
         elif item.destination == "review":
             self.reads.stop()
             review = ReviewScreen(
@@ -134,6 +148,7 @@ class JobDetail(Inspection[Job]):
         self.pending = True
         self.commands.pending.add(self.identity)
         self.outcome = ""
+        self.challenge_for = None
         self.present(job_text(job, time.time(), expanded=self.expanded), "Request in progress…")
         self.app.run_worker(self.run_command(action, job), group="job-commands")
 
@@ -149,6 +164,8 @@ class JobDetail(Inspection[Job]):
             self.commands.pending.discard(self.identity)
         if isinstance(result, Problem):
             self.outcome = explain(result)
+            if action == "resume_queued" and result.reason == Reason.INTERACTIVE:
+                self.challenge_for = job
         if not self.is_mounted or not self.active:
             return
         if isinstance(result, Problem):

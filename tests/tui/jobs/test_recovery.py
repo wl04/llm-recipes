@@ -1,13 +1,71 @@
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 
+import pytest
 from textual.widgets import OptionList
 
-from llm_recipes.application.contracts import JobState, Progress
-from llm_recipes.domain.contracts import Step
+from llm_recipes.application.contracts import Job, JobState, Progress
+from llm_recipes.domain.contracts import Problem, Reason, Step
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.jobs.test_detail import Jobs
 from tests.tui.shell.test_shell import check_bar, rendered
+
+
+@pytest.mark.parametrize("outcome", ["resume", "cancel", "changed"])
+def test_resume_offers_explicit_authentication_only_for_unchanged_queued_job(
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    jobs = Jobs()
+    build = Step("build", "image", access=("docker",))
+    jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
+    challenges: list[str] = []
+    resume = jobs.resume
+
+    def blocked(key: str, revision: int) -> Job:
+        if not challenges:
+            raise Problem(Reason.INTERACTIVE, "Docker access requires authentication")
+        return resume(key, revision)
+
+    def authenticate() -> None:
+        challenges.append("challenge")
+        if outcome == "cancel":
+            raise KeyboardInterrupt
+        if outcome == "changed":
+            jobs.job = replace(jobs.job, revision=8, state=JobState.RUNNING, actions=("cancel",))
+
+    monkeypatch.setattr(jobs, "resume", blocked)
+    app = LauncherApp(jobs, operations=jobs, authenticate=authenticate)
+    monkeypatch.setattr(app, "suspend", nullcontext)
+
+    async def run() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("alt+5", "enter", "g")
+            assert not challenges
+            assert "jobs resume job1 --revision 7 --foreground" in rendered(app)
+            await pilot.press("u")
+            assert "Reauthenticate and resume" in rendered(app)
+            assert not challenges
+            check_bar(app)
+            if outcome == "resume":
+                await pilot.click("#job-reauthenticate")
+            else:
+                await pilot.press("g")
+            await pilot.pause()
+            assert challenges == ["challenge"]
+            if outcome == "resume":
+                assert jobs.commands == [("resume", "job1", 7)]
+            else:
+                assert not jobs.commands
+            if outcome == "cancel":
+                assert "Authentication cancelled" in rendered(app)
+            else:
+                assert "--foreground" not in rendered(app)
+                assert "Reauthenticate and resume" not in rendered(app)
+            check_bar(app)
+
+    asyncio.run(run())
 
 
 def test_resume_preserves_read_only_mode_without_operations() -> None:
