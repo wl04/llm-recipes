@@ -15,6 +15,7 @@ flowchart LR
     v_details["Details"]
     v_diagnostics["Diagnostics"]
     v_discover["Discover"]
+    v_duplicate["Duplicate"]
     v_editor["Editor"]
     v_endpoints["Endpoints"]
     v_filter["Filter"]
@@ -27,9 +28,11 @@ flowchart LR
     v_models["Models"]
     v_more["More"]
     v_picker["Picker"]
+    v_portable["Portable"]
     v_profiles["Profiles"]
     v_quit["Quit"]
     v_reconcile["Reconcile"]
+    v_remove["Remove"]
     v_review["Review"]
     v_runtimes["Runtimes"]
     v_versions["Versions"]
@@ -49,6 +52,8 @@ flowchart LR
     v_discover -->|"? Help"| v_help
     v_discover -->|"More…"| v_more
     v_discover -->|"Reference external files…"| v_review
+    v_duplicate -->|"? Help"| v_help
+    v_duplicate -->|"More…"| v_more
     v_editor -->|"Add model…"| v_discover
     v_editor -->|"Device…"| v_picker
     v_editor -->|"Draft model…"| v_picker
@@ -70,6 +75,11 @@ flowchart LR
     v_job -->|"Review failed…"| v_review
     v_logs -->|"? Help"| v_help
     v_picker -->|"Choose"| v_review
+    v_portable -->|"? Help"| v_help
+    v_portable -->|"More…"| v_more
+    v_portable -->|"Open draft"| v_editor
+    v_remove -->|"? Help"| v_help
+    v_remove -->|"More…"| v_more
     v_review -->|"? Help"| v_help
     v_review -->|"View job"| v_job
     v_models -->|"Download…"| v_discover
@@ -78,10 +88,12 @@ flowchart LR
     v_instances -->|"Connect…"| v_connect
     v_shell -->|"Details"| v_details
     v_shell -->|"Diagnostics"| v_diagnostics
+    v_profiles -->|"Duplicate…"| v_duplicate
     v_profiles -->|"Edit…"| v_editor
     v_instances -->|"Manage endpoints…"| v_endpoints
     v_shell -->|"Filter…"| v_filter
     v_shell -->|"? Help"| v_help
+    v_profiles -->|"Import profile…"| v_portable
     v_shell -->|"Install runtime…"| v_bundle
     v_instances -->|"Details"| v_details
     v_shell -->|"Instances"| v_instances
@@ -94,6 +106,7 @@ flowchart LR
     v_profiles -->|"Prepare…"| v_review
     v_shell -->|"Profiles"| v_profiles
     v_shell -->|"Quit…"| v_quit
+    v_profiles -->|"Remove profile…"| v_remove
     v_shell -->|"Runtimes"| v_runtimes
     v_instances -->|"Stop…"| v_review
     v_models -->|"Variants…"| v_artifacts
@@ -154,8 +167,13 @@ flowchart LR
 | discover | discover.more | more |
 | discover | discover.reference | review |
 | discover | resize | guard |
+| duplicate | duplicate.back | profiles |
+| duplicate | duplicate.help | help |
+| duplicate | duplicate.more | more |
+| duplicate | resize | guard |
 | editor | editor.add | discover |
 | editor | editor.back | artifacts |
+| editor | editor.back | portable |
 | editor | editor.back | profiles |
 | editor | editor.device | picker |
 | editor | editor.draft | picker |
@@ -192,6 +210,7 @@ flowchart LR
 | guard | restore | details |
 | guard | restore | diagnostics |
 | guard | restore | discover |
+| guard | restore | duplicate |
 | guard | restore | editor |
 | guard | restore | endpoints |
 | guard | restore | filter |
@@ -203,9 +222,11 @@ flowchart LR
 | guard | restore | models |
 | guard | restore | more |
 | guard | restore | picker |
+| guard | restore | portable |
 | guard | restore | profiles |
 | guard | restore | quit |
 | guard | restore | reconcile |
+| guard | restore | remove |
 | guard | restore | review |
 | guard | restore | runtimes |
 | guard | restore | versions |
@@ -214,6 +235,7 @@ flowchart LR
 | help | help.back | connect |
 | help | help.back | diagnostics |
 | help | help.back | discover |
+| help | help.back | duplicate |
 | help | help.back | editor |
 | help | help.back | endpoints |
 | help | help.back | instances |
@@ -221,7 +243,9 @@ flowchart LR
 | help | help.back | jobs |
 | help | help.back | logs |
 | help | help.back | models |
+| help | help.back | portable |
 | help | help.back | profiles |
+| help | help.back | remove |
 | help | help.back | review |
 | help | help.back | runtimes |
 | help | help.back | versions |
@@ -292,11 +316,14 @@ flowchart LR
 | more | more.back | artifacts |
 | more | more.back | bundle |
 | more | more.back | discover |
+| more | more.back | duplicate |
 | more | more.back | editor |
 | more | more.back | instances |
 | more | more.back | jobs |
 | more | more.back | models |
+| more | more.back | portable |
 | more | more.back | profiles |
+| more | more.back | remove |
 | more | more.back | runtimes |
 | more | more.back | versions |
 | more | resize | guard |
@@ -307,13 +334,20 @@ flowchart LR
 | picker | picker.back | versions |
 | picker | picker.choose | review |
 | picker | resize | guard |
+| portable | portable.back | profiles |
+| portable | portable.help | help |
+| portable | portable.more | more |
+| portable | portable.open | editor |
+| portable | resize | guard |
 | profiles | resize | guard |
 | profiles | shell.add | discover |
 | profiles | shell.details | details |
 | profiles | shell.diagnostics | diagnostics |
+| profiles | shell.duplicate | duplicate |
 | profiles | shell.edit | editor |
 | profiles | shell.filter | filter |
 | profiles | shell.help | help |
+| profiles | shell.import | portable |
 | profiles | shell.install | bundle |
 | profiles | shell.instances | instances |
 | profiles | shell.jobs | jobs |
@@ -323,6 +357,7 @@ flowchart LR
 | profiles | shell.prepare | review |
 | profiles | shell.profiles | profiles |
 | profiles | shell.quit | quit |
+| profiles | shell.remove | remove |
 | profiles | shell.runtimes | runtimes |
 | quit | quit.back | guard |
 | quit | quit.back | instances |
@@ -334,6 +369,10 @@ flowchart LR
 | reconcile | reconcile.back | job |
 | reconcile | reconcile.confirm | job |
 | reconcile | resize | guard |
+| remove | remove.back | profiles |
+| remove | remove.help | help |
+| remove | remove.more | more |
+| remove | resize | guard |
 | review | resize | guard |
 | review | review.back | bundle |
 | review | review.back | connect |

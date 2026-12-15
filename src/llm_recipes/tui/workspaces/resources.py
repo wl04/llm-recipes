@@ -11,6 +11,7 @@ from llm_recipes.tui.navigation.registry import WORKSPACE_ACTIONS, Action
 from llm_recipes.tui.observations.reads import Reads
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
+from llm_recipes.tui.workspaces.profiles.documents import Duplicate, ImportProfile, Remove
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from llm_recipes.tui.workspaces.runtimes import RegisterBundle, Versions
 
@@ -67,6 +68,16 @@ class Resources:
                 register=lambda action: self.register(snapshot, action),
             )
 
+        documents = {"import": ImportProfile, "duplicate": Duplicate, "remove": Remove}
+        if key in documents:
+            return documents[key](
+                self.reads,
+                self.profiles,
+                snapshot,
+                key,
+                row if item.requires_row else None,
+                lambda action: self.register(snapshot, action),
+            )
         if item.destination == "editor":
             return editor()
         if item.destination == "versions" and row:

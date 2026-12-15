@@ -40,6 +40,12 @@
 | discover.reference | Reference external files… | discover | form | ctrl+e | secondary | review | origin | Check selection |
 | discover.refresh | Refresh | discover | dialog | r | help | refresh | stay | Retry refresh |
 | discover.scan | Inspect | discover | form | ctrl+s | primary | scan | stay | Check selection |
+| duplicate.authenticate | Authenticate and inspect | duplicate | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| duplicate.back | Back | duplicate | dialog | escape | back | back | origin | Restore focus |
+| duplicate.confirm | Duplicate | duplicate | form | ctrl+s | primary | confirm | stay | Check selection |
+| duplicate.help | ? Help | duplicate | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| duplicate.more | More… | duplicate | dialog | ctrl+o | more | more | origin | Back |
+| duplicate.refresh | Refresh | duplicate | dialog | r | help | refresh | stay | Retry refresh |
 | editor.add | Add model… | editor | form | ctrl+l | secondary | discover | origin | Check selection |
 | editor.authenticate | Authenticate and inspect | editor | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | editor.back | Back | editor | dialog | escape | back | back | origin | Restore focus |
@@ -88,10 +94,22 @@
 | more.back | Back | more | dialog | escape | back | back | origin | Restore focus |
 | picker.back | Back | picker | dialog | escape | back | back | origin | Restore focus |
 | picker.choose | Choose | picker | exact resource | enter | primary | review | origin | Refresh resources |
+| portable.authenticate | Authenticate and inspect | portable | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| portable.back | Back | portable | dialog | escape | back | back | origin | Restore focus |
+| portable.help | ? Help | portable | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| portable.more | More… | portable | dialog | ctrl+o | more | more | origin | Back |
+| portable.open | Open draft | portable | form | ctrl+s | primary | editor | origin | Check selection |
+| portable.refresh | Refresh | portable | dialog | r | help | refresh | stay | Retry refresh |
 | quit.back | Back | quit | dialog | escape | back | back | origin | Restore focus |
 | quit.confirm | Quit | quit | dialog | — | primary | exit | exit | Reopen launcher |
 | reconcile.back | Back | reconcile | dialog | escape | back | back | origin | Restore focus |
 | reconcile.confirm | Reconcile | reconcile | dialog | — | secondary | reconcile | origin | Inspect job |
+| remove.authenticate | Authenticate and inspect | remove | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| remove.back | Back | remove | dialog | escape | back | back | origin | Restore focus |
+| remove.confirm | Remove profile | remove | form | ctrl+s | primary | confirm | stay | Check selection |
+| remove.help | ? Help | remove | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| remove.more | More… | remove | dialog | ctrl+o | more | more | origin | Back |
+| remove.refresh | Refresh | remove | dialog | r | help | refresh | stay | Retry refresh |
 | review.authenticate | Authenticate and inspect | review | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | review.back | Back | review | dialog | escape | back | back | origin | Restore focus |
 | review.build | Approve build only | review | review state | — | primary | build | stay | Check submission |
@@ -123,10 +141,12 @@
 | shell.connect | Connect… | shell | instance | c | secondary | connect | origin | Refresh instances |
 | shell.details | Details | shell | row | enter | primary | details | origin | Back |
 | shell.diagnostics | Diagnostics | shell | workspace | d | secondary | diagnostics | origin | Back |
+| shell.duplicate | Duplicate… | shell | selection | y | secondary | duplicate | origin | Refresh inventory |
 | shell.edit | Edit… | shell | selection | u | secondary | editor | origin | Refresh inventory |
 | shell.endpoints | Manage endpoints… | shell | instance inventory | e | secondary | endpoints | origin | Refresh instances |
 | shell.filter | Filter… | shell | workspace | / | secondary | filter | origin | Back |
 | shell.help | ? Help | shell | workspace | question_mark,ctrl+p | hint | help | origin | Back |
+| shell.import | Import profile… | shell | collection | o | secondary | portable | origin | Refresh inventory |
 | shell.install | Install runtime… | shell | collection | t | secondary | bundle | origin | Refresh inventory |
 | shell.instance_details | Details | shell | instance | i | secondary | details | origin | Refresh instances |
 | shell.instances | Instances | shell | workspace | alt+4 | tab | instances | retain selection | Choose tab |
@@ -140,6 +160,7 @@
 | shell.profiles | Profiles | shell | workspace | alt+1 | tab | profiles | retain selection | Choose tab |
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |
 | shell.refresh | Refresh | shell | workspace | r | help | refresh | stay | Retry refresh |
+| shell.remove | Remove profile… | shell | selection | delete | secondary | remove | origin | Refresh inventory |
 | shell.runtimes | Runtimes | shell | workspace | alt+3 | tab | runtimes | retain selection | Choose tab |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
 | shell.variants | Variants… | shell | selection | f | secondary | artifacts | origin | Refresh inventory |

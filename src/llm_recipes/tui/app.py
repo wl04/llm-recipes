@@ -427,7 +427,7 @@ class LauncherApp(App[None], inherit_bindings=False):
             detail = JobDetail(self.reads, self.commands, target, offline)
             self.push_screen(detail, lambda result: self.restore(origin, result))
             return
-        if result and result.action.id == "editor.save" and table.snapshot:
+        if result and result.action.id in {"editor.save", "duplicate.confirm"} and table.snapshot:
             self.locate = Target(table.snapshot.store, result.value, "")
             table.filter_text = ""
         focus = origin.focus

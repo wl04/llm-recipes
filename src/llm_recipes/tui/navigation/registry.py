@@ -7,7 +7,7 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-FORMS = ("versions", "bundle", "artifacts", "discover", "editor")
+FORMS = ("versions", "bundle", "artifacts", "discover", "editor", "portable", "duplicate", "remove")
 INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *FORMS)
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
@@ -270,6 +270,12 @@ def _form(
 WORKSPACE_ACTIONS = (
     _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, primary=True),
     _entry("edit", "Edit…", "u", "editor", Workspace.PROFILES, row=True),
+    _entry("import", "Import profile…", "o", "portable", Workspace.PROFILES),
+    _entry("duplicate", "Duplicate…", "y", "duplicate", Workspace.PROFILES, row=True),
+    _entry("remove", "Remove profile…", "delete", "remove", Workspace.PROFILES, row=True),
+    _form("portable", "open", "Open draft", "ctrl+s", "editor", primary=True),
+    _form("duplicate", "confirm", "Duplicate", "ctrl+s", primary=True),
+    _form("remove", "confirm", "Remove profile", "ctrl+s", primary=True),
     _entry("add", "Add existing model…", "l", "discover", Workspace.PROFILES, Workspace.MODELS),
     _entry("acquire", "Download…", "w", "discover", Workspace.MODELS),
     _entry("variants", "Variants…", "f", "artifacts", Workspace.MODELS, row=True),
