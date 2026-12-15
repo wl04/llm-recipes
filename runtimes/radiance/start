@@ -1,0 +1,52 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C HOME=/tmp TMPDIR=/tmp
+umask 077
+
+invalid() {
+    printf '%s\n' 'Invalid Radiance start arguments.' >&2
+    exit 2
+}
+
+[ "$#" -eq 6 ] && [ "$1" = --model ] && [ "$2" = /model ] && [ "$3" = radiance ] || invalid
+context=$4
+name=$5
+served_id=$6
+case "$context" in
+    ''|0*|*[!0-9]*|???????*) invalid ;;
+esac
+[ "$context" -ge 1024 ] && [ "$context" -le 266240 ] && [ "$((context % 256))" -eq 0 ] || invalid
+case "$name" in
+    *[!A-Za-z0-9._-]*) invalid ;;
+    [A-Za-z0-9]*.rad) [ "${#name}" -le 160 ] || invalid ;;
+    *) invalid ;;
+esac
+case "$served_id" in
+    *[!a-z0-9_-]*) invalid ;;
+    [a-z0-9]*) [ "${#served_id}" -le 128 ] || invalid ;;
+    *) invalid ;;
+esac
+
+model=/model/$name
+if ! busybox test -f "$model" || busybox test -L "$model"; then
+    printf '%s\n' 'Expected a local Radiance model file.' >&2
+    exit 1
+fi
+config=$(busybox mktemp /tmp/radiance.XXXXXX)
+printf '%s\n' \
+    'server:' \
+    '  host: 0.0.0.0' \
+    '  port: 8090' \
+    'models:' \
+    "  '$served_id':" \
+    "    model: '$model'" \
+    '    tp: 1' \
+    '    max-num-seqs: 1' \
+    "    max-model-len: $context" \
+    '    max-num-batched-tokens: 2048' \
+    '    kv-cache-dtype: i8' \
+    '    ngram-placement: disk' \
+    '    mm-max-patches: 0' \
+    '    checkpoint-slots: 0' \
+    '    num-speculative-tokens: 0' > "$config"
+exec radiance --config "$config"
