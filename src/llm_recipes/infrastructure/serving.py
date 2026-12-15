@@ -207,10 +207,15 @@ class Serving:
         docker = self.preparation.native.images.docker
         fields = dict(step.inputs)
         if step.kind == "stop":
-            creation, endpoint, *_ = self._creation(step.target)
-            if endpoint.intent != "stop:" + intent or endpoint.service != fields["service"]:
-                raise Problem(Reason.UNCERTAIN, "Stop reservation changed")
-            state = docker.inspect(creation.engine, creation.container, creation.launch)
+            try:
+                creation, endpoint, *_ = self._creation(step.target)
+                if endpoint.intent != "stop:" + intent or endpoint.service != fields["service"]:
+                    raise Problem(Reason.UNCERTAIN, "Stop reservation changed")
+                state = docker.inspect(creation.engine, creation.container, creation.launch)
+            except Problem as exc:
+                if recover:
+                    raise Problem(Reason.UNCERTAIN, "Cannot confirm the original stop") from exc
+                raise
             if state.status == "running" and state.running and not recover:
                 docker.stop(creation)
             elif state.status != "exited" or state.running:

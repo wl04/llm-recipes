@@ -53,6 +53,29 @@ def test_start_keeps_claims_when_inspection_fails_after_dispatch_and_during_reco
     assert Endpoints(app.store).list()[0].identity
 
 
+def test_stop_keeps_reservation_when_inspection_fails_during_reconciliation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    instance = start(app, profile)
+    key = approve(app, preview(app, Request("instances.stop", instance.key)), "stop")
+    run.lost = "stop"
+    pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Process, "inspect", lambda _: Result(0, "not-json"))
+        unresolved = app.operations().reconcile(key, pending.revision)
+
+    assert unresolved.state == JobState.UNCERTAIN
+    assert Endpoints(app.store).list()[0].intent
+    assert app.operations().reconcile(key, unresolved.revision).state == JobState.SUCCEEDED
+    assert run.effects.count("stop") == 1
+    assert not Endpoints(app.store).list()
+
+
 def test_convert_rejects_substituted_container_when_wait_receipt_lost(tmp_path: Path) -> None:
     run = External(lost="wait")
     app, profile = selected(tmp_path, run)

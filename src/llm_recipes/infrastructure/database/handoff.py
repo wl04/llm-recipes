@@ -2,7 +2,7 @@
 
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
@@ -136,6 +136,13 @@ def check_claims(db: sqlite3.Connection, review: Review) -> None:
 
 
 def transfer(db: sqlite3.Connection, job: Job, intent: str, progress: Progress) -> Progress:
+    if (
+        job.cancel_requested
+        and job.review.operation in (START, STOP)
+        and progress.state == "failed"
+    ):
+        # A confirmed refusal or exit leaves no in-flight transition to reconcile.
+        progress = replace(progress, state="cancelled")
     if job.review.operation == STOP:
         endpoint = _stop_target(db, job.review, intent)
         if progress.state == "succeeded":

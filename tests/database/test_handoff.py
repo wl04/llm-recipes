@@ -165,6 +165,28 @@ def stop_review(jobs: Jobs, start: Review) -> Review:
     )
 
 
+@pytest.mark.parametrize("stopping", [False, True])
+def test_finish_releases_only_operation_claims_when_cancelled_before_dispatch(
+    jobs: Jobs,
+    start: Review,
+    stopping: bool,
+) -> None:
+    request = stop_review(jobs, start) if stopping else start
+    key, intent = begin(jobs, request, "refused")
+    jobs.cancel(key, jobs.inspect_job(key).revision)
+
+    result = jobs.finish(key, "worker", intent, Progress("failed", "Precondition refused"))
+
+    assert result.state == JobState.CANCELLED
+    endpoints = Endpoints(jobs.store).list()
+    if stopping:
+        assert endpoints[0].identity == INSTANCE
+        assert not endpoints[0].intent
+    else:
+        assert not endpoints
+        assert jobs.submit(start, "again")[1]
+
+
 @pytest.mark.parametrize("purpose", ["verify", "benchmark"])
 def test_stop_excludes_live_leases_before_admission_and_after_intent(
     jobs: Jobs, start: Review, purpose: str
