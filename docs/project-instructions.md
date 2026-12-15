@@ -77,6 +77,10 @@ bash scripts/check.sh
 
 The script runs Ruff lint and formatting checks, the `typos` spell checker, mypy, pytest, generated-document checks, and ShellCheck. Shell entry points are hand-formatted; ShellCheck is the only shell check. The workflow is `.github/workflows/check.yml`, which runs the script on the interpreter floor that `requires-python` in `pyproject.toml` declares. If ShellCheck is unavailable locally, the script skips shell checks with a warning; CI requires it.
 
+During the launcher transition, the default pytest selection from the repository root runs only `tests/test_documentation_links.py`. The legacy application tests are opt-in, not deleted. Run a specific module explicitly when needed, for example `.venv/bin/python -m pytest tests/test_pi_config.py`. Only run `bash scripts/check.sh --legacy-tests` (all checks including the full legacy suite) or `.venv/bin/python -m pytest tests` (all tests) when specifically requested. Do not report the default gate as full application coverage.
+
+At the Wave 0 archive move, restore `testpaths = ["tests"]` for the new active suite and retire the legacy flag. Each implementation lane must port applicable behavior tests or write new ones before implementing its feature. The default gate must collect the new tests automatically and exclude `legacy/`.
+
 `pyproject.toml` defines the default mypy targets and external-import exceptions. `check.sh` invokes mypy separately for Strata and ComfyUI because runtimes carry same-named helper modules. Run `bash scripts/check.sh` to check all runtimes. `mypy_path` points at `scripts` so a single-file invocation resolves first-party modules.
 
 `pyrightconfig.json` governs editor-side Pyright analysis, targets Python 3.14, and sets the module

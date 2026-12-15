@@ -4,6 +4,15 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
+# Default discovery follows pyproject.toml; an explicit path includes the legacy suite.
+pytest_args=()
+if (( $# == 1 )) && [[ $1 == --legacy-tests ]]; then
+    pytest_args=(tests)
+elif (( $# != 0 )); then
+    echo "Usage: bash scripts/check.sh [--legacy-tests]" >&2
+    exit 2
+fi
+
 if [[ ${CI:-} == true ]] && ! command -v shellcheck >/dev/null; then
     echo "shellcheck is required in CI" >&2
     exit 1
@@ -27,7 +36,7 @@ tool mypy
 # The Strata runtime is checked on its own: both runtimes carry same-named helpers.
 tool mypy runtimes/strata
 tool mypy runtimes/comfyui
-tool pytest
+tool pytest "${pytest_args[@]}"
 tool python scripts/generate_configurations.py --check
 tool python scripts/generate_tui_screenshots.py --check
 

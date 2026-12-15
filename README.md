@@ -78,7 +78,7 @@ scripts/            # Launcher, baseline harness, installer, and generators
 docs/               # Launcher, runtime, baseline, and client guides
 templates/          # Scaffolds for new recipes, experiments, and runtimes
 assets/             # Screenshots referenced by the guides
-tests/              # Repository test suite, run by scripts/check.sh
+tests/              # Documentation checks by default; full suite: bash scripts/check.sh --legacy-tests
 ```
 
 Each model recipe groups dated experiments across machines. The model and format identify the recipe; hardware belongs to each experiment:

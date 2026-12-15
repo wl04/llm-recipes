@@ -7,7 +7,8 @@ requires-python = ">=3.14"
 dependencies = ["PyYAML==6.0.3", "textual==8.2.8"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# The application suite is opt-in until the new tests tree replaces it at B0.
+testpaths = ["tests/test_documentation_links.py"]
 addopts = "--strict-markers"
 
 [tool.ruff]
