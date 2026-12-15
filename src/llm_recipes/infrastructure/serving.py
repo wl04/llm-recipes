@@ -196,6 +196,7 @@ class Serving:
         )
 
     def transition(self, step: Step, intent: str, *, recover: bool) -> Options:
+        evidence: dict[str, object] = {}
         docker = self.preparation.native.images.docker
         fields = dict(step.inputs)
         if step.kind == "stop":
@@ -215,6 +216,9 @@ class Serving:
         )
         if recover:
             creation = docker.recover(engine, launch)
+            evidence = dict(self.preparation.native.jobs.launch(intent))
+            if evidence and evidence.get("created") != creation.container:
+                raise Problem(Reason.UNCERTAIN, "Different container after creation")
         else:
             try:
                 if self.resolve(step.target) != step:
@@ -225,10 +229,15 @@ class Serving:
                     raise
                 raise Problem(Reason.FAILED, "Launch precondition failed") from exc
             try:
+                self.preparation.native.jobs.record_launch(
+                    intent, step, (("created", creation.container),)
+                )
                 docker.start(creation)
             except Problem as exc:
                 raise Problem(Reason.UNCERTAIN, "Inspect created instance") from exc
         observed = docker.inspect(engine, creation.container, launch)
+        if recover and observed.status == "created" and evidence:
+            raise Problem(Reason.UNCERTAIN, "Start might still be pending")
         if observed.status in ("created", "exited") and not observed.running:
             raise Problem(Reason.FAILED, "Launch did not reach running", creation.container)
         if not observed.running or observed.status != "running":

@@ -125,6 +125,26 @@ def test_observe_distinguishes_missing_api_and_wrong_model_from_running(tmp_path
     assert "stop" not in run.effects
 
 
+def test_reconcile_keeps_claims_when_start_dispatched_but_container_still_created(
+    tmp_path: Path,
+) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    run.lost = "start"
+    key = approve(app, preview(app, Request("instances.start", profile.id)), "lost")
+    pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    process = list(run.processes.values())[-1]
+    process.status = "created"
+
+    unresolved = app.operations().reconcile(key, pending.revision)
+
+    assert unresolved.state == JobState.UNCERTAIN
+    process.status = "running"
+    assert app.operations().reconcile(key, unresolved.revision).state == JobState.SUCCEEDED
+    assert run.effects.count("start") == 2
+
+
 def test_verify_holds_exact_lease_and_persists_inference_result_without_stopping_borrower(
     tmp_path: Path,
 ) -> None:

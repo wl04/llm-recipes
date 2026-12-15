@@ -524,7 +524,7 @@ class Jobs:
             return intent
 
     def record_launch(self, intent: str, step: Step, launch: Options) -> None:
-        if step.kind not in ("convert", "verify"):
+        if step.kind not in ("convert", "verify", "start"):
             raise Problem(Reason.INVALID, "Unexpected preparation launch")
         self._bind(intent, step.kind, step.target, launch)
 
