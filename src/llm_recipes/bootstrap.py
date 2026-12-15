@@ -1,20 +1,30 @@
 """Compose local providers. Construction must not read the database or probe the host."""
 
+import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import Finding, Row, Snapshot, Workspace
+from llm_recipes.application.contracts import Finding, Job, Row, Snapshot, Workspace
 from llm_recipes.application.diagnostics import Check, Doctor
+from llm_recipes.application.jobs.operations import Controls
+from llm_recipes.application.materials import Materials
+from llm_recipes.application.models.registration import Models
 from llm_recipes.domain.contracts import Problem, digest
 from llm_recipes.infrastructure.database import Store, host_authority
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.jobs import Jobs
+from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.infrastructure.docker import Docker
+from llm_recipes.infrastructure.downloads import https
 from llm_recipes.infrastructure.hardware import LinuxHost
+from llm_recipes.infrastructure.images.bundles import LocalBundles
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.infrastructure.processes import LocalRunner, Runner
+from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
+from llm_recipes.infrastructure.storage.discovery import inspect_blobs, inspect_local, manifest
 
 
 @dataclass(frozen=True)
@@ -24,8 +34,66 @@ class Launcher:
     offline: bool
     host: LinuxHost
     docker: Docker
+    fetch: Fetch
+
+    def materials(self, store: str, job_id: str = "") -> Materials:
+        blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
+        models = Models(
+            store,
+            Catalog(self.store, store),
+            inspect_local,
+            manifest,
+            blobs.available,
+            lambda path, files: inspect_blobs(path, blobs.directory, files),
+            lambda file: blobs.acquire(
+                file,
+                offline=self.offline,
+                cancelled=lambda: bool(job_id) and self.jobs.inspect_job(job_id).cancel_requested,
+            ),
+        )
+        return Materials(models, LocalBundles(self.store.roots.data / "bundles", "linux/amd64"))
+
+    def _worker_command(self) -> tuple[str, ...]:
+        if self.store.authority != host_authority():
+            raise OSError("Injected stores require an isolated process entry point")
+        return (sys.executable, "-I", "-m", "llm_recipes.worker")
+
+    def operations(
+        self, *, spawn: Callable[[str, int], None] | None = None, job_id: str = ""
+    ) -> Controls:
+        identity = self.store.identity()
+        materials = self.materials(identity, job_id)
+
+        def launch(key: str, revision: int) -> None:
+            command = (*self._worker_command(), identity, str(int(self.offline)))
+            Detached(command, self.store.roots)(key, revision)
+
+        return Controls(
+            identity,
+            self.offline,
+            self.jobs,
+            materials.plan,
+            spawn or launch,
+            materials.execute,
+            materials.observe,
+        )
+
+    def run_worker(self, job_id: str, revision: int) -> Job:
+        return self.operations(job_id=job_id).run(job_id, revision)
 
     def _checks(self, scope: str, target: str) -> tuple[Check, ...]:
+        if scope == "model" and target:
+            try:
+                expected, observed = self.materials(self.store.identity()).models.inspect_model(
+                    target
+                )
+            except Problem as exc:
+
+                def failure(error: Problem = exc) -> str:
+                    raise error
+
+                return (Check("model", failure),)
+            return (Check("model", lambda: observed, expected),)
         checks = (
             Check("store", self.store.identity),
             *self.host.checks(self.store.roots.data, optional_tools=("pi", "betterbench")),
@@ -68,7 +136,13 @@ class Launcher:
                     job.review.operation,
                     job.state,
                     job.review.target,
-                    (("steps", len(job.progress)), ("attempt", job.attempt)),
+                    (
+                        ("steps", len(job.progress)),
+                        ("attempt", job.attempt),
+                        ("completed", sum(step.state == "succeeded" for step in job.progress)),
+                        ("started_at", job.started_at),
+                        ("ended_at", job.ended_at),
+                    ),
                     job.actions,
                 )
                 for job in self.jobs.recent()
@@ -88,9 +162,10 @@ def launcher(
     authority: Path | None = None,
     host: LinuxHost | None = None,
     run: Runner | None = None,
+    fetch: Fetch = https,
 ) -> Launcher:
     roots = Roots.resolve(data)
     store = Store(roots, authority if authority is not None else host_authority())
     host = host if host is not None else LinuxHost()
     docker = Docker(run if run is not None else LocalRunner(), gpus=host.gpus)
-    return Launcher(store, Jobs(store), offline, host, docker)
+    return Launcher(store, Jobs(store), offline, host, docker, fetch)

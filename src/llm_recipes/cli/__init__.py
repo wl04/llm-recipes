@@ -7,7 +7,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Never
 
-from llm_recipes.domain.contracts import Problem, Reason, canonical
+from llm_recipes.domain.contracts import Problem, Reason, Review, canonical
 
 
 class Parser(argparse.ArgumentParser):
@@ -29,18 +29,31 @@ def parser() -> Parser:
     commands.add_parser("tui", help="Open the interactive launcher")
     doctor = commands.add_parser("doctor", help="Inspect store, storage, devices and Docker")
     doctor.add_argument("--profile", metavar="ID")
+    for group, actions in (("models", ("add", "acquire")), ("runtimes", ("install",))):
+        resources = commands.add_parser(group).add_subparsers(dest="action", required=True)
+        resources.add_parser("list")
+        for action in actions:
+            operation = resources.add_parser(action)
+            operation.add_argument("path", type=Path)
+            if group == "runtimes":
+                operation.add_argument("--digest", required=True, help="Trusted manifest SHA-256")
+            mode = operation.add_mutually_exclusive_group()
+            mode.add_argument("--dry-run", action="store_true")
+            mode.add_argument("--approve", metavar="DIGEST")
+            operation.add_argument("--submission-id")
     jobs = commands.add_parser("jobs", help="Inspect or cancel admitted work")
     operations = jobs.add_subparsers(dest="action", required=True)
     operations.add_parser("list", help="List recent operations")
-    for action in ("show", "submission", "cancel"):
+    for action in ("show", "submission", "cancel", "resume", "reconcile", "retry"):
         job = operations.add_parser(action)
         job.add_argument("id")
-        if action == "cancel":
-            job.add_argument("--revision", required=True, type=int)
+        if action in ("cancel", "resume", "reconcile", "retry"):
+            job.add_argument("--revision", required=action == "cancel", type=int)
     return root
 
 
 def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, object]:
+    from llm_recipes.application.contracts import Request, Workspace
     from llm_recipes.bootstrap import launcher
 
     app = launcher(options.data, options.offline, authority=authority)
@@ -59,6 +72,33 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         scope = "profile" if options.profile else "host"
         findings = app.diagnose(scope, options.profile or "")
         return {"findings": [asdict(item) for item in findings]}
+    if options.command in ("models", "runtimes"):
+        scope = Workspace(options.command)
+        if options.action == "list":
+            return asdict(app.observe(scope))
+        ops = app.operations()
+        if bool(options.approve) != bool(options.submission_id):
+            raise Problem(Reason.INVALID, "Supply both approval digest and submission ID")
+        if options.submission_id:
+            previous = ops.inspect_submission(options.submission_id)
+            if previous:
+                if previous.digest != options.approve:
+                    raise Problem(Reason.CONFLICT, "Submission key already used")
+                return {**asdict(previous), "state": previous.state}
+        request = Request(
+            f"{scope}.{options.action}",
+            str(options.path.absolute()),
+            (("digest", options.digest),) if scope == Workspace.RUNTIMES else (),
+            options.offline,
+        )
+        review = ops.preview(request, app.observe(scope))
+        if not options.approve:
+            return {**asdict(review), "digest": review.digest}
+        review.require(review.store, options.approve)
+        result = ops.approve(review, options.submission_id)
+        if isinstance(result, Review):
+            raise Problem(Reason.CHANGED, "Inputs changed", remedy="Review again")
+        return {**asdict(result), "state": result.state}
     if options.command == "jobs":
         if options.action == "list":
             return {"jobs": [asdict(job) for job in app.jobs.recent()]}
@@ -69,6 +109,16 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             return {**asdict(receipt), "state": receipt.state}
         if options.action == "cancel":
             return asdict(app.jobs.cancel(options.id, options.revision))
+        if options.action in ("resume", "reconcile", "retry"):
+            ops = app.operations()
+            job = ops.inspect_job(options.id)
+            revision = job.revision if options.revision is None else options.revision
+            if options.action == "resume":
+                return asdict(ops.resume(job.id, revision))
+            if options.action == "reconcile":
+                return asdict(ops.reconcile(job.id, revision))
+            review = ops.retry_failed(job.id, revision)
+            return {**asdict(review), "digest": review.digest}
         return asdict(app.jobs.inspect_job(options.id))
     raise Problem(Reason.INVALID, "Unknown command")
 

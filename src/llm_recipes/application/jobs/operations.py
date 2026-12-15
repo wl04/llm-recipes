@@ -1,0 +1,129 @@
+"""Use the same review resolution and recovery checks for all front ends."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import Protocol
+
+from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Snapshot
+from llm_recipes.application.jobs import Admission, Journal, Submissions, Worker
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
+
+
+class Repository(Submissions, Journal, Protocol):
+    def cancel(self, job_id: str, revision: int) -> Job: ...
+    def reconcile(
+        self, job_id: str, revision: int, probe: Callable[[Step, str], Progress | None]
+    ) -> Job: ...
+
+
+@dataclass(frozen=True)
+class Controls:
+    store: str
+    offline: bool
+    jobs: Repository
+    plan: Callable[[Request], Review]
+    spawn: Callable[[str, int], None]
+    perform: Callable[[Step, str], Options]
+    observe_effect: Callable[[Step, str], Options]
+
+    def preview(self, request: Request, snapshot: Snapshot) -> Review:
+        if snapshot.store != self.store or snapshot.problem or not snapshot.fresh:
+            raise Problem(Reason.CHANGED, "Refresh observations before reviewing")
+        return self.plan(replace(request, offline=self.offline or request.offline))
+
+    def _original(self, review: Review) -> Request:
+        if review.store != self.store:
+            raise Problem(Reason.CHANGED, "Different resource authority")
+        if self.offline and any("network" in step.access for step in review.steps):
+            raise Problem(Reason.BLOCKED, "Operation requires upstream access")
+        if review.operation == "runtimes.install":
+            source = dict(review.steps[0].inputs).get("source")
+            if not isinstance(source, str):
+                raise Problem(Reason.INVALID, "Missing runtime source")
+            return Request(review.operation, source, (("digest", review.target),), review.offline)
+        return Request(review.operation, review.target, offline=review.offline)
+
+    def _revalidate(self, review: Review) -> Review:
+        parent = dict(review.facts).get("retry_job")
+        if isinstance(parent, str):
+            original = self.inspect_job(parent)
+            return self.retry_failed(parent, original.revision)
+        return self.plan(self._original(review))
+
+    @property
+    def admission(self) -> Admission:
+        return Admission(self.jobs, self._revalidate, self.spawn)
+
+    def approve(self, review: Review, submission_id: str) -> Receipt | Review:
+        return self.admission.approve(review, submission_id)
+
+    def inspect_submission(self, submission_id: str) -> Receipt | None:
+        return self.jobs.inspect_submission(submission_id)
+
+    def inspect_job(self, job_id: str) -> Job:
+        job = self.jobs.inspect_job(job_id)
+        if job.review.store != self.store:
+            raise Problem(Reason.CHANGED, "Job belongs to a different store")
+        return job
+
+    def cancel(self, job_id: str, revision: int) -> Job:
+        self.inspect_job(job_id)
+        return self.jobs.cancel(job_id, revision)
+
+    def resume(self, job_id: str, revision: int) -> Job:
+        self.inspect_job(job_id)
+        return self.admission.resume(job_id, revision)
+
+    def retry_failed(self, job_id: str, revision: int) -> Review:
+        job = self.inspect_job(job_id)
+        if job.revision != revision or job.state != JobState.FAILED:
+            raise Problem(Reason.CHANGED, "Confirmed failed attempt required")
+        fresh = self.plan(self._original(job.review))
+        failed = {
+            step
+            for step, progress in zip(job.review.steps, job.progress, strict=True)
+            if progress.state == "failed"
+        }
+        selected = tuple(step for step in fresh.steps if step in failed)
+        if not selected:
+            raise Problem(Reason.CHANGED, "Failed target changed; review the full operation")
+        return replace(
+            fresh,
+            steps=selected,
+            facts=(*fresh.facts, ("retry_job", job_id), ("retry_revision", revision)),
+        )
+
+    def reconcile(self, job_id: str, revision: int) -> Job:
+        job = self.inspect_job(job_id)
+
+        def probe(step: Step, intent: str) -> Progress | None:
+            try:
+                evidence = self.observe_effect(step, intent)
+            except Problem as exc:
+                if exc.reason == Reason.MISSING and step.kind in (
+                    "download",
+                    "register-external",
+                    "register-cache",
+                ):
+                    return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
+                return None
+            return Progress("cancelled" if job.cancel_requested else "succeeded", outputs=evidence)
+
+        return self.jobs.reconcile(job_id, revision, probe)
+
+    def run(self, job_id: str, revision: int) -> Job:
+        def revalidate(approved: Review) -> Review:
+            job = self.inspect_job(job_id)
+            if job.state == JobState.QUEUED or approved.operation != "models.acquire":
+                return self._revalidate(approved)
+            remaining = tuple(
+                step
+                for step, progress in zip(approved.steps, job.progress, strict=True)
+                if progress.state != "succeeded"
+            )
+            fresh = self._revalidate(approved)
+            if fresh.digest == replace(approved, steps=remaining).digest:
+                return approved
+            return fresh
+
+        return Worker(self.jobs, revalidate, self.perform).run(job_id, revision)

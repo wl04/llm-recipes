@@ -1,0 +1,153 @@
+import json
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+
+from llm_recipes.application.catalog import Kind
+from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
+from llm_recipes.bootstrap import launcher
+from llm_recipes.cli import main
+from llm_recipes.domain.contracts import Problem, Reason, Review, canonical
+from llm_recipes.infrastructure.database.catalog import Catalog
+from tests.models.fixtures import gguf
+
+
+def test_preview_detects_replaced_model_without_registration(tmp_path: Path) -> None:
+    source = tmp_path / "weights"
+    source.write_bytes(gguf("tiny"))
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    store = app.store.initialize()
+    ops = app.operations(spawn=lambda *_: pytest.fail("unexpected spawn"))
+    review = ops.preview(
+        Request("models.add", str(source), offline=True), app.observe(Workspace.MODELS)
+    )
+    source.write_bytes(gguf("changed"))
+
+    changed = ops.approve(review, "request")
+
+    assert isinstance(changed, Review)
+    assert changed.digest != review.digest
+    assert app.jobs.inspect_submission("request") is None
+    assert not Catalog(app.store, store).list(Kind.MODEL)
+
+
+def test_register_persists_exact_external_variants_and_exposes_drift(tmp_path: Path) -> None:
+    source = tmp_path / "weights"
+    source.write_bytes(gguf("tiny"))
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    identity = app.store.initialize()
+    ops = app.operations(spawn=lambda *_: None)
+    review = ops.preview(
+        Request("models.add", str(source), offline=True), app.observe(Workspace.MODELS)
+    )
+    receipt = ops.approve(review, "one")
+    assert isinstance(receipt, Receipt)
+
+    final = app.run_worker(receipt.job_id, 1)
+
+    assert final.state == JobState.SUCCEEDED
+    catalog = Catalog(app.store, identity)
+    (model,) = catalog.list(Kind.MODEL)
+    (variant,) = catalog.list(Kind.VARIANT)
+    (artifact,) = catalog.list(Kind.ARTIFACT)
+    assert not artifact.ownership
+    assert variant in catalog.consumers(artifact.id)
+    assert model in catalog.consumers(variant.id)
+    assert app.observe(Workspace.MODELS).rows[0].key == model.id
+    source.write_bytes(gguf("changed"))
+    assert any(check.reason == Reason.CHANGED for check in app.diagnose("model", model.id))
+    assert ops.approve(review, "one") == ops.inspect_submission("one")
+
+
+def test_cli_resume_starts_detached_child_with_exact_approved_local_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority = tmp_path / "fixed"
+    app = launcher(None, True, authority=authority)
+    child = (
+        "from pathlib import Path; import sys; from llm_recipes.worker import main; "
+        "raise SystemExit(main(sys.argv[2:], authority=Path(sys.argv[1])))"
+    )
+    monkeypatch.setattr(
+        type(app),
+        "_worker_command",
+        lambda self: (sys.executable, "-I", "-c", child, str(authority)),
+    )
+    app.store.initialize()
+    source = tmp_path / "weights"
+    source.write_bytes(gguf("tiny"))
+    args = ["--offline", "--json", "models", "add", str(source)]
+    assert main(args, authority=authority) == 0
+    preview = json.loads(capsys.readouterr().out)["result"]
+    review = app.operations().preview(
+        Request("models.add", str(source), offline=True), app.observe(Workspace.MODELS)
+    )
+    assert preview["digest"] == review.digest
+    receipt = app.jobs.admit(review, "recover")
+
+    assert main(["--offline", "--json", "jobs", "resume", receipt.job_id], authority=authority) == 0
+
+    deadline = time.monotonic() + 8
+    while (job := app.jobs.inspect_job(receipt.job_id)).state in (
+        JobState.RUNNING,
+        JobState.QUEUED,
+    ):
+        if time.monotonic() > deadline:
+            pytest.fail(f"Worker did not finish: {job.state}")
+        time.sleep(0.02)
+    assert job.state == JobState.SUCCEEDED
+    source.unlink()
+    status = main(
+        [*args, "--approve", review.digest, "--submission-id", "recover"], authority=authority
+    )
+    assert status == 0
+    assert len(app.jobs.recent()) == 1
+
+
+def test_acquire_blocks_exact_missing_files_before_any_offline_request(tmp_path: Path) -> None:
+    from tests.models.test_downloads import FILE
+
+    source = tmp_path / "pin.json"
+    source.write_text(canonical({"schema": 1, "files": [asdict(FILE)]}))
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    app.store.initialize()
+    ops = app.operations()
+
+    review = ops.preview(
+        Request("models.acquire", str(source), offline=True), app.observe(Workspace.MODELS)
+    )
+
+    assert FILE.name in review.blockers[0]
+    with pytest.raises(Problem):
+        ops.approve(review, "offline")
+    assert not app.jobs.recent()
+
+
+def test_install_registers_materialized_release_without_executing_helpers(tmp_path: Path) -> None:
+    from tests.runtimes.test_bundles import FILES, write_manifest
+
+    source = tmp_path / "staged"
+    for name, (role, content) in FILES.items():
+        path = source / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(content)
+        path.chmod(0o755 if role == "helper" else 0o644)
+    sha = write_manifest(source)
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    identity = app.store.initialize()
+    ops = app.operations(spawn=lambda *_: None)
+    request = Request("runtimes.install", str(source), (("digest", sha),), True)
+    review = ops.preview(request, app.observe(Workspace.RUNTIMES))
+    receipt = ops.approve(review, "install")
+    assert isinstance(receipt, Receipt)
+
+    result = app.run_worker(receipt.job_id, 1)
+
+    assert result.state == JobState.SUCCEEDED
+    (release,) = Catalog(app.store, identity).list(Kind.RELEASE)
+    assert sha in release.payload
+    assert not Catalog(app.store, identity).list(Kind.INSTALLATION)
+    assert app.observe(Workspace.RUNTIMES).rows[0].label == "strata"

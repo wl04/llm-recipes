@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from llm_recipes.application.models import ModelFile, Scan, Variant
+from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Problem, Reason, Scalar
 from llm_recipes.domain.json_input import document
 
@@ -50,12 +51,12 @@ def _target(path: Path) -> Path:
     return target
 
 
-def _read(path: Path) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
+def _read(path: Path, name: str) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
     target = _target(path)
     before = target.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise Problem(Reason.INVALID, "Expected a regular model file")
-    if not path.name.isprintable() or not str(target).isprintable():
+    if not name.isprintable() or not str(target).isprintable():
         raise invalid()
     meta: dict[str, object] = {}
     fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -63,9 +64,9 @@ def _read(path: Path) -> tuple[ModelFile, Header | None, dict[str, object]] | No
         stat_before = os.fstat(fd)
         if not os.path.samestat(before, stat_before) or not stat.S_ISREG(stat_before.st_mode):
             raise Problem(Reason.CHANGED, "Model file changed before opening")
-        if path.name in _SUPPORT:
+        if name in _SUPPORT:
             header = None
-            if path.name in {"config.json", "model.safetensors.index.json"}:
+            if name in {"config.json", "model.safetensors.index.json"}:
                 meta = document(stream.read(LIMIT + 1), limit=LIMIT)
         else:
             header = inspect_header(stream, before.st_size)
@@ -83,7 +84,7 @@ def _read(path: Path) -> tuple[ModelFile, Header | None, dict[str, object]] | No
             or after.st_size != before.st_size
         ):
             raise Problem(Reason.CHANGED, "Model file changed during inspection")
-    file = ModelFile(path.name, str(target), sha, before.st_size, before.st_dev, before.st_ino)
+    file = ModelFile(name, str(target), sha, before.st_size, before.st_dev, before.st_ino)
     return file, header, meta
 
 
@@ -132,7 +133,7 @@ def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, obj
     )
 
 
-def _assemble(source: Path, paths: list[Path]) -> Scan:
+def _assemble(source: Path, paths: list[tuple[Path, str]]) -> Scan:
     variants: list[Variant] = []
     blockers: list[str] = []
     split: list[_Part] = []
@@ -143,10 +144,10 @@ def _assemble(source: Path, paths: list[Path]) -> Scan:
     duplicates = 0
     index: dict[str, object] | None = None
     config: dict[str, object] = {}
-    for path in sorted(paths):
+    for path, name in sorted(paths):
         if path.is_dir() and not path.is_symlink():
             continue
-        result = _read(path)
+        result = _read(path, name)
         if not result:
             continue
         file, header, info = result
@@ -158,9 +159,9 @@ def _assemble(source: Path, paths: list[Path]) -> Scan:
         seen.add(file.sha256)
         if header is None:
             support.append(file)
-            if path.name == "config.json":
+            if name == "config.json":
                 config = info
-            elif path.name.endswith(".index.json"):
+            elif name.endswith(".index.json"):
                 index = info
         elif header.format == "safetensors":
             safe.append(_Part(file, header))
@@ -217,14 +218,14 @@ def inspect_local(source: Path) -> Scan:
         if not source.is_absolute() or source.resolve(strict=True) != source or source == Path("/"):
             raise Problem(Reason.INVALID, "Select a canonical local model path")
         if not source.is_dir():
-            return _assemble(source, [source])
+            return _assemble(source, [(source, source.name)])
         before = source.stat()
         paths: list[Path] = []
         for entry in source.iterdir():
             if len(paths) >= 4096:
                 raise Problem(Reason.BLOCKED, "Select a smaller model directory")
             paths.append(entry)
-        scan = _assemble(source, paths)
+        scan = _assemble(source, [(p, p.name) for p in paths])
         after = source.stat()
         if before.st_ctime_ns != after.st_ctime_ns or not os.path.samestat(before, after):
             raise Problem(Reason.CHANGED, "Directory changed during inspection")
@@ -234,4 +235,28 @@ def inspect_local(source: Path) -> Scan:
         raise Problem(Reason.DENIED, "Model source inaccessible") from exc
     except OSError as exc:
         raise Problem(Reason.UNAVAILABLE, "Could not inspect local model") from exc
+    return scan
+
+
+def manifest(path: Path) -> tuple[PinnedFile, ...]:
+    try:
+        if not path.is_absolute() or path.resolve(strict=True) != path:
+            raise Problem(Reason.INVALID, "Select a canonical manifest path")
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Problem(Reason.INVALID, "Not a regular manifest")
+            return read_manifest(stream.read((1 << 20) + 1))
+    except OSError as exc:
+        raise Problem(Reason.UNAVAILABLE, "Cannot inspect source manifest") from exc
+
+
+def inspect_blobs(source: Path, directory: Path, files: tuple[PinnedFile, ...]) -> Scan:
+    try:
+        scan = _assemble(source, [(directory / f.sha256, f.name) for f in files])
+    except OSError as exc:
+        raise Problem(Reason.UNAVAILABLE, "Cannot inspect acquired files") from exc
+    actual = {(f.name, f.sha256, f.size) for v in scan.variants for f in v.files}
+    if actual != {(f.name, f.sha256, f.size) for f in files} or scan.blockers:
+        raise Problem(Reason.FAILED, "Model set incomplete, changed or unsupported")
     return scan
