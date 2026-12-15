@@ -106,6 +106,12 @@ Third CPU gate `d1cf2df`: **1,613 passed in 200.22 s, 207.67 s total**. Independ
 
 Final G4 gate `5f2f170`: **1,615 tests in 200.47 s, 207.61 s total**, formatting (271), strict mypy (266), lint, locked export, typos, ShellCheck, isolated 3.12.13 helper, generated references and all three installed workflows with reinstallation, recovery, simulated benchmarks and distribution checks passed. Ten targeted primary diagnostic probes passed; inactive archive diagnostics excluded. Verified remote hash. Next: shared workspace integration, Profiles, Models and Runtimes at G5.
 
+## Wave 5 — in progress
+
+Start `fa71638`. Runtime service `1516fb1f` (`95d8645` → `ca1114d`); model selection `37629076` (`469e6de` → `1292c71`, excluding prerequisite `b4bd86b`). Verified both owned trees. Lead `1f3f784`, `1bd7fa3`, `913f9e2`, `0c36005`, `7ecce41`: shared form and replacement approval guards, CLI versions, compare, provision and verify, explicit local scans, external references and managed copies. **94 UI/runtime, 183 runtime/profile and 235 model/database/provider tests** passed in focused runs. Copy tests include offline source removal and interrupted acknowledgment. No trusted prebuilt final image or stable feed: explicit local pins only, with no fallback from Prebuilt. No new dependencies.
+
+`launcher-u5c` (`192c88fc`) owns runtime screens and Pilot tests. `launcher-u5b` (`d5b69ced`) owns model screens, detail query and Pilot tests. Both use isolated worktrees under `~/Dev/worktrees`. Lead owns Profiles, first-use presentation, common navigation, CLI, bootstrap, generated documents and integration. Next: exercise draft assessments, editor, portability, scoped handoffs and installed interfaces. G5 review and gate outstanding.
+
 ## Operator only
 
 No real host changes, credential challenge, network model transfers, Docker builds, inference, benchmarks or client writes. At release, validate the workstation sequence in the backend plan per engine and record evidence separately.
