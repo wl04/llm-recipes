@@ -23,7 +23,7 @@ ActionButton {
 }
 ActionButton:focus { background: $primary; color: $text-primary; text-style: reverse underline; }
 ActionButton:disabled { opacity: 1; color: $text-muted; text-style: italic; }
-Dialog, ResizeGuard { align: center middle; background: $surface; }
+Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; background: $surface; }
 .dialog { width: 90%; max-width: 90; height: 80%; padding: 0 1; background: $panel; }
 .title { height: 2; text-style: bold; color: $accent; }
 .dialog OptionList { height: 1fr; border: none; padding: 0; }
@@ -31,3 +31,7 @@ Dialog, ResizeGuard { align: center middle; background: $surface; }
 #guard .dialog, #quit .dialog { height: 11; max-height: 100%; max-width: 60; }
 #guard .dialog { align: center middle; }
 #filter .dialog { height: 12; }
+SettingsEditor Field { height: auto; margin-bottom: 1; }
+.draft-actions { height: 1; }
+.draft-actions Button { height: 1; border: none; }
+.draft-actions Button:focus { text-style: reverse underline; }
