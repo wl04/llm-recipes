@@ -11,10 +11,10 @@ from textual.widgets import Input, Static
 
 from llm_recipes.application.contracts import Row, Setting, Snapshot, Workspace
 from llm_recipes.application.profiles import Draft, Profile
-from llm_recipes.application.profiles.portable import Imported
+from llm_recipes.application.profiles.portable import Imported, parse_portable
+from llm_recipes.application.profiles.ranking import compare
 from llm_recipes.application.profiles.workspace import Evidence, ProfileWorkspace, Projection
 from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
-from llm_recipes.domain.json_input import document
 from llm_recipes.domain.settings import resolve
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
@@ -84,15 +84,12 @@ class Editor(Inspection[Choices]):
         self.confirming = ""
         self.saved: Profile | Problem | None = None
         if imported:
-            raw = document(imported.requirements.encode())
-            self.name_input.value = str(raw["name"])
-            self.served.value = str(raw["served_id"])
-            self.port.value = str(raw["port"])
+            portable = parse_portable(imported.requirements.encode())
+            self.name_input.value = portable.name
+            self.served.value = portable.served_id
+            self.port.value = str(portable.port)
             self.selected = dict(imported.matches)
-            settings = raw["settings"]
-            if not isinstance(settings, dict):
-                raise Problem(Reason.INVALID, "Expected portable settings")
-            self.overrides = tuple(sorted(settings.items()))
+            self.overrides = portable.settings
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
@@ -242,6 +239,8 @@ class Editor(Inspection[Choices]):
         if not self.catalog:
             return
         actions = ["model", "release", "device"]
+        if all(self.selected.get(k) for k in ("model", "release", "device")):
+            actions.append("rank")
         if self.register:
             actions.extend(("add", "install"))
         if self.catalog.fields:
@@ -258,7 +257,13 @@ class Editor(Inspection[Choices]):
         if self.imported:
             notes.extend(f"At import: {plain(x)}" for x in self.imported.blockers)
         notes.extend(f"{plain(k)}: {plain(v)}" for k, v in self.selected.items())
-        notes.append("Explicit settings: " + plain(canonical(self.overrides)))
+        if self.imported:
+            notes.append("Original requirements: " + plain(self.imported.requirements))
+        try:
+            explicit = self.options()
+        except Problem:
+            explicit = self.overrides
+        notes.append("Explicit settings: " + plain(canonical(explicit)))
         self.present("\n".join((text, *notes)), message, tone, actions=tuple(actions))
 
     def recalculate(self) -> None:
@@ -286,6 +291,24 @@ class Editor(Inspection[Choices]):
         self.projection = result
         self.cached = result.inputs
         self.describe(estimate(result), "Draft only / F5 settings / Ctrl+S save")
+
+    def rank(self, catalog: Choices) -> None:
+        try:
+            draft = self.draft()
+        except Problem as error:
+            self.describe(explain(error), "Complete the draft before comparing", "warning")
+            return
+
+        def compared(result: tuple[Row, ...] | Problem) -> None:
+            if not self.active:
+                return
+            if isinstance(result, Problem):
+                self.describe(explain(result), "Comparison unavailable / check inputs", "warning")
+            else:
+                self.pick("model", replace(catalog, rows={**catalog.rows, "model": result}))
+
+        self.present("Verifying registered variants and enabled assets…", "Comparing variants…")
+        self.reads.start(lambda: compare(self.service, draft, catalog.rows["model"]), compared)
 
     def pick(self, key: str, catalog: Choices) -> None:
         rows = catalog.rows.get(key, catalog.rows["model"])
@@ -349,7 +372,9 @@ class Editor(Inspection[Choices]):
         if not catalog:
             return
         action = item.id.split(".")[1]
-        if item.destination == "picker":
+        if action == "rank":
+            self.rank(catalog)
+        elif item.destination == "picker":
             self.pick(action, catalog)
         elif action == "settings":
             self.edit_settings(catalog)

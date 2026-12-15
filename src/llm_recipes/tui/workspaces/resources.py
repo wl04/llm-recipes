@@ -13,6 +13,7 @@ from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
 from llm_recipes.tui.workspaces.profiles.documents import Duplicate, ImportProfile, Remove
 from llm_recipes.tui.workspaces.profiles.editor import Editor
+from llm_recipes.tui.workspaces.profiles.export import Export
 from llm_recipes.tui.workspaces.profiles.launch import start
 from llm_recipes.tui.workspaces.runtimes import RegisterBundle, Versions
 
@@ -79,6 +80,8 @@ class Resources:
                 row if item.requires_row else None,
                 lambda action: self.register(snapshot, action),
             )
+        if key == "export" and row:
+            return Export(self.reads, self.profiles, snapshot, row)
         if key == "start" and row and "start" in row.actions:
             return start(self.reads, self.commands, snapshot, row)
         if item.destination == "editor":

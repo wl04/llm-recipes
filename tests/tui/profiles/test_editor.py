@@ -142,3 +142,38 @@ def test_editor_keeps_unsaved_input_when_another_client_updates_profile(tmp_path
 
     asyncio.run(exercise())
     assert backend.profiles().get(profile.id).revision == 2
+
+
+def test_comparison_preserves_overrides_and_requires_explicit_variant_selection(
+    tmp_path: Path,
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            context = app.screen.query_one("#profile-context", Input)
+            context.value = "4096"
+            await settle(pilot)
+            await pilot.press("f6")
+            await settle(pilot)
+            assert context.value == "4096"
+            evidence = app.screen.query_one("#profile-estimate", Static)
+            assert "Keep context: 4096" in str(evidence.content)
+            await pilot.press("f11")
+            await settle(pilot)
+            assert app.screen.id == "picker"
+            assert "peak staging" in rendered(app)
+            await pilot.press("escape")
+            await settle(pilot)
+            assert context.value == "4096"
+            await pilot.press("ctrl+s")
+            await settle(pilot)
+
+    asyncio.run(exercise())
+    saved = backend.profiles().get(profile.id)
+    assert saved.draft.model == profile.draft.model
+    assert dict(saved.effective)["context"] == 4096

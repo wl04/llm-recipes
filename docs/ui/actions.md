@@ -60,6 +60,7 @@
 | editor.mtp | MTP… | editor | form | f8 | secondary | picker | origin | Check selection |
 | editor.preset | Apply Compact | editor | form | f6 | secondary | preset | stay | Check selection |
 | editor.projector | Projector… | editor | form | f7 | secondary | picker | origin | Check selection |
+| editor.rank | Compare variants… | editor | form | f11 | secondary | picker | origin | Check selection |
 | editor.refresh | Refresh | editor | dialog | r | help | refresh | stay | Retry refresh |
 | editor.release | Runtime… | editor | form | f3 | secondary | picker | origin | Check selection |
 | editor.reset | Reset options… | editor | form | f10 | secondary | reset | stay | Check selection |
@@ -72,6 +73,13 @@
 | endpoints.reconcile | Reconcile… | endpoints | managed endpoint | e | secondary | review | origin | Refresh endpoints |
 | endpoints.refresh | Refresh | endpoints | dialog | r | help | refresh | stay | Retry refresh |
 | endpoints.release | Release endpoint… | endpoints | managed endpoint | l | secondary | review | origin | Refresh endpoints |
+| export.authenticate | Authenticate and inspect | export | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| export.back | Back | export | dialog | escape | back | back | origin | Restore focus |
+| export.confirm | Export | export | form | ctrl+s | primary | confirm | stay | Check selection |
+| export.help | ? Help | export | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| export.more | More… | export | dialog | ctrl+o | more | more | origin | Back |
+| export.refresh | Refresh | export | dialog | r | help | refresh | stay | Retry refresh |
+| export.replace | Replace file | export | form | — | primary | replace | stay | Check selection |
 | filter.apply | Apply filter | filter | dialog | enter | primary | apply | origin | Clear filter |
 | filter.back | Back | filter | dialog | escape | back | back | origin | Restore focus |
 | guard.quit | Quit… | guard | resize | ctrl+q | primary | quit | origin | Back |
@@ -146,6 +154,7 @@
 | shell.duplicate | Duplicate… | shell | selection | y | secondary | duplicate | origin | Refresh inventory |
 | shell.edit | Edit… | shell | selection | u | secondary | editor | origin | Refresh inventory |
 | shell.endpoints | Manage endpoints… | shell | instance inventory | e | secondary | endpoints | origin | Refresh instances |
+| shell.export | Export profile… | shell | selection | x | secondary | export | origin | Refresh inventory |
 | shell.filter | Filter… | shell | workspace | / | secondary | filter | origin | Back |
 | shell.help | ? Help | shell | workspace | question_mark,ctrl+p | hint | help | origin | Back |
 | shell.import | Import profile… | shell | collection | o | secondary | portable | origin | Refresh inventory |

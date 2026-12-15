@@ -64,7 +64,13 @@ from llm_recipes.infrastructure.processes import (
     installation_runner,
     require_installation_state,
 )
-from llm_recipes.infrastructure.profile_files import read_profile, welcome, write_profile
+from llm_recipes.infrastructure.profile_files import (
+    export_destination,
+    read_profile,
+    replace_profile,
+    welcome,
+    write_profile,
+)
 from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
@@ -230,6 +236,8 @@ class Launcher:
             partial(welcome, catalog, self.host),
             read_profile,
             partial(write_profile, self.store),
+            inspect_file=partial(export_destination, self.store),
+            replace_file=partial(replace_profile, self.store),
         )
 
     def runtime(self, materials: Materials) -> Preparation:

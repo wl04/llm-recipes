@@ -18,6 +18,7 @@ flowchart LR
     v_duplicate["Duplicate"]
     v_editor["Editor"]
     v_endpoints["Endpoints"]
+    v_export["Export"]
     v_filter["Filter"]
     v_guard["Guard"]
     v_help["Help"]
@@ -63,11 +64,14 @@ flowchart LR
     v_editor -->|"More…"| v_more
     v_editor -->|"MTP…"| v_picker
     v_editor -->|"Projector…"| v_picker
+    v_editor -->|"Compare variants…"| v_picker
     v_editor -->|"Runtime…"| v_picker
     v_endpoints -->|"? Help"| v_help
     v_endpoints -->|"Rebind…"| v_picker
     v_endpoints -->|"Reconcile…"| v_review
     v_endpoints -->|"Release endpoint…"| v_review
+    v_export -->|"? Help"| v_help
+    v_export -->|"More…"| v_more
     v_guard -->|"Quit…"| v_quit
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"? Help"| v_help
@@ -92,6 +96,7 @@ flowchart LR
     v_profiles -->|"Duplicate…"| v_duplicate
     v_profiles -->|"Edit…"| v_editor
     v_instances -->|"Manage endpoints…"| v_endpoints
+    v_profiles -->|"Export profile…"| v_export
     v_shell -->|"Filter…"| v_filter
     v_shell -->|"? Help"| v_help
     v_profiles -->|"Import profile…"| v_portable
@@ -185,6 +190,7 @@ flowchart LR
 | editor | editor.more | more |
 | editor | editor.mtp | picker |
 | editor | editor.projector | picker |
+| editor | editor.rank | picker |
 | editor | editor.release | picker |
 | editor | resize | guard |
 | endpoints | endpoints.back | instances |
@@ -193,6 +199,10 @@ flowchart LR
 | endpoints | endpoints.reconcile | review |
 | endpoints | endpoints.release | review |
 | endpoints | resize | guard |
+| export | export.back | profiles |
+| export | export.help | help |
+| export | export.more | more |
+| export | resize | guard |
 | filter | filter.apply | instances |
 | filter | filter.apply | jobs |
 | filter | filter.apply | models |
@@ -215,6 +225,7 @@ flowchart LR
 | guard | restore | duplicate |
 | guard | restore | editor |
 | guard | restore | endpoints |
+| guard | restore | export |
 | guard | restore | filter |
 | guard | restore | help |
 | guard | restore | instances |
@@ -240,6 +251,7 @@ flowchart LR
 | help | help.back | duplicate |
 | help | help.back | editor |
 | help | help.back | endpoints |
+| help | help.back | export |
 | help | help.back | instances |
 | help | help.back | job |
 | help | help.back | jobs |
@@ -322,6 +334,7 @@ flowchart LR
 | more | more.back | discover |
 | more | more.back | duplicate |
 | more | more.back | editor |
+| more | more.back | export |
 | more | more.back | instances |
 | more | more.back | jobs |
 | more | more.back | models |
@@ -349,6 +362,7 @@ flowchart LR
 | profiles | shell.diagnostics | diagnostics |
 | profiles | shell.duplicate | duplicate |
 | profiles | shell.edit | editor |
+| profiles | shell.export | export |
 | profiles | shell.filter | filter |
 | profiles | shell.help | help |
 | profiles | shell.import | portable |

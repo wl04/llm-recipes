@@ -7,7 +7,17 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-FORMS = ("versions", "bundle", "artifacts", "discover", "editor", "portable", "duplicate", "remove")
+FORMS = (
+    "versions",
+    "bundle",
+    "artifacts",
+    "discover",
+    "editor",
+    "portable",
+    "export",
+    "duplicate",
+    "remove",
+)
 INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *FORMS)
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
@@ -271,6 +281,9 @@ WORKSPACE_ACTIONS = (
     _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, primary=True),
     _entry("edit", "Edit…", "u", "editor", Workspace.PROFILES, row=True),
     _entry("import", "Import profile…", "o", "portable", Workspace.PROFILES),
+    _entry("export", "Export profile…", "x", "export", Workspace.PROFILES, row=True),
+    _form("export", "confirm", "Export", "ctrl+s", primary=True),
+    _form("export", "replace", "Replace file", "", primary=True),
     _entry("duplicate", "Duplicate…", "y", "duplicate", Workspace.PROFILES, row=True),
     _entry("remove", "Remove profile…", "delete", "remove", Workspace.PROFILES, row=True),
     _entry("start", "Start…", "g", "review", Workspace.PROFILES, row=True, primary=True),
@@ -289,6 +302,7 @@ WORKSPACE_ACTIONS = (
     _form("editor", "device", "Device…", "f4", "picker"),
     _form("editor", "settings", "Settings…", "f5"),
     _form("editor", "preset", "Apply Compact", "f6"),
+    _form("editor", "rank", "Compare variants…", "f11", "picker"),
     _form("editor", "projector", "Projector…", "f7", "picker"),
     _form("editor", "mtp", "MTP…", "f8", "picker"),
     _form("editor", "draft", "Draft model…", "f9", "picker"),
