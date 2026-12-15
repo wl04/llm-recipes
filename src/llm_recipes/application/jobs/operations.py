@@ -24,7 +24,7 @@ class Controls:
     plan: Callable[[Request], Review]
     spawn: Callable[[str, int], None]
     perform: Callable[[Step, str], Options]
-    observe_effect: Callable[[Step, str], Options]
+    recover_effect: Callable[[Step, str], Options]
 
     def preview(self, request: Request, snapshot: Snapshot) -> Review:
         if snapshot.store != self.store or snapshot.problem or not snapshot.fresh:
@@ -98,7 +98,7 @@ class Controls:
 
         def probe(step: Step, intent: str) -> Progress | None:
             try:
-                evidence = self.observe_effect(step, intent)
+                evidence = self.recover_effect(step, intent)
             except Problem as exc:
                 if exc.reason == Reason.MISSING and step.kind in (
                     "download",

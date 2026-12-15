@@ -57,8 +57,16 @@ def test_register_persists_exact_external_variants_and_exposes_drift(tmp_path: P
     assert variant in catalog.consumers(artifact.id)
     assert model in catalog.consumers(variant.id)
     assert app.observe(Workspace.MODELS).rows[0].key == model.id
+    summary = dict(app.observe(Workspace.MODELS).rows[0].details)
+    assert summary["variants"] == 1
+    assert summary["bytes"] == source.stat().st_size
+    assert summary["ownership"] == "external"
+    assert app.materials(identity).variant(variant.id).architecture == "tiny"
     source.write_bytes(gguf("changed"))
     assert any(check.reason == Reason.CHANGED for check in app.diagnose("model", model.id))
+    with pytest.raises(Problem) as caught:
+        app.materials(identity).variant(variant.id)
+    assert caught.value.reason == Reason.CHANGED
     assert ops.approve(review, "one") == ops.inspect_submission("one")
 
 
@@ -151,3 +159,49 @@ def test_install_registers_materialized_release_without_executing_helpers(tmp_pa
     assert sha in release.payload
     assert not Catalog(app.store, identity).list(Kind.INSTALLATION)
     assert app.observe(Workspace.RUNTIMES).rows[0].label == "strata"
+    family = app.observe(Workspace.RUNTIMES).rows[0]
+    assert dict(family.details)["releases"] == 1
+    assert dict(family.details)["installations"] == 0
+    assert app.materials(identity).release(release.id).sha256 == sha
+    assert app.diagnose("runtime", family.key)[0].reason is None
+    helper = app.store.roots.data / "bundles" / sha / next(iter(FILES))
+    helper.chmod(0o600)
+    assert app.diagnose("runtime", family.key)[0].reason == Reason.CHANGED
+
+
+def test_reconcile_registers_only_a_verified_release_after_publication_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.runtimes.test_bundles import FILES, write_manifest
+
+    source = tmp_path / "staged"
+    for name, (role, content) in FILES.items():
+        path = source / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(content)
+        path.chmod(0o755 if role == "helper" else 0o644)
+    sha = write_manifest(source)
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    identity = app.store.initialize()
+    ops = app.operations(spawn=lambda *_: None)
+    request = Request("runtimes.install", str(source), (("digest", sha),), True)
+    review = ops.preview(request, app.observe(Workspace.RUNTIMES))
+    receipt = ops.approve(review, "install")
+    assert isinstance(receipt, Receipt)
+
+    def interrupt(*_: object) -> None:
+        raise Problem(Reason.UNCERTAIN, "Interrupted publication")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Catalog, "publish", interrupt)
+        uncertain = app.run_worker(receipt.job_id, 1)
+    assert uncertain.state == JobState.UNCERTAIN
+    assert not Catalog(app.store, identity).list(Kind.RELEASE)
+    source.rename(tmp_path / "offline")
+
+    final = ops.reconcile(uncertain.id, uncertain.revision)
+
+    assert final.state == JobState.SUCCEEDED
+    (release,) = Catalog(app.store, identity).list(Kind.RELEASE)
+    assert dict(final.progress[0].outputs)["release"] == release.id
+    assert release.ownership is None

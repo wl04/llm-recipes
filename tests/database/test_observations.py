@@ -53,6 +53,9 @@ def test_observe_separates_instance_denial_from_local_jobs(tmp_path: Path) -> No
     assert jobs.rows[0].key == receipt.job_id
     assert jobs.rows[0].state == "queued"
 
+    assert app.diagnose("job", receipt.job_id)[0].observed == "queued"
+    assert app.diagnose("job", "absent")[0].reason == Reason.MISSING
+
 
 def test_reserve_rejects_competing_start_on_same_port(tmp_path: Path) -> None:
     from llm_recipes.domain.contracts import Problem

@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import UUID, uuid5
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
-from llm_recipes.application.models import ModelFile, Scan
+from llm_recipes.application.models import ModelFile, Scan, Variant
 from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.domain.json_input import document
@@ -168,7 +168,7 @@ class Models:
             raise Problem(Reason.CHANGED, "Acquired files or source manifest changed")
         return self.acquired(source, files)
 
-    def inspect_model(self, key: str) -> tuple[str, str]:
+    def inspect_model(self, key: str) -> tuple[str, Scan]:
         record = self.catalog.get(key)
         if record.kind != Kind.MODEL:
             raise Problem(Reason.INVALID, "Expected a model")
@@ -182,7 +182,22 @@ class Models:
             scan = self.acquired(source, files)
         else:
             scan = self.inspect(source)
-        return str(payload["proof"]), digest(asdict(scan))
+        return str(payload["proof"]), scan
+
+    def variant(self, key: str) -> Variant:
+        if self.catalog.get(key).kind != Kind.VARIANT:
+            raise Problem(Reason.INVALID, "Expected a model variant")
+        parents = [r for r in self.catalog.consumers(key) if r.kind == Kind.MODEL]
+        if not parents:
+            raise Problem(Reason.MISSING, "No registered source for variant")
+        for parent in parents:
+            _, scan = self.inspect_model(parent.id)
+            if scan.blockers:
+                continue
+            for candidate in scan.variants:
+                if _key(self.store, "variant", digest(asdict(candidate))) == key:
+                    return candidate
+        raise Problem(Reason.CHANGED, "Selected model variant changed", key, "Review registration")
 
     def perform(self, step: Step, intent: str, *, recover: bool = False) -> Options:
         if step.kind == "download":

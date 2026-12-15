@@ -4,6 +4,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
 from llm_recipes.application.catalog import Kind
@@ -88,7 +89,7 @@ class Launcher:
             materials.plan,
             spawn or launch,
             materials.execute,
-            materials.observe,
+            materials.recover,
         )
 
     def authenticate(self) -> None:
@@ -97,19 +98,30 @@ class Launcher:
     def run_worker(self, job_id: str, revision: int) -> Job:
         return self.operations(job_id=job_id).run(job_id, revision)
 
+    @staticmethod
+    def _check_release(materials: Materials, key: str) -> str:
+        return materials.release(key).sha256
+
     def _checks(self, scope: str, target: str) -> tuple[Check, ...]:
-        if scope == "model" and target:
+        if scope == "job" and target:
+            return (Check("job", lambda: self.jobs.inspect_job(target).state),)
+        if scope in ("model", "runtime") and target:
             try:
-                expected, observed = self.materials(self.store.identity()).models.inspect_model(
-                    target
+                materials = self.materials(self.store.identity())
+                if scope == "model":
+                    expected, scan = materials.models.inspect_model(target)
+                    return (Check("model", lambda: digest(asdict(scan)), expected),)
+                releases = materials.family(target)
+                return tuple(
+                    Check(f"bundle:{r.label}", partial(self._check_release, materials, r.id))
+                    for r in releases
                 )
             except Problem as exc:
 
                 def failure(error: Problem = exc) -> str:
                     raise error
 
-                return (Check("model", failure),)
-            return (Check("model", lambda: observed, expected),)
+                return (Check(scope, failure),)
         checks = (
             Check("store", self.store.identity),
             *self.host.checks(self.store.roots.data, optional_tools=("pi", "betterbench")),
@@ -163,6 +175,8 @@ class Launcher:
                 )
                 for job in self.jobs.recent()
             )
+        if scope in (Workspace.MODELS, Workspace.RUNTIMES):
+            return self.materials(store).inventory(Kind(scope.value.removesuffix("s")))
         if scope == Workspace.INSTANCES:
             self.docker.inventory(self.docker.access())
         return tuple(
