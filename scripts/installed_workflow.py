@@ -1,9 +1,11 @@
 """CPU-only smoke driver for the isolated wheel, without a development import path."""
 
+import asyncio
 import hashlib
 import json
 import struct
 import sys
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from dataclasses import replace
 from io import StringIO
@@ -122,6 +124,75 @@ def isolation(event: str, args: tuple[object, ...]) -> None:
         raise AssertionError("Checkout access from installed workflow")
 
 
+async def launch_from_profile(
+    app: Launcher, profile: str, digest: str, recover: Callable[[str], None]
+) -> None:
+    from textual.widgets import Static
+
+    from llm_recipes.tui.app import LauncherApp
+    from llm_recipes.tui.reviews.view import ReviewScreen
+
+    ui = LauncherApp(
+        app,
+        instances=app.instances(),
+        profiles=app.editor(),
+        runtimes=app.runtimes(),
+        operations=app.operations(spawn=lambda *_: None),
+    )
+    async with asyncio.timeout(15), ui.run_test(size=(80, 24)) as pilot:
+
+        async def settle() -> None:
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+
+        await settle()
+        assert ui.table.selected
+        assert ui.table.selected.key == profile
+        assert "Prepared" in ui.table.selected.state
+        await pilot.press("enter")
+        await settle()
+        await pilot.press("v")
+        await settle()
+        facts = str(ui.screen.query_one("#profile-facts", Static).content)
+        assert "Preview only" in facts
+        assert "installed-api" in facts
+        await pilot.press("escape")
+        await settle()
+        await pilot.press("g")
+        await settle()
+        review = ui.screen
+        assert isinstance(review, ReviewScreen)
+        assert review.submission
+        assert review.submission.review.digest == digest
+        assert await pilot.click("#review-start")
+        await settle()
+        assert review.receipt
+        job = app.jobs.inspect_job(review.receipt.job_id)
+        assert job.state == JobState.QUEUED
+        assert job.review.target == profile
+        recover(job.id)
+        await pilot.press("j")
+        await settle()
+        assert ui.screen.id == "job"
+        assert job.id in str(ui.screen.query_one("VerticalScroll Static", Static).content)
+        await pilot.press("v")
+        await settle()
+        assert ui.screen.id == "logs"
+        logs = ui.export_screenshot().replace("&#160;", " ")
+        assert f"Launch: {profile} r1" in logs
+        assert "127.0.0.1:5190" in logs
+        assert "loading" in logs
+        assert "ready" in logs
+        await pilot.press("escape")
+        await settle()
+        assert ui.screen.id == "job"
+        await pilot.press("escape")
+        await settle()
+        assert ui.table.selected
+        assert ui.table.selected.key == profile
+        assert len(ui.screen_stack) == 1
+
+
 def workflow(home: Path, phase: str, family: str) -> None:
     from llm_recipes.benchmarks.installation import Tool
     from llm_recipes.infrastructure.consumer import Consumer
@@ -196,7 +267,8 @@ def workflow(home: Path, phase: str, family: str) -> None:
         else:
             model = home / "selected.rad"
         prior = catalog.list(Kind.VARIANT)
-        finish(submit("model", "models", "add", str(model)))
+        (candidate,) = invoke("models", "scan", str(model))["variants"]
+        finish(submit("model", "models", "add", str(model), "--variant", candidate["key"]))
         (variant,) = [v for v in catalog.list(Kind.VARIANT) if v not in prior]
         install = ("runtimes", "install", str(source), "--digest")
         sha = sys.argv[4]
@@ -250,12 +322,16 @@ def workflow(home: Path, phase: str, family: str) -> None:
     repeat = invoke("--offline", "prepare", profile_id)
     assert not repeat["steps"]
     assert not repeat["blockers"]
-    runner.lost = "start"
-    start = submit("serve", "start", profile_id)
-    uncertain = app.run_worker(start, 1)
-    assert uncertain.state == JobState.UNCERTAIN
-    runner.lost = ""
-    assert invoke("jobs", "reconcile", start)["state"] == "succeeded"
+
+    def interrupt_start(start: str) -> None:
+        runner.lost = "start"
+        uncertain = app.run_worker(start, 1)
+        assert uncertain.state == JobState.UNCERTAIN
+        runner.lost = ""
+        assert invoke("jobs", "reconcile", start)["state"] == "succeeded"
+
+    digest = invoke("start", profile_id, "--dry-run")["digest"]
+    asyncio.run(launch_from_profile(app, profile_id, digest, interrupt_start))
     assert runner.effects.count("start") == 1 + int(family == "strata")
     (instance,) = invoke("instances", "list")["rows"]
     assert instance["state"] == "Ready"

@@ -13,8 +13,8 @@ The following contracts govern the implementation lanes. Commands appear in help
 | Intent | Syntax |
 | --- | --- |
 | Storage and inspection | `init`, `doctor [--profile ID]`, `tui` |
-| Models | `models list`, `models add PATH`, `models acquire MANIFEST.json` |
-| Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes build RELEASE` |
+| Models | `models list`, `models scan PATH`, `models add PATH [--variant FINGERPRINT]`, `models copy PATH [--variant FINGERPRINT]`, `models acquire MANIFEST.json` |
+| Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes versions FAMILY`, `runtimes compare RELEASE`, `runtimes build RELEASE`, `runtimes provision RELEASE`, `runtimes verify RELEASE --installation ID --profile PROFILE` |
 | Profiles | `profiles list`, `profiles devices`, `profiles show ID`, `profiles create`, `profiles edit ID --revision N`, `profiles duplicate ID --revision N --name NAME`, `profiles remove ID --revision N`, `profiles export ID --output FILE`, `profiles import FILE` |
 | Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances list`, `logs INSTANCE [--limit N]`, `connect INSTANCE`, `stop INSTANCE` |
 | Clients | `clients pi INSTANCE [--revision N]`, `endpoints list`, `endpoints release port:PORT --revision N`, `endpoints rebind port:PORT --revision N --profile ID --profile-revision N`, `endpoints reconcile port:PORT --revision N` |
@@ -28,7 +28,9 @@ IDs are stable resource keys, never display names. A new review is required for 
 
 ## Local registration and acquisition
 
-Use `models add PATH` for a local file or directory. Check the candidate formats, architectures, quantization, missing shards and duplicate bytes. The operation registers external references. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
+Use `models scan PATH` on the selected local file or directory. Check the formats, architectures, quantization, missing shards and duplicate bytes. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
+
+Use `models copy PATH` with the same selection to store verified bytes in managed storage instead. Without `--variant`, the review covers the complete scan and refuses any blockers. A fingerprint selects inspected files; it is not the registered variant ID used by a profile. Neither operation authorizes a source deletion.
 
 For `models acquire MANIFEST.json`, supply an independently verified set of public HTTPS files. Each name is a single filename, not a relative path. Each size is an exact byte count. Supply the SHA-256 of the file body, not an ETag. This example illustrates the schema; it is not a downloadable model:
 
@@ -41,6 +43,10 @@ Do not include secrets in paths or URLs. Redirects, credentials, query strings a
 Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. External registration rejects marked downloads, including incomplete transfers and aliases. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
 
 `runtimes install BUNDLE --digest SHA256` accepts a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
+
+Use `runtimes versions FAMILY` with the family ID from `runtimes list`. `runtimes compare RELEASE` shows the hypothetical effect of switching profiles, without saving changes. Only exact registered releases are available. There is no trusted latest feed or prebuilt final image source. Radiance is pinned only.
+
+`runtimes provision RELEASE [--strategy automatic|build|prebuilt]` reviews an image independently of models. Automatic can reuse a verified local installation or plan a local build. Prebuilt is blocked, not a fallback to Build. Add `--verify PROFILE` once for each temporary verification target. To verify an existing image without rebuilding, use `runtimes verify RELEASE --installation ID --profile PROFILE` and repeat `--profile` as needed. The release, profile revisions and installation must match. These commands do not change a profile's pin.
 
 To stage Strata from an audited source distribution of the runtime, set `STRATA_SOURCE` to its physical directory and use the Python interpreter that has the matching launcher installed:
 
@@ -67,7 +73,16 @@ llm-recipes profiles create --name Local --model "$VARIANT" --release "$RELEASE"
 
 Use `--assets '{"projector":"VARIANT_ID"}'` to select an auxiliary asset. Enable it explicitly in the settings. `--installation ID` pins an existing installation. `profiles edit` accepts the same fields. Omit a field to keep it. Each supplied JSON object replaces that entire mapping. Specify `--installation ''` to clear a pin. Use the current revision for edits, duplication and removal. These commands change references only. They do not prepare resources or change a running instance.
 
-Export to a new file. Import checks the portable requirements and returns a draft or blockers without saving, downloading or starting anything. Inspect the matched local IDs and use `profiles create` to save a new profile.
+The CLI exports to a new file only. Import checks portable requirements and returns a draft or blockers without saving, downloading or starting anything. Inspect the matched local IDs and use `profiles create` to save a new profile.
+
+### Profiles in the terminal
+
+1. On **Profiles**, press `n` for a new draft or `o` to import a portable document. Use `Ctrl+L` to register an existing model and `Ctrl+T` to register a trusted bundle without discarding the draft. Review each Job and return with Esc.
+2. Choose a model (`F2`), runtime release (`F3`) and device (`F4`). Set the name, API ID, port and context. Use `F5` for runtime settings. `F6` applies Compact where supported and preserves explicit overrides. `F11` compares registered variants against this draft. It can read large files. Choosing a different model requires an explicit selection.
+3. `Ctrl+S` saves references and settings. `p` reviews preparation; `g` reviews Start separately. In Details, `v` previews the launch without granting authority. Start rechecks the saved revision and inputs. Use **View job** and then **View instance** to inspect the exact launch. Container creation does not prove inference readiness.
+4. Use `x` to export the selected revision. Supply an absolute path and press `Ctrl+S`. For an existing portable document, check the destination and choose **Replace file** separately. Back preserves the file. The launcher refuses unknown content, linked files, unsafe permissions, registered artifacts and protected storage. Do not edit the destination concurrently. The final filesystem rename assumes cooperating writers. If publication is uncertain, inspect the file and any private stage before proceeding.
+
+Use `Ctrl+P` for contextual Help, including inside a text field, and `Ctrl+O` for overflow actions where offered. See the [action reference](ui/actions.md) and [navigation diagram](ui/navigation.md).
 
 ## Preparation and retry
 
