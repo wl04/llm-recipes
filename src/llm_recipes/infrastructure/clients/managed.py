@@ -149,11 +149,12 @@ class Clients:
             ("file_revision", edit.revision),
             ("file_change", edit.changes),
         )
-        return (
-            Step(op, request.target, fields, access=("private-backup", "client-write")),
-            entry,
-            edit,
-        )
+        access: tuple[str, ...] = ("private-backup", "client-write")
+        if op == "clients.pi":
+            access = ("docker", "loopback", *access)
+        elif op == "endpoints.rebind":
+            access = ("docker", *access)
+        return Step(op, request.target, fields, access=access), entry, edit
 
     def plan(self, request: Request) -> Review:
         step, _, _ = self._resolve(request)

@@ -3,14 +3,54 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from textual.widgets import Static
 
-from llm_recipes.application.contracts import JobState, Workspace
+from llm_recipes.application.contracts import JobState, Request, Workspace
 from llm_recipes.bootstrap import Launcher
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.processes import Result
 from tests.instances.external import External
 from tests.instances.test_clients import bound
 from tests.instances.test_lifecycle import prepared, start
+from tests.instances.test_reuse import EngineHost
+from tests.instances.test_runtime import approve, preview
 from tests.tui.instances.test_managed import activate, interface, settle
+from tests.tui.shell.test_shell import rendered
+
+
+def test_jobs_shows_foreground_command_when_queued_pi_edit_lacks_detached_access(
+    tmp_path: Path,
+) -> None:
+    run = EngineHost(cached=True)
+    backend, profile = prepared(tmp_path, run)
+    instance = start(backend, profile)
+    path = tmp_path / ".pi/agent/models.json"
+    path.parent.mkdir(mode=0o700, parents=True)
+    review = preview(backend, Request("clients.pi", instance.key))
+    key = approve(backend, review, "pi")
+
+    def denied(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        if argv[0] == "/usr/bin/sudo":
+            return Result(1, err="sudo: a password is required")
+        return run(argv, foreground=foreground)
+
+    detached = replace(backend, docker=replace(backend.docker, run=denied))
+    with pytest.raises(Problem) as refusal:
+        detached.run_worker(key, 1)
+    assert refusal.value.reason == Reason.INTERACTIVE
+    assert backend.jobs.inspect_job(key).state == JobState.QUEUED
+    ui = interface(backend)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(120, 30)) as pilot:
+            await activate(pilot, False, "", "alt+5")
+            await activate(pilot, False, "", "enter")
+            assert f"jobs resume {key} --revision 1 --foreground" in rendered(ui)
+
+    asyncio.run(exercise())
+    assert "docker" in review.steps[0].access
+    assert not path.exists()
 
 
 def finish(app: Launcher, operation: str) -> None:
@@ -71,6 +111,7 @@ def test_rebind_and_release_use_reservation_after_stop_and_profile_removal(tmp_p
             summary = str(ui.screen.query_one("#review-summary", Static).content)
             assert "4096" in summary
             assert "llm-recipes-5190" in summary
+            assert "docker" in summary
 
             await activate(pilot, True, "#review-rebind")
             finish(backend, "endpoints.rebind")
@@ -79,6 +120,9 @@ def test_rebind_and_release_use_reservation_after_stop_and_profile_removal(tmp_p
             backend.profiles().remove(profile.id, 2)
             await activate(pilot, True, "#review-back")
             await activate(pilot, True, "#endpoints-release")
+            release = str(ui.screen.query_one("#review-summary", Static).content)
+            assert "client-write" in release
+            assert "docker" not in release
             await activate(pilot, True, "#review-release")
             finish(backend, "endpoints.release")
 
