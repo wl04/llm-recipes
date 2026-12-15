@@ -9,9 +9,9 @@ from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.infrastructure.database.endpoints import Endpoints
-from tests.instances.external import External
+from tests.instances.external import IMAGE, External
 from tests.instances.test_prepare import selected
-from tests.instances.test_runtime import IMAGE, approve, preview
+from tests.instances.test_runtime import approve, preview
 
 
 def ready(port: int, path: str, body: bytes) -> bytes:

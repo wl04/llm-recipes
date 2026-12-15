@@ -12,7 +12,59 @@ from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.processes import Result
 from tests.adapters.strata.fixture import write_pack
-from tests.instances.test_runtime import RuntimeHost
+
+BASE = "sha256:" + "a" * 64
+IMAGE = "sha256:" + "b" * 64
+
+
+@dataclass
+class RuntimeHost:
+    base: bool = False
+    build: str = ""
+    bundle: str = ""
+    lose_build: bool = False
+    effects: list[str] = field(default_factory=list)
+
+    def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        assert not foreground
+        assert argv[:5] == (
+            "/usr/bin/docker",
+            "--config",
+            "/proc/self",
+            "--host",
+            "unix:///var/run/docker.sock",
+        )
+        args = argv[5:]
+        if args[0] == "info":
+            return Result(0, "daemon-a 28.1.0")
+        if args[:2] == ("image", "inspect"):
+            if "@sha256:" in args[-1]:
+                if not self.base:
+                    return Result(1, err="Error: No such image: missing")
+                return Result(0, f"{BASE} linux/amd64")
+            assert args[-1] == IMAGE
+            if args[-2] == "{{.Id}}":
+                return Result(0, IMAGE)
+            return Result(0, f"{IMAGE} linux/amd64 {self.bundle} {self.build}")
+        if args[:2] == ("image", "pull"):
+            assert "@sha256:" in args[-1]
+            self.effects.append("pull")
+            self.base = True
+            return Result(0)
+        if args[:2] == ("image", "ls"):
+            return Result(0, IMAGE if self.build and self.build in args[-1] else "")
+        if args[0] == "build":
+            assert self.base
+            assert (Path(args[-1]) / "Dockerfile").is_file()
+            assert "--pull=false" in args
+            self.effects.append("build")
+            labels = dict(a.split("=", 1) for a in args if a.startswith("llm-recipes."))
+            self.bundle, self.build = labels["llm-recipes.bundle"], labels["llm-recipes.operation"]
+            if self.lose_build:
+                raise Problem(Reason.UNAVAILABLE, "Build reply lost")
+            return Result(0, IMAGE)
+        raise AssertionError(args)
+
 
 DEVICE = GPU(
     "host", "0000:04:00.0", "0x7550", 42, "gfx1201", 16 << 30, "/dev/dri/renderD130", (44, 109)

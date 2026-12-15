@@ -15,9 +15,10 @@ The following contracts govern the implementation lanes. Commands appear in help
 | Storage and inspection | `init`, `doctor [--profile ID]`, `tui` |
 | Models | `models list`, `models add PATH`, `models acquire MANIFEST.json` |
 | Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes build RELEASE` |
-| Profiles | `profiles create NAME --model ID --runtime ID`, `profiles export ID --output FILE`, `profiles import FILE` |
-| Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances logs ID`, `instances stop ID` |
-| Evidence | `verify INSTANCE`, `benchmark INSTANCE [--preset NAME]` |
+| Profiles | `profiles list`, `profiles devices`, `profiles show ID`, `profiles create`, `profiles edit ID --revision N`, `profiles duplicate ID --revision N --name NAME`, `profiles remove ID --revision N`, `profiles export ID --output FILE`, `profiles import FILE` |
+| Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances list`, `logs INSTANCE [--limit N]`, `connect INSTANCE`, `stop INSTANCE` |
+| Clients | `clients pi INSTANCE [--revision N]`, `endpoints list`, `endpoints release port:PORT --revision N`, `endpoints rebind port:PORT --revision N --profile ID --profile-revision N`, `endpoints reconcile port:PORT --revision N` |
+| Evidence | `verify INSTANCE [--streaming] [--images] [--tools]`, `benchmark INSTANCE [--preset NAME]` |
 | Jobs | `jobs list`, `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID`, `jobs reconcile ID`, `jobs retry ID [--revision N]` |
 
 IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused default, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.
@@ -38,6 +39,19 @@ Managed downloads require a private local filesystem with hard links, advisory l
 
 `runtimes install BUNDLE --digest SHA256` accepts a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
 
+## Local profiles
+
+Use `models list` for variant IDs, `runtimes list` for release IDs and `profiles devices` for GPU claims. A runtime family is not a release. Use an API model ID, not a display label. For example:
+
+```sh
+llm-recipes profiles create --name Local --model "$VARIANT" --release "$RELEASE" \
+  --device "$DEVICE" --port 5190 --served-id local-api --settings '{"context":8192}'
+```
+
+Use `--assets '{"projector":"VARIANT_ID"}'` to select an auxiliary asset. Enable it explicitly in the settings. `--installation ID` pins an existing installation. `profiles edit` accepts the same fields. Omit a field to keep it. Each supplied JSON object replaces that entire mapping. Specify `--installation ''` to clear a pin. Use the current revision for edits, duplication and removal. These commands change references only. They do not prepare resources or change a running instance.
+
+Export to a new file. Import checks the portable requirements and returns a draft or blockers without saving, downloading or starting anything. Inspect the matched local IDs and use `profiles create` to save a new profile.
+
 ## Preparation and retry
 
 `prepare PROFILE` previews the prerequisites of one exact profile revision. `--verify PROFILE` adds one temporary verification target. Repeat the option for additional targets on the same image. Preparation alone does not start a server or run tests. `runtimes build RELEASE` is a separate build-only request with its own approval. These operations require a registered engine provider; the launcher refuses unsupported targets rather than choosing another engine.
@@ -51,6 +65,16 @@ In **Profiles**, select a preparable row and press `p`. Use **Resources & detail
 In **Runtimes**, select a family and press `b` for **Build only**. Choose an exact release, inspect the build steps, then select **Approve build only**. This operation does not require a profile or a model. Build only is never a fallback for a blocked preparation.
 
 Use `jobs retry ID --revision N` or **Jobs → Review failed…** for a confirmed failure. Review the recalculated costs and submit separately. Retry does not run the remaining unstarted steps. If a failed producer or a required input changed, review the full operation instead. The launcher retains the parent detail while an admitted retry needs it.
+
+## Running services and client bindings
+
+Review `start PROFILE --dry-run` after preparation. Check the image, mounts, arguments, device and loopback port. A bridge permits outbound traffic. A copied Docker command bypasses managed protections. Check the admitted Job and `instances list` for the exact instance ID. **Ready** means the service advertised the expected model. `verify INSTANCE` separately tests inference with an exclusive consumer lease. Request only supported extra checks. It does not measure speed or stop the borrowed instance.
+
+Use `connect INSTANCE` for live identity-checked discovery and curl and Python examples. `logs INSTANCE` reads a bounded tail. In **Instances**, Enter opens Logs; Back returns without stopping. A reviewed `stop INSTANCE` acts on the original launch even after a profile edit. Do not retry an uncertain start: reconcile its Job.
+
+Pi is optional. `clients pi INSTANCE` reviews a separate change to `~/.pi/agent/models.json` under the account home. The parent directory must be private. Do not run concurrent unmanaged editors. Existing unrelated providers are preserved. A private backup can contain secrets. Protect it as carefully as the original. The stable provider key is `llm-recipes-PORT`.
+
+A managed reservation survives Stop. Inspect `endpoints list` for the current revision. Release removes the managed provider before freeing the port. Rebind requires a different prepared service on the same port and an explicit review. Reconcile an interrupted edit before reusing the port. These reservations constrain the launcher, not unrelated host processes. Recheck live identity before use.
 
 ## Recover an interrupted submission
 

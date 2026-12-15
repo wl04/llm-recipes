@@ -2,12 +2,15 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import zipfile
 from importlib.metadata import version
 from pathlib import Path
+
+from llm_recipes.adapters import strata
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,9 +65,11 @@ def smoke(work: Path) -> None:
     clean = {"PATH": "", "HOME": str(home), "LANG": "C.UTF-8"}
 
     def run(*args: str | Path) -> str:
-        return subprocess.run(
-            args, cwd=home, env=clean, text=True, capture_output=True, timeout=10, check=True
-        ).stdout
+        result = subprocess.run(
+            args, cwd=home, env=clean, text=True, capture_output=True, timeout=25, check=False
+        )
+        assert result.returncode == 0, result.stderr or result.stdout
+        return result.stdout
 
     for args in (("--version",), ("--help",), ("--offline", "--json", "paths")):
         assert run(cli, *args) == run(python, "-I", "-m", "llm_recipes", *args)
@@ -98,7 +103,17 @@ def smoke(work: Path) -> None:
     assert first == second
     assert '"store":' in first
     assert '"jobs":[]' in run(python, "-I", "-c", isolated, "jobs", "list", "--json")
-    run(python, "-I", ROOT / "scripts/installed_workflow.py", home)
+    fixtures = work / "harness"
+    for source in (
+        "scripts/installed_workflow.py",
+        "tests/instances/external.py",
+        "tests/adapters/strata/fixture.py",
+    ):
+        target = fixtures / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / source, target)
+    driver = fixtures / "scripts/installed_workflow.py"
+    run(python, "-I", driver, "inventory", ROOT)
     run(
         python,
         "-I",
@@ -120,6 +135,13 @@ async def check():
 asyncio.run(check())
 """,
     )
+    staged = home / "strata-release"
+    staged.mkdir(mode=0o700)
+    release = strata.stage(ROOT / "runtimes/strata", staged)
+    run(python, "-I", driver, "queue", ROOT, release.sha256)
+    subprocess.run([*install, "--offline", "--no-deps", "--reinstall", wheel], cwd=work, check=True)
+    run(python, "-I", driver, "resume", ROOT)
+    print("Installed Strata CPU workflow, bundle refusal, reinstallation and recovery passed.")
     print("Isolated wheel and sdist inventories, resources and command parity passed.")
 
 
