@@ -4,10 +4,12 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import Finding, Row, Snapshot, Workspace
 from llm_recipes.application.diagnostics import Check, Doctor
 from llm_recipes.domain.contracts import Problem, digest
 from llm_recipes.infrastructure.database import Store, host_authority
+from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.docker import Docker
 from llm_recipes.infrastructure.hardware import LinuxHost
@@ -40,7 +42,7 @@ class Launcher:
         store = ""
         try:
             store = self.store.identity()
-            rows = self._rows(scope)
+            rows = self._rows(scope, store)
             if subject:
                 rows = tuple(row for row in rows if row.key == subject)
         except Problem as exc:
@@ -57,7 +59,7 @@ class Launcher:
         revision = digest([asdict(row) for row in rows])
         return Snapshot(scope, store, revision, time.time(), rows, offline=self.offline)
 
-    def _rows(self, scope: Workspace) -> tuple[Row, ...]:
+    def _rows(self, scope: Workspace, store: str) -> tuple[Row, ...]:
         if scope == Workspace.JOBS:
             return tuple(
                 Row(
@@ -73,14 +75,10 @@ class Launcher:
             )
         if scope == Workspace.INSTANCES:
             self.docker.inventory(self.docker.access())
-        with self.store.read() as db:
-            return tuple(
-                Row(row["id"], str(row["revision"]), row["label"], "Registered")
-                for row in db.execute(
-                    "SELECT id,revision,label FROM resources WHERE kind=? ORDER BY label,id",
-                    (scope.value.removesuffix("s"),),
-                )
-            )
+        return tuple(
+            Row(item.id, str(item.revision), item.label, "Registered")
+            for item in Catalog(self.store, store).list(Kind(scope.value.removesuffix("s")))
+        )
 
 
 def launcher(
