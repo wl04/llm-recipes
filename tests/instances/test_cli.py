@@ -9,8 +9,9 @@ import pytest
 from llm_recipes import bootstrap
 from llm_recipes.application.contracts import JobState, Request
 from llm_recipes.cli import main
-from tests.instances.external import DEVICE, External
+from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_lifecycle import prepared
+from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import preview
 
 
@@ -22,6 +23,23 @@ def call(root: Path, *args: str, status: int = 0) -> dict[str, Any]:
     response: dict[str, Any] = json.loads(output.getvalue())
     assert response["schema"] == 1
     return dict(response["error" if code else "result"])
+
+
+@pytest.mark.parametrize("matched", [True, False])
+def test_import_returns_device_revision_without_internal_gpu_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matched: bool
+) -> None:
+    app, profile = selected(tmp_path, External())
+    monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
+    path = tmp_path / "draft.json"
+    app.editor().export(profile.id, profile.revision, path)
+    if not matched:
+        monkeypatch.setattr(Hardware, "gpus", lambda _host: ())
+
+    result = call(tmp_path, "profiles", "import", str(path))
+
+    assert result["device_revision"] == (str(DEVICE.unique_id) if matched else "")
+    assert "hardware" not in result
 
 
 def test_profiles_expose_revision_checked_edits_and_portable_drafts(

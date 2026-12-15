@@ -102,6 +102,13 @@ def run(app: Launcher, args: argparse.Namespace) -> dict[str, object]:
             app.editor().export(args.id, None, args.output)
             return {"exported": args.id}
         case "import":
-            return asdict(app.editor().load(args.file))
+            imported = app.editor().load(args.file)
+            return {
+                "draft": asdict(imported.draft) if imported.draft else None,
+                "blockers": imported.blockers,
+                "requirements": imported.requirements,
+                "matches": imported.matches,
+                "device_revision": imported.device_revision,
+            }
         case _:
             raise Problem(Reason.INVALID, "Unknown profile command")
