@@ -44,19 +44,19 @@ class ManagedImages:
             ("release_id", release),
             ("sources", canonical(build.network)),
         )
+        key = digest(("installation", bundle.sha256, engine.endpoint, engine.daemon))
         content = Need("bundle", f"bundle:{bundle.sha256}", State.VERIFIED, proof=bundle.sha256)
         needs = [content]
         for reference in bundle.bases:
             pull = Step(
                 "pull-base",
                 reference,
-                (*scope, ("transfer_unknown", True)),
+                (*scope, ("installation", key), ("transfer_unknown", True)),
                 size=32 * _GIB,
                 access=("docker", "network"),
                 allow_reuse=True,
             )
             needs.append(Need("base", reference, State.MISSING, pull, scratch=32 * _GIB))
-        key = digest(("installation", bundle.sha256, engine.endpoint, engine.daemon))
         step = Step(
             "build-image",
             key,
@@ -79,6 +79,8 @@ class ManagedImages:
             tuple(needs),
             identity,
             warnings=(
+                "For an installed runtime, verified bases show build provenance, "
+                "not local availability.",
                 "Unmeasured Docker provisioning allowance: 32 GiB each for base and scratch, "
                 "64 GiB each for image and build scratch. Actual usage can exceed this estimate.",
             ),
@@ -99,40 +101,77 @@ class ManagedImages:
             raise
         return Output(work.step.target, image.removeprefix("sha256:"), work.identity)
 
-    def installation(self, key: str, engine: Engine) -> tuple[Resource, str]:
-        record = self.materials.models.catalog.get(key)
+    def _closure(self, release: str, bundle: Bundle, engine: Engine, bases: object) -> Work:
+        if not isinstance(bases, dict) or bases.keys() != set(bundle.bases):
+            raise Problem(Reason.CHANGED, "Missing or unexpected build provenance")
+        content, *pulls, runtime = self.target(release, bundle, engine).needs
+        pins = [Output(content.key, content.proof)]
+        for base in pulls:
+            proof = bases[base.key]
+            if not isinstance(proof, str) or not base.producer:
+                raise Problem(Reason.CHANGED, "Invalid base image evidence", base.key)
+            pins.append(Output(base.key, proof, Work(base.producer, ()).identity))
+        if not runtime.producer:
+            raise Problem(Reason.CHANGED, "Missing build recipe")
+        return Work(runtime.producer, tuple(pins))
+
+    def _verify(self, record: Resource, engine: Engine) -> tuple[str, Work]:
         if record.kind != Kind.INSTALLATION or not record.ownership:
             raise Problem(Reason.CHANGED, "Not a managed runtime installation")
         receipt = document(record.ownership.encode())
         raw = document(record.payload.encode())
-        operation, bundle = receipt.get("operation"), raw.get("bundle")
+        operation = receipt.get("operation")
+        release = dict(record.inputs).get("release")
         if (
             receipt.get("store") != self.materials.models.store
             or raw.get("daemon") != engine.daemon
             or raw.get("endpoint") != engine.endpoint
             or not isinstance(operation, str)
-            or not isinstance(bundle, str)
+            or not release
+            or record.inputs != (("release", release),)
         ):
             raise Problem(Reason.CHANGED, "Installation scope changed")
-        image = self.docker.built(engine, bundle, operation)
+        bundle = self.materials.release(release)
+        closure = self._closure(release, bundle, engine, raw.get("bases"))
+        if (
+            raw.get("bundle") != bundle.sha256
+            or record.id != closure.step.target
+            or raw.get("producer") != closure.identity
+        ):
+            raise Problem(Reason.CHANGED, "Build inputs differ from installed image")
+        image = self.docker.built(engine, bundle.sha256, operation)
         if image != raw.get("image"):
             raise Problem(Reason.CHANGED, "Installed runtime image changed")
+        return image, closure
+
+    def installation(self, key: str, engine: Engine) -> tuple[Resource, str]:
+        record = self.materials.models.catalog.get(key)
+        image, _ = self._verify(record, engine)
         return record, image
 
     def inspect(self, work: Work) -> Output | None:
-        engine = self._engine(work.step)
-        if work.step.kind == "pull-base":
-            return self._base(work, engine)
-        if work.step.kind != "build-image":
+        step = work.step
+        engine = self._engine(step)
+        if step.kind not in ("pull-base", "build-image"):
             raise Problem(Reason.INVALID, "Unexpected image operation")
+        pull = step.kind == "pull-base"
+        key = dict(step.inputs).get("installation") if pull else step.target
+        if not isinstance(key, str):
+            raise Problem(Reason.INVALID, "Missing installation scope")
         try:
-            self.materials.models.catalog.get(work.step.target)
+            record = self.materials.models.catalog.get(key)
         except Problem as exc:
             if exc.reason == Reason.MISSING:
-                return None
+                return self._base(work, engine) if pull else None
             raise
-        record, image = self.installation(work.step.target, engine)
-        if document(record.payload.encode()).get("producer") != work.identity:
+        image, closure = self._verify(record, engine)
+        if pull:
+            for pin in closure.inputs[1:]:
+                if pin.key == step.target:
+                    work.require(pin)
+                    return pin
+            raise Problem(Reason.CHANGED, "Unexpected base image", step.target)
+        if closure != work:
             raise Problem(Reason.CHANGED, "Build inputs differ from installed image")
         return Output(record.id, image.removeprefix("sha256:"), work.identity)
 
@@ -149,8 +188,8 @@ class ManagedImages:
             return base
         release = str(dict(step.inputs)["release_id"])
         bundle = self.materials.release(release)
-        reviewed = self.target(release, bundle, engine)
-        if reviewed.needs[-1].producer != step or work.inputs[0].proof != bundle.sha256:
+        bases = {pin.key: pin.proof for pin in work.inputs[1:]}
+        if self._closure(release, bundle, engine, bases) != work:
             raise Problem(Reason.CHANGED, "Build closure changed")
         if recover:
             image = self.docker.built(engine, bundle.sha256, operation)
@@ -176,6 +215,7 @@ class ManagedImages:
                     "image": image,
                     "producer": work.identity,
                     "bundle": bundle.sha256,
+                    "bases": bases,
                 }
             ),
             (("release", release),),

@@ -1,11 +1,12 @@
 """Order exact resource prerequisites and budget sequential preparation effects."""
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
 
 from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical, digest
+from llm_recipes.domain.json_input import document, fields
 
 
 class State(StrEnum):
@@ -136,7 +137,27 @@ class Work:
 
     @property
     def identity(self) -> str:
-        return digest(asdict(self))
+        """Bind immutable outputs to the engine scope, leaving full access in the approval."""
+        step = self.step
+        options = dict(step.inputs)
+        if step.kind not in ("pull-base", "build-image", "convert") or "engine" not in options:
+            return digest(asdict(self))
+        raw = options["engine"]
+        if not isinstance(raw, str):
+            raise Problem(Reason.INVALID, "Invalid engine evidence")
+        keys = {"endpoint", "daemon", "route", "version"}
+        engine = fields(document(raw.encode()), keys, "engine")
+        version = engine.pop("version")
+        if (
+            engine.pop("route") not in ("direct", "cached")
+            or not isinstance(version, str)
+            or not re.fullmatch(r"[0-9]{1,3}\.[0-9]+\.[0-9]+[a-zA-Z0-9.+~-]*", version)
+            or not all(isinstance(v, str) and v.strip() for v in engine.values())
+        ):
+            raise Problem(Reason.INVALID, "Invalid engine evidence")
+        options["engine"] = canonical(engine)
+        producer = replace(step, inputs=tuple(options.items()))
+        return digest(asdict(Work(producer, self.inputs)))
 
     def require(self, result: Output) -> None:
         if result.key != self.step.target or result.producer != self.identity:

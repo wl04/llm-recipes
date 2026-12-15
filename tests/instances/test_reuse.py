@@ -1,0 +1,194 @@
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import pytest
+
+from llm_recipes.application.contracts import JobState, Request
+from llm_recipes.application.verification import Verifier
+from llm_recipes.domain.contracts import Problem, Reason, Step, canonical
+from llm_recipes.domain.preparation import Work
+from llm_recipes.infrastructure.processes import Result
+from tests.instances.external import IMAGE, External, Process
+from tests.instances.test_lifecycle import prepared
+from tests.instances.test_prepare import selected
+from tests.instances.test_runtime import approve, preview
+from tests.instances.test_temporary import verify
+from tests.instances.test_verification import API
+
+
+@dataclass
+class EngineHost(External):
+    version: str = "28.1.0"
+    cached: bool = False
+    prune_after_build: bool = False
+    base_queries: int = 0
+
+    def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        elevated = argv[0] == "/usr/bin/sudo"
+        if elevated:
+            argv = argv[4:]
+        if argv[5] == "info":
+            if self.cached and not elevated:
+                return Result(1, err="permission denied")
+            return Result(0, f"daemon-a {self.version}")
+        if argv[5:7] == ("image", "inspect") and "@sha256:" in argv[-1]:
+            self.base_queries += 1
+        result = super().__call__(argv, foreground=foreground)
+        if self.prune_after_build and argv[5] == "build":
+            self.base = False
+        return result
+
+
+def test_prepare_reuses_installation_offline_when_build_base_is_pruned(tmp_path: Path) -> None:
+    run = EngineHost()
+    app, profile = prepared(tmp_path, run)
+    offline = replace(app, offline=True)
+    run.base = False
+    run.base_queries = 0
+
+    preparation = preview(offline, Request("prepare", profile.id))
+    build = preview(offline, Request("runtimes.build", profile.draft.release))
+    launch = preview(offline, Request("instances.start", profile.id))
+
+    assert not preparation.steps
+    assert not preparation.blockers
+    assert not build.steps
+    assert not build.blockers
+    assert not launch.blockers
+    assert IMAGE in str(launch.steps[0].inputs)
+    assert run.base_queries == 0
+    assert run.effects == ["pull", "build", "create", "start"]
+
+
+def test_prepare_refuses_changed_image_labels_when_build_base_is_pruned(tmp_path: Path) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    run.base = False
+    run.bundle = "f" * 64
+
+    with pytest.raises(Problem) as error:
+        preview(app, Request("prepare", profile.id))
+
+    assert error.value.reason == Reason.CHANGED
+
+
+def test_inspect_refuses_historical_base_when_build_recipe_changes(tmp_path: Path) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    run.base = False
+    images = app.runtime(app.materials(app.store.identity())).native.images
+    changed = replace(images, describe=lambda b: replace(images.describe(b), recipe="other"))
+    target = changed.resolve(Request("runtimes.build", profile.draft.release))
+    pull = next(need.producer for need in target.needs if need.role == "base")
+    assert pull
+
+    with pytest.raises(Problem) as error:
+        changed.inspect(Work(pull, ()))
+
+    assert error.value.reason == Reason.CHANGED
+
+
+@pytest.mark.parametrize("change", ["version", "route"])
+def test_prepare_reuses_verified_outputs_only_on_fresh_review_after_access_change(
+    tmp_path: Path, change: str
+) -> None:
+    run = EngineHost()
+    app, profile = prepared(tmp_path, run)
+    request = Request("prepare", profile.id)
+    previous = preview(app, request)
+    if change == "version":
+        run.version = "28.1.1"
+    else:
+        run.cached = True
+
+    current = preview(app, request)
+    launch = preview(app, Request("instances.start", profile.id))
+
+    assert current.digest != previous.digest
+    assert dict(current.facts)["inputs"] == dict(previous.facts)["inputs"]
+    assert not current.steps
+    assert not current.blockers
+    assert not launch.blockers
+    assert IMAGE in str(launch.steps[0].inputs)
+    assert run.effects == ["pull", "build", "create", "start"]
+
+
+def test_prepare_refuses_pending_approval_when_engine_access_changes(tmp_path: Path) -> None:
+    run = EngineHost()
+    app, profile = selected(tmp_path, run)
+    key = approve(app, preview(app, Request("prepare", profile.id)), "prepare")
+    run.cached = True
+
+    with pytest.raises(Problem) as error:
+        app.run_worker(key, 1)
+
+    assert error.value.reason == Reason.CHANGED
+    assert not run.effects
+
+
+def test_prepare_finishes_temporary_verification_when_base_disappears_after_build(
+    tmp_path: Path,
+) -> None:
+    run = EngineHost(prune_after_build=True)
+    app, profile = selected(tmp_path, run)
+    api = API(listing=b'{"data":[{"id":"local-api"}]}', model="local-api")
+    app = replace(app, verifier=Verifier(api))
+    plan = preview(app, verify(profile.id, profile.id))
+
+    job = app.run_worker(approve(app, plan, "verify"), 1)
+
+    assert job.state == JobState.SUCCEEDED, job.progress
+    assert not run.base
+    assert run.effects.count("build") == 1
+    assert api.requests
+
+
+@pytest.mark.parametrize("version_changed", [False, True])
+def test_retry_runs_only_failed_conversion_after_pruning_build_base(
+    tmp_path: Path, version_changed: bool
+) -> None:
+    def fail(process: Process) -> None:
+        process.exit_code = 1
+
+    run = EngineHost(after=fail)
+    app, profile = selected(tmp_path, run)
+    request = Request("prepare", profile.id)
+    job = app.run_worker(approve(app, preview(app, request), "prepare"), 1)
+    assert job.state == JobState.FAILED
+    run.after = None
+    run.base = False
+
+    if version_changed:
+        run.version = "28.1.1"
+        with pytest.raises(Problem) as error:
+            app.operations().retry_failed(job.id, job.revision)
+        assert error.value.reason == Reason.CHANGED
+        retry = preview(app, request)
+    else:
+        retry = app.operations().retry_failed(job.id, job.revision)
+
+    assert [step.kind for step in retry.steps] == ["convert"]
+    assert app.run_worker(approve(app, retry, "retry"), 1).state == JobState.SUCCEEDED
+    assert run.effects == ["pull", "build", "create", "start", "create", "start"]
+
+
+@pytest.mark.parametrize("kind", ["pull-base", "build-image", "convert"])
+def test_work_identity_binds_exact_scope_and_refuses_invalid_engine_evidence(kind: str) -> None:
+    def identity(**changes: str) -> str:
+        engine = {
+            "daemon": "daemon-a",
+            "endpoint": "unix:///var/run/docker.sock",
+            "route": "direct",
+            "version": "28.1.0",
+            **changes,
+        }
+        return Work(Step(kind, "slot", (("engine", canonical(engine)),)), ()).identity
+
+    producer = identity()
+
+    assert producer != identity(daemon="daemon-b")
+    assert producer != identity(endpoint="unix:///run/docker.sock")
+    assert producer == identity(version="28.1.1", route="cached")
+    for invalid in ({"extra": "unknown"}, {"route": "unknown"}, {"version": ""}):
+        with pytest.raises(Problem):
+            identity(**invalid)
