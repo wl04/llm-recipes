@@ -13,8 +13,9 @@ from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonic
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Output, State, Work, ordered
 from llm_recipes.infrastructure.database.endpoints import Endpoint, Endpoints
-from llm_recipes.infrastructure.docker.policy import Launch, Mount
+from llm_recipes.infrastructure.docker.policy import Launch
 from llm_recipes.infrastructure.docker.receipt import Creation, restore_launch
+from llm_recipes.infrastructure.docker.views import capture, serving_view
 from llm_recipes.infrastructure.preparation import Preparation, Selected
 
 
@@ -150,25 +151,16 @@ class Serving:
         draft = selected.profile.draft
         self.preparation.host.check_port(draft.port)
         image = "sha256:" + inputs[selected.installation].proof
-        mounts = [
-            Mount.capture(Path(f.path), "/model/" + Path(f.name).name)
-            for f in selected.inputs.variant.files
-        ]
+        roots: dict[str, Path] = {}
         refs = dict(draft.references)
         refs["installation"] = selected.installation
         for role, key in selected.conversions:
             record, root = self.preparation.native.verify(key)
             if record.fingerprint != inputs[key].proof:
                 raise Problem(Reason.CHANGED, "Conversion changed before launch")
-            name = "projector.gguf" if role == "projector" else role
-            target = "/draft" if role == "draft" else "/model/" + name
-            mounts.append(Mount.capture(root / name, target))
+            roots[key] = root
             refs["conversion:" + role] = key
-        if selected.draft and "draft" not in dict(selected.conversions):
-            mounts.extend(
-                Mount.capture(Path(f.path), "/draft/" + f.name) for f in selected.draft.files
-            )
-        mounts.append(Mount.capture(selected.inputs.bundle.source, "/runtime"))
+        view = serving_view(selected, self.preparation.native.jobs.store.roots.data)
         launch = Launch(
             "serve",
             "0" * 32,
@@ -176,7 +168,7 @@ class Serving:
             os.getuid(),
             os.getgid(),
             selected.plan.argv,
-            tuple(mounts),
+            capture(view, roots),
             selected.profile.hardware,
             draft.port,
             selected.plan.port,

@@ -18,6 +18,7 @@ from llm_recipes.domain.preparation import Output, Work
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.docker.policy import Launch, Mount
 from llm_recipes.infrastructure.docker.receipt import restore_launch
+from llm_recipes.infrastructure.docker.views import capture, conversion_view
 from llm_recipes.infrastructure.images.managed import ManagedImages
 from llm_recipes.infrastructure.storage.projectors import conversion_input
 
@@ -240,8 +241,8 @@ class Native:
             ):
                 raise Problem(Reason.CHANGED, "Conversion recipe changed")
             root = self._root(operation, create=not recover)
-            mounts = tuple(
-                Mount.capture(Path(f.path), "/model/" + Path(f.name).name) for f in variant.files
+            view = conversion_view(
+                variant.files, bundle.source, self.jobs.store.roots.data, step.target
             )
             launch = Launch(
                 "convert",
@@ -250,7 +251,7 @@ class Native:
                 os.getuid(),
                 os.getgid(),
                 conversion.argv,
-                (*mounts, Mount.capture(bundle.source, "/runtime"), Mount.capture(root, "/output")),
+                capture(view, {step.target: root}),
                 gpu,
             )
             if recover:

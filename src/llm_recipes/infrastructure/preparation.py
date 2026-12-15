@@ -14,6 +14,7 @@ from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Problem, Reason, Step, canonical, digest
 from llm_recipes.domain.preparation import Need, Output, State, Work, ordered
 from llm_recipes.infrastructure.docker.policy import Engine
+from llm_recipes.infrastructure.docker.views import conversion_view, serving_view
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.storage import projectors
 from llm_recipes.infrastructure.storage.native import Native
@@ -117,7 +118,19 @@ class Preparation:
                 access=("docker", "network-none", "gpu") if gpu else ("docker", "network-none"),
                 allow_reuse=True,
             )
-            needs.append(Need("conversion", slot, State.REQUIRED, step, scratch=conversion.scratch))
+            mounts = conversion_view(
+                files, inputs.bundle.source, self.native.jobs.store.roots.data, slot
+            )
+            needs.append(
+                Need(
+                    "conversion",
+                    slot,
+                    State.REQUIRED,
+                    step,
+                    scratch=conversion.scratch,
+                    mounts=mounts,
+                )
+            )
             conversions.append((role, slot))
         effective = dict(profile.effective)
         for role, setting in adapter.assets:
@@ -173,7 +186,8 @@ class Preparation:
                 raise Problem(Reason.CHANGED, "Verification requires the selected runtime", key)
             needs.extend(selected.target.needs)
             step = verification_step(selected)
-            needs.append(Need("verification", step.target, State.REQUIRED, step))
+            mounts = serving_view(selected, self.native.jobs.store.roots.data)
+            needs.append(Need("verification", step.target, State.REQUIRED, step, mounts=mounts))
         return replace(base.target, needs=ordered(tuple(needs)))
 
     def inspect(self, work: Work) -> Output | None:

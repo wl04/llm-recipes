@@ -20,6 +20,16 @@ class State(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class MountPlan:
+    """A slot binds a future source to a specific reviewed conversion output."""
+
+    source: str
+    target: str
+    access: str
+    slot: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Need:
     role: str
     key: str
@@ -30,6 +40,7 @@ class Need:
     partial: int = 0
     reason: str = ""
     remedy: str = ""
+    mounts: tuple[MountPlan, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.role or not self.key or not isinstance(self.state, State):

@@ -15,6 +15,7 @@ type Route = Literal["direct", "cached"]
 LABEL = "llm-recipes.operation"
 ENVIRONMENT = ("HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "HF_HUB_DISABLE_TELEMETRY=1")
 SCRATCH = "/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777"
+WRITABLE = frozenset({"/cache", "/logs", "/output"})
 _MODEL_FILE = re.compile(r"/(?:model|draft)/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,254}")
 _START = ("/runtime/start", "--model", "/model")
 _CONVERT = ("/runtime/convert", "--model", "/model", "--output", "/output")
@@ -64,7 +65,7 @@ class Mount:
 
     @property
     def writable(self) -> bool:
-        return self.target in ("/cache", "/logs", "/output")
+        return self.target in WRITABLE
 
     def binding(self) -> str:
         mode = "" if self.writable else ",readonly"

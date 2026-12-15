@@ -116,7 +116,19 @@ def _resource(entry: dict[str, object]) -> str:
         if name in entry and entry[name] != 0:
             parts.append(f"{name}: {size(entry[name])}")
     parts.extend(str(entry[key]) for key in ("reason", "remedy") if entry.get(key))
-    return plain(" / ".join(parts))
+    lines = [plain(" / ".join(parts))]
+    mounts = entry.get("mounts")
+    if isinstance(mounts, list):
+        for mount in mounts:
+            if isinstance(mount, dict):
+                slot = f" / slot: {mount['slot']}" if mount.get("slot") else ""
+                lines.append(
+                    plain(
+                        f"  {mount.get('source')} → {mount.get('target')} "
+                        f"({mount.get('access')}){slot}"
+                    )
+                )
+    return "\n".join(lines)
 
 
 def _allocation(entry: dict[str, object]) -> str:

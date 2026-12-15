@@ -174,6 +174,7 @@ def _breakdown(item: Need) -> dict[str, object]:
         "bytes": item.producer.size if item.producer else None,
         "partial": item.partial,
         "scratch": item.scratch,
+        **({"mounts": [asdict(m) for m in item.mounts]} if item.mounts else {}),
     }
 
 

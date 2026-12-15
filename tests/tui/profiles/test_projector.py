@@ -62,6 +62,10 @@ def test_projector_selects_pin_and_reviews_same_combined_plan_as_cli(
             assert not screen.submission.review.blockers
             assert pin.url in str(screen.evidence.content)
             assert pin.sha256 in str(screen.evidence.content)
+            evidence = str(screen.evidence.content)
+            assert f"/blobs/{pin.sha256} → /model/vision.gguf (read-only)" in evidence
+            assert "/conversions/{intent} → /output (read-write)" in evidence
+            assert "→ /runtime (read-only)" in evidence
             assert "download" in str(screen.body.content)
             assert "build-image" in str(screen.body.content)
             assert "convert" in str(screen.body.content)

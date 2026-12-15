@@ -369,3 +369,45 @@ def test_retry_blocks_outstanding_projector_download_when_offline(
     assert error.value.reason == Reason.BLOCKED
     assert app.jobs.inspect_submission("offline") is None
     assert transfer.offsets == [0]
+
+
+def test_review_binds_conversion_and_verification_mounts_to_dispatched_views(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External()
+    backend, profile, _ = setup_projector(tmp_path, monkeypatch, run)
+    api = API(listing=b'{"data":[{"id":"local-api"}]}', model="local-api")
+    app = replace(backend, verifier=Verifier(api))
+    review = preview(app, verify(profile.id, profile.id))
+    resources = json.loads(str(dict(review.facts)["resources"]))
+    planned = {row["key"]: row["mounts"] for row in resources if "mounts" in row}
+    steps = [s for s in review.steps if s.kind in ("convert", "verify")]
+    assert set(planned) == {s.target for s in steps}
+    assert not run.effects
+
+    final = app.run_worker(approve(app, review, "mounts"), 1)
+
+    assert final.state == JobState.SUCCEEDED, final.progress
+    roots: dict[str, Path] = {}
+    for step, process in zip(steps, run.processes.values(), strict=True):
+        if step.kind == "convert":
+            roots[step.target] = process.mounts["/output"]
+        bindings = {m["target"]: m for m in planned[step.target]}
+        scratch = bindings.pop("/tmp")
+        assert scratch["source"] == "tmpfs:" + process.value("--tmpfs")
+        assert scratch["access"] == "read-write"
+        assert bindings.keys() == process.mounts.keys()
+        for name, path in process.mounts.items():
+            item = bindings[name]
+            source = item["source"]
+            if item["slot"]:
+                root = roots[item["slot"]]
+                assert root.parent == app.store.roots.data / "conversions"
+                source = source.replace("{intent}", root.name)
+            assert str(path) == source
+            assert item["access"] == ("read-write" if name == "/output" else "read-only")
+            (spec,) = [value for value in process.args if f",dst={name}," in value]
+            assert ("readonly" in spec.split(",")) == (item["access"] == "read-only")
+        if step.kind == "verify":
+            assert {"/model/pack", "/model/projector.gguf"} <= bindings.keys()
+            assert {m["slot"] for m in bindings.values() if m["slot"]} == roots.keys()
