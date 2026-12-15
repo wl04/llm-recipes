@@ -168,6 +168,7 @@ def smoke(work: Path) -> None:
     fixtures = work / "harness"
     for source in (
         "scripts/installed_workflow.py",
+        "scripts/installed_cases.py",
         "tests/instances/external.py",
         "tests/adapters/strata/fixture.py",
         "tests/adapters/tabbyapi/fixture.py",
@@ -219,6 +220,15 @@ asyncio.run(check())
         )
         run(python, "-I", driver, "resume", ROOT, family)
         print(f"Installed {family} CPU workflow, reinstallation, recovery and benchmark passed.")
+    home = work / "shared"
+    home.mkdir(mode=0o700)
+    clean["HOME"] = str(home)
+    run(python, "-I", "-c", isolated, "init", "--json")
+    staged = home / "release"
+    staged.mkdir(mode=0o700)
+    release = strata.stage(ROOT / "runtimes/strata", staged)
+    run(python, "-I", driver, "shared", ROOT, release.sha256)
+    print("Model-free build, shared image, protected cleanup and receipt recovery passed.")
     print("Isolated wheel and sdist inventories, resources and command parity passed.")
 
 

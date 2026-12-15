@@ -418,7 +418,11 @@ if __name__ == "__main__":
     else:
         sys.path.append(str(Path(__file__).resolve().parents[1]))
         selected = sys.argv[3]
-        if selected == "radiance":
+        if sys.argv[1] == "shared":
+            from scripts.installed_cases import exercise as shared_image
+
+            shared_image(Path.home(), selected)
+        elif selected == "radiance":
             from llm_recipes.adapters.radiance import adapter
             from tests.adapters.radiance.fixture import create_model
 
