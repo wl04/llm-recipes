@@ -95,6 +95,8 @@ class Serving:
             str(endpoint.revision),
             state.status,
             bool(endpoint.intent or endpoint.leases),
+            creation.engine.route,
+            creation.engine.version,
             bool(endpoint.clients),
         )
 
@@ -202,25 +204,37 @@ class Serving:
             access=("docker", "gpu", *specification.access),
         )
 
+    def _stop(self, step: Step, intent: str, *, recover: bool) -> Options:
+        docker = self.preparation.native.images.docker
+        fields = dict(step.inputs)
+        try:
+            creation, endpoint, *_ = self._creation(step.target)
+            if endpoint.intent != "stop:" + intent or endpoint.service != fields["service"]:
+                raise Problem(Reason.UNCERTAIN, "Stop reservation changed")
+            engine = creation.engine
+            if not recover and (
+                engine.route != fields.get("route")
+                or engine.version != fields.get("engine_version")
+            ):
+                raise Problem(Reason.CHANGED, "Stop access changed")
+            state = docker.inspect(engine, creation.container, creation.launch)
+            if state.status == "running" and state.running and not recover:
+                # Docker reports uncertainty for every failure after possible dispatch.
+                docker.stop(creation)
+            elif state.status != "exited" or state.running:
+                raise Problem(Reason.CHANGED, "Exact stop not confirmed")
+        except Problem as exc:
+            if recover or exc.reason == Reason.UNCERTAIN:
+                raise Problem(Reason.UNCERTAIN, "Cannot confirm the original stop") from exc
+            raise Problem(Reason.FAILED, "Stop refused before dispatch") from exc
+        return (("intent", intent), ("stopped", step.target))
+
     def transition(self, step: Step, intent: str, *, recover: bool) -> Options:
+        if step.kind == "stop":
+            return self._stop(step, intent, recover=recover)
         evidence: dict[str, object] = {}
         docker = self.preparation.native.images.docker
         fields = dict(step.inputs)
-        if step.kind == "stop":
-            try:
-                creation, endpoint, *_ = self._creation(step.target)
-                if endpoint.intent != "stop:" + intent or endpoint.service != fields["service"]:
-                    raise Problem(Reason.UNCERTAIN, "Stop reservation changed")
-                state = docker.inspect(creation.engine, creation.container, creation.launch)
-            except Problem as exc:
-                if recover:
-                    raise Problem(Reason.UNCERTAIN, "Cannot confirm the original stop") from exc
-                raise
-            if state.status == "running" and state.running and not recover:
-                docker.stop(creation)
-            elif state.status != "exited" or state.running:
-                raise Problem(Reason.UNCERTAIN, "Exact stop not confirmed")
-            return (("intent", intent), ("stopped", step.target))
         if step.kind != "start":
             raise Problem(Reason.INVALID, "Expected start or stop")
         engine, launch = restore_launch(
@@ -257,7 +271,7 @@ class Serving:
             raise Problem(Reason.UNCERTAIN, "Cannot confirm the service state") from exc
         if recover and observed.running and not evidence:
             raise Problem(Reason.UNCERTAIN, "No receipt for this running container")
-        if recover and observed.status == "created" and evidence:
+        if observed.status == "created" and (not recover or evidence):
             raise Problem(Reason.UNCERTAIN, "Start might still be pending")
         if observed.status in ("created", "exited") and not observed.running:
             raise Problem(Reason.FAILED, "Launch did not reach running", creation.container)

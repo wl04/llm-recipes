@@ -59,17 +59,123 @@ def test_start_keeps_claims_when_inspection_fails_after_dispatch_and_during_reco
     assert Endpoints(app.store).list()[0].identity
 
 
+def test_start_retains_claims_when_cancelled_during_contradictory_created_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    plan = preview(app, Request("instances.start", profile.id))
+    key = approve(app, plan, "start")
+    inspect = Process.inspect
+    seen_running = False
+
+    def stale(process: Process) -> Result:
+        nonlocal seen_running
+        if process.status == "running":
+            if seen_running:
+                app.jobs.cancel(key, app.jobs.inspect_job(key).revision)
+                return inspect(replace(process, status="created"))
+            seen_running = True
+        return inspect(process)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Process, "inspect", stale)
+        pending = app.run_worker(key, 1)
+
+    assert pending.cancel_requested
+    assert pending.state == JobState.UNCERTAIN
+    (running,) = [proc for proc in run.processes.values() if proc.status == "running"]
+    with pytest.raises(Problem) as refusal:
+        approve(app, plan, "competing")
+    assert refusal.value.reason == Reason.CONFLICT
+    assert app.operations().reconcile(key, pending.revision).state == JobState.SUCCEEDED
+    (endpoint,) = Endpoints(app.store).list()
+    assert endpoint.identity
+    assert endpoint.identity.container == running.id
+    assert run.effects.count("start") == 2  # Conversion and serving.
+
+
+@pytest.mark.parametrize("change", ["cached", "version"])
+def test_stop_requires_fresh_review_when_access_changes_after_approval(
+    tmp_path: Path, change: str
+) -> None:
+    run = EngineHost()
+    app, profile = prepared(tmp_path, run)
+    instance = start(app, profile)
+    request = Request("instances.stop", instance.key)
+    original = preview(app, request)
+    key = approve(app, original, "original")
+    if change == "cached":
+        run.cached = True
+    else:
+        run.version = "28.1.1"
+
+    with pytest.raises(Problem) as refusal:
+        app.run_worker(key, 1)
+
+    assert refusal.value.reason == Reason.CHANGED
+    assert "stop" not in run.effects
+    assert run.processes[instance.container].status == "running"
+    assert app.jobs.cancel(key, 1).state == JobState.CANCELLED
+    current = preview(app, request)
+    assert current.digest != original.digest
+    assert ("cached" if run.cached else "direct") in current.steps[0].access
+    assert app.run_worker(approve(app, current, "fresh"), 1).state == JobState.SUCCEEDED
+    assert run.processes[instance.container].status == "exited"
+    assert run.effects.count("stop") == 1
+
+
+@pytest.mark.parametrize("fault", ["unavailable", "interactive", "cached"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_stop_clears_intent_when_access_fails_after_reservation_before_dispatch(
+    tmp_path: Path, fault: str, cancel: bool
+) -> None:
+    run = EngineHost()
+    app, profile = prepared(tmp_path, run)
+    instance = start(app, profile)
+    ports = Endpoints(app.store)
+    request = Request("instances.stop", instance.key)
+    key = approve(app, preview(app, request), "original")
+
+    def runner(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        if "info" in argv and ports.list()[0].intent:
+            job = app.jobs.inspect_job(key)
+            if cancel and not job.cancel_requested:
+                app.jobs.cancel(key, job.revision)
+            if fault == "unavailable":
+                return Result(1, err="daemon unavailable")
+            if fault == "interactive" and argv[0] == "/usr/bin/sudo":
+                return Result(1, err="sudo: a password is required")
+            run.cached = True
+        return run(argv, foreground=foreground)
+
+    interrupted = replace(app, docker=replace(app.docker, run=runner))
+    job = interrupted.run_worker(key, 1)
+
+    assert job.state == (JobState.CANCELLED if cancel else JobState.FAILED)
+    assert "stop" not in run.effects
+    (endpoint,) = ports.list()
+    assert not endpoint.intent
+    assert endpoint.identity == instance
+    assert run.processes[instance.container].status == "running"
+    fresh = approve(app, preview(app, request), "fresh")
+    assert app.run_worker(fresh, 1).state == JobState.SUCCEEDED
+    assert run.effects.count("stop") == 1
+
+
 def test_stop_keeps_reservation_when_inspection_fails_during_reconciliation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    run = External()
+    run = EngineHost()
     app, profile = prepared(tmp_path, run)
     instance = start(app, profile)
     key = approve(app, preview(app, Request("instances.stop", instance.key)), "stop")
     run.lost = "stop"
     pending = app.run_worker(key, 1)
     assert pending.state == JobState.UNCERTAIN
+    run.cached = True
+    run.version = "28.1.1"
 
     with monkeypatch.context() as patch:
         patch.setattr(Process, "inspect", lambda _: Result(0, "not-json"))

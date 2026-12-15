@@ -39,6 +39,8 @@ class Active:
     revision: str
     state: str
     busy: bool
+    route: str
+    engine_version: str
     managed: bool = False
 
     @property
@@ -160,7 +162,8 @@ class Instances:
                     raise Problem(Reason.CHANGED, "Select the current launch again")
                 if active.busy or active.state not in ("running", "exited"):
                     raise Problem(Reason.BLOCKED, "Cannot stop a busy or transitioning instance")
-                step = Step("stop", key, facts, access=("docker",))
+                facts += (("route", active.route), ("engine_version", active.engine_version))
+                step = Step("stop", key, facts, access=("docker", active.route))
                 claims = ("instance:" + key,)
             elif operation == VERIFY:
                 if active.busy or active.state != "running":
