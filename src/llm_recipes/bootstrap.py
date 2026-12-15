@@ -10,6 +10,7 @@ from pathlib import Path
 from llm_recipes.adapters import strata
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.catalog import Kind
+from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import (
     Finding,
     Job,
@@ -32,7 +33,10 @@ from llm_recipes.application.profiles import Profiles
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, digest
+from llm_recipes.infrastructure.clients.managed import Clients
+from llm_recipes.infrastructure.clients.pi import PiFile
 from llm_recipes.infrastructure.database import Store, host_authority
+from llm_recipes.infrastructure.database.bindings import Bindings
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.database.jobs import Jobs
@@ -148,6 +152,15 @@ class Launcher:
             self.verifier,
         )
 
+    def clients(self) -> Clients:
+        path = self.store.authority.parent / ".pi/agent/models.json"
+        return Clients(
+            self.instances(),
+            Bindings(self.jobs),
+            PiFile(path),
+            lambda key, revision: self.operations().reconcile(key, revision),
+        )
+
     def operations(
         self, *, spawn: Callable[[str, int], None] | None = None, job_id: str = ""
     ) -> Controls:
@@ -161,11 +174,15 @@ class Launcher:
         instances = self.instances()
 
         def plan(request: Request) -> Review:
+            if request.operation in CLIENTS:
+                return self.clients().plan(request)
             if request.operation in OPERATIONS:
                 return instances.plan(request)
             return materials.plan(request)
 
         def perform(step: Step, intent: str, *, recover: bool) -> Options:
+            if step.kind in CLIENTS:
+                return self.clients().perform(step, intent, recover=recover)
             if step.kind in ("start", "stop", "verify-live"):
                 return instances.perform(step, intent, recover=recover)
             if recover:
@@ -229,9 +246,12 @@ class Launcher:
         store = ""
         try:
             store = self.store.identity()
-            rows = self._rows(scope, store)
-            if subject:
-                rows = tuple(row for row in rows if row.key == subject)
+            if scope == Workspace.INSTANCES and subject == "endpoints":
+                rows = self.clients().rows()
+            else:
+                rows = self._rows(scope, store)
+                if subject:
+                    rows = tuple(row for row in rows if row.key == subject)
         except Problem as exc:
             return Snapshot(
                 scope,

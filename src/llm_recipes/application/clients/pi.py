@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 
 from llm_recipes.domain.contracts import Problem, Reason, digest
 
+OPERATIONS = ("clients.pi", "endpoints.release", "endpoints.rebind", "endpoints.reconcile")
+
 
 def provider_port(key: str) -> int:
     match = re.fullmatch(r"llm-recipes-([1-9][0-9]{0,4})", key)

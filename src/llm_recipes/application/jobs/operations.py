@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Snapshot
 from llm_recipes.application.instances import OPERATIONS, START, STOP
 from llm_recipes.application.jobs import (
@@ -58,7 +59,7 @@ class Controls:
             raise Problem(Reason.BLOCKED, "Operation requires upstream access")
         if review.operation in INTENTS:
             return replace(original(review), offline=self.offline or review.offline)
-        if review.operation in OPERATIONS:
+        if review.operation in (*OPERATIONS, *CLIENTS):
             raw = dict(review.facts).get("request")
             if not isinstance(raw, str):
                 raise Problem(Reason.INVALID, "Missing requested options")
@@ -180,7 +181,10 @@ class Controls:
                 else:
                     evidence = self.recover_effect(step, intent)
             except Problem as exc:
-                if job.review.operation in (*INTENTS, *OPERATIONS) and exc.reason == Reason.FAILED:
+                if (
+                    job.review.operation in (*INTENTS, *OPERATIONS, *CLIENTS)
+                    and exc.reason == Reason.FAILED
+                ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 if (
                     job.review.operation in ("models.acquire", "models.add")
