@@ -1,4 +1,4 @@
-"""Read-only details, local filter, action choosers and the safe quit decision."""
+"""Details, local filter, action choosers and confirmation decisions."""
 
 from dataclasses import dataclass
 from typing import ClassVar
@@ -13,7 +13,7 @@ from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
-from llm_recipes.tui.navigation.registry import Action, Context, lookup
+from llm_recipes.tui.navigation.registry import DECISIONS, Action, Context, lookup, owned
 
 
 def undersized(size: Size) -> bool:
@@ -37,6 +37,14 @@ def option(item: Action, context: Context) -> Option:
     if reason:
         label += f"    Disabled: {reason}"
     return Option(Text(label), id=item.id, disabled=bool(reason))
+
+
+def help_options(context: Context) -> tuple[Option, ...]:
+    return tuple(
+        option(item, context)
+        for item in owned(context.owner)
+        if item.destination != "help" and item.availability(context) is not False
+    )
 
 
 class Dialog(ModalScreen[Result]):
@@ -82,9 +90,12 @@ class Dialog(ModalScreen[Result]):
             yield self.bar
 
     def on_resize(self) -> None:
+        self.present_bar()
+        self.refresh_bindings()
+
+    def present_bar(self) -> None:
         blocked = confirmation_blocked(self.app.size)
         self.bar.present(Context(self.view, blocked=blocked), "Esc: Back")
-        self.refresh_bindings()
 
     def action_back(self) -> None:
         self.dispatch(lookup(f"{self.view}.back"))
@@ -113,8 +124,14 @@ class Dialog(ModalScreen[Result]):
         elif not self.bar.layout_result.blocked and not confirmation_blocked(self.app.size):
             if item.command == "apply":
                 self.dismiss(Result(item, self.query_one(Input).value))
+            elif item.command in DECISIONS:
+                self.dismiss(Result(item))
             elif item.command == "exit":
                 self.app.exit()
+
+
+class Decision(Dialog):
+    AUTO_FOCUS = "ActionButton"
 
 
 class ResizeGuard(ModalScreen[None]):

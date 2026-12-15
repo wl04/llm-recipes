@@ -73,7 +73,8 @@ class ActionBar(Vertical):
         self.on_resize()
 
     def on_resize(self) -> None:
-        self.layout_result = arrange(self.actions, self.row.content_size.width)
+        applicable = tuple(a for a in self.actions if a.availability(self.context) is not False)
+        self.layout_result = arrange(applicable, self.row.content_size.width)
         for button in self.buttons:
             button.display = button.item in self.layout_result.visible
             button.disabled = button.item.availability(self.context) is not True

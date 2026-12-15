@@ -7,7 +7,10 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-DIALOGS = ("details", "filter", "help", "more", "quit")
+INSPECTIONS = ("diagnostics", "job")
+DECISIONS = ("cancel", "reconcile")
+SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
+DIALOGS = (*SHELL_DIALOGS, *DECISIONS)
 VIEWS = (*ROOTS, *DIALOGS, "guard")
 
 
@@ -27,6 +30,9 @@ class Context:
     owner: str
     row_reason: str = ""
     blocked: bool = False
+    job_rows: bool = False
+    interactive: bool = False
+    job_actions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +50,15 @@ class Action:
 
     def availability(self, current: Context) -> bool | None:
         if self.owner != current.owner:
+            return False
+        if self.context == "row" and (self.destination == "job") != current.job_rows:
+            return False
+        if self.command == "authenticate" and not current.interactive:
+            return False
+        if (
+            self.context == "eligible job"
+            and (self.command or self.destination) not in current.job_actions
+        ):
             return False
         return None if self.reason(current) else True
 
@@ -81,11 +96,17 @@ def _back(dialog: str) -> Action:
     )
 
 
-def _open(view: str, label: str, binding: str, placement: Placement) -> Action:
-    context = "row" if view == "details" else "workspace"
+def _open(
+    view: str, label: str, binding: str, placement: Placement, owner: str = "shell"
+) -> Action:
+    context = "workspace" if owner == "shell" else "dialog"
+    if view in ("details", "job"):
+        context = "row"
+    elif view in DECISIONS:
+        context = "eligible job"
     return Action(
-        f"shell.{view}",
-        "shell",
+        f"{owner}.{view}",
+        owner,
         label,
         binding,
         placement,
@@ -95,24 +116,95 @@ def _open(view: str, label: str, binding: str, placement: Placement) -> Action:
     )
 
 
-ACTIONS = (
-    *(_tab(scope, number) for number, scope in enumerate(Workspace, 1)),
-    _open("details", "Details", "enter", Placement.PRIMARY),
-    _open("filter", "Filter…", "/", Placement.SECONDARY),
-    _open("more", "More…", "m", Placement.MORE),
-    _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW),
-    _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT),
-    Action(
-        "shell.refresh",
-        "shell",
+def _authenticate(owner: str) -> Action:
+    return Action(
+        f"{owner}.authenticate",
+        owner,
+        "Authenticate and inspect",
+        "a",
+        Placement.SECONDARY,
+        "interactive-required",
+        command="authenticate",
+        recovery="Retry inspection",
+    )
+
+
+def _refresh(owner: str) -> Action:
+    return Action(
+        f"{owner}.refresh",
+        owner,
         "Refresh",
         "r",
         Placement.HELP,
-        "workspace",
+        "workspace" if owner == "shell" else "dialog",
         command="refresh",
         recovery="Retry refresh",
-    ),
+    )
+
+
+ACTIONS = (
+    *(_tab(scope, number) for number, scope in enumerate(Workspace, 1)),
+    _open("details", "Details", "enter", Placement.PRIMARY),
+    _open("job", "Open job", "enter", Placement.PRIMARY),
+    _authenticate("shell"),
+    _open("filter", "Filter…", "/", Placement.SECONDARY),
+    _open("diagnostics", "Diagnostics", "d", Placement.SECONDARY),
+    _open("more", "More…", "m", Placement.MORE),
+    _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW),
+    _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT),
+    _refresh("shell"),
     *(_back(dialog) for dialog in DIALOGS),
+    Action("job.steps", "job", "Steps", "s", Placement.PRIMARY, "eligible job", command="steps"),
+    Action(
+        "job.resume_queued",
+        "job",
+        "Resume queued job",
+        "u",
+        Placement.SECONDARY,
+        "eligible job",
+        command="resume_queued",
+        recovery="Inspect job",
+    ),
+    Action(
+        "job.retry_failed",
+        "job",
+        "Review failed…",
+        "f",
+        Placement.SECONDARY,
+        "eligible job",
+        command="retry_failed",
+        recovery="Inspect job",
+    ),
+    _open("reconcile", "Reconcile…", "e", Placement.SECONDARY, "job"),
+    _open("cancel", "Cancel job…", "c", Placement.SECONDARY, "job"),
+    *(_authenticate(owner) for owner in INSPECTIONS),
+    *(
+        _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT, owner)
+        for owner in INSPECTIONS
+    ),
+    *(_refresh(owner) for owner in INSPECTIONS),
+    Action(
+        "cancel.confirm",
+        "cancel",
+        "Cancel job",
+        "",
+        Placement.SECONDARY,
+        "dialog",
+        command="cancel",
+        returns="origin",
+        recovery="Inspect job",
+    ),
+    Action(
+        "reconcile.confirm",
+        "reconcile",
+        "Reconcile",
+        "",
+        Placement.SECONDARY,
+        "dialog",
+        command="reconcile",
+        returns="origin",
+        recovery="Inspect job",
+    ),
     Action(
         "filter.apply",
         "filter",
@@ -159,13 +251,19 @@ def lookup(identifier: str) -> Action:
 type Edge = tuple[str, str, str]
 
 
+def _sources(item: Action) -> tuple[str, ...]:
+    if item.id == "shell.job":
+        return (Workspace.JOBS,)
+    return ROOTS if item.owner == "shell" else (item.owner,)
+
+
 def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
     """Expand shared ownership and explicit handoff returns, including resize coverage."""
     routes = [
         (source, item.id, item.destination)
         for item in actions
         if item.destination
-        for source in (ROOTS if item.owner == "shell" else (item.owner,))
+        for source in _sources(item)
     ]
     result = list(routes)
     for item in actions:
@@ -184,39 +282,49 @@ def _validate_route(item: Action) -> None:
         rf"{owner}\.[a-z][a-z0-9_]*", item.id
     ):
         raise ValueError(f"Invalid owner: {item.id}")
-    expected = "dialog" if owner in DIALOGS else "resize" if owner == "guard" else "workspace"
-    if item.context != ("row" if item.destination == "details" else expected):
-        raise ValueError(f"Invalid context: {item.id}")
     if bool(item.command) == bool(item.destination):
         raise ValueError(f"Expected one command or destination: {item.id}")
     if item.destination:
-        tab = item.placement == Placement.TAB
-        if (
-            owner not in ("shell", "guard")
-            or item.placement == Placement.BACK
-            or item.destination not in (ROOTS if tab else DIALOGS)
-            or item.id != f"{owner}.{item.destination}"
-        ):
-            raise ValueError(f"Invalid destination: {item.id}")
-        if item.returns != ("retain selection" if tab else "origin"):
-            raise ValueError(f"Invalid handoff: {item.id}")
-    elif item.command == "back":
-        if owner not in DIALOGS or item != _back(owner):
-            raise ValueError(f"Invalid safe exit: {item.id}")
+        if item.placement == Placement.TAB and item.destination in ROOTS:
+            expected = _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
+        elif owner == "guard":
+            expected = lookup("guard.quit")
+        else:
+            allowed = {
+                "shell": SHELL_DIALOGS,
+                "job": ("help", *DECISIONS),
+                "diagnostics": ("help",),
+            }
+            if item.destination not in allowed.get(owner, ()) or item.placement == Placement.BACK:
+                raise ValueError(f"Invalid destination: {item.id}")
+            expected = _open(item.destination, item.label, item.binding, item.placement, owner)
+    elif item.command == "back" and owner in DIALOGS:
+        expected = _back(owner)
+    elif item.command == "refresh" and owner in ("shell", *INSPECTIONS):
+        expected = _refresh(owner)
+    elif item.command == "authenticate" and owner in ("shell", *INSPECTIONS):
+        expected = _authenticate(owner)
     else:
         commands = {
-            "refresh": ("shell.refresh", "stay"),
-            "apply": ("filter.apply", "origin"),
-            "exit": ("quit.confirm", "exit"),
+            "apply": ("filter.apply", "dialog", "origin"),
+            "exit": ("quit.confirm", "dialog", "exit"),
+            **{decision: (f"{decision}.confirm", "dialog", "origin") for decision in DECISIONS},
+            **{
+                key: (f"job.{key}", "eligible job", "stay")
+                for key in ("steps", "resume_queued", "retry_failed")
+            },
         }
-        if commands.get(item.command) != (item.id, item.returns):
+        if commands.get(item.command) != (item.id, item.context, item.returns):
             raise ValueError(f"Invalid command or return: {item.id}")
+        return
+    if item != expected:
+        raise ValueError(f"Invalid context, command or return: {item.id}")
 
 
 def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
     """Reject invalid declarations before generation or dispatch."""
     ids: set[str] = set()
-    shortcuts: set[tuple[str, str]] = set()
+    shortcuts: dict[tuple[str, str], str] = {}
     for item in actions:
         _validate_route(item)
         if item.id in ids or not item.label.strip() or not item.recovery.strip():
@@ -224,16 +332,27 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
         ids.add(item.id)
         for key in item.binding.split(",") if item.binding else ():
             key_name = {"?": "question_mark", "/": "slash"}.get(key, key)
-            if (item.owner, key_name) in shortcuts:
+            previous = shortcuts.get((item.owner, key_name))
+            if previous and not (
+                key_name == "enter" and {previous, item.id} == {"shell.details", "shell.job"}
+            ):
                 raise ValueError(f"Duplicate binding: {key}")
-            shortcuts.add((item.owner, key_name))
+            shortcuts[item.owner, key_name] = item.id
     for dialog in DIALOGS:
         if f"{dialog}.back" not in ids:
             raise ValueError(f"Missing safe exit: {dialog}")
-    # A guard restore must not make an otherwise unreachable view look reachable.
-    reachable = {destination for source, _, destination in edges(actions) if source == "profiles"}
-    if reachable != set(VIEWS):
-        raise ValueError(f"Unreachable views: {set(VIEWS) - reachable}")
-    required = {"guard.quit", "quit.confirm", "filter.apply", "shell.refresh"}
-    if not required <= ids:
-        raise ValueError(f"Missing commands: {required - ids}")
+    # Only forward routes can establish reachability, never a guard restore or Back.
+    reachable = {"profiles"}
+    while True:
+        destinations = {
+            item.destination
+            for item in actions
+            if item.destination and reachable.intersection(_sources(item))
+        }
+        if destinations <= reachable:
+            break
+        reachable.update(destinations)
+    if missing := {*ROOTS, *DIALOGS} - reachable:
+        raise ValueError(f"Unreachable views: {missing}")
+    if missing := {item.id for item in ACTIONS} - ids:
+        raise ValueError(f"Missing actions: {missing}")
