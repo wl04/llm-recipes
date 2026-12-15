@@ -45,7 +45,7 @@ from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
-from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails
+from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation
 from llm_recipes.tui.workspaces.profiles.presentation import introductory
 from llm_recipes.tui.workspaces.resources import Resources
 
@@ -348,7 +348,7 @@ class LauncherApp(App[None], inherit_bindings=False):
             and table.scope == Workspace.PROFILES
             and table.snapshot
             and table.selected
-            and "start" in table.selected.actions
+            and ("start" in table.selected.actions or "preparation" in table.selected.actions)
         ):
             dialog = ProfileDetails(
                 self.reads, self.resources.commands, table.snapshot, table.selected
@@ -384,6 +384,9 @@ class LauncherApp(App[None], inherit_bindings=False):
                 target,
                 snapshot.offline,
                 lambda: commands.operations.preview(request, snapshot),
+                guard=(
+                    (lambda review: guard_preparation(target, review)) if self.resources else None
+                ),
             )
         elif item.destination == "more":
             choices = tuple(option(a, self.context) for a in self.bar.layout_result.overflow)

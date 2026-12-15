@@ -2,26 +2,30 @@
 
 from llm_recipes.application.catalog import Kind, Resources
 from llm_recipes.application.contracts import Job, JobState, Row
-from llm_recipes.domain.contracts import Options, canonical
+from llm_recipes.domain.contracts import Options, Review, canonical
 from llm_recipes.domain.json_input import document
 
 from . import Profile, decode
 
 
-def _preparation(profile: Profile, recent: tuple[Job, ...]) -> str:
-    for job in recent:
-        review = job.review
-        if review.operation != "prepare" or review.target != profile.id:
-            continue
-        identity = dict(review.facts).get("identity")
-        if not isinstance(identity, str):
-            continue
-        revision = document(identity.encode()).get("revision")
-        if type(revision) is int and revision == profile.revision:
-            if job.state == JobState.SUCCEEDED:
-                return "Prepared / recheck at Start"
-            return f"Prepare: {job.state}"
-    return "Check preparation"
+def preparation_revision(review: Review) -> int | None:
+    identity = dict(review.facts).get("identity")
+    if review.operation != "prepare" or not isinstance(identity, str):
+        return None
+    revision = document(identity.encode()).get("revision")
+    return revision if type(revision) is int else None
+
+
+def _preparation(profile: Profile, recent: tuple[Job, ...]) -> Job | None:
+    return next(
+        (
+            job
+            for job in recent
+            if job.review.target == profile.id
+            and preparation_revision(job.review) == profile.revision
+        ),
+        None,
+    )
 
 
 def inventory(catalog: Resources, recent: tuple[Job, ...]) -> tuple[Row, ...]:
@@ -46,8 +50,18 @@ def inventory(catalog: Resources, recent: tuple[Job, ...]) -> tuple[Row, ...]:
         model = catalog.get(draft.model)
         release = catalog.get(draft.release)
         runtime = document(release.payload.encode())
+        job = _preparation(profile, recent)
+        active = job is not None and not job.state.terminal
+        state = "Check preparation"
+        if job:
+            state = (
+                "Prepared / recheck at Start"
+                if job.state == JobState.SUCCEEDED
+                else f"Prepare: {job.state}"
+            )
         details: Options = (
             ("settings", canonical(dict(profile.effective))),
+            *((("preparation_job", job.id),) if job else ()),
             ("service", f"127.0.0.1:{draft.port} / {draft.served_id}"),
             ("device", draft.device),
             (
@@ -64,10 +78,10 @@ def inventory(catalog: Resources, recent: tuple[Job, ...]) -> tuple[Row, ...]:
                 profile.id,
                 str(profile.revision),
                 draft.name,
-                _preparation(profile, recent),
+                state,
                 f"{model.label} / {runtime.get('family', '?')} {release.label}",
                 details,
-                ("prepare", "start"),
+                ("preparation",) if active else ("prepare", "start"),
             )
         )
     return tuple(rows)

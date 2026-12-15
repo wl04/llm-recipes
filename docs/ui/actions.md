@@ -167,6 +167,7 @@
 | shell.models | Models | shell | workspace | alt+2 | tab | models | retain selection | Choose tab |
 | shell.more | More… | shell | workspace | m | more | more | origin | Back |
 | shell.new | New profile… | shell | collection | n | primary | editor | origin | Refresh inventory |
+| shell.preparation | View job | shell | selection | j | primary | job | origin | Refresh inventory |
 | shell.prepare | Prepare… | shell | preparable profile | p | primary | review | origin | Refresh profiles |
 | shell.profiles | Profiles | shell | workspace | alt+1 | tab | profiles | retain selection | Choose tab |
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |

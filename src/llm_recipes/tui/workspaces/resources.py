@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from llm_recipes.application.contracts import Snapshot
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
-from llm_recipes.tui.components.inventory import InventoryTable
+from llm_recipes.tui.components.inventory import InventoryTable, Target
 from llm_recipes.tui.navigation.dialogs import Dialog
 from llm_recipes.tui.navigation.registry import WORKSPACE_ACTIONS, Action
 from llm_recipes.tui.observations.reads import Reads
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
 from llm_recipes.tui.workspaces.profiles.documents import Duplicate, ImportProfile, Remove
 from llm_recipes.tui.workspaces.profiles.editor import Editor
@@ -40,7 +41,12 @@ class Resources:
         return tuple(
             action.id.removeprefix("shell.")
             for action in WORKSPACE_ACTIONS
-            if table.scope in action.scopes and (not action.requires_row or table.selected)
+            if table.scope in action.scopes
+            and (not action.requires_row or table.selected)
+            and (
+                action.id not in ("shell.start", "shell.preparation")
+                or (table.selected and action.id.removeprefix("shell.") in table.selected.actions)
+            )
         )
 
     def register(self, snapshot: Snapshot, action: str) -> Dialog:
@@ -82,6 +88,11 @@ class Resources:
             )
         if key == "export" and row:
             return Export(self.reads, self.profiles, snapshot, row)
+        if key == "preparation" and row:
+            job = dict(row.details).get("preparation_job")
+            if isinstance(job, str) and job:
+                target = Target(snapshot.store, job, "")
+                return JobDetail(self.reads, self.commands, target, snapshot.offline)
         if key == "start" and row and "start" in row.actions:
             return start(self.reads, self.commands, snapshot, row)
         if item.destination == "editor":

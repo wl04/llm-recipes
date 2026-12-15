@@ -109,6 +109,7 @@ flowchart LR
     v_shell -->|"Models"| v_models
     v_shell -->|"More…"| v_more
     v_profiles -->|"New profile…"| v_editor
+    v_profiles -->|"View job"| v_job
     v_profiles -->|"Prepare…"| v_review
     v_shell -->|"Profiles"| v_profiles
     v_shell -->|"Quit…"| v_quit
@@ -372,6 +373,7 @@ flowchart LR
 | profiles | shell.models | models |
 | profiles | shell.more | more |
 | profiles | shell.new | editor |
+| profiles | shell.preparation | job |
 | profiles | shell.prepare | review |
 | profiles | shell.profiles | profiles |
 | profiles | shell.quit | quit |

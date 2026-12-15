@@ -16,6 +16,8 @@ from llm_recipes.tui.components.inventory import plain
 def active_inventory(snapshot: Snapshot | None) -> bool:
     if not snapshot or snapshot.problem == Reason.INTERACTIVE:
         return False
+    if snapshot.scope == Workspace.PROFILES:
+        return any("preparation" in row.actions for row in snapshot.rows)
     if snapshot.scope == Workspace.INSTANCES:
         return True
     active = {state for state in JobState if not state.terminal}

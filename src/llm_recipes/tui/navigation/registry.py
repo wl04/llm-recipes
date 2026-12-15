@@ -287,6 +287,7 @@ WORKSPACE_ACTIONS = (
     _entry("duplicate", "Duplicate…", "y", "duplicate", Workspace.PROFILES, row=True),
     _entry("remove", "Remove profile…", "delete", "remove", Workspace.PROFILES, row=True),
     _entry("start", "Start…", "g", "review", Workspace.PROFILES, row=True, primary=True),
+    _entry("preparation", "View job", "j", "job", Workspace.PROFILES, row=True, primary=True),
     _form("details", "preview", "Launch preview", "v", primary=True),
     _form("job", "instance", "View instance", "v", "logs", primary=True),
     _form("portable", "open", "Open draft", "ctrl+s", "editor", primary=True),

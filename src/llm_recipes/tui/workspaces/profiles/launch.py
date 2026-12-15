@@ -4,6 +4,7 @@ from textual.widgets import Static
 
 from llm_recipes.application.contracts import Request, Row, Snapshot
 from llm_recipes.application.instances import START
+from llm_recipes.application.profiles.inventory import preparation_revision
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target, details, plain
 from llm_recipes.tui.navigation.registry import Action
@@ -11,6 +12,15 @@ from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+
+
+def guard_preparation(target: Target, review: Review) -> None:
+    if (
+        review.store != target.store
+        or review.target != target.key
+        or str(preparation_revision(review)) != target.revision
+    ):
+        raise Problem(Reason.CHANGED, "Profile revision changed. Return and refresh profiles.")
 
 
 def _guard(snapshot: Snapshot, row: Row, review: Review) -> None:
@@ -45,16 +55,23 @@ def start(reads: Reads, commands: JobCommands, snapshot: Snapshot, row: Row) -> 
     )
 
 
+def _preview(commands: JobCommands, snapshot: Snapshot, row: Row) -> Review:
+    review = commands.operations.preview(Request(START, row.key), snapshot)
+    _guard(snapshot, row, review)
+    return review
+
+
 class ProfileDetails(Inspection[Review]):
     BINDINGS = bindings("details")
 
     def __init__(self, reads: Reads, commands: JobCommands, snapshot: Snapshot, row: Row) -> None:
-        def preview() -> Review:
-            review = commands.operations.preview(Request(START, row.key), snapshot)
-            _guard(snapshot, row, review)
-            return review
-
-        super().__init__("details", reads, snapshot.offline, preview, self.show_preview)
+        super().__init__(
+            "details",
+            reads,
+            snapshot.offline,
+            lambda: _preview(commands, snapshot, row),
+            self.show_preview,
+        )
         self.body = Static(id="profile-facts")
         self.row = row
         self.requested = False
