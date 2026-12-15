@@ -304,3 +304,70 @@ def test_claim_allows_contender_to_win_while_first_revalidates(jobs: Jobs, revie
 
     assert second.state == JobState.SUCCEEDED
     assert result == second
+
+
+@pytest.mark.parametrize("state", ["unknown", "succeeded", "failed", "unstarted"])
+def test_reconcile_retains_reservations_when_running_step_state_changes(
+    jobs: Jobs, review: Review, state: str
+) -> None:
+    job_id = jobs.admit(review, "damaged").job_id
+    jobs.claim(job_id, 1, "owner", review.digest)
+    jobs.begin(job_id, "owner", 0)
+    pending = jobs.cancel(job_id, jobs.inspect_job(job_id).revision)
+    with jobs.store.transaction() as db:
+        db.execute("UPDATE steps SET state=? WHERE position=0", (state,))
+
+    with pytest.raises(Problem):
+        jobs.reconcile(job_id, pending.revision, lambda *_: pytest.fail("ambiguous intent"))
+
+    with jobs.store.read() as db:
+        assert db.execute("SELECT count(*) FROM claims").fetchone()[0] == 2
+
+
+def test_cancel_requires_verified_exit_even_after_reported_failure(
+    jobs: Jobs, review: Review
+) -> None:
+    job_id = jobs.admit(review, "interrupted").job_id
+
+    def failed(step: Step, token: str) -> Options:
+        jobs.cancel(job_id, jobs.inspect_job(job_id).revision)
+        raise Problem(Reason.FAILED, "Readiness failed, container still live")
+
+    job = Worker(jobs, _unchanged, failed).run(job_id, 1)
+
+    assert job.state == JobState.UNCERTAIN
+    with pytest.raises(Problem):
+        jobs.admit(review, "competing")
+    observed = jobs.reconcile(job_id, job.revision, lambda *_: Progress("failed"))
+    assert observed.state == JobState.UNCERTAIN
+    assert observed.cancel_requested
+
+
+def test_admit_refuses_lost_job_with_live_receipt(jobs: Jobs, review: Review) -> None:
+    job_id = jobs.admit(review, "unresolved").job_id
+    jobs.claim(job_id, 1, "owner", review.digest)
+    jobs.begin(job_id, "owner", 0)
+    with jobs.store.transaction() as db:
+        db.execute("DELETE FROM claims")
+        db.execute("DELETE FROM jobs")
+
+    with pytest.raises(Problem):
+        jobs.admit(review, "competing")
+
+    assert jobs.inspect_submission("competing") is None
+
+
+def test_finish_rejects_invalid_progress_and_round_trips_final_counters(
+    jobs: Jobs, review: Review
+) -> None:
+    job_id = jobs.admit(review, "counters").job_id
+    jobs.claim(job_id, 1, "owner", review.digest)
+    intent = jobs.begin(job_id, "owner", 0)
+    assert intent
+    with pytest.raises(Problem):
+        jobs.finish(job_id, "owner", intent, Progress("succeeded", completed=9, total=3))
+
+    jobs.finish(job_id, "owner", intent, Progress("succeeded", completed=3, total=3))
+
+    step = Jobs(jobs.store).inspect_job(job_id).progress[0]
+    assert (step.completed, step.total) == (3, 3)

@@ -85,6 +85,60 @@ def _state(db: sqlite3.Connection, job_id: str, state: JobState) -> None:
         db.execute("DELETE FROM claims WHERE job=?", (job_id,))
 
 
+def _validate_progress(step: Progress) -> None:
+    validate_options(step.outputs)
+    for count in (step.completed, step.total):
+        if count is not None and (type(count) is not int or not 0 <= count < 2**63):
+            raise Problem(Reason.INVALID, "Invalid progress count")
+    if step.completed is not None and step.total is not None and step.completed > step.total:
+        raise Problem(Reason.INVALID, "Progress exceeds total")
+
+
+def _validate_execution(row: sqlite3.Row, steps: list[sqlite3.Row], state: JobState) -> None:
+    verified = row["verified"]
+    if not 0 <= verified <= len(steps):
+        raise Problem(Reason.UNCERTAIN, "Invalid verified step count")
+    expected = ["succeeded"] * verified
+    intent = row["active_intent"]
+    if intent is not None:
+        if (
+            state not in (JobState.RUNNING, JobState.CANCELLING, JobState.UNCERTAIN)
+            or verified == len(steps)
+            or not intent
+            or steps[verified]["intent"] != intent
+        ):
+            raise Problem(Reason.UNCERTAIN, "Effect identity mismatch")
+        expected.append("uncertain" if state == JobState.UNCERTAIN else "running")
+    elif state == JobState.UNCERTAIN:
+        raise Problem(Reason.UNCERTAIN, "Missing execution intent")
+    elif state == JobState.FAILED:
+        expected.append("failed")
+    elif state == JobState.CANCELLED and verified < len(steps) and steps[verified]["intent"]:
+        expected.append("cancelled")
+    expected.extend(["unstarted"] * (len(steps) - len(expected)))
+    if (
+        expected != [s["state"] for s in steps]
+        or (verified == len(steps)) != (state == JobState.SUCCEEDED)
+        or (state == JobState.QUEUED and verified != 0)
+        or (
+            not state.terminal
+            and state != JobState.QUEUED
+            and (not row["owner"] or row["started"] is None)
+        )
+        or (state == JobState.CANCELLING and not row["cancel_requested"])
+        or (state == JobState.RUNNING and row["cancel_requested"])
+    ):
+        raise Problem(Reason.UNCERTAIN, "Inconsistent job and step outcomes")
+
+
+def _record_outcome(db: sqlite3.Connection, job_id: str, result: str) -> None:
+    if result != "uncertain":
+        db.execute(
+            "UPDATE jobs SET active_intent=NULL,verified=verified+? WHERE id=?",
+            (int(result == "succeeded"), job_id),
+        )
+
+
 def _load(db: sqlite3.Connection, job_id: str) -> Job:
     row = db.execute(
         "SELECT j.*,r.digest,r.disposition,r.cleared FROM jobs j "
@@ -113,7 +167,8 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
         )
         state = JobState(row["state"])
         for step in progress:
-            validate_options(step.outputs)
+            _validate_progress(step)
+        _validate_execution(row, steps, state)
     except (TypeError, ValueError, RecursionError) as exc:
         raise Problem(Reason.UNCERTAIN, "Invalid step evidence") from exc
     claims = {r[0] for r in db.execute("SELECT key FROM claims WHERE job=?", (job_id,))}
@@ -227,8 +282,15 @@ class Jobs:
                     position, token = intents[0]
                     previous = job.progress[position]
                     outcome = evidence or Progress("uncertain", "External outcome unknown")
-                    if job.cancel_requested and outcome.state not in ("cancelled", "failed"):
-                        outcome = Progress("uncertain", "Confirm termination before cancellation")
+                    _validate_progress(outcome)
+                    if job.cancel_requested and outcome.state != "cancelled":
+                        outcome = Progress(
+                            "uncertain",
+                            "Confirm termination before cancellation",
+                            outcome.completed,
+                            outcome.total,
+                            outcome.outputs,
+                        )
                     outputs = outcome.outputs or previous.outputs
                     validate_options(outputs)
                     if outcome.state not in ("succeeded", "failed", "cancelled", "uncertain"):
@@ -247,6 +309,7 @@ class Jobs:
                             job_id,
                         ),
                     )
+                    _record_outcome(db, job_id, outcome.state)
                     if outcome.state == "uncertain":
                         state = JobState.UNCERTAIN
                     elif outcome.state != "succeeded" or position == len(job.progress) - 1:
@@ -290,8 +353,10 @@ class Jobs:
                 return previous, False
             review.require(_store(db), review.digest)
             active = db.execute(
-                "SELECT id FROM jobs WHERE ended IS NULL OR state NOT IN "
-                "('succeeded','cancelled','failed')"
+                "SELECT r.job FROM receipts r LEFT JOIN jobs j ON j.id=r.job "
+                "WHERE r.disposition NOT IN ('succeeded','cancelled','failed') "
+                "OR (r.cleared=0 AND j.id IS NULL) OR (j.id IS NOT NULL AND "
+                "(j.ended IS NULL OR r.disposition!=j.state OR r.cleared!=0))"
             )
             for row in active:
                 job = _load(db, row[0])
@@ -351,16 +416,17 @@ class Jobs:
                 "UPDATE steps SET intent=?,state='running' WHERE job=? AND position=?",
                 (intent, job_id, position),
             )
+            db.execute("UPDATE jobs SET active_intent=? WHERE id=?", (intent, job_id))
             _state(db, job_id, JobState.RUNNING)
             return intent
 
     def finish(self, job_id: str, owner: str, intent: str, progress: Progress) -> Job:
-        validate_options(progress.outputs)
+        _validate_progress(progress)
         with self.store.transaction() as db:
             job = _owned(db, job_id, owner)
             if progress.state not in ("succeeded", "failed", "uncertain", "cancelled"):
                 raise Problem(Reason.INVALID, "Unsupported step outcome")
-            if job.cancel_requested and progress.state == "succeeded":
+            if job.cancel_requested and progress.state != "cancelled":
                 progress = Progress(
                     "uncertain",
                     "Confirm termination before cancellation",
@@ -383,6 +449,7 @@ class Jobs:
             )
             if changed.rowcount != 1:
                 raise Problem(Reason.CONFLICT, "Mismatched effect receipt")
+            _record_outcome(db, job_id, progress.state)
             if progress.state == "uncertain":
                 state = JobState.UNCERTAIN
             elif progress.state == "failed":

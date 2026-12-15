@@ -33,6 +33,7 @@ def initialize_schema(db: sqlite3.Connection, store: str) -> None:
             id TEXT PRIMARY KEY REFERENCES receipts(job), review TEXT NOT NULL,
             revision INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL, owner TEXT,
             cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
+            active_intent TEXT, verified INTEGER NOT NULL DEFAULT 0,
             started REAL, ended REAL, attempt INTEGER NOT NULL DEFAULT 1, parent TEXT
         ) STRICT;
         CREATE TABLE steps(
