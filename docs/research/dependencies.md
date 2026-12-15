@@ -1,14 +1,36 @@
-# Launcher dependency trials
+# Dependencies and release evidence
 
-## B0 — manifest input
+Use the [project manifest](../../pyproject.toml) for direct dependencies and the [locked runtime export](../../requirements-runtime.txt) for distribution checks. The pins below identify the inputs examined. They are not independent authentication or proof of workstation compatibility.
+
+## Dependency policy
+
+- Build the pure Python package with `uv_build` 0.11.20. Keep the CPython 3.14 host limited to direct dependencies `platformdirs`, Rich and Textual. Path discovery does not establish ownership, mount identity or available space. Measure terminal cells with Rich and use Textual's public controls, workers and Pilot.
+- Prefer frozen records, enums, narrow protocols, `argparse`, TOML settings, JSON exchange, `sqlite3` and explicit transactions. Keep one Docker CLI boundary with argument arrays, bounded output, cancellation and timeouts. Neither an async database wrapper nor a queue can establish whether a remote build stopped.
+- Keep development tools, the Python 3.12 Strata helper closure, container dependencies and optional benchmark tools separate. Do not import tool or container libraries into the host. Use PyYAML only for a real native YAML boundary and `packaging` only for Python distribution versions, not arbitrary upstream tags. Neither is a direct host dependency.
+- Keep Hypothesis 6.173.3 and sortedcontainers 2.4.0 development-only. A `packaging` 26.3 probe accepted `v1.0.1` and `26.12.1.1`, identified `1.1rc1` as a prerelease and rejected `rocm7.0-gfx1201`. Parsing a version does not establish runtime compatibility.
+- Obtain approval before adding or upgrading a dependency. Record the concrete problem, alternatives, resolved dependency delta, licenses, provenance, Linux x86-64 wheel availability, cold startup, failure cases and fallback. For transfers also measure interrupted bytes, temporary space and cancellation latency. For metadata measure bytes read, peak memory and startup separately from content hashing.
+
+A local Python 3.14.8 probe with SQLite 3.53.4 enabled foreign keys outside a transaction and rolled back DDL with explicit SQL. It did not establish cross-process behavior. Retain the rollback journal unless measured contention warrants [WAL](https://sqlite.org/wal.html), the target filesystem supports it and the deployed SQLite includes the WAL-reset fix or a documented backport.
+
+## Design references
+
+Use public interfaces and failure scenarios to identify needs. Write original services, UI, schemas, tests, fixtures, defaults and tuning data. Do not copy, translate, vendor or adapt another application's implementation, assets or catalogs. Check provenance, behavior and fit before reusing repository material. Preserve licenses and attribution.
+
+| Reference | Requirement for our implementation | Explicit boundary |
+| --- | --- | --- |
+| [AI Sandbox Factory](https://github.com/kyuz0/ai-sandbox-factory/tree/351f725d7dc19cd20619fcaf7090c64090cc0709) | Reviewed prebuilt versus local sources, change impact and portable settings | No sandbox manager, copied manifests or silent fallback builds. |
+| [AI Toolbox Cockpit](https://github.com/kyuz0/ai-toolbox-cockpit/tree/7a3187420410ccc2de46e8bf68910adbee313dff) | Backend-specific settings, acquisition versus readiness, qualified recommendations | No transferred hardware presets, catalogs, source, widgets or new runtime families. |
+| [LM Studio](https://lmstudio.ai/docs/cli/local-models/load), [AMD Toolbox estimator](https://github.com/kyuz0/amd-strix-halo-toolboxes/blob/main/docs/vram-estimator.md) | Estimate capacity at several contexts before launch | Distinguish dedicated VRAM from unified memory. No silent adjustment or unverified constants. |
+| [Pi Local Model Manager](https://github.com/kyuz0/pi-local-model-manager/blob/main/docs/configuration.md) | Compatible served IDs, capability metadata and optional client discovery | No mandatory extension, Node dependency, broad port scan or competing file writers. |
+| [Lemonade](https://github.com/lemonade-sdk/lemonade), [LlamaStash](https://github.com/llamastash/llamastash), [RamaLama](https://github.com/containers/ramalama) | Hardware diagnostics, guided empty state and restricted execution | No automatic host fixes or changes to the supported container engine. |
+
+## Manifest validation
 
 Decision: use explicit closed-record validation in `domain/json_input.py`. No Pydantic runtime dependency. Target: CPython 3.14.8, Linux x86-64. A binary-only uv install from PyPI in a disposable environment resolved Pydantic 2.14.4 and pydantic-core 2.50.5 (MIT; Pydantic project), annotated-types 0.8.0, typing-inspection 0.4.5 and typing-extensions 4.16.0. The last is already in the host closure. Native wheels installed successfully. Median of five new processes: launcher `--help` 34.0 ms, separate interpreter importing `BaseModel` alone 40.6 ms. These are local observations, not budgets.
 
 The strict nested two-shard prototype used `extra='forbid'`, `allow_inf_nan=False` and `hide_input_in_errors=True`. Both approaches accepted positive sizes and rejected a boolean, string, infinity and unknown shard key. Pydantic located the failing shard but included the untrusted extra key in the location. The bundle `Literal[1]` rejected interface 2 but accepted `true`; require an exact integer type before version checks. Duplicate keys, bounded JSON, redaction, trust and cross-file invariants still require separate checks. The prototype did not remove enough parsing to justify the extra closure. See `tests/contracts/test_ingress.py` for negative cases.
 
-The build backend and release builder are pinned to 0.11.20. The nine-package runtime installation excludes development dependencies. Hypothesis 6.173.3 and sortedcontainers 2.4.0 are development-only. Add PyYAML only with a native YAML consumer; use packaging only for Python distribution versions. Model provider and metadata trials belong to B2a.
-
-## B2a — transfer and metadata
+## Transfer and metadata
 
 On Linux x86-64 CPython 3.14.8, a disposable binary-only uv environment resolved `huggingface_hub` 2.7.0 (Hugging Face, Apache-2.0) and `gguf` 0.19.0 (llama.cpp, MIT) from PyPI. The combined trial had 21 distributions, including native `hf-xet` 1.8.2 and NumPy 2.5.5, plus PyYAML 6.0.5, HTTPX2 2.18.1, requests 2.34.2, fsspec 2026.9.0, filelock 4.6.1 and tqdm 4.70.1. Neither package enters the host closure. Median of five fresh processes with one BLAS thread: launcher `--help` 34.2 ms; separate `HfApi` and `hf_hub_download` imports 106.6 ms; `GGUFReader` import 56.8 ms.
 
@@ -16,13 +38,13 @@ With offline mode, telemetry and implicit credentials disabled, a mocked `model_
 
 The GGUF trial used a writer-generated synthetic 8,388,736-byte F32 container. Reader inspection took 0.295 ms after import, process peak RSS 40,944 KiB. The data offset was 128 bytes, with 64 KiB of mapped pages resident (not an exact physical I/O count). SHA-256 consumed the entire file in 3.757 ms. Our bounded metadata reader requested 115 bytes in 0.055 ms with 20,092 KiB process peak RSS. The SDK and local checks identified the same two-part F16/F32 layout, tokenizer and architecture. Corruption, truncation, absent weights and excessive tensor counts raised `ValueError` or `IndexError` in the SDK. Shard completeness and cross-file consistency still require independent checks. Use a bounded v3 header subset with explicit unsupported representations, not a general reader or a weight loader. See `tests/models/test_discovery.py`.
 
-## B3 — Strata container and file formats
+## Strata
 
 The host does not import container tools. The separate `linux/amd64`, `gfx1201` bundle uses the v0.2.28 source lock and two hash-pinned Python dependency locks. Stage only audited inputs from the matching runtime directory. For this release the staged `manifest.json` SHA-256 is `319a84e41f84adb9a32ab1320a1c5d6efcec9622b674ff6b87e6de802fb787a5`. Compare a separately trusted digest before approving materialization. Ubuntu package repositories and the Python package index remain network inputs during a build. The bundle is not evidence of an installed image or a byte-reproducible OS environment.
 
 The [pinned GGUF writer](https://github.com/ggml-org/llama.cpp/blob/3cf03257f219afbe7334045ff7c6a06ac68c627d/gguf-py/gguf/gguf_writer.py) and [Strata converter](https://github.com/Niko1221/Strata/blob/e654c31512de7dce66cd767c210ffb28d8e26fb9/terminal/tools/iq_pack.py) provide interface evidence. Synthetic tests check split metadata, tensor geometry, expert spans, dense index rows, pool allocation and shard offsets. They cannot establish numerical equivalence, real model fit, GPU execution or upstream build success. Python 3.12 helper tests use simulated package and converter commands; they neither install the container dependencies nor fetch sources.
 
-## B4 — TabbyAPI and Radiance
+## TabbyAPI and Radiance
 
 The verified staged `manifest.json` SHA-256 values for `linux/amd64`, `gfx1201` are:
 
@@ -33,7 +55,7 @@ The verified staged `manifest.json` SHA-256 values for `linux/amd64`, `gfx1201` 
 
 TabbyAPI uses pinned source archives and a separate container dependency lock. EXL3 compatibility requires physical projections, dimensions, quantization evidence and tokenizer files. Synthetic tests use small tensors, not real weights. The [Radiance model pin](https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/tree/d9d4be884da6da7b7b80cdc77fd3de6c38202bee) is `qwen4-35b-a3b-iq4r-v4-df2.rad`, 43,512,446,976 bytes, SHA-256 `22a77600f3848e6697bef8ca68754bc30a5f8e51a539c4a38ae07a61c35d2c43`. The card's streamed layers and projected resident weights are inputs to estimates, not a GPU measurement. Installed CPU fixtures substitute a small test pin in the test process only.
 
-## B4 — Optional BetterBench
+## Optional BetterBench
 
 [BetterBench v26.12.1.1](https://github.com/GGZ14/BetterBench/releases/tag/v26.12.1.1), Apache-2.0, [revision `2e6e42a0d8257c3777d11a6e98a6697edad3d822`](https://github.com/GGZ14/BetterBench/tree/2e6e42a0d8257c3777d11a6e98a6697edad3d822), corpus 1.0, results schema 2. Release metadata shows no immutable release asset or signed tag. No matching PyPI release was found. Do not trust a version string, an installation script or an editable checkout. Build the pure wheel independently from that audited revision in an isolated build environment with reviewed build tools. The launcher accepts two local files only:
 
@@ -46,10 +68,10 @@ The staging receipt binds the approved step, effect intent and directory identit
 
 The CPU gate uses synthetic wheels, controlled runners and native-format fixtures. It does not prove a real operator build, upstream runtime compatibility or an actual workload. Verify the wheel pair, stream options, usage, skipped depths, output files and telemetry on each authorized workstation. The launcher does not bundle BetterBench or import its modules.
 
-## B6 — Offline launcher and visual evidence
+## Offline launcher and visual evidence
 
 The kit builder checks `requirements-runtime.txt` against the locked non-development export. Each of the nine pure runtime wheels must match its locked filename, size and SHA-256. Online assembly uses only pinned `files.pythonhosted.org` URLs without redirects. The source distribution, launcher wheel, requirements and wheels are bound to the authenticated `release.json` digest. No public index is an installation authority. See [installation and trust](../operator-guide.md).
 
 The isolated CPU check uses CPython 3.14, a copied environment without pip, and uv 0.11.20 with offline, binary-only local inputs. It checks installed distribution contents, command parity, activation, startup and uninstall. Two-client upgrade and rollback tests use synthetic clients with real SQLite. The stage is not relocatable. Storage and version management require a trusted account, cooperating writers and Linux advisory locks. Cleanup also requires [statx](https://man7.org/linux/man-pages/man2/statx.2.html) birth time and live mount IDs.
 
-Textual and Rich render [eight synthetic screens](../operator-guide.md#terminal-reference) without a browser dependency. The drift check normalizes generated identifiers and removes remote font rules. A separate visual check rendered the navigation graph with Mermaid 12.4.1 and inspected rasterized SVGs. Neither Mermaid nor a rasterizer is required by the installed launcher.
+Textual and Rich render [nine synthetic screens](../operator-guide.md#terminal-reference) without a browser dependency. The drift check normalizes generated identifiers and removes remote font rules. For visual inspection, render the navigation graph (tested with Mermaid 12.4.1) and inspect rasterized SVGs. Neither Mermaid nor a rasterizer is required by the installed launcher.

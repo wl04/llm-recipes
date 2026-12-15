@@ -1,7 +1,7 @@
 name: Launcher CPU gate
 on:
   push:
-    branches: [main, redesign/launcher]
+    branches: [main]
   pull_request:
 permissions:
   contents: read
