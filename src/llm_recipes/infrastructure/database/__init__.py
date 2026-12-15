@@ -124,6 +124,25 @@ class Store:
                 os.close(fd)
 
     @contextmanager
+    def worker_lock(self, job_id: str) -> Iterator[bool]:
+        """Exclude concurrent recovery; absence of this lock does not prove child exit."""
+        if not job_id or any(c not in "0123456789abcdef-" for c in job_id) or len(job_id) != 36:
+            raise Problem(Reason.INVALID, "Invalid job identity")
+        with self._guard(False):
+            self._registered()
+            path = self.authority / f"worker-{job_id}.lock"
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o600)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    yield False
+                else:
+                    yield True
+            finally:
+                os.close(fd)
+
+    @contextmanager
     def upgrade_lock(self) -> Iterator[str]:
         with self._guard(True):
             yield self._registered()

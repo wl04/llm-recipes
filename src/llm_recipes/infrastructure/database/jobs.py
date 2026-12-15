@@ -4,6 +4,8 @@ import json
 import re
 import sqlite3
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
 from uuid import uuid4
 
@@ -163,6 +165,61 @@ def _owned(db: sqlite3.Connection, job_id: str, owner: str) -> Job:
 @dataclass(frozen=True)
 class Jobs:
     store: Store
+
+    def worker_lock(self, job_id: str) -> AbstractContextManager[bool]:
+        self.inspect_job(job_id)
+        return self.store.worker_lock(job_id)
+
+    def reconcile(
+        self, job_id: str, revision: int, probe: Callable[[Step, str], Progress | None]
+    ) -> Job:
+        """The probe must verify the exact effect and termination of external writers."""
+        with self.worker_lock(job_id) as acquired:
+            if not acquired:
+                raise Problem(Reason.BLOCKED, "Worker still owns this operation")
+            with self.store.read() as db:
+                job = _load(db, job_id)
+                if job.revision != revision or job.state not in (
+                    JobState.RUNNING,
+                    JobState.CANCELLING,
+                    JobState.UNCERTAIN,
+                ):
+                    raise Problem(Reason.CHANGED, "Reconciliation is not available")
+                intents = db.execute(
+                    "SELECT position,intent FROM steps WHERE job=? "
+                    "AND state IN ('running','uncertain')",
+                    (job_id,),
+                ).fetchall()
+            evidence = None
+            if intents:
+                if len(intents) != 1 or not intents[0][1]:
+                    raise Problem(Reason.UNCERTAIN, "Ambiguous execution journal")
+                position, token = intents[0]
+                evidence = probe(job.review.steps[position], token)
+            with self.store.transaction() as db:
+                if _load(db, job_id).revision != revision:
+                    raise Problem(Reason.CHANGED, "Job changed during inspection")
+                state = JobState.BLOCKED
+                if intents:
+                    position, token = intents[0]
+                    outcome = evidence or Progress("uncertain", "External outcome unknown")
+                    validate_options(outcome.outputs)
+                    if outcome.state not in ("succeeded", "failed", "cancelled", "uncertain"):
+                        raise Problem(Reason.INVALID, "Invalid recovery evidence")
+                    db.execute(
+                        "UPDATE steps SET state=?,outputs=?,detail=? WHERE intent=? AND job=?",
+                        (outcome.state, canonical(outcome.outputs), outcome.detail, token, job_id),
+                    )
+                    if outcome.state == "uncertain":
+                        state = JobState.UNCERTAIN
+                    elif outcome.state != "succeeded" or position == len(job.progress) - 1:
+                        state = JobState(outcome.state)
+                elif job.state == JobState.UNCERTAIN:
+                    raise Problem(Reason.UNCERTAIN, "Missing external intent")
+                if state == JobState.BLOCKED and job.state == JobState.CANCELLING:
+                    state = JobState.CANCELLED
+                _state(db, job_id, state)
+                return _load(db, job_id)
 
     def inspect_submission(self, submission_id: str) -> Receipt | None:
         with self.store.read() as db:

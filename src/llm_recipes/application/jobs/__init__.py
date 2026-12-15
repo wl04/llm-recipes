@@ -1,15 +1,64 @@
 """Run a single admitted operation. No external work inside database transactions."""
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import uuid4
 
-from llm_recipes.application.contracts import Job, JobState, Progress
+from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 
 
+class Submissions(Protocol):
+    def inspect_submission(self, submission_id: str) -> Receipt | None: ...
+    def inspect_job(self, job_id: str) -> Job: ...
+    def submit(self, review: Review, submission_id: str) -> tuple[Receipt, bool]: ...
+
+
+@dataclass(frozen=True)
+class Admission:
+    journal: Submissions
+    revalidate: Callable[[Review], Review]
+    spawn: Callable[[str, int], None]
+
+    def approve(self, review: Review, submission_id: str) -> Receipt | Review:
+        previous = self.journal.inspect_submission(submission_id)
+        if previous is not None:
+            if previous.digest != review.digest or previous.store != review.store:
+                raise Problem(Reason.CONFLICT, "Submission key already used")
+            return previous
+        fresh = self.revalidate(review)
+        if review.digest != fresh.digest:
+            return fresh
+        fresh.require(review.store, review.digest)
+        receipt, admitted = self.journal.submit(fresh, submission_id)
+        if admitted:
+            try:
+                self.spawn(receipt.job_id, 1)
+            except OSError:
+                # The durable receipt, not a successful spawn, acknowledges admission.
+                return receipt
+        return receipt
+
+    def resume(self, job_id: str, revision: int) -> Job:
+        job = self.journal.inspect_job(job_id)
+        if job.state != JobState.QUEUED:
+            return job
+        if job.revision != revision or "resume_queued" not in job.actions:
+            raise Problem(Reason.CHANGED, "Queued operation no longer eligible")
+        self.revalidate(job.review).require(job.review.store, job.review.digest)
+        try:
+            self.spawn(job_id, revision)
+        except OSError as exc:
+            raise Problem(
+                Reason.UNAVAILABLE, "Worker launch failed", job_id, "Inspect job"
+            ) from exc
+        return self.journal.inspect_job(job_id)
+
+
 class Journal(Protocol):
+    def worker_lock(self, job_id: str) -> AbstractContextManager[bool]: ...
     def inspect_job(self, job_id: str) -> Job: ...
     def claim(self, job_id: str, revision: int, owner: str, digest: str) -> bool: ...
     def begin(self, job_id: str, owner: str, position: int) -> str | None: ...
@@ -24,6 +73,12 @@ class Worker:
     perform: Callable[[Step, str], Options]
 
     def run(self, job_id: str, revision: int) -> Job:
+        with self.journal.worker_lock(job_id) as acquired:
+            if not acquired:
+                return self.journal.inspect_job(job_id)
+            return self._run_locked(job_id, revision)
+
+    def _run_locked(self, job_id: str, revision: int) -> Job:
         job = self.journal.inspect_job(job_id)
         if job.state != JobState.QUEUED or job.revision != revision:
             return job

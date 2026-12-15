@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.application.contracts import JobState, Receipt, SubmissionState
+from llm_recipes.application.contracts import JobState, Progress, Receipt, SubmissionState
 from llm_recipes.application.jobs import Worker
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 from llm_recipes.infrastructure.database import Store
@@ -176,3 +176,43 @@ def test_submit_returns_spawn_permission_only_once(jobs: Jobs, review: Review) -
     assert not spawn
     assert receipt == repeated
     assert [job.id for job in jobs.recent()] == [receipt.job_id]
+    assert repeated.detail_id == receipt.job_id
+
+
+def test_reconcile_keeps_claim_on_unknown_external_result(jobs: Jobs, review: Review) -> None:
+    receipt = jobs.admit(review, "crash")
+    assert jobs.claim(receipt.job_id, 1, "orphan", review.digest)
+    intent = jobs.begin(receipt.job_id, "orphan", 0)
+    job = jobs.inspect_job(receipt.job_id)
+
+    unresolved = jobs.reconcile(job.id, job.revision, lambda step, token: None)
+
+    assert unresolved.state == JobState.UNCERTAIN
+    assert unresolved.progress[0].state == "uncertain"
+    with pytest.raises(Problem):
+        jobs.admit(review, "unsafe")
+
+    def verified(step: Step, token: str) -> Progress:
+        assert token == intent
+        assert step.kind == "build"
+        return Progress("succeeded", outputs=(("image", "sha256:" + "a" * 64),))
+
+    reconciled = jobs.reconcile(job.id, unresolved.revision, verified)
+    assert reconciled.state == JobState.BLOCKED
+    assert reconciled.progress[0].state == "succeeded"
+    assert reconciled.progress[1].state == "unstarted"
+    assert "resume_queued" not in reconciled.actions
+
+
+def test_reconcile_refuses_live_worker_without_calling_probe(jobs: Jobs, review: Review) -> None:
+    receipt = jobs.admit(review, "live")
+
+    def inspect(step: Step, token: str) -> Options:
+        job = jobs.inspect_job(receipt.job_id)
+        with pytest.raises(Problem) as failure:
+            jobs.reconcile(job.id, job.revision, lambda *_: pytest.fail("Unsafe probe"))
+        assert failure.value.reason == Reason.BLOCKED
+        return _execute(step, token)
+
+    job = Worker(jobs, _unchanged, inspect).run(receipt.job_id, 1)
+    assert job.state == JobState.SUCCEEDED
