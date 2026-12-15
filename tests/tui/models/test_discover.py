@@ -1,0 +1,245 @@
+import asyncio
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from textual.widgets import Input, SelectionList
+
+from llm_recipes.application.contracts import JobState, Workspace
+from llm_recipes.application.models import Scan
+from llm_recipes.application.models.registration import Models, selection_key
+from llm_recipes.bootstrap import Launcher, launcher
+from llm_recipes.domain.contracts import Problem, canonical
+from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.workspaces.models import Discover
+from tests.models.fixtures import gguf
+from tests.tui.instances.test_lifecycle import SIZES
+from tests.tui.instances.test_managed import settle
+from tests.tui.shell.test_shell import check_bar, rendered
+
+
+def setup_models(tmp_path: Path) -> tuple[Launcher, Models, LauncherApp]:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    models = backend.materials(backend.store.identity()).models
+    ui = LauncherApp(backend, operations=backend.operations(spawn=lambda *_: None))
+    return backend, models, ui
+
+
+def discovery(
+    backend: Launcher, models: Models, ui: LauncherApp, *, remote: bool = False
+) -> Discover:
+    assert ui.commands
+    return Discover(ui.reads, ui.commands, models, backend.observe(Workspace.MODELS), remote=remote)
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("pointer", [False, True])
+def test_discover_reviews_only_checked_variants_after_navigation_and_return(
+    tmp_path: Path, size: tuple[int, int], pointer: bool
+) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    ui.theme = "textual-light" if pointer else "textual-dark"
+    root = tmp_path / "models"
+    root.mkdir()
+    for name in ("a", "b"):
+        (root / f"{name}.gguf").write_bytes(gguf(name))
+    first, second = models.inspect(root).variants
+    calls = []
+
+    def inspect(path: Path) -> Scan:
+        calls.append(path)
+        return models.inspect(path)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            dialog = discovery(backend, replace(models, inspect=inspect), ui)
+            await ui.push_screen(dialog)
+            field = dialog.query_one(Input)
+            field.value = str(root)
+            await pilot.press("r", "backspace")
+            await settle(pilot)
+            assert field.has_focus
+            assert field.value == str(root)
+            assert not calls
+            check_bar(ui)
+            if pointer:
+                assert await pilot.click("#discover-scan")
+            else:
+                await pilot.press("enter")
+            await settle(pilot)
+            choices = dialog.query_one(SelectionList)
+            assert calls == [root]
+            assert choices.has_focus
+            await pilot.press("down", "ctrl+e")
+            assert not choices.selected
+            assert ui.screen is dialog
+            if pointer:
+                assert await pilot.click(choices, offset=(1, 1))
+            else:
+                await pilot.press("space")
+            await pilot.press("up", "question_mark")
+            assert ui.screen.id == "help"
+            await pilot.press("escape")
+            await settle(pilot)
+            assert choices.selected == [selection_key(second)]
+            assert "1 selected" in rendered(ui)
+            check_bar(ui)
+            if pointer:
+                assert await pilot.click("#discover-reference")
+            else:
+                await pilot.press("ctrl+e")
+            await settle(pilot)
+            assert isinstance(ui.screen, ReviewScreen)
+            check_bar(ui)
+            assert ui.screen.submission
+            review = ui.screen.submission.review
+            assert review.operation == "models.add"
+            assert review.offline
+            assert dict(review.steps[-1].inputs)["variants"] == canonical([selection_key(second)])
+            assert selection_key(first) not in str(review)
+            assert "b.gguf" in rendered(ui)
+            await pilot.press("escape")
+            await settle(pilot)
+            assert field.value == str(root)
+            assert choices.selected == [selection_key(second)]
+            field.value += "-other"
+            await pilot.press("ctrl+e")
+            assert not choices.selected
+            assert ui.screen is dialog
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
+def test_copy_registers_managed_bytes_only_after_approval_offline(tmp_path: Path) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    source = tmp_path / "local.gguf"
+    source.write_bytes(gguf("tiny"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            dialog = discovery(backend, models, ui)
+            await ui.push_screen(dialog)
+            dialog.query_one(Input).value = str(source)
+            await pilot.press("enter")
+            await settle(pilot)
+            await pilot.press("space", "ctrl+y")
+            await settle(pilot)
+            assert "Copy into managed storage" in rendered(ui)
+            assert not backend.jobs.recent()
+            assert await pilot.click("#review-copy")
+            await settle(pilot)
+            (job,) = backend.jobs.recent()
+            assert job.review.operation == "models.copy"
+            assert backend.run_worker(job.id, 1).state == JobState.SUCCEEDED
+            assert source.read_bytes() == gguf("tiny")
+            (row,) = backend.observe(Workspace.MODELS).rows
+            assert dict(row.details)["ownership"] == "managed"
+
+    asyncio.run(exercise())
+
+
+def test_discover_excludes_missing_shards_and_clears_changed_selection(tmp_path: Path) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    root = tmp_path / "local"
+    root.mkdir()
+    (root / "split").write_bytes(gguf("tiny", count=2))
+    old = root / "one"
+    old.write_bytes(gguf("a"))
+    (root / "two").write_bytes(gguf("a"))
+
+    async def exercise() -> None:
+        async with ui.run_test() as pilot:
+            await settle(pilot)
+            dialog = discovery(backend, models, ui)
+            await ui.push_screen(dialog)
+            dialog.query_one(Input).value = str(root)
+            await pilot.press("enter")
+            await settle(pilot)
+            assert "Missing GGUF shards" in str(dialog.body.content)
+            assert f"{old.stat().st_size} B duplicate" in str(dialog.body.content)
+            await pilot.press("space", "down", "space", "ctrl+y")
+            await settle(pilot)
+            assert "Duplicate content" in rendered(ui)
+            assert not ui.screen.query_one("#review-copy").display
+            await pilot.press("escape")
+            await settle(pilot)
+            old.write_bytes(gguf("replacement"))
+            await pilot.press("r")
+            await settle(pilot)
+            assert not dialog.query_one(SelectionList).selected
+            assert "changed" in rendered(ui).lower()
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
+def test_discover_refuses_replacement_review_for_another_local_selection(tmp_path: Path) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    root = tmp_path / "models"
+    root.mkdir()
+    for name in ("a", "b"):
+        (root / name).write_bytes(gguf(name))
+    _, other = models.inspect(root).variants
+    changed = models.preview(root, True, acquire=False, selected=(selection_key(other),))
+
+    async def exercise() -> None:
+        async with ui.run_test() as pilot:
+            await settle(pilot)
+            dialog = discovery(backend, models, ui)
+            await ui.push_screen(dialog)
+            dialog.query_one(Input).value = str(root)
+            await pilot.press("enter")
+            await settle(pilot)
+            await pilot.press("space", "ctrl+e")
+            await settle(pilot)
+            review = ui.screen
+            assert isinstance(review, ReviewScreen)
+            assert review.guard
+            with pytest.raises(Problem, match="changed"):
+                review.guard(changed)
+            review.show_review(changed)
+            await pilot.pause()
+            assert "Approval unavailable" in rendered(ui)
+            assert not review.query_one("#review-reference").display
+
+    asyncio.run(exercise())
+
+
+def test_discover_blocks_missing_remote_files_and_changed_manifest_without_network(
+    tmp_path: Path,
+) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    source = tmp_path / "source.json"
+    pin = {"name": "file.gguf", "url": "https://test.invalid/a", "size": 27, "sha256": "a" * 64}
+    source.write_text(json.dumps({"schema": 1, "files": [pin]}))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            dialog = discovery(backend, models, ui, remote=True)
+            await ui.push_screen(dialog)
+            dialog.query_one(Input).value = str(source)
+            await pilot.press("enter")
+            await settle(pilot)
+            assert "file.gguf" in rendered(ui)
+            assert await pilot.click("#discover-download")
+            await settle(pilot)
+            assert "Offline: missing file.gguf" in rendered(ui)
+            review = ui.screen
+            assert isinstance(review, ReviewScreen)
+            assert review.guard
+            assert not review.query_one("#review-download").display
+            pin["sha256"] = "b" * 64
+            source.write_text(json.dumps({"schema": 1, "files": [pin]}))
+            await pilot.press("r")
+            await settle(pilot)
+            assert "Approval unavailable" in rendered(ui)
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())

@@ -1,0 +1,181 @@
+"""Show the registered file graph and verify the chosen model only on request."""
+
+from collections.abc import Callable
+from dataclasses import replace
+from functools import partial
+
+from textual.app import ComposeResult
+from textual.containers import Vertical, VerticalScroll
+from textual.widgets import Static
+
+from llm_recipes.application.catalog import Kind
+from llm_recipes.application.contracts import Row, Snapshot, Workspace
+from llm_recipes.application.models.registration import Models
+from llm_recipes.application.models.workspace import RegisteredVariant, Registration, registration
+from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.components.picker import ResourcePicker
+from llm_recipes.tui.navigation.dialogs import Dialog
+from llm_recipes.tui.navigation.registry import Action
+from llm_recipes.tui.observations.inspection import Inspection, bindings
+from llm_recipes.tui.observations.reads import Reads, explain
+from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.models.discover import Discover
+
+
+def _row(variant: RegisteredVariant) -> Row:
+    record = variant.record
+    quantization = ", ".join(variant.quantization) or "unknown quantization"
+    size = sum(file.size for file in variant.files)
+    ownership = ", ".join(sorted({file.ownership for file in variant.files}))
+    summary = (
+        f"{variant.format} / {variant.architecture or 'unknown'} / {quantization} / "
+        f"{size} B / {ownership}"
+    )
+    return Row(record.id, record.fingerprint, record.label, "Registered", summary)
+
+
+def _details(variant: RegisteredVariant) -> list[str]:
+    key = variant.record.id
+    profiles = []
+    derived = []
+    for consumer in variant.consumers:
+        if consumer.kind == Kind.PROFILE:
+            roles = [role for role, target in consumer.inputs if target == key]
+            profiles.append(f"{consumer.label} ({', '.join(roles)})")
+        elif consumer.kind == Kind.CONVERSION:
+            derived.append(f"{consumer.label} ({consumer.id})")
+    lines = [
+        f"Variant: {key}",
+        "Profiles: " + (", ".join(profiles) or "none"),
+        "Derived assets: " + (", ".join(derived) or "none"),
+        f"Files and shards: {len(variant.files)}",
+    ]
+    for file in variant.files:
+        lines.extend(
+            (
+                f"{file.name} / {file.ownership} / {file.size} B",
+                file.path,
+                f"SHA-256: {file.sha256}",
+            )
+        )
+    return lines
+
+
+class Artifacts(Inspection[Registration]):
+    BINDINGS = bindings("artifacts")
+
+    def __init__(
+        self,
+        reads: Reads,
+        commands: JobCommands,
+        models: Models,
+        snapshot: Snapshot,
+        row: Row,
+        editor: Callable[[str], Dialog],
+    ) -> None:
+        super().__init__(
+            "artifacts",
+            reads,
+            snapshot.offline,
+            partial(registration, models, row.key),
+            self.show_model,
+        )
+        self.commands = commands
+        self.models = models
+        self.snapshot = snapshot
+        self.row = row
+        self.editor = editor
+        self.model: Registration | None = None
+        self.selected: Target | None = None
+        self.viewport = VerticalScroll(self.body)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static("Model variants and files", classes="title")
+            yield self.viewport
+            yield self.bar
+
+    def reload(self, *, manual: bool = False) -> None:
+        if not self.active:
+            return
+        if (
+            self.snapshot.store != self.models.store
+            or self.snapshot.scope != Workspace.MODELS
+            or not self.snapshot.fresh
+            or self.snapshot.problem
+            or self.row not in self.snapshot.rows
+        ):
+            self.present("Return to Models and refresh.", "Registration unavailable", "failed")
+            return
+        self.present("Reading registration…", "Inspecting…")
+        super().reload(manual=manual)
+
+    def show_model(self, model: Registration) -> None:
+        self.model = model
+        count = len(model.variants)
+        if count == 1 and self.selected is None:
+            record = model.variants[0].record
+            self.selected = Target(self.models.store, record.id, record.fingerprint)
+        unit = "variant" if count == 1 else "variants"
+        lines = [f"{self.row.label} / {count} {unit} / complete at registration"]
+        message, tone = "Not verified / Verify files to check the current bytes", "normal"
+        if model.failure:
+            message, tone = "Verification failed / Review repair for a new registration", "failed"
+            lines.append(explain(model.failure))
+        elif model.verified:
+            message, tone = "Verified / file identity matches this registration", "success"
+        lines.append("New profile compares all choices for a runtime and GPU.")
+        actions = ["select", "check", "repair"]
+        others = []
+        for variant in model.variants:
+            row = _row(variant)
+            summary = f"{row.label} / {row.summary}"
+            if self.selected == Target(self.models.store, row.key, row.revision):
+                actions.append("new")
+                lines.append(f"Selected: {summary}")
+                lines.extend(_details(variant))
+            else:
+                others.append(summary)
+        if self.selected and "new" not in actions:
+            message, tone = "Selection unavailable / choose another variant", "warning"
+        lines.extend(others)
+        lines.extend(
+            (
+                f"Source: {model.source}",
+                f"Source revision: {model.proof}",
+                *(f"{pin.name}: {pin.url}" for pin in model.pins),
+                "External files are read-only. Repair reviews a new registration or download.",
+                "No overwrite, deletion or profile changes. Reused files keep their ownership.",
+            )
+        )
+        self.present("\n".join(map(plain, lines)), message, tone, actions=tuple(actions))
+
+    def choose(self, target: Target | None) -> None:
+        if target and self.model:
+            self.selected = target
+            self.viewport.scroll_to(y=0, animate=False)
+            self.show_model(self.model)
+
+    def dispatch(self, item: Action) -> None:
+        if item.context != "form":
+            super().dispatch(item)
+            return
+        if not self.active or not item.availability(self.context) or not self.model:
+            return
+        self.reads.stop()
+        if item.id == "artifacts.select":
+            rows = tuple(_row(v) for v in self.model.variants)
+            picker = ResourcePicker(replace(self.snapshot, rows=rows), self.selected)
+            self.app.push_screen(picker, self.choose)
+        elif item.id == "artifacts.new" and self.selected:
+            self.app.push_screen(self.editor(self.selected.key), self.restore)
+        elif item.id == "artifacts.check":
+            self.present("Checking files…", "Verifying this model…")
+            query = partial(registration, self.models, self.row.key, verify=True)
+            self.reads.start(query, self.receive, manual=True)
+        elif item.id == "artifacts.repair":
+            discover = Discover(
+                self.reads, self.commands, self.models, self.snapshot, remote=bool(self.model.pins)
+            )
+            discover.path.value = self.model.source
+            self.app.push_screen(discover, self.restore)

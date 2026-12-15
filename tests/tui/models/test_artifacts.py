@@ -1,0 +1,139 @@
+import asyncio
+from pathlib import Path
+
+import pytest
+from textual.widgets import Input
+
+from llm_recipes.application.catalog import Kind, Resource
+from llm_recipes.application.contracts import JobState, Request, Workspace
+from llm_recipes.tui.components.picker import ResourcePicker
+from llm_recipes.tui.navigation.dialogs import Dialog
+from llm_recipes.tui.workspaces.models import Artifacts, Discover
+from tests.instances.test_runtime import approve, preview
+from tests.models.fixtures import gguf
+from tests.tui.instances.test_lifecycle import SIZES
+from tests.tui.instances.test_managed import settle
+from tests.tui.models.test_discover import setup_models
+from tests.tui.shell.test_shell import check_bar, rendered
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("pointer", [False, True])
+def test_artifacts_returns_to_exact_chosen_variant_after_new_profile(
+    tmp_path: Path, size: tuple[int, int], pointer: bool
+) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    ui.theme = "textual-light" if pointer else "textual-dark"
+    root = tmp_path / "local"
+    root.mkdir()
+    for name in ("one", "two"):
+        (root / name).write_bytes(gguf(name))
+    job = approve(backend, preview(backend, Request("models.add", str(root))), "add")
+    assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
+    snapshot = backend.observe(Workspace.MODELS)
+    (row,) = snapshot.rows
+    created: list[str] = []
+
+    def editor(key: str) -> Dialog:
+        created.append(key)
+        return Dialog("details", text=key)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            assert ui.commands
+            dialog = Artifacts(ui.reads, ui.commands, models, snapshot, row, editor)
+            await ui.push_screen(dialog)
+            await settle(pilot)
+            check_bar(ui)
+            assert "2 variants" in rendered(ui)
+            await pilot.press("n")
+            assert not created
+            if pointer:
+                assert await pilot.click("#artifacts-select")
+            else:
+                await pilot.press("v")
+            await settle(pilot)
+            picker = ui.screen
+            assert isinstance(picker, ResourcePicker)
+            assert len(picker.targets) == 2
+            target = picker.targets[1]
+            assert target
+            await pilot.press("down")
+            if pointer:
+                assert await pilot.click("#picker-choose")
+            else:
+                await pilot.press("enter")
+            await settle(pilot)
+            assert target.key in str(dialog.body.content)
+            assert "F32" in rendered(ui)
+            check_bar(ui)
+            if pointer:
+                assert await pilot.click("#artifacts-new")
+            else:
+                await pilot.press("n")
+            await settle(pilot)
+            assert created == [target.key]
+            await pilot.press("escape")
+            await settle(pilot)
+            assert ui.screen is dialog
+            assert target.key in str(dialog.body.content)
+            assert not models.catalog.list(Kind.PROFILE)
+
+    asyncio.run(exercise())
+
+
+def test_artifacts_retains_registration_and_shows_repair_after_shard_change(tmp_path: Path) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    root = tmp_path / "local"
+    root.mkdir()
+    first = root / "first.gguf"
+    first.write_bytes(gguf("tiny", count=2))
+    (root / "next.gguf").write_bytes(gguf("tiny", count=2, shard=1, tensor="v"))
+    job = approve(backend, preview(backend, Request("models.add", str(root))), "add")
+    assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
+    (variant,) = models.catalog.list(Kind.VARIANT)
+    models.catalog.publish(
+        (
+            Resource("profile-a", Kind.PROFILE, "chat", "{}", (("model", variant.id),)),
+            Resource("profile-b", Kind.PROFILE, "code", "{}", (("draft", variant.id),)),
+            Resource("converted", Kind.CONVERSION, "packed", "{}", (("source", variant.id),)),
+        )
+    )
+    snapshot = backend.observe(Workspace.MODELS)
+    (row,) = snapshot.rows
+
+    async def exercise() -> None:
+        async with ui.run_test() as pilot:
+            await settle(pilot)
+            assert ui.commands
+            dialog = Artifacts(
+                ui.reads,
+                ui.commands,
+                models,
+                snapshot,
+                row,
+                lambda key: Dialog("details", text=key),
+            )
+            await ui.push_screen(dialog)
+            await settle(pilot)
+            assert "Not verified" in rendered(ui)
+            for label in ("chat", "code", "draft", "packed", "first.gguf", "next.gguf", "external"):
+                assert label in str(dialog.body.content)
+            await pilot.press("f")
+            await settle(pilot)
+            assert "Verified" in rendered(ui)
+            first.write_bytes(gguf("changed"))
+            await pilot.press("f")
+            await settle(pilot)
+            assert "Verification failed" in rendered(ui)
+            assert "first.gguf" in str(dialog.body.content)
+            await pilot.press("e")
+            await settle(pilot)
+            assert isinstance(ui.screen, Discover)
+            assert ui.screen.query_one(Input).value == str(root)
+            assert not ui.screen.query_one("#discover-reference").display
+            assert first.read_bytes() == gguf("changed")
+            assert len(backend.jobs.recent()) == 1
+
+    asyncio.run(exercise())
