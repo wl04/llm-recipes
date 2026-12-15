@@ -92,7 +92,11 @@ def _allocation(entry: dict[str, object]) -> str:
 
 def fact_text(key: str, value: object) -> str:
     parsed = _unpack(key, value)
-    lines = [plain(f"{key.title()}:")]
+    heading = key.title()
+    if key.startswith("verify:"):
+        profile, _, field = key.removeprefix("verify:").rpartition(":")
+        heading = f"Verify {profile} / {field.title()}"
+    lines = [plain(f"{heading}:")]
     if key == "resources" and isinstance(parsed, list) and all(isinstance(r, dict) for r in parsed):
         lines.extend(_resource(entry) for entry in parsed)
     elif isinstance(parsed, dict):

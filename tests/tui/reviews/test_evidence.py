@@ -98,3 +98,16 @@ def test_summary_exposes_larger_staging_and_memory_warning_for_secondary_profile
     assert "exceeds" in text
     assert "two" in details(plan)
     assert "context: 8192" in details(plan)
+
+
+def test_details_preserves_distinct_verification_profile_ids_that_differ_only_by_case() -> None:
+    plan = Planner("store", Engine()).plan(PREPARE)
+    facts = (
+        ("verify:alpha:identity", canonical({"hardware": "first"})),
+        ("verify:ALPHA:identity", canonical({"hardware": "second"})),
+    )
+
+    evidence = details(replace(plan, facts=facts))
+
+    assert "Verify alpha / Identity:\n  hardware: first" in evidence
+    assert "Verify ALPHA / Identity:\n  hardware: second" in evidence
