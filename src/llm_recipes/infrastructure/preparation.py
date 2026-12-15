@@ -110,9 +110,22 @@ class Preparation:
             )
             needs.append(Need("conversion", slot, State.REQUIRED, step, scratch=conversion.scratch))
             conversions.append((role, slot))
-        for role, _ in adapter.assets:
-            if role not in variants:
+        effective = dict(profile.effective)
+        for role, setting in adapter.assets:
+            if role in variants:
+                continue
+            if effective.get(setting) is False:
                 needs.append(Need(role, "disabled:" + role, State.DISABLED))
+            else:
+                needs.append(
+                    Need(
+                        role,
+                        "missing:" + role,
+                        State.MISSING,
+                        reason=f"No {role} selected",
+                        remedy=f"Select a {role} or disable {setting} in Profiles",
+                    )
+                )
         identity = (
             *runtime.identity,
             ("revision", profile.revision),
