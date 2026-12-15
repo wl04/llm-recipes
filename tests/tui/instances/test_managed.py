@@ -9,11 +9,14 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import Static
 
+from llm_recipes import bootstrap
 from llm_recipes.application.contracts import Job, JobState, Workspace
 from llm_recipes.application.instances.examples import examples
 from llm_recipes.bootstrap import Launcher
+from llm_recipes.infrastructure.processes import Result
 from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External
+from tests.instances.test_cli import call
 from tests.instances.test_lifecycle import prepared, start
 from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.shell.test_shell import check_bar, rendered
@@ -241,3 +244,36 @@ def test_examples_omit_commands_when_loopback_url_or_model_id_is_unsafe(tmp_path
         assert examples(replace(live, url=url)) == ()
     for served_id in ("", "name'", "$(id)", "other\nmodel", "x" * 97):
         assert examples(replace(live, served_id=served_id)) == ()
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_logs_hide_multiline_cookie_values_from_cli_and_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, truncated: bool
+) -> None:
+    class LogSource(External):
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if argv[5:7] == ("container", "logs"):
+                header = "" if truncated else '{"Cookie": [\n'
+                return Result(0, header + '  "session=opaque-example"\n]}\n42 tokens/s\n')
+            return super().__call__(argv, foreground=foreground)
+
+    backend, profile = prepared(tmp_path, LogSource())
+    instance = start(backend, profile)
+    monkeypatch.setattr(bootstrap, "launcher", lambda *args, **kwargs: backend)
+    ui = interface(backend)
+
+    async def exercise() -> str:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await pilot.press("alt+4")
+            await settle(pilot)
+            await activate(pilot, False, "#shell-logs", "enter")
+            assert ui.screen.id == "logs"
+            return rendered(ui)
+
+    lines = call(tmp_path, "logs", instance.key)["lines"]
+    display = asyncio.run(exercise())
+
+    for output in ("\n".join(lines), display):
+        assert "42 tokens/s" in output
+        assert "opaque-example" not in output
+        assert "[redacted]" in output

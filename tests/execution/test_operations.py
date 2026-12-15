@@ -15,6 +15,7 @@ from tests.execution.test_launch import serving as serving
 
 class Machine(Daemon):
     logs = "one\ntwo\nthree\n"
+    errors = "stderr"
     matches = ID
     exit_code = 0
     drift = False
@@ -29,7 +30,7 @@ class Machine(Daemon):
             self.commands.append(args)
             if self.drift:
                 self.id = "e" * 64
-            return Result(0, self.logs, "stderr")
+            return Result(0, self.logs, self.errors)
         return super().__call__(argv, foreground=foreground)
 
 
@@ -118,6 +119,40 @@ def test_logs_redacts_structured_credentials_before_display(
     rows = docker.logs(Creation(ENGINE, serving, ID), 4)
 
     assert rows == ("startup", "[redacted]", "42 tokens/s", "stderr")
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        '{\n  "Cookie": [\n    "session=opaque-example"\n  ]\n}',
+        '{"access_token":\n  "opaque-example"\n}',
+        'headers: {\n "Set-Cookie": {\n  "name": "opaque-example"\n }\n}',
+        '   "opaque-example",\n   "next"\n ]\n}',
+        ' {"value":"opaque-example"},\n {"value":"next"}\n]',
+        ' "opaque-example"',
+        '"Cookie"\n :\n [\n  "opaque-example"',
+        '"access_token":\r\n  \x1b[31m"opaque-example"\x1b[0m',
+        '"token":\n\nopaque-example',
+        '"token":\n  123456789\n}',
+        '{"token":"part\u2028opaque-example"}',
+        '"session=part\u0085opaque-example"',
+        "Bearer\topaque-example",
+    ],
+)
+@pytest.mark.parametrize("stderr", [False, True])
+def test_logs_omit_sensitive_continuations_even_when_tail_starts_inside_record(
+    machine: Machine, serving: Launch, record: str, stderr: bool
+) -> None:
+    docker = Docker(machine, ENGINE.endpoint)
+    stream = record + "\n[INFO] loading\n42 tokens/s\n"
+    machine.logs, machine.errors = ("", stream) if stderr else (stream, "")
+
+    rows = docker.logs(Creation(ENGINE, serving, ID), 20)
+
+    assert "opaque-example" not in "\n".join(rows)
+    assert "123456789" not in "\n".join(rows)
+    assert "[redacted]" in rows
+    assert rows[-2:] == ("[INFO] loading", "42 tokens/s")
 
 
 def test_logs_discards_read_if_target_changes_during_command(

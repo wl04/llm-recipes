@@ -1,7 +1,8 @@
 """Local Docker CLI boundary. A reviewed engine never renegotiates access."""
 
 import re
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -20,16 +21,35 @@ _SUDO = ("/usr/bin/sudo", "-n", "-N", "--")
 _SOCKET = "unix:///var/run/docker.sock"
 
 
-def _safe_log(line: str) -> str:
-    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
-    text = "".join(c for c in text if c.isprintable())
-    if re.search(
-        r"(?i)authorization|bearer\s|api[ _-]?key|passw(?:or)?d|secret|"
-        r"(?:token|cookie)[\\\"']*\s*[:=]|(?:hf_|sk-|ghp_)[a-z0-9_-]{5,}|https?://[^\s]+[@?]",
-        text,
-    ):
-        return "[redacted]"
-    return text[:4096]
+_SENSITIVE = re.compile(
+    r"authorization|bearer(?:\s|$)|api[ _-]?key|passw(?:or)?d|secret|"
+    r"(?:token|cookie|session)[\\\"']*\s*[:=]|(?:hf_|sk-|ghp_)[a-z0-9_-]{5,}|https?://[^\s]+[@?]",
+    re.IGNORECASE,
+)
+# A Docker tail can begin inside a sensitive object or array, without its key.
+# Treat possible structured values as private even when the record is incomplete.
+_FRAGMENT = re.compile(
+    r"[{}\]:'\",]|\\[\"']|\[\s*(?:$|[\[\]{}'\"\\])|"
+    r"\[?\s*(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:$|[,}\]])"
+)
+
+
+def _safe_logs(stream: str) -> Iterator[str]:
+    pending_value = False
+    if not stream:
+        return
+    # Docker delimits records with LF. Other Unicode line breaks may be inside a JSON string.
+    for line in stream.removesuffix("\n").split("\n"):
+        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
+        text = "".join(c for c in text.replace("\t", " ") if c.isprintable())
+        value = text.strip()
+        if not value:
+            yield ""
+            continue
+        sensitive = _SENSITIVE.search(value) is not None
+        hide = pending_value or sensitive or _FRAGMENT.match(value) is not None
+        pending_value = sensitive and value.lower().endswith((":", "=", "bearer"))
+        yield "[redacted]" if hide else text[:4096]
 
 
 def _read(result: Result, resource: str = "docker") -> str:
@@ -349,8 +369,9 @@ class Docker:
         result = self._command(engine.route, "container", "logs", "--tail", str(limit), container)
         _read(result, container)
         self.inspect(engine, container, creation.launch)
-        lines = result.out.splitlines() + result.err.splitlines()
-        return tuple(_safe_log(line) for line in lines[-limit:])
+        lines = deque(_safe_logs(result.out), maxlen=limit)
+        lines.extend(_safe_logs(result.err))
+        return tuple(lines)
 
     def convert(self, creation: Creation, *, recover: bool = False) -> None:
         engine, key, launch = creation.engine, creation.container, creation.launch
