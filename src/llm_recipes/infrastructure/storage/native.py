@@ -235,7 +235,7 @@ class Native:
             else:
                 self.jobs.record_launch(intent, step, launch.step(engine).inputs)
                 creation = docker.create(engine, launch)
-                self.jobs.record_converter(
+                self.jobs.record_creation(
                     intent, step, launch.step(engine).inputs, creation.container
                 )
         except (Problem, OSError) as exc:

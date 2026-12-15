@@ -10,6 +10,7 @@ from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonic
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Output, State, Work, ordered
 from llm_recipes.infrastructure.database.endpoints import Endpoints
+from llm_recipes.infrastructure.docker import Docker
 from llm_recipes.infrastructure.docker.policy import Engine, Launch
 from llm_recipes.infrastructure.docker.receipt import Creation, restore_launch
 
@@ -18,6 +19,18 @@ if TYPE_CHECKING:
 
 _READY_SECONDS = 600
 _PASSED: Options = (("model", "passed"), ("inference", "passed"))
+
+
+def stop_temporary(docker: Docker, creation: Creation) -> None:
+    try:
+        state = docker.inspect(creation.engine, creation.container, creation.launch)
+        if state.running and state.status == "running":
+            docker.stop(creation)
+            state = docker.inspect(creation.engine, creation.container, creation.launch)
+        if state.running or state.status != "exited":
+            raise Problem(Reason.UNCERTAIN, "Temporary exit not confirmed")
+    except Problem as exc:
+        raise Problem(Reason.UNCERTAIN, "Reconcile temporary instance", creation.container) from exc
 
 
 def verification_step(selected: Selected) -> Step:
@@ -173,18 +186,7 @@ class Temporary:
             return (("model", "passed"), ("inference", "unconfirmed"))
 
     def _stop(self, creation: Creation) -> None:
-        docker = self.preparation.native.images.docker
-        try:
-            state = docker.inspect(creation.engine, creation.container, creation.launch)
-            if state.running and state.status == "running":
-                docker.stop(creation)
-                state = docker.inspect(creation.engine, creation.container, creation.launch)
-            if state.running or state.status != "exited":
-                raise Problem(Reason.UNCERTAIN, "Temporary exit not confirmed")
-        except Problem as exc:
-            raise Problem(
-                Reason.UNCERTAIN, "Reconcile temporary instance", creation.container
-            ) from exc
+        stop_temporary(self.preparation.native.images.docker, creation)
 
     def _confirmed(self, intent: str, creation: Creation) -> Output:
         expected = self._result(intent, creation.container, _PASSED)

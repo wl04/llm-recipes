@@ -76,6 +76,9 @@ class Serving:
         engine = docker.reconnect(creation.engine, creation.launch)
         return replace(creation, engine=engine), endpoint, profile, revision, saved.label, started
 
+    def creation(self, key: str) -> Creation:
+        return self._creation(key)[0]
+
     def active(self, key: str) -> Active:
         creation, endpoint, profile, revision, name, started = self._creation(key)
         docker = self.preparation.native.images.docker
@@ -113,7 +116,7 @@ class Serving:
         for endpoint in self.endpoints.list():
             if intent in endpoint.leases:
                 if not endpoint.identity or endpoint.identity.key != key:
-                    raise Problem(Reason.UNCERTAIN, "Verification lease ownership changed")
+                    raise Problem(Reason.UNCERTAIN, "Consumer lease ownership changed")
                 self.endpoints.finish(intent, endpoint.identity)
                 return
 

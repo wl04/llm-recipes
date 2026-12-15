@@ -9,6 +9,7 @@ from pathlib import Path
 
 from llm_recipes.adapters import radiance, strata, tabbyapi
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
+from llm_recipes.application.benchmarking import INSTALL, RUN
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import (
@@ -33,9 +34,13 @@ from llm_recipes.application.profiles import Profiles
 from llm_recipes.application.runtimes.adapters import Adapter
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.application.verification import Verifier
+from llm_recipes.benchmarks.betterbench import BetterBench
+from llm_recipes.benchmarks.installation import Tool
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, digest
+from llm_recipes.infrastructure.benchmarking import Benchmarks, Process
 from llm_recipes.infrastructure.clients.managed import Clients
 from llm_recipes.infrastructure.clients.pi import PiFile
+from llm_recipes.infrastructure.consumer import Consumer
 from llm_recipes.infrastructure.database import Store, host_authority
 from llm_recipes.infrastructure.database.bindings import Bindings
 from llm_recipes.infrastructure.database.catalog import Catalog
@@ -51,10 +56,12 @@ from llm_recipes.infrastructure.loopback import Loopback
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.infrastructure.preparation import Preparation
 from llm_recipes.infrastructure.processes import LocalRunner, Runner
+from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
 from llm_recipes.infrastructure.storage.discovery import inspect_blobs, inspect_local, manifest
 from llm_recipes.infrastructure.storage.native import Native
+from llm_recipes.infrastructure.telemetry import Monitor
 
 
 def _request(port: int, path: str, body: bytes) -> bytes:
@@ -143,6 +150,8 @@ class Launcher:
     fetch: Fetch
     preparation: Provider | None = None
     verifier: Verifier = field(default_factory=lambda: Verifier(_request))
+    benchmark_process: Process | None = None
+    tool_runner: Runner = field(default_factory=lambda: LocalRunner(timeout=300))
 
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
@@ -216,6 +225,24 @@ class Launcher:
             self.verifier,
         )
 
+    def tool(self) -> Tool:
+        return Tool(self.store.roots.data, self.store.identity(), self.tool_runner)
+
+    def benchmarks(self, job_id: str = "") -> Benchmarks:
+
+        store = self.store.identity()
+        runtime = self.runtime(self.materials(store))
+        data = self.store.roots.data
+        return Benchmarks(
+            store,
+            Serving(runtime, Endpoints(self.store)),
+            (BetterBench(self.tool().inspect),),
+            self.benchmark_process if self.benchmark_process is not None else Consumer(data),
+            Monitor(self.host),
+            Reports(data, store, runtime.profiles.catalog),
+            lambda: self.jobs.inspect_job(job_id).cancel_requested,
+        )
+
     def clients(self) -> Clients:
         path = self.store.authority.parent / ".pi/agent/models.json"
         return Clients(
@@ -238,6 +265,10 @@ class Launcher:
         instances = self.instances()
 
         def plan(request: Request) -> Review:
+            if request.operation == INSTALL:
+                return self.tool().plan(request)
+            if request.operation == RUN:
+                return self.benchmarks(job_id).plan(request)
             if request.operation in CLIENTS:
                 return self.clients().plan(request)
             if request.operation in OPERATIONS:
@@ -245,6 +276,10 @@ class Launcher:
             return materials.plan(request)
 
         def perform(step: Step, intent: str, *, recover: bool) -> Options:
+            if step.kind == INSTALL:
+                return self.tool().perform(step, intent, recover=recover)
+            if step.kind == RUN:
+                return self.benchmarks(job_id).perform(step, intent, recover=recover)
             if step.kind in CLIENTS:
                 return self.clients().perform(step, intent, recover=recover)
             if step.kind in ("start", "stop", "verify-live"):

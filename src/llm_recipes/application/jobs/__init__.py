@@ -7,9 +7,20 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import uuid4
 
+from llm_recipes.application.benchmarking import RUN as BENCHMARK
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
+
+
+def completed(step: Step, outputs: Options) -> Progress:
+    if step.kind == BENCHMARK:
+        outcome = dict(outputs).get("outcome")
+        if outcome == "cancelled":
+            return Progress("cancelled", "Benchmark cancelled", outputs=outputs)
+        if outcome != "complete":
+            return Progress("failed", f"Benchmark evidence: {outcome}", outputs=outputs)
+    return Progress("succeeded", outputs=outputs)
 
 
 class Submissions(Protocol):
@@ -145,7 +156,7 @@ class Worker:
             except Exception:  # noqa: BLE001 - no untrusted exception text in durable state
                 progress = Progress("uncertain", "Execution interrupted; inspect effect")
             else:
-                progress = Progress("succeeded", outputs=outputs)
+                progress = completed(step, outputs)
             job = self.journal.finish(job_id, owner, intent, progress)
             if job.state != JobState.RUNNING:
                 break

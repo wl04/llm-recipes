@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Never
 
 from llm_recipes.cli import profiles
-from llm_recipes.domain.contracts import Problem, Reason, Review, canonical
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canonical
 
 if TYPE_CHECKING:
     from llm_recipes.application.contracts import Admissions
@@ -79,6 +79,26 @@ def parser() -> Parser:
         if action == "verify":
             for check in ("streaming", "images", "tools"):
                 parser.add_argument(f"--{check}", action="store_true")
+    benchmark = commands.add_parser("benchmark", help="Review optional performance workloads")
+    workloads = benchmark.add_subparsers(dest="action", required=True)
+    workloads.add_parser("providers", help="List supported providers and loads")
+    setup = workloads.add_parser("install", help="Review offline BetterBench installation")
+    setup.add_argument("path", type=Path, metavar="WHEEL_DIRECTORY")
+    _approval(setup)
+    load = workloads.add_parser("run", help="Review an exact instance or profile workload")
+    load.add_argument("id", metavar="INSTANCE_OR_PROFILE")
+    load.add_argument("--provider", default="betterbench")
+    load.add_argument("--preset", default="quick")
+    target = load.add_mutually_exclusive_group()
+    target.add_argument("--instance", help="Exact active instance of the selected profile")
+    target.add_argument("--temporary", action="store_true", help="Launch and stop this profile")
+    _approval(load)
+    reports = commands.add_parser("reports").add_subparsers(dest="action", required=True)
+    reports.add_parser("list")
+    reports.add_parser("show").add_argument("id", metavar="REPORT")
+    export = reports.add_parser("export", allow_abbrev=False, help="Copy sensitive native evidence")
+    export.add_argument("id", metavar="REPORT")
+    export.add_argument("--output", required=True, type=Path, metavar="NEW_DIRECTORY")
     clients = commands.add_parser("clients").add_subparsers(dest="action", required=True)
     pi = clients.add_parser("pi", help="Review a managed Pi provider")
     pi.add_argument("id", metavar="INSTANCE")
@@ -169,9 +189,34 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             return {"instance": instance.key, "lines": service.logs(instance, options.limit)}
         connection = service.describe_connection(instance)
         return {**asdict(connection), **dict(examples(connection))}
-    if options.command in ("start", "stop", "verify", "clients", "endpoints"):
-        from llm_recipes.domain.contracts import Options
+    if options.command == "reports":
+        from llm_recipes.domain.json_input import document
 
+        reports = app.benchmarks().reports
+        if options.action == "list":
+            return {"reports": [{"id": item.id, "label": item.label} for item in reports.list()]}
+        if options.action == "export":
+            output = options.output.absolute()
+            reports.export(options.id, output)
+            return {"report": options.id, "directory": str(output)}
+        return document(reports.show(options.id).payload.encode())
+    if options.command == "benchmark":
+        if options.action == "providers":
+            return {"providers": [asdict(p.describe()) for p in app.benchmarks().providers]}
+        if options.action == "install":
+            request = Request(
+                "benchmark.install", str(options.path.absolute()), offline=options.offline
+            )
+        else:
+            selected: Options = (("provider", options.provider), ("preset", options.preset))
+            if options.temporary:
+                selected += (("temporary", True),)
+            if options.instance is not None:
+                selected += (("instance", options.instance),)
+            request = Request("benchmark", options.id, selected, options.offline)
+        ops = app.operations()
+        return _reviewed(options, ops, lambda: ops.preview(request, app.observe(Workspace.JOBS)))
+    if options.command in ("start", "stop", "verify", "clients", "endpoints"):
         operation = f"instances.{options.command}"
         fields: Options = ()
         if options.command in ("clients", "endpoints"):

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+from llm_recipes.application.benchmarking import OPERATIONS as BENCHMARKS
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Snapshot
 from llm_recipes.application.instances import OPERATIONS, START, STOP
@@ -12,6 +13,7 @@ from llm_recipes.application.jobs import (
     Journal,
     Submissions,
     Worker,
+    completed,
     no_effect,
     unpublished_bundle,
 )
@@ -59,7 +61,7 @@ class Controls:
             raise Problem(Reason.BLOCKED, "Operation requires upstream access")
         if review.operation in INTENTS:
             return replace(original(review), offline=self.offline or review.offline)
-        if review.operation in (*OPERATIONS, *CLIENTS):
+        if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS):
             raw = dict(review.facts).get("request")
             if not isinstance(raw, str):
                 raise Problem(Reason.INVALID, "Missing requested options")
@@ -182,7 +184,7 @@ class Controls:
                     evidence = self.recover_effect(step, intent)
             except Problem as exc:
                 if (
-                    job.review.operation in (*INTENTS, *OPERATIONS, *CLIENTS)
+                    job.review.operation in (*INTENTS, *OPERATIONS, *CLIENTS, *BENCHMARKS)
                     and exc.reason == Reason.FAILED
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
@@ -194,7 +196,9 @@ class Controls:
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 return None
             cancelled = job.cancel_requested and job.review.operation not in (START, STOP, *CLIENTS)
-            return Progress("cancelled" if cancelled else "succeeded", outputs=evidence)
+            if cancelled:
+                return Progress("cancelled", outputs=evidence)
+            return completed(step, evidence)
 
         return self.jobs.reconcile(job_id, revision, probe)
 

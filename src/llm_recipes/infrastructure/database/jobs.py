@@ -524,13 +524,13 @@ class Jobs:
             return intent
 
     def record_launch(self, intent: str, step: Step, launch: Options) -> None:
-        if step.kind not in ("convert", "verify", "start"):
+        if step.kind not in ("convert", "verify", "start", "benchmark"):
             raise Problem(Reason.INVALID, "Unexpected preparation launch")
         self._bind(intent, step.kind, step.target, launch)
 
-    def record_converter(self, intent: str, step: Step, launch: Options, container: str) -> None:
-        if step.kind != "convert" or not launch or "created" in dict(launch):
-            raise Problem(Reason.INVALID, "Expected the original converter launch")
+    def record_creation(self, intent: str, step: Step, launch: Options, container: str) -> None:
+        if step.kind not in ("convert", "benchmark") or not launch or "created" in dict(launch):
+            raise Problem(Reason.INVALID, "Expected the original launch")
         self._bind(
             intent, step.kind, step.target, (*launch, ("created", container)), previous=launch
         )

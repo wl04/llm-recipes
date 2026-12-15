@@ -237,6 +237,10 @@ class Reports:
         """Return committed evidence. Only an absent catalog record means MISSING."""
         return self.show(f"report:{_name(intent)}")
 
+    def list(self) -> tuple[Resource, ...]:
+        """Catalog summaries only. Use show before presenting result evidence."""
+        return self._catalog.list(Kind.REPORT)
+
     def show(self, key: str) -> Resource:
         """Verify the full inventory before returning public metadata."""
         return self._verified(key)[0]
