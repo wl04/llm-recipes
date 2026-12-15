@@ -25,10 +25,41 @@ def parser() -> Parser:
     root.add_argument("--data", type=Path, help="Absolute managed data path")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("paths", help="Show configured roots without creating them")
+    commands.add_parser("init", help="Explicitly initialize empty managed storage")
+    jobs = commands.add_parser("jobs", help="Inspect or cancel admitted work")
+    operations = jobs.add_subparsers(dest="action", required=True)
+    operations.add_parser("list", help="List recent operations")
+    for action in ("show", "submission", "cancel"):
+        job = operations.add_parser(action)
+        job.add_argument("id")
+        if action == "cancel":
+            job.add_argument("--revision", required=True, type=int)
     return root
 
 
-def main(argv: list[str] | None = None) -> int:
+def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, object]:
+    from llm_recipes.bootstrap import launcher
+
+    app = launcher(options.data, options.offline, authority=authority)
+    if options.command == "paths":
+        return {key: str(path) for key, path in asdict(app.store.roots).items()}
+    if options.command == "init":
+        return {"store": app.store.initialize()}
+    if options.command == "jobs":
+        if options.action == "list":
+            return {"jobs": [asdict(job) for job in app.jobs.recent()]}
+        if options.action == "submission":
+            receipt = app.jobs.inspect_submission(options.id)
+            if not receipt:
+                return {"state": "absent"}
+            return {**asdict(receipt), "state": receipt.state}
+        if options.action == "cancel":
+            return asdict(app.jobs.cancel(options.id, options.revision))
+        return asdict(app.jobs.inspect_job(options.id))
+    raise Problem(Reason.INVALID, "Unknown command")
+
+
+def main(argv: list[str] | None = None, *, authority: Path | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     machine = "--json" in args
     if machine and "--" not in args:
@@ -36,9 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         args.insert(0, "--json")
     try:
         options = parser().parse_args(args)
-        from llm_recipes.infrastructure.paths import Roots
-
-        result = {key: str(path) for key, path in asdict(Roots.resolve(options.data)).items()}
+        result = dispatch(options, authority)
     except Problem as exc:
         if machine:
             error = {

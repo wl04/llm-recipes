@@ -89,6 +89,15 @@ def smoke(work: Path) -> None:
     assert type(interface) is int
     assert interface == 1
     assert not list(home.iterdir())
+    isolated = (
+        "import sys; from pathlib import Path; from llm_recipes.cli import main; "
+        "raise SystemExit(main(sys.argv[1:], authority=Path.home()/'test-authority'))"
+    )
+    first = run(python, "-I", "-c", isolated, "init", "--json")
+    second = run(python, "-I", "-c", isolated, "init", "--json")
+    assert first == second
+    assert '"store":' in first
+    assert '"jobs":[]' in run(python, "-I", "-c", isolated, "jobs", "list", "--json")
     print("Isolated wheel and sdist inventories, resources and command parity passed.")
 
 
