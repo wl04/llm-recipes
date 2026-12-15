@@ -6,6 +6,8 @@ from typing import Protocol
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Snapshot
 from llm_recipes.application.jobs import Admission, Journal, Submissions, Worker, unpublished_bundle
+from llm_recipes.application.preparation import INTENTS
+from llm_recipes.application.preparation.planner import Planner, original
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 
 
@@ -25,17 +27,28 @@ class Controls:
     spawn: Callable[[str, int], None]
     perform: Callable[[Step, str], Options]
     recover_effect: Callable[[Step, str], Options]
+    preparation: Planner | None = None
+
+    def _planner(self) -> Planner:
+        if not self.preparation:
+            raise Problem(Reason.UNSUPPORTED, "No preparation provider for this runtime")
+        return self.preparation
 
     def preview(self, request: Request, snapshot: Snapshot) -> Review:
         if snapshot.store != self.store or snapshot.problem or not snapshot.fresh:
             raise Problem(Reason.CHANGED, "Refresh observations before reviewing")
-        return self.plan(replace(request, offline=self.offline or request.offline))
+        effective = replace(request, offline=self.offline or request.offline)
+        if effective.operation in INTENTS:
+            return self._planner().plan(effective)
+        return self.plan(effective)
 
     def _original(self, review: Review) -> Request:
         if review.store != self.store:
             raise Problem(Reason.CHANGED, "Different resource authority")
         if self.offline and any("network" in step.access for step in review.steps):
             raise Problem(Reason.BLOCKED, "Operation requires upstream access")
+        if review.operation in INTENTS:
+            return original(review)
         if review.operation == "runtimes.install":
             source = dict(review.steps[0].inputs).get("source")
             if not isinstance(source, str):
@@ -43,12 +56,15 @@ class Controls:
             return Request(review.operation, source, (("digest", review.target),), review.offline)
         return Request(review.operation, review.target, offline=review.offline)
 
-    def _revalidate(self, review: Review) -> Review:
+    def _revalidate(self, review: Review, job: Job | None = None) -> Review:
         parent = dict(review.facts).get("retry_job")
         if isinstance(parent, str):
             original = self.inspect_job(parent)
             return self.retry_failed(parent, original.revision)
-        return self.plan(self._original(review))
+        request = self._original(review)
+        if review.operation in INTENTS:
+            return self._planner().plan(request, approved=review, job=job)
+        return self.plan(request)
 
     @property
     def admission(self) -> Admission:
@@ -78,12 +94,16 @@ class Controls:
         job = self.inspect_job(job_id)
         if job.revision != revision or job.state != JobState.FAILED:
             raise Problem(Reason.CHANGED, "Confirmed failed attempt required")
-        fresh = self.plan(self._original(job.review))
-        failed = {
+        request = self._original(job.review)
+        failed = tuple(
             step
             for step, progress in zip(job.review.steps, job.progress, strict=True)
             if progress.state == "failed"
-        }
+        )
+        if request.operation in INTENTS:
+            fresh = self._planner().plan(request, failed=failed)
+        else:
+            fresh = self.plan(request)
         selected = tuple(step for step in fresh.steps if step in failed)
         if not selected:
             raise Problem(Reason.CHANGED, "Failed target changed; review the full operation")
@@ -107,12 +127,15 @@ class Controls:
                     ):
                         return Progress("cancelled", "Bundle not published", outputs=proof)
             try:
-                evidence = self.recover_effect(step, intent)
+                if job.review.operation in INTENTS:
+                    evidence = self._planner().perform(job, step, intent, recover=True)
+                else:
+                    evidence = self.recover_effect(step, intent)
             except Problem as exc:
-                if exc.reason == Reason.MISSING and step.kind in (
-                    "download",
-                    "register-external",
-                    "register-cache",
+                if (
+                    job.review.operation in ("models.acquire", "models.add")
+                    and exc.reason == Reason.MISSING
+                    and step.kind in ("download", "register-external", "register-cache")
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 return None
@@ -124,7 +147,7 @@ class Controls:
         def revalidate(approved: Review) -> Review:
             job = self.inspect_job(job_id)
             if job.state == JobState.QUEUED or approved.operation != "models.acquire":
-                return self._revalidate(approved)
+                return self._revalidate(approved, job)
             remaining = tuple(
                 step
                 for step, progress in zip(approved.steps, job.progress, strict=True)
@@ -135,4 +158,10 @@ class Controls:
                 return approved
             return fresh
 
-        return Worker(self.jobs, revalidate, self.perform).run(job_id, revision)
+        def perform(step: Step, intent: str) -> Options:
+            job = self.inspect_job(job_id)
+            if job.review.operation in INTENTS:
+                return self._planner().perform(job, step, intent)
+            return self.perform(step, intent)
+
+        return Worker(self.jobs, revalidate, perform).run(job_id, revision)

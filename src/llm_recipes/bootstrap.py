@@ -15,6 +15,8 @@ from llm_recipes.application.materials import Materials
 from llm_recipes.application.models import ModelFile
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.sources import PinnedFile
+from llm_recipes.application.preparation import Provider
+from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.domain.contracts import Problem, Reason, digest
 from llm_recipes.infrastructure.database import Store, host_authority
 from llm_recipes.infrastructure.database.catalog import Catalog
@@ -38,6 +40,7 @@ class Launcher:
     host: LinuxHost
     docker: Docker
     fetch: Fetch
+    preparation: Provider | None = None
 
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
@@ -100,6 +103,7 @@ class Launcher:
             spawn or launch,
             materials.execute,
             materials.recover,
+            Planner(identity, self.preparation) if self.preparation is not None else None,
         )
 
     def authenticate(self) -> None:
@@ -190,7 +194,13 @@ class Launcher:
         if scope == Workspace.INSTANCES:
             self.docker.inventory(self.docker.access())
         return tuple(
-            Row(item.id, str(item.revision), item.label, "Registered")
+            Row(
+                item.id,
+                str(item.revision),
+                item.label,
+                "Registered",
+                actions=("prepare",) if self.preparation is not None else (),
+            )
             for item in Catalog(self.store, store).list(Kind(scope.value.removesuffix("s")))
         )
 
@@ -203,9 +213,10 @@ def launcher(
     host: LinuxHost | None = None,
     run: Runner | None = None,
     fetch: Fetch = https,
+    preparation: Provider | None = None,
 ) -> Launcher:
     roots = Roots.resolve(data)
     store = Store(roots, authority if authority is not None else host_authority())
     host = host if host is not None else LinuxHost()
     docker = Docker(run if run is not None else LocalRunner(), gpus=host.gpus)
-    return Launcher(store, Jobs(store), offline, host, docker, fetch)
+    return Launcher(store, Jobs(store), offline, host, docker, fetch, preparation)

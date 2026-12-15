@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass, replace
 
 from llm_recipes.application.contracts import Job, Request
-from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canonical
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Need, Output, State, Work, costs, ordered
 
@@ -127,7 +127,12 @@ class Planner:
     provider: Provider
 
     def plan(
-        self, request: Request, *, approved: Review | None = None, job: Job | None = None
+        self,
+        request: Request,
+        *,
+        approved: Review | None = None,
+        job: Job | None = None,
+        failed: tuple[Step, ...] | None = None,
     ) -> Review:
         verification_targets(request)
         target = self.provider.resolve(request)
@@ -164,4 +169,61 @@ class Planner:
                         observed[item.key] = result
                         resource = Need(item.role, item.key, State.VERIFIED, proof=result.proof)
             projected.append(resource)
+        if failed is not None:
+            selected = [item for item in projected if item.producer in failed]
+            if not selected or len(selected) != len(failed):
+                raise Problem(Reason.CHANGED, "Failed operation changed; review preparation")
+            available = {output.key for output in pinned}
+            if any(key not in available for step in failed for key in step.requires):
+                raise Problem(Reason.BLOCKED, "A prerequisite needs a separate review")
+            projected = [item for item in projected if not item.producer or item in selected]
         return _review(self.store, request, target, tuple(projected), tuple(pinned))
+
+    def perform(self, job: Job, step: Step, intent: str, *, recover: bool = False) -> Options:
+        work = _bind(job, step)
+        if recover:
+            result = self.provider.recover(work, intent)
+        else:
+            found = self.provider.inspect(work) if step.kind != "verify" else None
+            if found is not None:
+                if not step.allow_reuse:
+                    raise Problem(Reason.CHANGED, "Reuse not approved", step.target)
+                work.require(found)
+                return found.receipt()
+            result = self.provider.execute(work, intent)
+        try:
+            work.require(result)
+            if self.provider.inspect(work) != result:
+                raise Problem(Reason.CHANGED, "Output changed after execution", step.target)
+        except Problem as exc:
+            raise Problem(Reason.UNCERTAIN, "Verify operation output", step.target) from exc
+        return result.receipt()
+
+
+def _bind(job: Job, step: Step) -> Work:
+    """Recovery consumes the approved inputs and journal, not a newer profile revision."""
+    raw = dict(job.review.facts).get("inputs")
+    if not isinstance(raw, str):
+        raise Problem(Reason.UNCERTAIN, "Missing approved inputs")
+    pinned = document(raw.encode())
+    completed = _completed(job)
+    inputs = []
+    for key in step.requires:
+        if key in completed and key not in pinned:
+            fields = dict(completed[key])
+            proof, producer = fields.get("proof"), fields.get("producer")
+            if (
+                fields.get("slot") != key
+                or not isinstance(proof, str)
+                or not isinstance(producer, str)
+            ):
+                raise Problem(Reason.UNCERTAIN, "Inconsistent output slot", key)
+        else:
+            pair = pinned.get(key)
+            if not isinstance(pair, list) or len(pair) != 2 or key in completed:
+                raise Problem(Reason.UNCERTAIN, "Missing or conflicting producer", key)
+            proof, producer = pair
+            if not isinstance(proof, str) or not isinstance(producer, str):
+                raise Problem(Reason.UNCERTAIN, "Invalid approved input", key)
+        inputs.append(Output(key, proof, producer))
+    return Work(step, tuple(inputs))
