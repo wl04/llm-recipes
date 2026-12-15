@@ -182,15 +182,20 @@ class Profiles:
             raise Problem(Reason.CHANGED, "Selected device was replaced", draft.device)
         return profile
 
-    def create(self, draft: Draft) -> Profile:
+    def create(self, draft: Draft, *, expected_hardware: GPU | None = None) -> Profile:
         profile = self._resolve(str(uuid4()), 1, draft)
-        self.catalog.save_profile(profile.record())
-        return profile
+        return self._save(profile, None, expected_hardware)
 
-    def edit(self, key: str, revision: int, draft: Draft) -> Profile:
+    def edit(
+        self, key: str, revision: int, draft: Draft, *, expected_hardware: GPU | None = None
+    ) -> Profile:
         previous = self._current(key, revision)
-        profile = self.preview(draft, previous)
-        self.catalog.save_profile(profile.record(), previous.record())
+        return self._save(self.preview(draft, previous), previous, expected_hardware)
+
+    def _save(self, profile: Profile, previous: Profile | None, expected: GPU | None) -> Profile:
+        if expected is not None and profile.hardware != expected:
+            raise Problem(Reason.CHANGED, "Selected device was replaced", profile.draft.device)
+        self.catalog.save_profile(profile.record(), previous.record() if previous else None)
         return profile
 
     def duplicate(self, key: str, revision: int, name: str) -> Profile:

@@ -91,6 +91,7 @@ def test_profile_files_preserve_partial_matches_and_reject_stale_export(tmp_path
         service.export(profile.id, 1, tmp_path / "other.json")
 
     assert imported.blockers == ("Profile name in use",)
+    assert imported.device_revision == str(DEVICE.unique_id)
     assert dict(imported.matches) == {
         "device": DEVICE.claim,
         "model": profile.draft.model,

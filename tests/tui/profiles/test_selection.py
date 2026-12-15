@@ -7,6 +7,7 @@ from threading import Event
 
 import pytest
 
+from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.workspaces.profiles.editor import Editor
@@ -14,7 +15,7 @@ from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_providers import release
 from tests.tui.instances.test_managed import settle
-from tests.tui.profiles.test_editor import ui
+from tests.tui.profiles.test_editor import select, ui
 
 
 def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
@@ -71,3 +72,63 @@ def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
 
     asyncio.run(exercise())
     assert backend.profiles().get(profile.id).draft.release == other
+
+
+@pytest.mark.parametrize("when", ["picker", "typing", "save", "edit"])
+def test_save_refuses_replaced_gpu_with_same_claim_after_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    chosen = replace(DEVICE, pci="0000:05:00.0", unique_id=43) if when == "edit" else DEVICE
+    observed = chosen
+    monkeypatch.setattr(Hardware, "gpus", lambda _host: (observed,))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        nonlocal observed
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u" if when == "edit" else "n")
+            await settle(pilot)
+            editor = app.screen
+            assert isinstance(editor, Editor)
+            if when != "edit":
+                editor.name_input.value = "New local profile"
+                await select(pilot, "f2")
+                await select(pilot, "f3")
+            await pilot.press("f4")
+            await settle(pilot)
+            assert app.screen.id == "picker"
+            replacement = replace(chosen, unique_id=113)
+            if when == "picker":
+                observed = replacement
+            await pilot.press("end", "enter")
+            await settle(pilot)
+            if when != "picker":
+                assert editor.query_one("#editor-save").display
+                observed = replacement
+            if when == "typing":
+                editor.context_input.value = "4096"
+                await settle(pilot)
+
+            await pilot.press("ctrl+s")
+            await settle(pilot)
+
+            assert app.screen.id == "editor"
+            assert "device was replaced" in str(editor.body.content)
+            assert not editor.query_one("#editor-save").display
+            assert backend.profiles().get(profile.id) == profile
+            assert len(backend.profiles().catalog.list(Kind.PROFILE)) == 1
+
+            await pilot.press("f4")
+            await settle(pilot)
+            await pilot.press("end", "enter")
+            await settle(pilot)
+            assert editor.query_one("#editor-save").display
+            await pilot.press("ctrl+s")
+            await settle(pilot)
+            assert len(app.screen_stack) == 1
+            assert app.table.selected
+            assert backend.profiles().get(app.table.selected.key).hardware == replacement
+
+    asyncio.run(exercise())

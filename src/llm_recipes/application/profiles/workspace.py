@@ -48,6 +48,11 @@ class Projection:
     restart: bool
     verification: bool
 
+    @property
+    def hardware(self) -> GPU:
+        (device,) = self.inputs.inputs.devices
+        return device
+
 
 def resolve_plan(
     materials: Materials,

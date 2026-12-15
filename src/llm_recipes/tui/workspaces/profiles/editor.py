@@ -9,7 +9,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input, Static
 
-from llm_recipes.application.contracts import Row, Setting, Snapshot, Workspace
+from llm_recipes.application.contracts import GPU, Row, Setting, Snapshot, Workspace
 from llm_recipes.application.profiles import Draft, Profile
 from llm_recipes.application.profiles.portable import Imported, parse_portable
 from llm_recipes.application.profiles.ranking import compare
@@ -72,6 +72,7 @@ class Editor(Inspection[Choices]):
         self.cached: Evidence | None = None
         self.projection: Projection | None = None
         self.selected: dict[str, str] = {"model": variant} if variant else {}
+        self.device_revision = imported.device_revision if imported else ""
         self.overrides: Options = ()
         self.name_input = Input(id="profile-name", compact=True, max_length=128)
         self.port = Input(value="5190", id="profile-port", compact=True, max_length=5)
@@ -165,6 +166,7 @@ class Editor(Inspection[Choices]):
                 self.port.value = str(draft.port)
                 self.served.value = draft.served_id
                 self.selected = {**dict(draft.references), "device": draft.device}
+                self.device_revision = str(self.previous.hardware.unique_id)
                 self.overrides = draft.settings
             value = dict(self.overrides).get("context")
             if value is not None:
@@ -294,6 +296,11 @@ class Editor(Inspection[Choices]):
         if isinstance(result, Problem):
             self.describe(explain(result), "Check selection and settings", "warning")
             return
+        if str(result.hardware.unique_id) != self.device_revision:
+            self.describe(
+                "Selected device was replaced. Choose again with F4.", "Device changed", "warning"
+            )
+            return
         self.projection = result
         self.cached = result.inputs
         self.describe(estimate(result), "Draft only / F5 settings / Ctrl+S save")
@@ -316,6 +323,19 @@ class Editor(Inspection[Choices]):
         self.present("Verifying registered variants and enabled assets…", "Comparing variants…")
         self.reads.start(lambda: compare(self.service, draft, catalog.rows["model"]), compared)
 
+    def choose_device(self, catalog: Choices) -> None:
+        def observed(rows: tuple[Row, ...] | Problem) -> None:
+            if not self.active:
+                return
+            if isinstance(rows, Problem):
+                self.describe(explain(rows), "Device inspection unavailable", "warning")
+                return
+            self.pick("device", replace(catalog, rows={**catalog.rows, "device": rows}))
+
+        self.projection = None
+        self.present("Inspecting available devices…", "Reading devices…")
+        self.reads.start(lambda: self.service.choices("device"), observed)
+
     def pick(self, key: str, catalog: Choices) -> None:
         rows = catalog.rows.get(key, catalog.rows["model"])
         scope = Workspace.RUNTIMES if key == "release" else Workspace.MODELS
@@ -323,6 +343,8 @@ class Editor(Inspection[Choices]):
         target = None
         if current:
             revision = next((r.revision for r in rows if r.key == current), "")
+            if key == "device":
+                revision = self.device_revision
             target = Target(self.snapshot.store, current, revision)
         picker = ResourcePicker(replace(self.snapshot, scope=scope, rows=rows), target)
         picker.heading = "Choose " + {"model": "primary model", "release": "runtime release"}.get(
@@ -336,6 +358,8 @@ class Editor(Inspection[Choices]):
                 and any(r.key == value.key and r.revision == value.revision for r in rows)
             ):
                 self.selected[key] = value.key
+                if key == "device":
+                    self.device_revision = value.revision
             self.reload()
 
         self.reads.stop()
@@ -388,6 +412,8 @@ class Editor(Inspection[Choices]):
             return
         if action == "rank":
             self.rank(catalog)
+        elif action == "device":
+            self.choose_device(catalog)
         elif item.destination == "picker":
             self.pick(action, catalog)
         elif action == "settings":
@@ -421,17 +447,23 @@ class Editor(Inspection[Choices]):
             self.present("Saving references only…", "Saving…")
             for control in self.controls:
                 control.disabled = True
-            self.app.run_worker(self.save(draft), group="profiles")
+            self.app.run_worker(self.save(draft, self.projection.hardware), group="profiles")
 
-    async def save(self, draft: Draft) -> None:
+    async def save(self, draft: Draft, device: GPU) -> None:
         profiles = self.service.profiles
         try:
             if self.previous:
                 self.saved = await asyncio.to_thread(
-                    profiles.edit, self.previous.id, self.previous.revision, draft
+                    profiles.edit,
+                    self.previous.id,
+                    self.previous.revision,
+                    draft,
+                    expected_hardware=device,
                 )
             else:
-                self.saved = await asyncio.to_thread(profiles.create, draft)
+                self.saved = await asyncio.to_thread(
+                    profiles.create, draft, expected_hardware=device
+                )
         except Problem as error:
             self.saved = error
         if self.active:
@@ -444,5 +476,7 @@ class Editor(Inspection[Choices]):
         elif isinstance(self.saved, Problem):
             for control in self.controls:
                 control.disabled = False
+            if self.saved.reason == Reason.CHANGED:
+                self.projection = None
             self.describe(explain(self.saved), "Not saved / keep editing", "failed")
             self.saved = None

@@ -30,6 +30,7 @@ class Imported:
     blockers: tuple[str, ...]
     requirements: str
     matches: tuple[tuple[str, str], ...] = ()
+    device_revision: str = ""
 
 
 def _settings(raw: object) -> Options:
@@ -204,26 +205,30 @@ def import_profile(profiles: Profiles, content: bytes) -> Imported:
         blockers.append(f"Device inspection {error.reason}")
         devices = []
     else:
-        devices = [
-            g.claim for g in observed if g.gfx == portable.gfx and g.vram_bytes >= portable.vram
-        ]
+        devices = [g for g in observed if g.gfx == portable.gfx and g.vram_bytes >= portable.vram]
         if len(devices) != 1:
             blockers.append("Select one matching device" if devices else "No matching device")
     resolved = dict(local)
     if len(releases) == 1:
         resolved["release"] = releases[0]
     if len(devices) == 1:
-        resolved["device"] = devices[0]
+        resolved["device"] = devices[0].claim
     draft = None
     if not blockers:
         draft = Draft(
             portable.name,
             local.pop("model"),
             releases[0],
-            devices[0],
+            devices[0].claim,
             portable.port,
             portable.served_id,
             portable.settings,
             tuple(sorted(local.items())),
         )
-    return Imported(draft, tuple(blockers), portable.requirements, tuple(sorted(resolved.items())))
+    return Imported(
+        draft,
+        tuple(blockers),
+        portable.requirements,
+        tuple(sorted(resolved.items())),
+        str(devices[0].unique_id) if len(devices) == 1 else "",
+    )
