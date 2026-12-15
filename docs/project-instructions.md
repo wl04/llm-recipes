@@ -11,6 +11,7 @@ Follow the general rules in `~/Dev/AGENTS.md` and the [backend](plans/launcher-b
 
 ## Checks
 
+Make Python 3.12 available to `uv python find --no-project --offline 3.12` for the isolated Strata helper checks. The host environment uses Python 3.14. Do not install container dependencies in either check interpreter.
 Use `export UV_PROJECT_ENVIRONMENT=.venv-launcher` and `uv sync --locked` with uv 0.11.20. Run focused checks with `.venv-launcher/bin/python -m pytest tests/<path>`, Ruff and strict mypy. Use `uv lock` and `uv export --locked --no-dev --no-emit-project --no-header -o requirements-runtime.txt` to generate locks. Do not edit generated outputs. Run `bash scripts/check.sh` serially at integration. It is the mandatory CPU gate locally and in `.github/workflows/check.yml`. Use ShellCheck for hand-formatted shell scripts. Pyright provides editor feedback. Keep exclusions narrow. Check active docs, packaged resources and isolated execution. Add new generators and helper checks to the gate as they land.
 
 ## Ownership

@@ -12,11 +12,13 @@ work=$(mktemp -d "${TMPDIR:-/var/tmp}/launcher-gate.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 uv export --locked --no-dev --no-emit-project --no-header > "$work/runtime.txt"
 cmp requirements-runtime.txt "$work/runtime.txt"
-ruff check src tests scripts
-ruff format --check src tests scripts
+ruff check src tests scripts runtimes/strata
+ruff format --check src tests scripts runtimes/strata
 typos src tests scripts docs README.md pyproject.toml .github/workflows
 mypy
-shellcheck scripts/*.sh
+shellcheck scripts/*.sh runtimes/strata/start runtimes/strata/convert
+helper_python=$(uv python find --no-project --offline 3.12)
+"$helper_python" -I -S -B scripts/check_strata.py "$work"
 python scripts/generate_ui_graph.py --check
 python -m pytest -q
 python scripts/check_distribution.py
