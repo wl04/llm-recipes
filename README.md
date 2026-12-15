@@ -29,7 +29,7 @@ Check `llm-recipes --version` before first use. If an older `llm-recipes` comman
 
 ## First run
 
-The launcher and runtime bundles are separate. The supported bundles target Linux x86-64 and AMD `gfx1201`: Strata, TabbyAPI with ExLlamaV3, and a pinned Radiance release. See [runtime and tool evidence](docs/plans/launcher-dependency-evidence.md) for exact pins and test limits.
+The launcher and runtime bundles are separate. The supported bundles target Linux x86-64 and AMD `gfx1201`: Strata, TabbyAPI with ExLlamaV3, and a pinned Radiance release. See [runtime and tool evidence](docs/research/dependencies.md#strata) for exact pins and test limits.
 
 1. Run `llm-recipes tui`. On first launch, check the [storage location](docs/ui/screens/storage.svg) and available space. Accept the proposed directory or enter a new, empty absolute path. Select **Initialize** (`Ctrl+S`) to save it and open **Profiles**. `Esc` cancels without creating a store.
 2. In **Profiles**, press `n`. Use `Ctrl+L` to register a local model and `Ctrl+T` to install a trusted bundle. You can also manage them in **Models** and **Runtimes**.
@@ -51,4 +51,4 @@ bash scripts/check.sh
 
 The CPU gate builds and installs a wheel outside the checkout. Set `LLM_RECIPES_WHEELHOUSE` to a directory of locked runtime wheels for offline kit assembly. Otherwise the builder fetches those specific wheels. Docker, hardware, client writes and workload execution are simulated in the tests.
 
-See [project instructions](docs/project-instructions.md) and [implementation status](docs/plans/launcher-implementation-progress.md). The [legacy-final tag](https://github.com/wl04/llm-recipes/tree/legacy-final) preserves the pre-redesign source for reference only.
+Start with the [architecture](docs/architecture/launcher.md), [runtime contracts](docs/architecture/runtimes.md) and [terminal interaction](docs/architecture/terminal.md). See the [project instructions](docs/project-instructions.md) for checks and [GitHub Issues](https://github.com/wl04/llm-recipes/issues) for open work. The [legacy-final tag](https://github.com/wl04/llm-recipes/tree/legacy-final) preserves the pre-redesign source for reference only.

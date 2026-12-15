@@ -67,12 +67,12 @@ bundle=$(mktemp -d)
 python -I -c 'from llm_recipes.adapters.strata import stage; from pathlib import Path; import sys; print(stage(Path(sys.argv[1]), Path(sys.argv[2])).sha256)' "$STRATA_SOURCE" "$bundle"
 ```
 
-Compare the output with the trusted release digest, not a digest supplied by an untrusted folder. See the [reference bundle evidence](plans/launcher-dependency-evidence.md). Preview `llm-recipes runtimes install "$bundle" --digest "$TRUSTED_SHA256"`. After the Job succeeds the managed copy is independent of the staging folder. A fresh approval is required if Docker access changes between review and execution, including for Stop. A verified installed image can remain usable when a build-only base is no longer present.
+Compare the output with the trusted release digest, not a digest supplied by an untrusted folder. See the [reference bundle evidence](research/dependencies.md#strata). Preview `llm-recipes runtimes install "$bundle" --digest "$TRUSTED_SHA256"`. After the Job succeeds the managed copy is independent of the staging folder. A fresh approval is required if Docker access changes between review and execution, including for Stop. A verified installed image can remain usable when a build-only base is no longer present.
 
 For TabbyAPI or Radiance, use the corresponding `llm_recipes.adapters.tabbyapi` or `llm_recipes.adapters.radiance` stage function and the matching audited directory. The supported bundles target Linux x86-64 and one `gfx1201` GPU. Review provisioning costs separately from model memory estimates.
 
 - **TabbyAPI v1.6.7** serves a supported dense Qwen3 or Llama text model with verified ExLlamaV3 (EXL3) tensors. Use `context` in multiples of 256 (1024–131072, default 4096, limited by the model) and `cache_bits` of 4, 6 or 8. To enable drafting, select the `draft` asset and set `draft` to true. A native draft shares the tokenizer and vocabulary; an unquantized compatible draft requires a separately visible GPU conversion in Prepare. `draft_bits` accepts 3, 4, 5, 6 or 8 and does not change a native draft. Unsupported layouts, incomplete shards and vision are blocked.
-- **Radiance v2.9.0** accepts only the [pinned RAD artifact](plans/launcher-dependency-evidence.md), not any file with a matching name. Text only, one slot, i8 KV cache, no draft or vision. Use a lowercase served ID with digits, hyphen or underscore. `context` is a multiple of 256 from 1024 to 266240 (default). A projection is not a measured fit.
+- **Radiance v2.9.0** accepts only the [pinned RAD artifact](research/dependencies.md#tabbyapi-and-radiance), not any file with a matching name. Text only, one slot, i8 KV cache, no draft or vision. Use a lowercase served ID with digits, hyphen or underscore. `context` is a multiple of 256 from 1024 to 266240 (default). A projection is not a measured fit.
 
 ## Local profiles
 
@@ -129,7 +129,7 @@ A managed reservation survives Stop. Inspect `endpoints list` for the current re
 
 ## Optional benchmarks and reports
 
-`benchmark providers` lists presets, not installed tools. Verification and serving do not need BetterBench. Use an independently audited build of the [exact pinned wheel pair](plans/launcher-dependency-evidence.md) in a physical directory. Use ordinary user-owned files with no links or group/other write access. Use CPython 3.14 on Linux x86-64 and `/usr/bin/uv` 0.11.20. Preview `llm-recipes --offline benchmark install /absolute/wheels`, check the digests and interpreter, then approve that installation Job separately. Installation does not run a workload. Do not install these wheels into the launcher environment.
+`benchmark providers` lists presets, not installed tools. Verification and serving do not need BetterBench. Use an independently audited build of the [exact pinned wheel pair](research/dependencies.md#optional-betterbench) in a physical directory. Use ordinary user-owned files with no links or group/other write access. Use CPython 3.14 on Linux x86-64 and `/usr/bin/uv` 0.11.20. Preview `llm-recipes --offline benchmark install /absolute/wheels`, check the digests and interpreter, then approve that installation Job separately. Installation does not run a workload. Do not install these wheels into the launcher environment.
 
 Use privately owned physical state and data directories with mode `0700`. The installer probes a private stage, then publishes it without replacing an existing directory. This requires Linux `renameat2(RENAME_NOREPLACE)` support. After an interruption, leave `.betterbench-*.stage` and `.betterbench-*.intent` in the data directory. Reconcile the Job before another attempt. An installer process can still own the state lock after worker exit. Do not move the evidence to clear a reservation.
 
