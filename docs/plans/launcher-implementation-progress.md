@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `b35fe738a487d096c20c571374f5892641be21e2` (Wave 2.2); Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Last verified on origin: `8fb87781c5ce7641cee12b74d4ffc43ee235d659` (Wave 3); Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -58,7 +58,7 @@ Round 2 (`d5b82912`, `a8bfd96..c11ed76`) confirmed the original reproductions bu
 
 Final CPU gate at `b0c5050`: **713 tests in 76.59 s, 78.64 s total**. Locked sync/export, Ruff, formatting, strict mypy (134 files), typos, ShellCheck, generated references, isolated sdist and wheel checks passed. The full gate at `82a9853` also passed (712 tests, 78.63 s total). Primary editor checks passed on 33 targeted files and on the final heading change. Next: Wave 3, installed Strata path, real profile and instance services, and Instances → Logs → Back.
 
-## Wave 3 — in progress
+## Wave 3 — integrated
 
 Start at `b35fe73`. Workflow `9c1aaf1a`: `launcher-b3a` owns the real Strata adapter and separately staged runtime, `launcher-u3` owns the Instances and Logs UI. Isolated checkouts: `~/Dev/worktrees/llm-launcher-{b3a,u3}`. Lead B3b owns profile persistence and portability, preparation and execution wiring, lifecycle and exact endpoint transfer, verification, clients, shared contracts, CLI, bootstrap, generated outputs and installed integration. Gate: use real services outside the checkout and fake only execution and hardware. Register → install → create → prepare → start → verify → logs → stop, plus drift, interruption, reinstallation and endpoint lifetime tests.
 
@@ -78,7 +78,11 @@ First G3 gate `b0c4946`: **1,051 passed in 149.28 s, 152.69 s total**. Strict my
 
 `f75f76f`, `9c907b0`: derive dense tensor types and dimensions from GGUF headers, including secondary shards without architecture metadata and metadata-only shard zero. `0639031`, `a8bd1da`, `c05f9be`: Stop recovery, cancellation, explicit queued reauthentication, strict inspection JSON and exact verification outcomes. `launcher-native-review` integrated as two commits ending at `29b09ee` with owned paths compared. Python commands after venv creation use the explicit interpreter. The isolated 3.12.13 mock install and check selected that interpreter. Native indexes are checked against physical source spans, not numerical weights. 220 integrated adapter, discovery and lifecycle tests passed.
 
-G3 gate `29b09ee`: **1,151 passed in 167.41 s, 170.98 s total**. Ruff and formatting (206 files), strict mypy (204), locked export, typos, ShellCheck, Python 3.12.13 helper, generated references and installed Strata workflow including reinstallation passed. Review 2 (`ae41a28d`) **BLOCK**: contradictory post-Start evidence under cancellation, Stop access drift and pre-dispatch refusal, incomplete expert geometry and missing prefix blocks, stale foreground revisions and missing Docker access guidance for Pi Jobs. Lead owns lifecycle, resume, client review and integration. `launcher-expert-geometry` owns GGUF dimensions and native validation. Next: reproduce, correct, integrate, run the serial gate and obtain the third and final independent review. Last verified remote `b35fe73`; do not publish a blocked checkpoint.
+G3 gate `29b09ee`: **1,151 passed in 167.41 s, 170.98 s total**. Ruff and formatting (206 files), strict mypy (204), locked export, typos, ShellCheck, Python 3.12.13 helper, generated references and installed Strata workflow including reinstallation passed. Review 2 (`ae41a28d`) **BLOCK**: contradictory post-Start evidence under cancellation, Stop access drift and pre-dispatch refusal, incomplete expert geometry and missing prefix blocks, stale foreground revisions and missing Docker access guidance for Pi Jobs. Lead owns lifecycle, resume, client review and integration. `launcher-expert-geometry` owns GGUF dimensions and native validation.
+
+`db9e57d` retained claims on contradictory Start observations and bound Stop to reviewed access, without stranding confirmed refusals. Nine regressions reproduced; 117 tests passed. `6cf7365` shares resume eligibility (23 tests), `d0518a5` declares Docker requirements in Pi and rebind reviews (74 tests). `6451ea2` exercises mocked package operations with a simulated cached interpreter; the negative recipe failed the prefix assertion. `edd0094` integrated as `8fb8778` after 11 failing expert geometry and dense prefix cases. Verified owned tree equality and 159 integrated tests. Historical installation records without exact base proofs and incomplete variant metadata fail closed. No upgrade compatibility claim.
+
+Final G3 **OK**, independent review 3 (`3fdcfac7`) confirmed all six remaining closures and the original 14 findings. `bash scripts/check.sh` at `8fb8778`: **1,174 passed in 172.07 s, 175.78 s total**, 207 formatted files, strict mypy on 205, locked environment and export, lint, typos, ShellCheck, isolated Python 3.12.13 helper, UI references, sdist and wheel inventory and installed workflow passed. Targeted primary LSP passed; some auxiliary scans were inconclusive. Verified the origin hash. Next: B4a TabbyAPI/ExLlamaV3, B4b Radiance and B4c BetterBench with shared provider tests.
 
 ## Operator only
 

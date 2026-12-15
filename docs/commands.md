@@ -39,6 +39,15 @@ Managed downloads require a private local filesystem with hard links, advisory l
 
 `runtimes install BUNDLE --digest SHA256` accepts a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
 
+To stage Strata from an audited source distribution of the runtime, set `STRATA_SOURCE` to its physical directory and use the Python interpreter that has the matching launcher installed:
+
+```sh
+bundle=$(mktemp -d)
+python -I -c 'from llm_recipes.adapters.strata import stage; from pathlib import Path; import sys; print(stage(Path(sys.argv[1]), Path(sys.argv[2])).sha256)' "$STRATA_SOURCE" "$bundle"
+```
+
+Compare the output with the trusted release digest, not a digest supplied by an untrusted folder. See the [reference bundle evidence](plans/launcher-dependency-evidence.md). Preview `llm-recipes runtimes install "$bundle" --digest "$TRUSTED_SHA256"`. After the Job succeeds the managed copy is independent of the staging folder. A fresh approval is required if Docker access changes between review and execution, including for Stop. A verified installed image can remain usable when a build-only base is no longer present.
+
 ## Local profiles
 
 Use `models list` for variant IDs, `runtimes list` for release IDs and `profiles devices` for GPU claims. A runtime family is not a release. Use an API model ID, not a display label. For example:
