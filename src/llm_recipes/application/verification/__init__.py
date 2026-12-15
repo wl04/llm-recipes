@@ -1,7 +1,7 @@
 """Functional checks for a leased, identity-checked OpenAI-compatible service."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from llm_recipes.application.contracts import Connection
@@ -54,43 +54,80 @@ def _request(service: Connection, check: str) -> bytes:
     return canonical(body).encode()
 
 
-def _response(raw: bytes, model: str, part: str) -> dict[str, object]:
+def _response(raw: bytes, model: str) -> dict[str, object]:
     data = document(raw)
+    identity = data.get("model")
+    if "error" in data or not isinstance(identity, str) or not identity:
+        raise Problem(Reason.INVALID, "Invalid chat response")
+    if identity != model:
+        raise Problem(Reason.CHANGED, "Unexpected served model")
+    return data
+
+
+def _choice(data: dict[str, object]) -> dict[str, object]:
     choices = data.get("choices")
-    if (
-        data.get("model", model) != model
-        or "error" in data
-        or not isinstance(choices, list)
-        or len(choices) != 1
-        or not isinstance(choices[0], dict)
-        or not isinstance(choices[0].get(part), dict)
-    ):
-        raise Problem(Reason.FAILED, "Invalid response or unexpected served model")
-    return dict(choices[0][part])
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise Problem(Reason.INVALID, "Expected one chat choice")
+    return choices[0]
+
+
+def _events(raw: bytes) -> Iterator[bytes]:
+    lines: list[bytes] = []
+    for line in raw.splitlines():
+        if not line:
+            if lines:
+                yield b"\n".join(lines)
+                lines.clear()
+        elif line.startswith(b"data:"):
+            lines.append(line[5:].removeprefix(b" "))
+        elif not line.startswith(b":"):
+            raise Problem(Reason.INVALID, "Unexpected stream field")
+    if lines:
+        raise Problem(Reason.INVALID, "Unterminated stream event")
+
+
+def _stream_passed(raw: bytes, model: str) -> bool:
+    content = stopped = usage = done = False
+    for event in _events(raw):
+        if done:
+            return False
+        if event == b"[DONE]":
+            done = True
+            continue
+        chunk = _response(event, model)
+        if stopped:
+            if usage or chunk.get("choices") != [] or not isinstance(chunk.get("usage"), dict):
+                return False
+            usage = True
+            continue
+        choice = _choice(chunk)
+        delta = choice.get("delta")
+        if not isinstance(delta, dict) or delta.get("role", "assistant") != "assistant":
+            return False
+        token = delta.get("content")
+        if token is not None:
+            if not isinstance(token, str):
+                return False
+            content |= bool(token.strip())
+        finish = choice.get("finish_reason")
+        if finish is not None:
+            if finish != "stop":
+                return False
+            stopped = True
+    return content and stopped and done
 
 
 def _passed(raw: bytes, model: str, check: str) -> bool:
     if check == "streaming":
-        content = done = False
-        for line in raw.splitlines():
-            if not line or line.startswith(b":"):
-                continue
-            if done or not line.startswith(b"data:"):
-                return False
-            chunk = line[5:].strip()
-            if chunk == b"[DONE]":
-                done = True
-            else:
-                token = _response(chunk, model, "delta").get("content")
-                if isinstance(token, str) and token.strip():
-                    content = True
-        return content and done
-    message = _response(raw, model, "message")
-    if message.get("role") != "assistant":
+        return _stream_passed(raw, model)
+    message = _choice(_response(raw, model)).get("message")
+    if not isinstance(message, dict) or message.get("role") != "assistant":
         return False
     if check == "tools":
         calls = message.get("tool_calls")
         if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            return False
+        if calls[0].get("type") != "function":
             return False
         tool = calls[0].get("function")
         if not isinstance(tool, dict) or tool.get("name") != "ping":
@@ -109,10 +146,14 @@ class Verifier:
 
     def ready(self, service: Connection) -> None:
         raw = self.request(_port(service), "/v1/models", b"")
-        models = document(raw).get("data")
-        if not isinstance(models, list) or not any(
-            isinstance(row, dict) and row.get("id") == service.served_id for row in models
-        ):
+        listing = document(raw)
+        models = listing.get("data")
+        if "error" in listing or not isinstance(models, list):
+            raise Problem(Reason.INVALID, "Invalid model listing")
+        for row in models:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+                raise Problem(Reason.INVALID, "Invalid advertised model")
+        if not any(row["id"] == service.served_id for row in models):
             raise Problem(Reason.CHANGED, "Expected served model not advertised")
 
     def verify(
