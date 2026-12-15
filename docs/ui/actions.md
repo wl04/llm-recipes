@@ -45,6 +45,7 @@
 | discover.download | Review download… | discover | form | ctrl+d | secondary | review | origin | Check selection |
 | discover.help | ? Help | discover | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | discover.more | More… | discover | dialog | ctrl+o | more | more | origin | Back |
+| discover.pin | Save projector pin | discover | form | ctrl+k | secondary | pin | stay | Check selection |
 | discover.reference | Reference external files… | discover | form | ctrl+e | secondary | review | origin | Check selection |
 | discover.refresh | Refresh | discover | dialog | r | help | refresh | stay | Retry refresh |
 | discover.scan | Inspect | discover | form | ctrl+s | primary | scan | stay | Check selection |

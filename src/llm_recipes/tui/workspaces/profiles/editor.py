@@ -139,6 +139,8 @@ class Editor(Inspection[Choices]):
                 fields = self.service.profiles.descriptors(release)
                 adapter = self.service.adapter(self.service.materials.release(release))
                 roles = tuple(role for role, _ in adapter.assets)
+                if "projector" in roles:
+                    rows["projector"] = self.service.choices("projector")
             except Problem as error:
                 warnings.append(explain(error))
         return Choices(profile, rows, fields, roles, tuple(warnings))
@@ -446,7 +448,9 @@ class Editor(Inspection[Choices]):
                     "warning",
                 )
                 return
-            self.selected = {k: v for k, v in self.selected.items() if k in catalog.rows}
+            self.selected = {
+                k: v for k, v in self.selected.items() if k in ("model", "release", "device")
+            }
             self.apply_options(())
             self.recalculate()
         elif action == "preset" and self.projection and self.projection.preset:
