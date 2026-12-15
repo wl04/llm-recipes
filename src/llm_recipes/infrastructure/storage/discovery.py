@@ -367,7 +367,11 @@ def manifest(path: Path) -> tuple[PinnedFile, ...]:
 
 
 def inspect_blobs(
-    source: Path, directory: Path, files: tuple[PinnedFile, ...], *, mtp: MTPReader | None = None
+    source: Path,
+    directory: Path,
+    files: tuple[PinnedFile | ModelFile, ...],
+    *,
+    mtp: MTPReader | None = None,
 ) -> Scan:
     try:
         paths = [(directory / f.sha256, f.name) for f in files]
