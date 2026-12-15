@@ -8,6 +8,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Never
 
+from llm_recipes.cli import profiles
 from llm_recipes.domain.contracts import Problem, Reason, Review, canonical
 
 if TYPE_CHECKING:
@@ -66,6 +67,33 @@ def parser() -> Parser:
     prepare.add_argument("id", metavar="PROFILE")
     prepare.add_argument("--verify", metavar="PROFILE", action="append", default=[])
     _approval(prepare)
+    profiles.configure(commands.add_parser("profiles", help="Manage local profile references"))
+    commands.add_parser("instances").add_subparsers(dest="action", required=True).add_parser("list")
+    for action in ("start", "stop", "verify", "connect", "logs"):
+        parser = commands.add_parser(action, allow_abbrev=False)
+        parser.add_argument("id", metavar="PROFILE" if action == "start" else "INSTANCE")
+        if action == "logs":
+            parser.add_argument("--limit", type=int, default=100)
+        elif action != "connect":
+            _approval(parser)
+        if action == "verify":
+            for check in ("streaming", "images", "tools"):
+                parser.add_argument(f"--{check}", action="store_true")
+    clients = commands.add_parser("clients").add_subparsers(dest="action", required=True)
+    pi = clients.add_parser("pi", help="Review a managed Pi provider")
+    pi.add_argument("id", metavar="INSTANCE")
+    pi.add_argument("--revision")
+    _approval(pi)
+    endpoints = commands.add_parser("endpoints").add_subparsers(dest="action", required=True)
+    endpoints.add_parser("list")
+    for action in ("release", "rebind", "reconcile"):
+        endpoint = endpoints.add_parser(action)
+        endpoint.add_argument("id", metavar="port:PORT")
+        endpoint.add_argument("--revision", required=True)
+        if action == "rebind":
+            endpoint.add_argument("--profile", required=True)
+            endpoint.add_argument("--profile-revision", required=True)
+        _approval(endpoint)
     for group, actions in (("models", ("add", "acquire")), ("runtimes", ("install",))):
         resources = commands.add_parser(group).add_subparsers(dest="action", required=True)
         resources.add_parser("list")
@@ -107,7 +135,12 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         except Problem:
             # Keep Doctor and read-only inventory available when authority is unavailable.
             operations = None
-        LauncherApp(app, operations=operations, authenticate=app.authenticate).run()
+        LauncherApp(
+            app,
+            operations=operations,
+            authenticate=app.authenticate,
+            instances=app.instances() if operations else None,
+        ).run()
         return {}
     if options.command == "paths":
         return {key: str(path) for key, path in asdict(app.store.roots).items()}
@@ -117,6 +150,42 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         scope = "profile" if options.profile else "host"
         findings = app.diagnose(scope, options.profile or "")
         return {"findings": [asdict(item) for item in findings]}
+    if options.command == "profiles":
+        return profiles.run(app, options)
+    if options.command == "instances":
+        return asdict(app.observe(Workspace.INSTANCES))
+    if options.command == "endpoints" and options.action == "list":
+        return asdict(app.observe(Workspace.INSTANCES, "endpoints"))
+    if options.command in ("logs", "connect"):
+        from llm_recipes.application.instances.examples import examples
+
+        service = app.instances()
+        instance = service.runtime.active(options.id).connection.instance
+        if options.command == "logs":
+            return {"instance": instance.key, "lines": service.logs(instance, options.limit)}
+        connection = service.describe_connection(instance)
+        return {**asdict(connection), **dict(examples(connection))}
+    if options.command in ("start", "stop", "verify", "clients", "endpoints"):
+        from llm_recipes.domain.contracts import Options
+
+        operation = f"instances.{options.command}"
+        fields: Options = ()
+        if options.command in ("clients", "endpoints"):
+            operation = f"{options.command}.{options.action}"
+            if options.revision is not None:
+                fields = (("revision", options.revision),)
+            if options.action == "rebind":
+                fields += (
+                    ("profile", options.profile),
+                    ("profile_revision", options.profile_revision),
+                )
+        if options.command == "verify":
+            fields = tuple(
+                (k, True) for k in ("images", "streaming", "tools") if getattr(options, k)
+            )
+        request = Request(operation, options.id, fields, options.offline)
+        ops = app.operations()
+        return _reviewed(options, ops, lambda: ops.preview(request, app.observe(Workspace.JOBS)))
     if options.command in ("models", "runtimes", "prepare"):
         if options.command == "prepare":
             scope = Workspace.PROFILES
