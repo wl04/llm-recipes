@@ -34,7 +34,7 @@ def _read(result: Result, resource: str = "docker") -> str:
     if result.code == 0:
         return result.out.strip()
     message = result.err.lower().strip()
-    if message.startswith("sudo:") and "password is required" in message:
+    if message.startswith("sudo:") and re.search(r"password\s+is\s+required", message):
         raise Problem(
             Reason.INTERACTIVE,
             "Docker requires foreground access",

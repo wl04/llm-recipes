@@ -1,0 +1,142 @@
+"""Functional checks for a leased, identity-checked OpenAI-compatible service."""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from llm_recipes.application.contracts import Connection
+from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
+from llm_recipes.domain.json_input import document
+
+_RED = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PQQkAAAgA"
+    "setfWiP4FgYrsKZeS0BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDgsqnc8OJg"
+    "6Ln3AAAAAElFTkSuQmCC"
+)
+
+
+def _port(connection: Connection) -> int:
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1", connection.url)
+    if not match or int(match[1]) > 65535 or not connection.served_id:
+        raise Problem(Reason.INVALID, "Expected a managed loopback endpoint")
+    return int(match[1])
+
+
+def require_capabilities(service: Connection, checks: tuple[str, ...]) -> None:
+    capabilities = dict(service.capabilities)
+    for check in checks:
+        if check not in ("images", "streaming", "tools") or capabilities.get(check) not in (
+            "configured",
+            "advertised",
+            "verified",
+        ):
+            raise Problem(Reason.UNSUPPORTED, "Requested check is not supported")
+
+
+def _request(service: Connection, check: str) -> bytes:
+    body: dict[str, object] = {
+        "model": service.served_id,
+        "max_tokens": min(128, service.output_limit or 128),
+        "stream": check == "streaming",
+    }
+    prompt: object = "Reply with one word: ready."
+    if check == "images":
+        prompt = [
+            {"type": "text", "text": "Name the image color in one English word."},
+            {"type": "image_url", "image_url": {"url": _RED}},
+        ]
+    elif check == "tools":
+        prompt = "Call the ping function with no arguments."
+        function = {"name": "ping", "parameters": {"type": "object", "properties": {}}}
+        body["tools"] = [{"type": "function", "function": function}]
+        body["tool_choice"] = {"type": "function", "function": {"name": "ping"}}
+    body["messages"] = [{"role": "user", "content": prompt}]
+    return canonical(body).encode()
+
+
+def _response(raw: bytes, model: str, part: str) -> dict[str, object]:
+    data = document(raw)
+    choices = data.get("choices")
+    if (
+        data.get("model", model) != model
+        or "error" in data
+        or not isinstance(choices, list)
+        or len(choices) != 1
+        or not isinstance(choices[0], dict)
+        or not isinstance(choices[0].get(part), dict)
+    ):
+        raise Problem(Reason.FAILED, "Invalid response or unexpected served model")
+    return dict(choices[0][part])
+
+
+def _passed(raw: bytes, model: str, check: str) -> bool:
+    if check == "streaming":
+        content = done = False
+        for line in raw.splitlines():
+            if not line or line.startswith(b":"):
+                continue
+            if done or not line.startswith(b"data:"):
+                return False
+            chunk = line[5:].strip()
+            if chunk == b"[DONE]":
+                done = True
+            else:
+                token = _response(chunk, model, "delta").get("content")
+                if isinstance(token, str) and token.strip():
+                    content = True
+        return content and done
+    message = _response(raw, model, "message")
+    if message.get("role") != "assistant":
+        return False
+    if check == "tools":
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            return False
+        tool = calls[0].get("function")
+        if not isinstance(tool, dict) or tool.get("name") != "ping":
+            return False
+        arguments = tool.get("arguments")
+        return isinstance(arguments, str) and not document(arguments.encode())
+    text = message.get("content")
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return check != "images" or bool(re.fullmatch(r"red[.!]?", text.strip(), re.I))
+
+
+@dataclass(frozen=True, slots=True)
+class Verifier:
+    request: Callable[[int, str, bytes], bytes]
+
+    def ready(self, service: Connection) -> None:
+        raw = self.request(_port(service), "/v1/models", b"")
+        models = document(raw).get("data")
+        if not isinstance(models, list) or not any(
+            isinstance(row, dict) and row.get("id") == service.served_id for row in models
+        ):
+            raise Problem(Reason.CHANGED, "Expected served model not advertised")
+
+    def verify(
+        self, service: Connection, checks: tuple[str, ...], require_identity: Callable[[], None]
+    ) -> Options:
+        require_capabilities(service, checks)
+        results = []
+        for check in ("model", "inference", *checks):
+            require_identity()
+            try:
+                if check == "model":
+                    self.ready(service)
+                    ok = True
+                else:
+                    raw = self.request(
+                        _port(service), "/v1/chat/completions", _request(service, check)
+                    )
+                    ok = _passed(raw, service.served_id, check)
+            except Problem as error:
+                if error.reason not in (Reason.INVALID, Reason.FAILED, Reason.CHANGED):
+                    raise
+                ok = False
+            require_identity()
+            results.append((check, "passed" if ok else "failed"))
+            if not ok and check in ("model", "inference"):
+                break
+        return tuple(results)
