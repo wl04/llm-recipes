@@ -24,8 +24,8 @@ def _safe_log(line: str) -> str:
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
     text = "".join(c for c in text if c.isprintable())
     if re.search(
-        r"(?i)authorization|bearer\s|api[ _-]?key|passw(?:or)?d|secret|token\s*[:=]|"
-        r"(?:hf_|sk-|ghp_)[a-z0-9_-]{5,}|https?://[^\s]+[@?]|cookie\s*:",
+        r"(?i)authorization|bearer\s|api[ _-]?key|passw(?:or)?d|secret|"
+        r"(?:token|cookie)[\\\"']*\s*[:=]|(?:hf_|sk-|ghp_)[a-z0-9_-]{5,}|https?://[^\s]+[@?]",
         text,
     ):
         return "[redacted]"

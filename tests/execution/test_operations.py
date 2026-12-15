@@ -99,6 +99,27 @@ def test_logs_bounds_exact_container_output_and_omits_sensitive_lines(
             docker.logs(receipt, limit)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"access_token":"opaque-example"}',
+        '{"headers":{"Cookie":"session=opaque-example"}}',
+        "{'refreshToken' : 'opaque-example'}",
+        r'event="{\"token\":\"opaque-example\"}"',
+        '{"Set-Cookie" : "opaque-example"}',
+    ],
+)
+def test_logs_redacts_structured_credentials_before_display(
+    machine: Machine, serving: Launch, line: str
+) -> None:
+    docker = Docker(machine, ENGINE.endpoint)
+    machine.logs = f"startup\n{line}\n42 tokens/s\n"
+
+    rows = docker.logs(Creation(ENGINE, serving, ID), 4)
+
+    assert rows == ("startup", "[redacted]", "42 tokens/s", "stderr")
+
+
 def test_logs_discards_read_if_target_changes_during_command(
     machine: Machine,
     serving: Launch,
