@@ -83,7 +83,7 @@ def evidence(report: Resource) -> str:
         f"Failures: {_failures(result.get('failures'), measured)} / "
         f"corpus: {_value(result.get('corpus'))} / native schema: {_value(result.get('schema'))}",
     ]
-    if outcome == "unsupported":
+    if outcome == "unsupported" and result.get("schema") is not None:
         lines.append("Unrecognized native schema")
     elif outcome == "partial":
         lines.append("Incomplete evidence")

@@ -34,6 +34,20 @@ def test_evidence_omits_default_zero_when_no_requests_were_confirmed(outcome: st
     assert "Telemetry warning" not in text
 
 
+def test_evidence_distinguishes_unsupported_probe_from_unrecognized_native_schema() -> None:
+    probe = Evidence("unsupported", warnings=("No confirmed benchmark result",))
+    unknown = Evidence("unsupported", schema=88, warnings=("Unrecognized results schema",))
+
+    unavailable = evidence(report(probe))
+    unrecognized = evidence(report(unknown))
+
+    assert "Unrecognized native schema" not in unavailable
+    assert "No confirmed benchmark result" in unavailable
+    assert "Metrics unavailable" in unavailable
+    assert "Unrecognized native schema" in unrecognized
+    assert "native schema: 88" in unrecognized
+
+
 def test_evidence_preserves_zero_and_units_for_completed_samples() -> None:
     metric = Metric("error rate", 0, "%", 12, "requests")
     confirmed = Evidence("complete", 55, "demo", ("search",), (metric,))
