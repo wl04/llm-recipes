@@ -57,7 +57,7 @@ Use the absolute command or put that directory on `PATH` after checking which co
 
 ## Recovery
 
-Select a profile or instance and open **Ctrl+P → Diagnostics**. For a profile, compare the saved GPU, model, enabled assets, runtime, conversions and port with current evidence. For an instance, use the launch snapshot, not the latest profile edit. Check the container, image, mounts, advertised model ID and any managed Pi binding. The read-only model listing does not test inference. Retry inspection if access is unavailable; do not assume the resource is gone.
+Select a profile or instance and open **Ctrl+P → Diagnostics**. For a profile, compare the saved GPU, model, enabled assets, runtime, conversions and port with current evidence. For an instance, use the launch snapshot, not the latest profile edit. Check the container, image, mounts, advertised model ID and any managed Pi binding. A mount can still be present when the file contents have changed. Inspect the model, runtime bundle, mounted draft and conversion checks separately. The read-only model listing does not test inference. Retry inspection if access is unavailable; do not assume the resource is gone.
 
 Keep the submission ID and review digest. If admission is unclear, **Check submission** before trying again. Resume an eligible queued Job only after inspecting it. Reconcile uncertain effects against their original resources; never replay them to find out whether they ran. A failed-step retry does not complete steps that never started. See [recovery commands](commands.md#recover-an-interrupted-submission).
 
