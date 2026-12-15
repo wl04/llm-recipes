@@ -46,6 +46,8 @@ Managed downloads require a private local filesystem with hard links, advisory l
 
 Use `runtimes versions FAMILY` with the family ID from `runtimes list`. `runtimes compare RELEASE` shows the hypothetical effect of switching profiles, without saving changes. Only exact registered releases are available. There is no trusted latest feed or prebuilt final image source. Radiance is pinned only.
 
+If comparison requires foreground Docker access, the CLI returns `interactive-required` without prompting. In **Versions**, use **Authenticate and inspect** (`a`) to retry only the selected comparison. Authentication does not approve any work.
+
 `runtimes provision RELEASE [--strategy automatic|build|prebuilt]` reviews an image independently of models. Automatic can reuse a verified local installation or plan a local build. Prebuilt is blocked, not a fallback to Build. Add `--verify PROFILE` once for each temporary verification target. To verify an existing image without rebuilding, use `runtimes verify RELEASE --installation ID --profile PROFILE` and repeat `--profile` as needed. The release, profile revisions and installation must match. These commands do not change a profile's pin.
 
 To stage Strata from an audited source distribution of the runtime, set `STRATA_SOURCE` to its physical directory and use the Python interpreter that has the matching launcher installed:
@@ -132,6 +134,8 @@ BetterBench defaults to **quick**: decode only, eight categories, one warmup and
 `reports list` shows catalog entries. `reports show REPORT` verifies the files before returning the normalized result. `identity.measurement_started_unix_ns` records the start of the measurement attempt in nanoseconds since the Unix epoch. Use `reports export REPORT --output /private/new-directory` to copy sensitive native evidence, not to open HTML. Export never overwrites a directory. An interrupted export may leave a partial directory. Host-wide telemetry is optional and is not per-process usage. Storage allows 32 attempt directories including incomplete attempts. Each allows up to 16 MiB each of JSON and optional HTML, 8 MiB of telemetry, a 128 KiB summary and a 1 KiB execution record. Clearing a Job does not remove its report.
 
 ## Recover an interrupted submission
+
+The Jobs list includes all active Jobs and the 100 most recently completed Jobs. Use `jobs show ID` for older retained details. In Profiles, each saved revision included in a combined preparation links to the same active Job.
 
 1. Inspect the preview. For example, run `llm-recipes --offline --json models add /absolute/path/to/model`.
 2. To approve, repeat the same command with `--approve DIGEST --submission-id KEY`. Use the preview digest and a fresh key for this operation. Admission does not mean execution succeeded.
