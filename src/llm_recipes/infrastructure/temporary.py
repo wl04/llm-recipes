@@ -1,6 +1,6 @@
 """Verify an approved profile under the preparation job's exclusive GPU and port claims."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic, sleep
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -244,6 +244,8 @@ class Temporary:
                 self._output().receipt(),
             ):
                 raise Problem(Reason.CHANGED, "Temporary creation receipt changed")
+            docker = self.preparation.native.images.docker
+            creation = replace(creation, engine=docker.reconnect(creation.engine, creation.launch))
         except Problem as exc:
             raise Problem(Reason.UNCERTAIN, "Cannot prove temporary creation") from exc
         self._stop(creation)

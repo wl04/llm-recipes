@@ -13,7 +13,7 @@ type Route = Literal["direct", "cached"]
 LABEL = "llm-recipes.operation"
 ENVIRONMENT = ("HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "HF_HUB_DISABLE_TELEMETRY=1")
 SCRATCH = "/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777"
-_MODEL_FILE = re.compile(r"/model/[A-Za-z0-9_][A-Za-z0-9_.-]{0,239}")
+_MODEL_FILE = re.compile(r"/model/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,254}")
 _START = ("/runtime/start", "--model", "/model")
 _CONVERT = ("/runtime/convert", "--model", "/model", "--output", "/output")
 
@@ -24,6 +24,10 @@ class Engine:
     daemon: str
     route: Route
     version: str
+
+    def require_scope(self, endpoint: object, daemon: object) -> None:
+        if (self.endpoint, self.daemon) != (endpoint, daemon):
+            raise Problem(Reason.CHANGED, "Docker endpoint or daemon changed")
 
 
 @dataclass(frozen=True, slots=True)

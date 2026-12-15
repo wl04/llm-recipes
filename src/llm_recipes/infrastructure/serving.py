@@ -2,7 +2,7 @@
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import UUID
 
@@ -72,7 +72,9 @@ class Serving:
             raise Problem(Reason.CHANGED, "Incomplete serving snapshot") from exc
         if creation.instance != endpoint.identity or creation.launch.host_port != endpoint.port:
             raise Problem(Reason.CHANGED, "Serving identity changed")
-        return creation, endpoint, profile, revision, saved.label, started
+        docker = self.preparation.native.images.docker
+        engine = docker.reconnect(creation.engine, creation.launch)
+        return replace(creation, engine=engine), endpoint, profile, revision, saved.label, started
 
     def active(self, key: str) -> Active:
         creation, endpoint, profile, revision, name, started = self._creation(key)
@@ -221,6 +223,7 @@ class Serving:
         )
         if recover:
             try:
+                engine = docker.reconnect(engine, launch)
                 creation = docker.recover(engine, launch)
             except Problem as exc:
                 raise Problem(Reason.UNCERTAIN, "Cannot confirm the original creation") from exc

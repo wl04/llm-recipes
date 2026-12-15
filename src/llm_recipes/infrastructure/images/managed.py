@@ -86,9 +86,14 @@ class ManagedImages:
             ),
         )
 
-    def _engine(self, step: Step) -> Engine:
+    def _engine(self, step: Step, *, dispatch: bool = False) -> Engine:
         engine = self.docker.access()
-        if canonical(asdict(engine)) != dict(step.inputs).get("engine"):
+        raw = dict(step.inputs).get("engine")
+        if not isinstance(raw, str):
+            raise Problem(Reason.INVALID, "Missing Docker evidence")
+        scope = document(raw.encode())
+        engine.require_scope(scope.get("endpoint"), scope.get("daemon"))
+        if dispatch and canonical(asdict(engine)) != raw:
             raise Problem(Reason.CHANGED, "Reviewed Docker access changed")
         return engine
 
@@ -171,13 +176,13 @@ class ManagedImages:
                     work.require(pin)
                     return pin
             raise Problem(Reason.CHANGED, "Unexpected base image", step.target)
-        if closure != work:
+        if closure.identity != work.identity:
             raise Problem(Reason.CHANGED, "Build inputs differ from installed image")
         return Output(record.id, image.removeprefix("sha256:"), work.identity)
 
     def _build(self, work: Work, intent: str, *, recover: bool) -> Output:
         step = work.step
-        engine = self._engine(step)
+        engine = self._engine(step, dispatch=not recover)
         operation = UUID(intent).hex
         if step.kind == "pull-base":
             if not recover:
@@ -189,7 +194,7 @@ class ManagedImages:
         release = str(dict(step.inputs)["release_id"])
         bundle = self.materials.release(release)
         bases = {pin.key: pin.proof for pin in work.inputs[1:]}
-        if self._closure(release, bundle, engine, bases) != work:
+        if self._closure(release, bundle, engine, bases).identity != work.identity:
             raise Problem(Reason.CHANGED, "Build closure changed")
         if recover:
             image = self.docker.built(engine, bundle.sha256, operation)

@@ -94,6 +94,13 @@ class Docker:
                 raise Problem(Reason.DENIED, "Access denied; sudo unavailable") from blocked
             raise
 
+    def reconnect(self, original: Engine, launch: Launch) -> Engine:
+        """Refresh access for an existing effect, not for dispatch of a new launch."""
+        current = self.access()
+        current.require_scope(original.endpoint, original.daemon)
+        launch.step(current)
+        return current
+
     def authenticate(self) -> Engine:
         """Explicit foreground operation. Repeat access inspection, never pending work."""
         try:

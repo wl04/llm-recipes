@@ -13,6 +13,7 @@ from llm_recipes.infrastructure.processes import Result
 from tests.instances.external import External, Process
 from tests.instances.test_lifecycle import prepared, start
 from tests.instances.test_prepare import selected
+from tests.instances.test_reuse import EngineHost
 from tests.instances.test_runtime import approve, preview
 from tests.instances.test_temporary import verify
 from tests.instances.test_verification import API
@@ -123,3 +124,63 @@ def test_verify_recovers_attempt_result_after_lease_release_and_stop(
     assert result.state == JobState.SUCCEEDED
     assert dict(result.progress[0].outputs)["inference"] == "passed"
     assert api.requests == attempts
+
+
+@pytest.mark.parametrize(("version", "cached"), [("28.1.1", False), ("28.1.0", True)])
+def test_lifecycle_keeps_exact_instance_after_access_change(
+    tmp_path: Path,
+    version: str,
+    cached: bool,
+) -> None:
+    run = EngineHost()
+    app, profile = prepared(tmp_path, run)
+    identity = start(app, profile)
+    run.version, run.cached = version, cached
+
+    assert app.instances().logs(identity, 1) == ("ready",)
+    assert app.instances().describe_connection(identity).instance == identity
+    stop = approve(app, preview(app, Request("instances.stop", identity.key)), "stop")
+    assert app.run_worker(stop, 1).state == JobState.SUCCEEDED
+    assert run.effects.count("stop") == 1
+
+
+def test_lifecycle_refuses_different_daemon_despite_identical_container(tmp_path: Path) -> None:
+    run = EngineHost()
+    app, profile = prepared(tmp_path, run)
+    identity = start(app, profile)
+    run.daemon = "other-daemon"
+
+    with pytest.raises(Problem) as error:
+        app.instances().logs(identity, 1)
+
+    assert error.value.reason == Reason.CHANGED
+    assert "stop" not in run.effects
+
+
+@pytest.mark.parametrize("fault", ["start", "wait", "temporary"])
+def test_reconcile_uses_current_access_without_repeating_dispatch(
+    tmp_path: Path, fault: str
+) -> None:
+    run = EngineHost()
+    if fault == "wait":
+        app, profile = selected(tmp_path, run)
+        request = Request("prepare", profile.id)
+    else:
+        app, profile = prepared(tmp_path, run)
+        request = (
+            verify(profile.id, profile.id)
+            if fault == "temporary"
+            else Request("instances.start", profile.id)
+        )
+    run.lost = "start" if fault == "temporary" else fault
+    key = approve(app, preview(app, request), "lost-access")
+    pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    before = run.effects.copy()
+    run.version = "28.1.1"
+    run.cached = True
+
+    result = app.operations().reconcile(key, pending.revision)
+
+    assert result.state == (JobState.FAILED if fault == "temporary" else JobState.SUCCEEDED)
+    assert run.effects == before + (["stop"] if fault == "temporary" else [])

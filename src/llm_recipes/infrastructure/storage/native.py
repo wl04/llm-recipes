@@ -174,7 +174,7 @@ class Native:
             engine = docker.access()
             _, image = self.images.installation(installation.key, engine)
             if (
-                canonical(asdict(engine)) != fields["engine"]
+                (not recover and canonical(asdict(engine)) != fields["engine"])
                 or bundle.sha256 != fields["bundle"]
                 or image != "sha256:" + installation.proof
                 or digest(asdict(variant)) != source.proof
@@ -201,9 +201,11 @@ class Native:
             )
             if recover:
                 journal = dict(self.jobs.launch(intent))
-                if restore_launch(
+                original, command = restore_launch(
                     str(journal.get("engine")), str(journal.get("launch")), operation
-                ) != (engine, launch):
+                )
+                engine.require_scope(original.endpoint, original.daemon)
+                if command != launch or journal["engine"] != fields["engine"]:
                     raise Problem(Reason.CHANGED, "Conversion stage changed")
                 creation = docker.recover(engine, launch)
                 if journal.get("created") != creation.container:

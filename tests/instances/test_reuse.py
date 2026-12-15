@@ -18,6 +18,7 @@ from tests.instances.test_verification import API
 
 @dataclass
 class EngineHost(External):
+    daemon: str = "daemon-a"
     version: str = "28.1.0"
     cached: bool = False
     prune_after_build: bool = False
@@ -30,13 +31,32 @@ class EngineHost(External):
         if argv[5] == "info":
             if self.cached and not elevated:
                 return Result(1, err="permission denied")
-            return Result(0, f"daemon-a {self.version}")
+            return Result(0, f"{self.daemon} {self.version}")
         if argv[5:7] == ("image", "inspect") and "@sha256:" in argv[-1]:
             self.base_queries += 1
         result = super().__call__(argv, foreground=foreground)
         if self.prune_after_build and argv[5] == "build":
             self.base = False
         return result
+
+
+def test_build_recovers_verified_image_after_access_change_without_new_build(
+    tmp_path: Path,
+) -> None:
+    run = EngineHost(base=True, lose_build=True)
+    app, profile = selected(tmp_path, run)
+    request = Request("runtimes.build", profile.draft.release)
+    key = approve(app, preview(app, request), "lost")
+    pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    run.cached = True
+    run.version = "28.1.1"
+
+    result = app.operations().reconcile(key, pending.revision)
+
+    assert result.state == JobState.SUCCEEDED
+    assert run.effects == ["build"]
+    assert not preview(app, request).steps
 
 
 def test_prepare_reuses_installation_offline_when_build_base_is_pruned(tmp_path: Path) -> None:
