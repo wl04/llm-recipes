@@ -28,6 +28,8 @@ INTENTS = {
     "models.acquire": ("download", "Download pinned files"),
     "instances.start": ("start", "Review instance start"),
     "instances.verify": ("verify", "Review functional verification"),
+    "benchmark": ("benchmark", "Review benchmark"),
+    "benchmark.install": ("install_tool", "Review optional tool installation"),
     "instances.stop": ("stop", "Review instance stop"),
     "clients.pi": ("pi", "Review Pi configuration"),
     "endpoints.release": ("release", "Review endpoint release"),

@@ -13,6 +13,13 @@
 | artifacts.refresh | Refresh | artifacts | dialog | r | help | refresh | stay | Retry refresh |
 | artifacts.repair | Review repair… | artifacts | form | e | secondary | discover | origin | Check selection |
 | artifacts.select | Choose variant… | artifacts | form | v | primary | picker | origin | Check selection |
+| benchmark.authenticate | Authenticate and inspect | benchmark | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| benchmark.back | Back | benchmark | dialog | escape | back | back | origin | Restore focus |
+| benchmark.help | ? Help | benchmark | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| benchmark.install | Review tool install… | benchmark | form | ctrl+t | secondary | review | origin | Check selection |
+| benchmark.more | More… | benchmark | dialog | ctrl+o | more | more | origin | Back |
+| benchmark.refresh | Refresh | benchmark | dialog | r | help | refresh | stay | Retry refresh |
+| benchmark.run | Review benchmark… | benchmark | form | ctrl+s | primary | review | origin | Check selection |
 | bundle.authenticate | Authenticate and inspect | bundle | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | bundle.back | Back | bundle | dialog | escape | back | back | origin | Restore focus |
 | bundle.help | ? Help | bundle | dialog | question_mark,ctrl+p | hint | help | origin | Back |
@@ -92,6 +99,7 @@
 | job.reauthenticate | Reauthenticate and resume | job | eligible job | g | secondary | reauthenticate | stay | Inspect job |
 | job.reconcile | Reconcile… | job | eligible job | e | secondary | reconcile | origin | Back |
 | job.refresh | Refresh | job | dialog | r | help | refresh | stay | Retry refresh |
+| job.results | Results… | job | form | t | primary | results | origin | Check selection |
 | job.resume_queued | Resume queued job | job | eligible job | u | secondary | resume_queued | stay | Inspect job |
 | job.retry_failed | Review failed… | job | eligible job | f | secondary | review | origin | Inspect job |
 | job.steps | Steps | job | eligible job | s | primary | steps | stay | Back |
@@ -101,6 +109,11 @@
 | logs.help | ? Help | logs | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | logs.pause | Pause | logs | reader state | p | primary | pause | stay | Back |
 | logs.refresh | Refresh | logs | dialog | r | help | refresh | stay | Retry refresh |
+| monitor.authenticate | Authenticate and inspect | monitor | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| monitor.back | Back | monitor | dialog | escape | back | back | origin | Restore focus |
+| monitor.help | ? Help | monitor | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| monitor.more | More… | monitor | dialog | ctrl+o | more | more | origin | Back |
+| monitor.refresh | Refresh | monitor | dialog | r | help | refresh | stay | Retry refresh |
 | more.back | Back | more | dialog | escape | back | back | origin | Restore focus |
 | picker.back | Back | picker | dialog | escape | back | back | origin | Restore focus |
 | picker.choose | Choose | picker | exact resource | enter | primary | review | origin | Refresh resources |
@@ -120,8 +133,16 @@
 | remove.help | ? Help | remove | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | remove.more | More… | remove | dialog | ctrl+o | more | more | origin | Back |
 | remove.refresh | Refresh | remove | dialog | r | help | refresh | stay | Retry refresh |
+| results.authenticate | Authenticate and inspect | results | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| results.back | Back | results | dialog | escape | back | back | origin | Restore focus |
+| results.export | Export report | results | form | ctrl+s | primary | export | stay | Check selection |
+| results.help | ? Help | results | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| results.more | More… | results | dialog | ctrl+o | more | more | origin | Back |
+| results.refresh | Refresh | results | dialog | r | help | refresh | stay | Retry refresh |
+| results.select | Choose report… | results | form | f2 | secondary | picker | origin | Check selection |
 | review.authenticate | Authenticate and inspect | review | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | review.back | Back | review | dialog | escape | back | back | origin | Restore focus |
+| review.benchmark | Run benchmark | review | review state | — | primary | benchmark | stay | Check submission |
 | review.build | Approve build only | review | review state | — | primary | build | stay | Check submission |
 | review.build_verify | Build and verify | review | review state | — | primary | build_verify | stay | Check submission |
 | review.changes | View changes | review | review state | v | secondary | changes | stay | Back |
@@ -130,6 +151,7 @@
 | review.download | Download files | review | review state | — | primary | download | stay | Check submission |
 | review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
 | review.help | ? Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| review.install_tool | Install tool | review | review state | — | primary | install_tool | stay | Check submission |
 | review.job | View job | review | review state | j | primary | job | origin | Back |
 | review.pi | Configure Pi | review | review state | — | primary | pi | stay | Check submission |
 | review.prepare | Approve preparation | review | review state | — | primary | prepare | stay | Check submission |
@@ -147,6 +169,7 @@
 | shell.acquire | Download… | shell | collection | w | secondary | discover | origin | Refresh inventory |
 | shell.add | Add existing model… | shell | collection | l | secondary | discover | origin | Refresh inventory |
 | shell.authenticate | Authenticate and inspect | shell | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| shell.benchmark | Benchmark… | shell | selection | k | secondary | benchmark | origin | Refresh inventory |
 | shell.build | Build only… | shell | buildable runtime | b | primary | picker | origin | Refresh runtimes |
 | shell.connect | Connect… | shell | instance | c | secondary | connect | origin | Refresh instances |
 | shell.details | Details | shell | row | enter | primary | details | origin | Back |
@@ -165,6 +188,7 @@
 | shell.jobs | Jobs | shell | workspace | alt+5 | tab | jobs | retain selection | Choose tab |
 | shell.logs | Logs | shell | instance | enter | primary | logs | origin | Refresh instances |
 | shell.models | Models | shell | workspace | alt+2 | tab | models | retain selection | Choose tab |
+| shell.monitor | Monitor… | shell | selection | z | secondary | monitor | origin | Refresh inventory |
 | shell.more | More… | shell | workspace | m | more | more | origin | Back |
 | shell.new | New profile… | shell | collection | n | primary | editor | origin | Refresh inventory |
 | shell.preparation | View job | shell | selection | j | primary | job | origin | Refresh inventory |
@@ -173,10 +197,12 @@
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |
 | shell.refresh | Refresh | shell | workspace | r | help | refresh | stay | Retry refresh |
 | shell.remove | Remove profile… | shell | selection | delete | secondary | remove | origin | Refresh inventory |
+| shell.results | Results… | shell | collection | ctrl+t | secondary | results | origin | Refresh inventory |
 | shell.runtimes | Runtimes | shell | workspace | alt+3 | tab | runtimes | retain selection | Choose tab |
 | shell.start | Start… | shell | selection | g | primary | review | origin | Refresh inventory |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
 | shell.variants | Variants… | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
+| shell.verify | Verify inference… | shell | selection | h | secondary | review | origin | Refresh inventory |
 | shell.versions | Versions… | shell | selection | v | secondary | versions | origin | Refresh inventory |
 | versions.authenticate | Authenticate and inspect | versions | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | versions.back | Back | versions | dialog | escape | back | back | origin | Restore focus |

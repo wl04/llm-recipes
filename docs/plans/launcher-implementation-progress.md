@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `5f2f1708179074456f90bcbc0d0347c57cefddf7` (Wave 4); Wave 3 `89dad66`; Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Last verified on origin: `b0a2cadd827229138f37e8df3f7fd12574c9cf09` (Wave 5); Wave 4 `5f2f170`; Wave 3 `89dad66`; Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -106,7 +106,7 @@ Third CPU gate `d1cf2df`: **1,613 passed in 200.22 s, 207.67 s total**. Independ
 
 Final G4 gate `5f2f170`: **1,615 tests in 200.47 s, 207.61 s total**, formatting (271), strict mypy (266), lint, locked export, typos, ShellCheck, isolated 3.12.13 helper, generated references and all three installed workflows with reinstallation, recovery, simulated benchmarks and distribution checks passed. Ten targeted primary diagnostic probes passed; inactive archive diagnostics excluded. Verified remote hash. Next: shared workspace integration, Profiles, Models and Runtimes at G5.
 
-## Wave 5 — in progress
+## Wave 5 — integrated
 
 Start `fa71638`. Runtime service `1516fb1f` (`95d8645` → `ca1114d`); model selection `37629076` (`469e6de` → `1292c71`, excluding prerequisite `b4bd86b`). Verified both owned trees. Lead `1f3f784`, `1bd7fa3`, `913f9e2`, `0c36005`, `7ecce41`: shared form and replacement approval guards, CLI versions, compare, provision and verify, explicit local scans, external references and managed copies. **94 UI/runtime, 183 runtime/profile and 235 model/database/provider tests** passed in focused runs. Copy tests include offline source removal and interrupted acknowledgment. No trusted prebuilt final image or stable feed: explicit local pins only, with no fallback from Prebuilt. No new dependencies.
 
@@ -123,6 +123,14 @@ First G5 gate at `2ffcc3b`: **1,781 tests in 294.04 s**, strict mypy (314 files)
 Review 2 (`a84da58f`) **BLOCK**. `14bcb38` guards both Prepare compositions (two red, 50 green); `b89ce3b` protects the initial editor baseline (two red, 15 green). `beccd18` binds F11, explicit same-slot GPU reselection and Save to full hardware evidence (four red, **130 tests in 50.83 s**). `launcher-g5-secondary` (`eb61cbd8`, `e892f84` → `7dd35ad`) linked exact secondary verification targets without treating retries as full preparation (three red, 126 focused tests). Verified owned paths and a clean worker tree.
 
 Third gate `7dd35ad`: **1,818 tests in 334.94 s, 347.29 s total**, strict mypy (321), formatting (326), auxiliary checks, all installed workflows and distribution checks passed. Final G5 review `2fd11568`: **OK with notes**, confirmed all five closures. Reproduced its P2 CLI schema note with two failing imports. `31c359a` keeps `device_revision` in schema 1 without exposing the editor's hardware object (22 tests). Next: confirm the corrected checkpoint and publish it before starting B6/U6.
+
+Final G5 gate `b0a2cad`: **1,820 tests in 335.50 s, 347.119 s total**, strict mypy (321 files), formatting (326), locked sync and export, lint, typos, ShellCheck, Python 3.12 helper, generated references, three isolated wheel workflows with reinstallation, recovery and simulated benchmarks, package inventory and command parity passed. Verified origin and unchanged archive.
+
+## Wave 6 — in progress
+
+Start `b0a2cad`. Workflow `74a79ba9-66fa-4121-b399-c1aa7829659e`: `launcher-b6-files` owns physical removal proofs and quarantine recovery; `launcher-b6-distribution` owns authenticated offline wheelhouse verification, staging and private environment seals. Lead owns Jobs, API, Docker protection, activation, integration, CLI and generated outputs. `6c9b00c` adds an exclusive durable maintenance claim, transactional guards and a 512-terminal-Job retention window, excluding active retry parents. Eight red cases, then **165 tests in 18.63 s**. `82ff22b` connects exact history and metadata cleanup reviews to CLI and Jobs. Five red cases, then **528 tests in 16.68 s**. No physical removal enabled at that checkpoint. Next: verify Docker identities, protect users including stopped containers and integrate physical proofs and activation. U6 and final independent acceptance remain open.
+
+Both workers completed. Verified owned paths, clean worker trees and 13 integrated LSP probes. `a435813` → `b4614a5`: 47 isolated tests; Linux `statx` birth time and mount ID plus `renameat2` required. `0fa9a2d` → `14de7de`: 53 tests including real offline uv with synthetic wheels. Launcher activation must bind the seal independently. Lead established registry and read ports for U6 Benchmark, Results and Monitor (11 red, 25 navigation tests passed).
 
 ## Operator only
 

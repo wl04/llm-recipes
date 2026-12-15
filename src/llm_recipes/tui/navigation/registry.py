@@ -17,6 +17,9 @@ FORMS = (
     "export",
     "duplicate",
     "remove",
+    "benchmark",
+    "monitor",
+    "results",
 )
 INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *FORMS)
 DECISIONS = ("cancel", "reconcile")
@@ -327,6 +330,23 @@ WORKSPACE_ACTIONS = (
     _form("versions", "build_verify", "Build and verify…", "g", "review"),
     _form("versions", "verify", "Verify image…", "y", "review"),
     _form("versions", "compare", "Compare", "c"),
+    _entry(
+        "benchmark",
+        "Benchmark…",
+        "k",
+        "benchmark",
+        Workspace.PROFILES,
+        Workspace.INSTANCES,
+        row=True,
+    ),
+    _entry("verify", "Verify inference…", "h", "review", Workspace.INSTANCES, row=True),
+    _entry("monitor", "Monitor…", "z", "monitor", Workspace.INSTANCES, row=True),
+    _entry("results", "Results…", "ctrl+t", "results", Workspace.JOBS),
+    _form("job", "results", "Results…", "t", "results", primary=True),
+    _form("benchmark", "run", "Review benchmark…", "ctrl+s", "review", primary=True),
+    _form("benchmark", "install", "Review tool install…", "ctrl+t", "review"),
+    _form("results", "select", "Choose report…", "f2", "picker"),
+    _form("results", "export", "Export report", "ctrl+s", primary=True),
 )
 
 
@@ -443,6 +463,8 @@ ACTIONS = (
     _review("download", "Download files"),
     _review("start", "Start instance"),
     _review("verify", "Verify inference"),
+    _review("benchmark", "Run benchmark"),
+    _review("install_tool", "Install tool"),
     _review("stop", "Stop instance"),
     _review("pi", "Configure Pi"),
     _review("release", "Release endpoint"),
@@ -640,6 +662,8 @@ def _validate_route(item: Action) -> None:
         "download",
         "start",
         "verify",
+        "benchmark",
+        "install_tool",
         "stop",
         "pi",
         "release",

@@ -9,6 +9,7 @@ covers the active view with the resize guard. The table expands all return paths
 flowchart LR
     v_shell["Active workspace"]
     v_artifacts["Artifacts"]
+    v_benchmark["Benchmark"]
     v_bundle["Bundle"]
     v_cancel["Cancel"]
     v_connect["Connect"]
@@ -27,6 +28,7 @@ flowchart LR
     v_jobs["Jobs"]
     v_logs["Logs"]
     v_models["Models"]
+    v_monitor["Monitor"]
     v_more["More"]
     v_picker["Picker"]
     v_portable["Portable"]
@@ -34,6 +36,7 @@ flowchart LR
     v_quit["Quit"]
     v_reconcile["Reconcile"]
     v_remove["Remove"]
+    v_results["Results"]
     v_review["Review"]
     v_runtimes["Runtimes"]
     v_versions["Versions"]
@@ -42,6 +45,10 @@ flowchart LR
     v_artifacts -->|"New profile…"| v_editor
     v_artifacts -->|"Review repair…"| v_discover
     v_artifacts -->|"Choose variant…"| v_picker
+    v_benchmark -->|"? Help"| v_help
+    v_benchmark -->|"Review tool install…"| v_review
+    v_benchmark -->|"More…"| v_more
+    v_benchmark -->|"Review benchmark…"| v_review
     v_bundle -->|"? Help"| v_help
     v_bundle -->|"More…"| v_more
     v_bundle -->|"Review bundle…"| v_review
@@ -77,18 +84,25 @@ flowchart LR
     v_job -->|"? Help"| v_help
     v_job -->|"View instance"| v_logs
     v_job -->|"Reconcile…"| v_reconcile
+    v_job -->|"Results…"| v_results
     v_job -->|"Review failed…"| v_review
     v_logs -->|"? Help"| v_help
+    v_monitor -->|"? Help"| v_help
+    v_monitor -->|"More…"| v_more
     v_picker -->|"Choose"| v_review
     v_portable -->|"? Help"| v_help
     v_portable -->|"More…"| v_more
     v_portable -->|"Open draft"| v_editor
     v_remove -->|"? Help"| v_help
     v_remove -->|"More…"| v_more
+    v_results -->|"? Help"| v_help
+    v_results -->|"More…"| v_more
+    v_results -->|"Choose report…"| v_picker
     v_review -->|"? Help"| v_help
     v_review -->|"View job"| v_job
     v_models -->|"Download…"| v_discover
     v_shell -->|"Add existing model…"| v_discover
+    v_shell -->|"Benchmark…"| v_benchmark
     v_runtimes -->|"Build only…"| v_picker
     v_instances -->|"Connect…"| v_connect
     v_shell -->|"Details"| v_details
@@ -107,6 +121,7 @@ flowchart LR
     v_shell -->|"Jobs"| v_jobs
     v_instances -->|"Logs"| v_logs
     v_shell -->|"Models"| v_models
+    v_instances -->|"Monitor…"| v_monitor
     v_shell -->|"More…"| v_more
     v_profiles -->|"New profile…"| v_editor
     v_profiles -->|"View job"| v_job
@@ -114,10 +129,12 @@ flowchart LR
     v_shell -->|"Profiles"| v_profiles
     v_shell -->|"Quit…"| v_quit
     v_profiles -->|"Remove profile…"| v_remove
+    v_jobs -->|"Results…"| v_results
     v_shell -->|"Runtimes"| v_runtimes
     v_profiles -->|"Start…"| v_review
     v_instances -->|"Stop…"| v_review
     v_models -->|"Variants…"| v_artifacts
+    v_instances -->|"Verify inference…"| v_review
     v_runtimes -->|"Versions…"| v_versions
     v_versions -->|"Build only…"| v_review
     v_versions -->|"Build and verify…"| v_review
@@ -138,6 +155,13 @@ flowchart LR
 | artifacts | artifacts.repair | discover |
 | artifacts | artifacts.select | picker |
 | artifacts | resize | guard |
+| benchmark | benchmark.back | instances |
+| benchmark | benchmark.back | profiles |
+| benchmark | benchmark.help | help |
+| benchmark | benchmark.install | review |
+| benchmark | benchmark.more | more |
+| benchmark | benchmark.run | review |
+| benchmark | resize | guard |
 | bundle | bundle.back | editor |
 | bundle | bundle.back | profiles |
 | bundle | bundle.back | runtimes |
@@ -217,6 +241,7 @@ flowchart LR
 | filter | resize | guard |
 | guard | guard.quit | quit |
 | guard | restore | artifacts |
+| guard | restore | benchmark |
 | guard | restore | bundle |
 | guard | restore | cancel |
 | guard | restore | connect |
@@ -234,6 +259,7 @@ flowchart LR
 | guard | restore | jobs |
 | guard | restore | logs |
 | guard | restore | models |
+| guard | restore | monitor |
 | guard | restore | more |
 | guard | restore | picker |
 | guard | restore | portable |
@@ -241,10 +267,12 @@ flowchart LR
 | guard | restore | quit |
 | guard | restore | reconcile |
 | guard | restore | remove |
+| guard | restore | results |
 | guard | restore | review |
 | guard | restore | runtimes |
 | guard | restore | versions |
 | help | help.back | artifacts |
+| help | help.back | benchmark |
 | help | help.back | bundle |
 | help | help.back | connect |
 | help | help.back | diagnostics |
@@ -258,14 +286,17 @@ flowchart LR
 | help | help.back | jobs |
 | help | help.back | logs |
 | help | help.back | models |
+| help | help.back | monitor |
 | help | help.back | portable |
 | help | help.back | profiles |
 | help | help.back | remove |
+| help | help.back | results |
 | help | help.back | review |
 | help | help.back | runtimes |
 | help | help.back | versions |
 | help | resize | guard |
 | instances | resize | guard |
+| instances | shell.benchmark | benchmark |
 | instances | shell.connect | connect |
 | instances | shell.details | details |
 | instances | shell.diagnostics | diagnostics |
@@ -277,11 +308,14 @@ flowchart LR
 | instances | shell.jobs | jobs |
 | instances | shell.logs | logs |
 | instances | shell.models | models |
+| instances | shell.monitor | monitor |
 | instances | shell.more | more |
 | instances | shell.profiles | profiles |
 | instances | shell.quit | quit |
 | instances | shell.runtimes | runtimes |
 | instances | shell.stop | review |
+| instances | shell.verify | review |
+| job | job.back | benchmark |
 | job | job.back | bundle |
 | job | job.back | connect |
 | job | job.back | discover |
@@ -296,6 +330,7 @@ flowchart LR
 | job | job.help | help |
 | job | job.instance | logs |
 | job | job.reconcile | reconcile |
+| job | job.results | results |
 | job | job.retry_failed | review |
 | job | resize | guard |
 | jobs | resize | guard |
@@ -310,6 +345,7 @@ flowchart LR
 | jobs | shell.more | more |
 | jobs | shell.profiles | profiles |
 | jobs | shell.quit | quit |
+| jobs | shell.results | results |
 | jobs | shell.runtimes | runtimes |
 | logs | logs.back | instances |
 | logs | logs.back | job |
@@ -330,7 +366,12 @@ flowchart LR
 | models | shell.quit | quit |
 | models | shell.runtimes | runtimes |
 | models | shell.variants | artifacts |
+| monitor | monitor.back | instances |
+| monitor | monitor.help | help |
+| monitor | monitor.more | more |
+| monitor | resize | guard |
 | more | more.back | artifacts |
+| more | more.back | benchmark |
 | more | more.back | bundle |
 | more | more.back | discover |
 | more | more.back | duplicate |
@@ -339,15 +380,18 @@ flowchart LR
 | more | more.back | instances |
 | more | more.back | jobs |
 | more | more.back | models |
+| more | more.back | monitor |
 | more | more.back | portable |
 | more | more.back | profiles |
 | more | more.back | remove |
+| more | more.back | results |
 | more | more.back | runtimes |
 | more | more.back | versions |
 | more | resize | guard |
 | picker | picker.back | artifacts |
 | picker | picker.back | editor |
 | picker | picker.back | endpoints |
+| picker | picker.back | results |
 | picker | picker.back | runtimes |
 | picker | picker.back | versions |
 | picker | picker.choose | review |
@@ -359,6 +403,7 @@ flowchart LR
 | portable | resize | guard |
 | profiles | resize | guard |
 | profiles | shell.add | discover |
+| profiles | shell.benchmark | benchmark |
 | profiles | shell.details | details |
 | profiles | shell.diagnostics | diagnostics |
 | profiles | shell.duplicate | duplicate |
@@ -394,7 +439,14 @@ flowchart LR
 | remove | remove.help | help |
 | remove | remove.more | more |
 | remove | resize | guard |
+| results | resize | guard |
+| results | results.back | job |
+| results | results.back | jobs |
+| results | results.help | help |
+| results | results.more | more |
+| results | results.select | picker |
 | review | resize | guard |
+| review | review.back | benchmark |
 | review | review.back | bundle |
 | review | review.back | connect |
 | review | review.back | discover |
