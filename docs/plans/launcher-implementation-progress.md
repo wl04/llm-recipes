@@ -1,6 +1,6 @@
 # Launcher execution checkpoint
 
-Integration: `redesign/launcher`. Last verified on origin: `9e1f891c0c0e311fa82bc59fc04776ae13dc8d0e` (Wave 6); Wave 5 `b0a2cad`; Wave 4 `5f2f170`; Wave 3 `89dad66`; Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
+Integration: `redesign/launcher`. Verified implementation checkpoints on origin: Wave 7 `9759bfeb734dcebc9492a208c437d502a83afef9`; Wave 6 `9e1f891c0c0e311fa82bc59fc04776ae13dc8d0e`; Wave 5 `b0a2cad`; Wave 4 `5f2f170`; Wave 3 `89dad66`; Wave 2.2 `b35fe73`; Wave 2.1 `7668d3a`; Wave 1 `381bd3d`; planning checkpoint `6380259`. Initial checkout matched the seven approved paths on `a08fdb7`.
 
 ## Wave 0 — integrated
 
@@ -146,7 +146,7 @@ Second G6 gate `0d4ccf3`: **2,081 passed in 437.85 s, 456.455 s total**. Review 
 
 Final G6 gate `e8fa676`: **2,087 passed in 439.90 s, 458.198 s total**. All static, generated evidence, Python 3.12.13 helper, isolated kit, command parity, installed recovery and three simulated runtime checks passed. Independent review 3 `762326e3` **OK**: daemon switch, cancellation, late mounts, quarantine recovery and no-replay corrections verified. Archive unchanged. Next: publish G6 and run the independent product audit and clean-environment acceptance, including the last G4 and G5 corrections.
 
-## Wave 7 — in progress
+## Wave 7 — integrated and CPU-validated
 
 Verified the remote G6 hash. Review `fb191ede-7887-4e6a-b088-8d137dbce55e` audits the complete product at `9e1f891`, including the final G4 and G5 corrections. Lead ran the entire `tests/tui` matrix with a separately built and installed wheel, isolated roots and an exported harness without `src`, Git or archive: **380 passed in 336.99 s**. The first clean-tree gate caught a Ruff I001 import ordering error in `tests/database/test_catalog.py` masked by a local cache hit. Reproduced with `--no-cache`; corrected the imports and disabled cache reads in both Ruff gate commands. Next: repeat the clean serial gate, address audit findings and verify the release checkpoint.
 
@@ -161,6 +161,10 @@ Clean exported gate `a25b342`: **2,126 passed in 455.91 s, 478.065 s total**, fo
 Clean exported G7 gate `99f0e94`: **2,160 passed in 467.36 s, 489.664 s total**, formatting (390), strict mypy (385), helper, distribution, activation and installed workflow checks passed. Final independent review 3 `bd7c9bba` confirmed all six round 2 reproductions closed and returned **BLOCK** on four further scenarios. The review limit applies. The following corrections are lead-verified, not a fourth independent verdict.
 
 `1ef7bfa` stops further probes when a live verification is cancelled, without stopping the borrowed service (two red, 110 passed in 17.27 s). `b2d4843` reconciles a complete never-started creation journal after interrupted catalog publication. A changed container or inconsistent state retains claims (two red, 81 passed in 27.92 s). `a0edc50` redacts multiline and truncated structured values on both streams before tail selection, including CLI and rendered Pilot checks (22 red plus six separator cases, 189 passed in 46.69 s). Diagnostics worker `4514c431` (`9bc5123` → `e40b77c`) verifies the original model, mounted draft, bundle and conversion contents independently of device/inode availability and later profile edits (five red, 17 passed). Verified both owned paths. **372 integrated tests passed in 89.10 s**, 11 files passed strict mypy and Ruff, 13 primary LSP probes passed. Next: clean exported serial gate, installed-wheel TUI matrix and verified integration-branch publication. No known open review finding; no operator validation or release publication.
+
+Final G7 at `9759bfe`: **2,200 tests passed in 471.43 s; 493.473 s total** for `bash scripts/check.sh` in a clean export without Git, archive or preexisting environment. Locked offline sync and runtime export, Ruff lint and formatting (390), strict mypy (385), typos, ShellCheck, Python 3.12.13 Strata helper, generated navigation and eight screenshots passed. Distribution checks verified sdist and wheel contents, isolated kit activation, stable command, shared authority, uninstall, all three simulated installed runtime workflows, reinstallation, recovery, benchmark, model-free build, shared image, protected removal and submission lookup after clearing history.
+
+Separate offline sdist → wheel → CPython 3.14.8 installation: verified the import under `site-packages` and ran the exported TUI harness without `src`, Git or the archive. **401 tests passed in 352.45 s; 353.398 s including build and installation**. This repeats the TUI cases, not 401 additional distinct tests. Inspected eight private installed-wheel renders of manifest inspection, preparation, scrolled mount evidence and diagnostics at light 80×24 and dark 120×30. The supported matrix also covers 100×26, 110×28 and 160×45. Sixteen final targeted primary editor probes passed. Some auxiliary checks were inconclusive; historical archive diagnostics are excluded. Verified unchanged archive and the exact implementation hash on `origin/redesign/launcher`. No merge, package publication or workstation deployment. Next: operator-controlled validation.
 
 ## Operator only
 
