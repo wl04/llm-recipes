@@ -98,6 +98,27 @@ def smoke(work: Path) -> None:
     assert first == second
     assert '"store":' in first
     assert '"jobs":[]' in run(python, "-I", "-c", isolated, "jobs", "list", "--json")
+    run(
+        python,
+        "-I",
+        "-c",
+        """
+import asyncio
+from pathlib import Path
+from llm_recipes.bootstrap import launcher
+from llm_recipes.tui.app import LauncherApp
+
+async def check():
+    ui = LauncherApp(launcher(None, True, authority=Path.home() / 'test-authority'))
+    async with ui.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await ui.workers.wait_for_complete()
+        assert ui.tabs.active == 'profiles'
+        assert 'No profiles' in ui.export_screenshot().replace('&#160;', ' ')
+
+asyncio.run(check())
+""",
+    )
     print("Isolated wheel and sdist inventories, resources and command parity passed.")
 
 

@@ -26,6 +26,7 @@ def parser() -> Parser:
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("paths", help="Show configured roots without creating them")
     commands.add_parser("init", help="Explicitly initialize empty managed storage")
+    commands.add_parser("tui", help="Open the interactive launcher")
     doctor = commands.add_parser("doctor", help="Inspect store, storage, devices and Docker")
     doctor.add_argument("--profile", metavar="ID")
     jobs = commands.add_parser("jobs", help="Inspect or cancel admitted work")
@@ -43,6 +44,13 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
     from llm_recipes.bootstrap import launcher
 
     app = launcher(options.data, options.offline, authority=authority)
+    if options.command == "tui":
+        if options.json:
+            raise Problem(Reason.INVALID, "Interactive mode does not produce JSON")
+        from llm_recipes.tui.app import LauncherApp
+
+        LauncherApp(app).run()
+        return {}
     if options.command == "paths":
         return {key: str(path) for key, path in asdict(app.store.roots).items()}
     if options.command == "init":

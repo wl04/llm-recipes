@@ -17,5 +17,6 @@ ruff format --check src tests scripts
 typos src tests scripts docs README.md pyproject.toml .github/workflows
 mypy
 shellcheck scripts/*.sh
+python scripts/generate_ui_graph.py --check
 python -m pytest -q
 python scripts/check_distribution.py

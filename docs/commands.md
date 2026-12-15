@@ -2,6 +2,8 @@
 
 `llm-recipes` and `python -m llm_recipes` use the same parser. `--help` lists available commands. Put global `--offline`, `--json` and `--data PATH` before a command. `paths` reports effective roots without initializing storage. The data path overrides `LLM_RECIPES_DATA`, then the `data` string in `settings.toml` under the XDG configuration root. A path is not an ownership receipt.
 
+Run `llm-recipes tui` for the [interactive workspaces](ui/navigation.md). See the [action reference](ui/actions.md) for shortcuts, destinations and recovery paths.
+
 Exit status: 0 success, 2 invalid input, 3 blocked or unavailable, 4 uncertain effect, 5 confirmed failure. JSON output is one object with `schema: 1` and either `result` or `error` (`reason`, `resource`, `detail`, `remedy`). Human diagnostics go to stderr. Help and version are plain text. Never include credentials in commands or request documents.
 
 ## Integration vocabulary
