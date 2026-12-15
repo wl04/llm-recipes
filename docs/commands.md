@@ -8,12 +8,12 @@ Exit status: 0 success, 2 invalid input, 3 blocked or unavailable, 4 uncertain e
 
 ## Commands
 
-Reviewed Jobs default to preview. To submit, repeat the same arguments with `--approve DIGEST --submission-id ID`. A lost response requires lookup by that ID, not a fresh submission. `--dry-run` never submits. Profile edits, exports, store initialization and launcher management are direct commands, not Job previews.
+Reviewed Jobs default to preview. To submit, repeat the same arguments with `--approve DIGEST --submission-id ID`. A lost response requires lookup by that ID, not a fresh submission. `--dry-run` never submits. Profile edits, projector pin registration, exports, store initialization and launcher management are direct commands, not Job previews.
 
 | Intent | Syntax |
 | --- | --- |
 | Storage and inspection | `init`, `doctor [--profile ID]`, `tui` |
-| Models | `models list`, `models scan PATH`, `models add PATH [--variant FINGERPRINT]`, `models copy PATH [--variant FINGERPRINT]`, `models acquire MANIFEST.json` |
+| Models | `models list`, `models scan PATH`, `models add PATH [--variant FINGERPRINT]`, `models copy PATH [--variant FINGERPRINT]`, `models acquire MANIFEST.json`, `models pin-projector MANIFEST.json` |
 | Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes versions FAMILY`, `runtimes compare RELEASE`, `runtimes build RELEASE`, `runtimes provision RELEASE`, `runtimes verify RELEASE --installation ID --profile PROFILE` |
 | Profiles | `profiles list`, `profiles devices`, `profiles show ID`, `profiles create`, `profiles edit ID --revision N`, `profiles duplicate ID --revision N --name NAME`, `profiles remove ID --revision N`, `profiles export ID --output FILE`, `profiles import FILE` |
 | Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances list`, `logs INSTANCE [--limit N]`, `connect INSTANCE`, `stop INSTANCE` |
@@ -41,6 +41,10 @@ For `models acquire MANIFEST.json`, supply an independently verified set of publ
 ```
 
 Do not include secrets in paths or URLs. Redirects, credentials, query strings and unpinned repository downloads are unsupported. `--offline` blocks missing transfers but permits verified local reuse. The launcher does not treat equal content as proof of ownership. If publication stops between filesystem and database writes, inspect the Job and use **Reconcile**. A confirmed intermediate result does not authorize the remaining steps. Cancel blocked work and review a new operation to reuse verified bytes.
+
+For Strata vision, `models pin-projector MANIFEST.json` saves one `.gguf` entry in this format and returns its pin ID. In **Models**, press `w`, inspect the manifest, then choose **Save projector pin** (`Ctrl+K`). `Ctrl+D` instead reviews a separate model download. Saving a pin records public metadata only. It does not fetch bytes, create a Job, select a profile or establish compatibility. Keep the ID; the launcher does not need the original manifest to prepare the profile.
+
+Strata v0.2.28 supports the BF16 CLIP projector of **907543008 bytes**, SHA-256 `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0`. Verify the source independently. The launcher checks the complete file and GGUF metadata before conversion. A filename is not evidence of compatibility.
 
 Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. External registration rejects marked downloads, including incomplete transfers and aliases. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
 
@@ -75,14 +79,14 @@ llm-recipes profiles create --name Local --model "$VARIANT" --release "$RELEASE"
   --device "$DEVICE" --port 5190 --served-id local-api --settings '{"context":8192}'
 ```
 
-Use `--assets '{"projector":"VARIANT_ID"}'` to select an auxiliary asset. Enable it explicitly in the settings. `--installation ID` pins an existing installation. `profiles edit` accepts the same fields. Omit a field to keep it. Each supplied JSON object replaces that entire mapping. Specify `--installation ''` to clear a pin. Use the current revision for edits, duplication and removal. These commands change references only. They do not prepare resources or change a running instance.
+For Strata vision, use `--assets '{"projector":"VARIANT_ID"}'` with a registered variant or replace `VARIANT_ID` with the exact ID from `models pin-projector`. Include `"vision":true` in `--settings`. Portable export includes the required size and hash, not the URL or local pin. Import matches registered variants and never selects a download source. `--installation ID` pins an existing installation. `profiles edit` accepts the same fields. Omit a field to keep it. Each supplied JSON object replaces that entire mapping. Specify `--installation ''` to clear a pin. Use the current revision for edits, duplication and removal. These commands change references only. They do not prepare resources or change a running instance.
 
 The CLI exports to a new file only. Import checks portable requirements and returns a draft or blockers without saving, downloading or starting anything. Inspect the matched local IDs and use `profiles create` to save a new profile.
 
 ### Profiles in the terminal
 
 1. On **Profiles**, press `n` for a new draft or `o` to import a portable document. Use `Ctrl+L` to register an existing model and `Ctrl+T` to register a trusted bundle without discarding the draft. Review each Job and return with Esc.
-2. Choose a model (`F2`), runtime release (`F3`) and device (`F4`). Set the name, API ID, port and context. Use `F5` for runtime settings. `F6` applies Compact where supported and preserves explicit overrides. `F11` compares registered variants against this draft. It can read large files. Choosing a different model requires an explicit selection.
+2. Choose a model (`F2`), runtime release (`F3`) and device (`F4`). Set the name, API ID, port and context. Use `F5` for runtime settings. `F6` applies Compact where supported and preserves explicit overrides. For supported releases, `F7` selects a projector variant or source pin, `F8` selects MTP and `F9` selects a draft. Enable the corresponding setting separately. `F11` compares registered variants against this draft. It can read large files. Choosing a different model requires an explicit selection.
 3. `Ctrl+S` saves references and settings. If the selected GPU changes, choose the device again. `p` reviews preparation. While it runs, `j` opens its Job. A successful retry covers only the failed steps; check preparation again for any remaining work. In Details, `v` previews the launch without granting authority.
 4. `g` reviews Start separately. Start rechecks the saved revision and inputs. Use **View job** and then **View instance** to inspect the exact launch. Container creation does not prove inference readiness.
 5. Use `x` to export the selected revision. Supply an absolute path and press `Ctrl+S`. For an existing portable document, check the destination and choose **Replace file** separately. Back preserves the file. The launcher refuses unknown content, linked files, unsafe permissions, registered artifacts and protected storage. Do not edit the destination concurrently. The final filesystem rename assumes cooperating writers. If publication is uncertain, inspect the file and any private stage before proceeding.
@@ -92,6 +96,8 @@ Use `Ctrl+P` for contextual Help, including inside a text field, and `Ctrl+O` fo
 ## Preparation and retry
 
 `prepare PROFILE` previews the prerequisites of one exact profile revision. `--verify PROFILE` adds one temporary verification target. Repeat the option for additional targets on the same image. Preparation alone does not start a server or run tests. `runtimes build RELEASE` is a separate build-only request with its own approval. These operations require a registered engine provider; the launcher refuses unsupported targets rather than choosing another engine.
+
+With vision enabled, review the exact projector source, byte count and hash, image build and conversions together. The projector conversion requires both verified bytes and the approved image. A partial file counts toward occupied disk space, not verified content. The transfer budget allows for the full file. If the source is missing offline, disable vision explicitly or make the exact bytes available before approval. Start never acquires missing assets.
 
 Compare transfer bytes, peak disk, additional space beyond existing partials, and the per-device memory estimate. An unknown value is not zero. A predicted overrun is a warning; missing critical evidence blocks approval. Review each step's inputs, access and reuse policy. A verified cache hit can make a new review a no-op. No-op and blocked reviews cannot be submitted.
 
