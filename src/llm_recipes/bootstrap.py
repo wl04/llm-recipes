@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 
+from llm_recipes.adapters import strata
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import Finding, Job, Row, Snapshot, Workspace
 from llm_recipes.application.diagnostics import Check, Doctor
@@ -26,6 +27,7 @@ from llm_recipes.infrastructure.docker import Docker
 from llm_recipes.infrastructure.downloads import https
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.images.bundles import LocalBundles
+from llm_recipes.infrastructure.images.managed import ManagedImages
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.infrastructure.processes import LocalRunner, Runner
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
@@ -62,10 +64,10 @@ class Launcher:
         models = Models(
             store,
             Catalog(self.store, store),
-            inspect_local,
+            partial(inspect_local, mtp=strata.mtp_variant),
             manifest,
             blobs.available,
-            lambda path, files: inspect_blobs(path, blobs.directory, files),
+            lambda path, files: inspect_blobs(path, blobs.directory, files, mtp=strata.mtp_variant),
             publish,
             self.jobs.record_registration,
             self.jobs.registration,
@@ -103,7 +105,9 @@ class Launcher:
             spawn or launch,
             materials.execute,
             materials.recover,
-            Planner(identity, self.preparation) if self.preparation is not None else None,
+            Planner(
+                identity, self.preparation or ManagedImages(materials, self.docker, strata.build)
+            ),
         )
 
     def authenticate(self) -> None:
@@ -190,9 +194,7 @@ class Launcher:
                 for job in self.jobs.recent()
             )
         if scope in (Workspace.MODELS, Workspace.RUNTIMES):
-            return self.materials(store).inventory(
-                Kind(scope.value.removesuffix("s")), build=self.preparation is not None
-            )
+            return self.materials(store).inventory(Kind(scope.value.removesuffix("s")), build=True)
         if scope == Workspace.INSTANCES:
             self.docker.inventory(self.docker.access())
         return tuple(

@@ -99,7 +99,10 @@ def costs(needs: tuple[Need, ...]) -> Budget:
                 peak = transfer = None
             continue
         if "network" in step.access and transfer is not None:
-            transfer = None if step.size is None else transfer + step.size
+            if step.size is None or dict(step.inputs).get("transfer_unknown") is True:
+                transfer = None
+            else:
+                transfer += step.size
         if step.size is None or item.scratch is None:
             peak = None
         elif peak is not None:

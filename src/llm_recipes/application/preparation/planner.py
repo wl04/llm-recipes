@@ -118,6 +118,16 @@ def _validate(
         if step.kind not in allowed:
             raise Problem(Reason.INVALID, "Effect outside requested operation", step.kind)
         upstream = step.kind in ("download", "pull-base", "pull-image")
+        if step.kind == "build-image" and "sources" in dict(step.inputs):
+            sources = dict(step.inputs)["sources"]
+            if not isinstance(sources, str) or sources != dict(target.identity).get("sources"):
+                raise Problem(Reason.INVALID, "Unbound build sources", step.target)
+            declared = document(f'{{"sources":{sources}}}'.encode())["sources"]
+            if not isinstance(declared, list) or not all(
+                isinstance(url, str) and url.startswith("https://") for url in declared
+            ):
+                raise Problem(Reason.INVALID, "Expected explicit build sources", step.target)
+            upstream = bool(declared)
         if (
             upstream != ("network" in step.access)
             or (step.kind in _BUILD | {"pull-image"} and "docker" not in step.access)
