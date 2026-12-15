@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Installation, operation and recovery
+    url: https://github.com/wl04/llm-recipes/blob/main/docs/operator-guide.md
+    about: Check setup instructions and safe recovery steps before reporting a failure.

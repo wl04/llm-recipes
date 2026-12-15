@@ -1,0 +1,34 @@
+name: Feature request
+description: Propose a new capability or change to a launcher workflow.
+labels: [enhancement]
+projects: ["wl04/1"]
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use examples without credentials, private data or local paths.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the current limitation and who it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Proposed behavior
+      description: Describe the user-visible result, including CLI and terminal behavior where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: What observable results would show that the feature is complete? Separate CPU checks from workstation checks.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and references
+      description: Note dependencies, non-goals, alternatives or links to supporting research.

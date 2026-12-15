@@ -1,0 +1,36 @@
+name: Research question
+description: Collect evidence for a specific technical or product decision.
+labels: [research]
+projects: ["wl04/1"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Link public sources and share only sanitized measurements.
+        A research request does not authorize installation, downloads or workstation experiments.
+  - type: textarea
+    id: decision
+    attributes:
+      label: What decision will this inform?
+      description: State the question and why the answer matters.
+    validations:
+      required: true
+  - type: textarea
+    id: comparison
+    attributes:
+      label: Scope and alternatives
+      description: Identify the options, baseline, constraints and relevant versions or hardware.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence and completion criteria
+      description: Specify the sources or measurements needed, comparison criteria and expected deliverable.
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: Existing research
+      description: Link prior findings, upstream releases and related issues. Distinguish published claims from local observations.
