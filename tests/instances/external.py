@@ -23,6 +23,10 @@ class Hardware(LinuxHost):
     def gpus(self) -> tuple[GPU, ...]:
         return (DEVICE,)
 
+    def check_port(self, port: int) -> str:
+        assert port == 5190
+        return "No listener detected"
+
     def memory(self) -> int:
         return 64 << 30
 

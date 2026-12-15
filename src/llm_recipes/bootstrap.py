@@ -3,15 +3,24 @@
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 
 from llm_recipes.adapters import strata
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import Finding, Job, Row, Setting, Snapshot, Workspace
+from llm_recipes.application.contracts import (
+    Finding,
+    Job,
+    Request,
+    Row,
+    Setting,
+    Snapshot,
+    Workspace,
+)
 from llm_recipes.application.diagnostics import Check, Doctor
+from llm_recipes.application.instances import OPERATIONS, Instances
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.materials import Materials
 from llm_recipes.application.models import ModelFile, Variant
@@ -21,9 +30,11 @@ from llm_recipes.application.preparation import Provider
 from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.application.profiles import Profiles
 from llm_recipes.application.runtimes.bundles import Bundle
-from llm_recipes.domain.contracts import Problem, Reason, digest
+from llm_recipes.application.verification import Verifier
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, digest
 from llm_recipes.infrastructure.database import Store, host_authority
 from llm_recipes.infrastructure.database.catalog import Catalog
+from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.infrastructure.docker import Docker
@@ -31,12 +42,18 @@ from llm_recipes.infrastructure.downloads import https
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.images.bundles import LocalBundles
 from llm_recipes.infrastructure.images.managed import ManagedImages
+from llm_recipes.infrastructure.loopback import Loopback
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.infrastructure.preparation import Preparation
 from llm_recipes.infrastructure.processes import LocalRunner, Runner
+from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
 from llm_recipes.infrastructure.storage.discovery import inspect_blobs, inspect_local, manifest
 from llm_recipes.infrastructure.storage.native import Native
+
+
+def _request(port: int, path: str, body: bytes) -> bytes:
+    return Loopback(timeout=60 if body else 2)(port, path, body)
 
 
 def _conversion(bundle: Bundle, variant: Variant, role: str, compat: bool) -> strata.Conversion:
@@ -61,6 +78,7 @@ class Launcher:
     docker: Docker
     fetch: Fetch
     preparation: Provider | None = None
+    verifier: Verifier = field(default_factory=lambda: Verifier(_request))
 
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
@@ -120,6 +138,16 @@ class Launcher:
             raise OSError("Injected stores require an isolated process entry point")
         return (sys.executable, "-I", "-m", "llm_recipes.worker")
 
+    def instances(self) -> Instances:
+        identity = self.store.identity()
+        runtime = self.runtime(self.materials(identity))
+        return Instances(
+            identity,
+            runtime.profiles.catalog,
+            Serving(runtime, Endpoints(self.store)),
+            self.verifier,
+        )
+
     def operations(
         self, *, spawn: Callable[[str, int], None] | None = None, job_id: str = ""
     ) -> Controls:
@@ -130,14 +158,28 @@ class Launcher:
             command = (*self._worker_command(), identity, str(int(self.offline)))
             Detached(command, self.store.roots)(key, revision)
 
+        instances = self.instances()
+
+        def plan(request: Request) -> Review:
+            if request.operation in OPERATIONS:
+                return instances.plan(request)
+            return materials.plan(request)
+
+        def perform(step: Step, intent: str, *, recover: bool) -> Options:
+            if step.kind in ("start", "stop", "verify-live"):
+                return instances.perform(step, intent, recover=recover)
+            if recover:
+                return materials.recover(step, intent)
+            return materials.execute(step=step, intent=intent)
+
         return Controls(
             identity,
             self.offline,
             self.jobs,
-            materials.plan,
+            plan,
             spawn or launch,
-            materials.execute,
-            materials.recover,
+            partial(perform, recover=False),
+            partial(perform, recover=True),
             Planner(identity, self.preparation or self.runtime(materials)),
         )
 
@@ -227,7 +269,7 @@ class Launcher:
         if scope in (Workspace.MODELS, Workspace.RUNTIMES):
             return self.materials(store).inventory(Kind(scope.value.removesuffix("s")), build=True)
         if scope == Workspace.INSTANCES:
-            self.docker.inventory(self.docker.access())
+            return self.instances().rows()
         return tuple(
             Row(
                 item.id,

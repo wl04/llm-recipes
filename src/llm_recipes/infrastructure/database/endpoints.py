@@ -160,14 +160,18 @@ class Endpoints:
                 raise Problem(Reason.CHANGED, "Stop identity changed")
             _detach(db, endpoint)
 
-    def borrow(self, port: int, instance: InstanceKey, purpose: str) -> str:
+    def borrow(
+        self, port: int, instance: InstanceKey, purpose: str, *, intent: str = ""
+    ) -> str:
         if purpose not in ("verify", "benchmark"):
             raise Problem(Reason.INVALID, "Unknown consumer")
         with self.store.transaction() as db:
             endpoint = _endpoint(db, port)
             if endpoint.instance != _exact(instance) or endpoint.intent:
                 raise Problem(Reason.CHANGED, "Endpoint unavailable or changed")
-            lease = str(uuid4())
+            lease = intent or str(uuid4())
+            if db.execute("SELECT 1 FROM leases WHERE id=?", (lease,)).fetchone():
+                raise Problem(Reason.CONFLICT, "Consumer already active")
             db.execute("INSERT INTO leases VALUES (?,?,?,?)", (lease, port, instance.key, purpose))
             return lease
 

@@ -1,0 +1,238 @@
+"""Plan service changes and query exact running snapshots independently of saved profiles."""
+
+import time
+from dataclasses import dataclass
+from typing import Protocol
+
+from llm_recipes.application.catalog import Kind, Resource, Resources
+from llm_recipes.application.contracts import Connection, InstanceKey, Request, Row
+from llm_recipes.application.models.registration import publish_missing
+from llm_recipes.application.verification import Verifier, require_capabilities
+from llm_recipes.domain.contracts import (
+    Options,
+    Problem,
+    Reason,
+    Review,
+    Step,
+    canonical,
+    digest,
+    validate_options,
+)
+from llm_recipes.domain.json_input import document
+
+START = "instances.start"
+STOP = "instances.stop"
+VERIFY = "instances.verify"
+OPERATIONS = (START, STOP, VERIFY)
+
+
+@dataclass(frozen=True)
+class Active:
+    connection: Connection
+    profile: str
+    name: str
+    profile_revision: int
+    image: str
+    started: float
+    port: int
+    service: str
+    revision: str
+    state: str
+    busy: bool
+
+    @property
+    def binding(self) -> Options:
+        return (("port", self.port), ("service", self.service), ("revision", self.revision))
+
+
+class Runtime(Protocol):
+    def inventory(self) -> tuple[str, ...]: ...
+    def active(self, key: str) -> Active: ...
+    def logs(self, instance: InstanceKey, limit: int) -> tuple[str, ...]: ...
+    def resolve(self, profile: str) -> Step: ...
+    def transition(self, step: Step, intent: str, *, recover: bool) -> Options: ...
+    def borrow(self, active: Active, intent: str) -> None: ...
+    def finish(self, instance: InstanceKey, intent: str) -> None: ...
+
+
+def _checks(options: Options) -> tuple[str, ...]:
+    if any(value is not True for _, value in options):
+        raise Problem(Reason.INVALID, "Select explicit verification checks")
+    return tuple(sorted(key for key, _ in options))
+
+
+@dataclass(frozen=True)
+class Instances:
+    store: str
+    catalog: Resources
+    runtime: Runtime
+    verifier: Verifier
+
+    def _running(self, key: str) -> Active:
+        active = self.runtime.active(key)
+        if active.state != "running":
+            raise Problem(Reason.CHANGED, "Instance is not running", key)
+        return active
+
+    def _require(self, active: Active) -> None:
+        current = self._running(active.connection.instance.key)
+        if (
+            current.connection.instance != active.connection.instance
+            or current.service != active.service
+        ):
+            raise Problem(Reason.CHANGED, "Service changed during inspection")
+
+    def describe_connection(self, instance: InstanceKey) -> Connection:
+        active = self._running(instance.key)
+        if active.connection.instance != instance:
+            raise Problem(Reason.CHANGED, "Different instance")
+        self.verifier.ready(active.connection)
+        self._require(active)
+        return active.connection
+
+    def logs(self, instance: InstanceKey, limit: int) -> tuple[str, ...]:
+        return self.runtime.logs(instance, limit)
+
+    def rows(self) -> tuple[Row, ...]:
+        return tuple(self._row(self.runtime.active(key)) for key in self.runtime.inventory())
+
+    def _row(self, active: Active) -> Row:
+        connection = active.connection
+        instance = connection.instance
+        actions = ["logs"]
+        state = active.state.title()
+        if active.state == "running":
+            try:
+                self.verifier.ready(connection)
+            except Problem as exc:
+                if exc.reason == Reason.CHANGED:
+                    state = "Model mismatch"
+                elif exc.reason == Reason.UNAVAILABLE:
+                    state = "Startup timeout" if time.time() - active.started > 600 else "Starting"
+                else:
+                    state = "API not ready"
+            else:
+                state = "Ready"
+                actions.append("connect")
+                if not active.busy:
+                    actions.append("pi")
+            self._require(active)
+        if not active.busy and active.state in ("running", "exited"):
+            actions.append("stop")
+        return Row(
+            instance.key,
+            active.revision,
+            active.name,
+            state,
+            connection.url,
+            (
+                *active.binding[:2],
+                ("endpoint", instance.endpoint),
+                ("daemon", instance.daemon),
+                ("container", instance.container),
+                ("profile", active.profile),
+                ("profile_revision", active.profile_revision),
+                ("image", active.image),
+                ("served_id", connection.served_id),
+                ("started_at", active.started),
+            ),
+            tuple(actions),
+        )
+
+    def plan(self, request: Request) -> Review:
+        validate_options(request.options)
+        operation, key = request.operation, request.target
+        claims: tuple[str, ...]
+        if operation == START:
+            if request.options:
+                raise Problem(Reason.INVALID, "Unexpected launch options")
+            step = self.runtime.resolve(key)
+            inputs = dict(step.inputs)
+            claims = (str(inputs["device"]), f"port:{inputs['port']}")
+            facts = step.inputs
+        else:
+            active = self.runtime.active(key)
+            facts = active.binding
+            if operation == STOP:
+                if request.options and request.options != (("revision", active.revision),):
+                    raise Problem(Reason.CHANGED, "Select the current launch again")
+                if active.busy or active.state not in ("running", "exited"):
+                    raise Problem(Reason.BLOCKED, "Cannot stop a busy or transitioning instance")
+                step = Step("stop", key, facts, access=("docker",))
+                claims = ("instance:" + key,)
+            elif operation == VERIFY:
+                if active.busy or active.state != "running":
+                    raise Problem(Reason.BLOCKED, "A running, idle instance is required")
+                checks = _checks(request.options)
+                require_capabilities(active.connection, checks)
+                step = Step(
+                    "verify-live",
+                    key,
+                    (*facts, *sorted(request.options)),
+                    access=("docker", "loopback", "gpu"),
+                )
+                claims = ("verify:" + key,)
+                facts = (
+                    *facts,
+                    ("served_id", active.connection.served_id),
+                    ("checks", canonical(checks)),
+                )
+            else:
+                raise Problem(Reason.UNSUPPORTED, "Unknown instance action")
+        return Review(
+            self.store,
+            operation,
+            key,
+            (step,),
+            (*facts, ("request", canonical(dict(request.options)))),
+            claims,
+            request.offline,
+        )
+
+    def perform(self, step: Step, intent: str, *, recover: bool) -> Options:
+        if step.kind != "verify-live":
+            return self.runtime.transition(step, intent, recover=recover)
+        key = digest(("verify", self.store, step.target, intent))
+        if recover:
+            # The worker lock proves the synchronous borrower has stopped. Never replay inference.
+            live = self.runtime.active(step.target)
+            self.runtime.finish(live.connection.instance, intent)
+            try:
+                record = self.catalog.get(key)
+            except Problem as exc:
+                if exc.reason == Reason.MISSING:
+                    raise Problem(Reason.FAILED, "Verification interrupted; no result") from exc
+                raise
+            if record.kind != Kind.VERIFICATION or record.inputs != (("instance", step.target),):
+                raise Problem(Reason.UNCERTAIN, "Unrelated verification evidence")
+            results: Options = tuple(
+                (k, str(v)) for k, v in document(record.payload.encode()).items()
+            )
+        else:
+            try:
+                live = self._running(step.target)
+                if live.binding != step.inputs[:3]:
+                    raise Problem(Reason.CHANGED, "Verification target changed")
+                self.runtime.borrow(live, intent)
+            except Problem as exc:
+                raise Problem(Reason.FAILED, "Cannot borrow the selected instance") from exc
+            try:
+                results = self.verifier.verify(
+                    live.connection, _checks(step.inputs[3:]), lambda: self._require(live)
+                )
+                record = Resource(
+                    key,
+                    Kind.VERIFICATION,
+                    "Functional verification",
+                    canonical(dict(results)),
+                    (("instance", step.target),),
+                    canonical({"store": self.store, "intent": intent}),
+                )
+                publish_missing(self.catalog, (record,))
+            except Problem as exc:
+                raise Problem(Reason.FAILED, "Verification interrupted or target changed") from exc
+            finally:
+                self.runtime.finish(live.connection.instance, intent)
+        if any(value != "passed" for _, value in results):
+            raise Problem(Reason.FAILED, "Verification failed: " + canonical(dict(results)), key)
+        return (("verification", key), *results)

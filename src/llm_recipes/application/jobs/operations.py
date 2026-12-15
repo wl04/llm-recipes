@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Snapshot
+from llm_recipes.application.instances import OPERATIONS, START, STOP
 from llm_recipes.application.jobs import (
     Admission,
     Journal,
@@ -16,6 +17,7 @@ from llm_recipes.application.jobs import (
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.application.preparation.planner import Planner, original
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
+from llm_recipes.domain.json_input import document
 
 
 class Repository(Submissions, Journal, Protocol):
@@ -56,6 +58,16 @@ class Controls:
             raise Problem(Reason.BLOCKED, "Operation requires upstream access")
         if review.operation in INTENTS:
             return replace(original(review), offline=self.offline or review.offline)
+        if review.operation in OPERATIONS:
+            raw = dict(review.facts).get("request")
+            if not isinstance(raw, str):
+                raise Problem(Reason.INVALID, "Missing requested options")
+            options: Options = ()
+            for key, value in document(raw.encode()).items():
+                if not isinstance(value, str | bool):
+                    raise Problem(Reason.INVALID, "Invalid operation option")
+                options += ((key, value),)
+            return Request(review.operation, review.target, options, review.offline)
         if review.operation == "runtimes.install":
             source = dict(review.steps[0].inputs).get("source")
             if not isinstance(source, str):
@@ -168,7 +180,7 @@ class Controls:
                 else:
                     evidence = self.recover_effect(step, intent)
             except Problem as exc:
-                if job.review.operation in INTENTS and exc.reason == Reason.FAILED:
+                if job.review.operation in (*INTENTS, *OPERATIONS) and exc.reason == Reason.FAILED:
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 if (
                     job.review.operation in ("models.acquire", "models.add")
@@ -177,7 +189,8 @@ class Controls:
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 return None
-            return Progress("cancelled" if job.cancel_requested else "succeeded", outputs=evidence)
+            cancelled = job.cancel_requested and job.review.operation not in (START, STOP)
+            return Progress("cancelled" if cancelled else "succeeded", outputs=evidence)
 
         return self.jobs.reconcile(job_id, revision, probe)
 

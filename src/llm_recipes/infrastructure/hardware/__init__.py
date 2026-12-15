@@ -164,7 +164,7 @@ class LinuxHost:
         return version
 
     @_probe
-    def _port(self, port: int) -> str:
+    def check_port(self, port: int) -> str:
         if type(port) is not int or not 1 <= port <= 65535:
             raise Problem(Reason.INVALID, "Invalid port")
         for table in ("tcp", "tcp6"):
@@ -198,6 +198,6 @@ class LinuxHost:
             Check("rocm", self._rocm, optional=True),
             Check("kfd", lambda: self._kfd().number),
             Check("gpu", self._inventory),
-            *(Check(f"port:{port}", partial(self._port, port)) for port in ports),
+            *(Check(f"port:{port}", partial(self.check_port, port)) for port in ports),
             *(Check(name, partial(self._tool, name), optional=True) for name in optional_tools),
         )
