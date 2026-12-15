@@ -4,21 +4,37 @@ import asyncio
 import time
 
 from llm_recipes.application.contracts import Job
-from llm_recipes.domain.contracts import Problem, Review
+from llm_recipes.domain.contracts import Problem
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import Decision, Result
 from llm_recipes.tui.navigation.registry import DECISIONS, Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
+from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text, retry_text
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text
 
 
 class JobDetail(Inspection[Job]):
     BINDINGS = bindings("job")
 
-    def __init__(self, reads: Reads, commands: JobCommands, target: Target, offline: bool) -> None:
-        super().__init__("job", reads, offline, lambda: commands.inspect(target), self.show_job)
+    def __init__(
+        self,
+        reads: Reads,
+        commands: JobCommands,
+        target: Target,
+        offline: bool,
+        *,
+        screen_id: str | None = None,
+    ) -> None:
+        super().__init__(
+            "job",
+            reads,
+            offline,
+            lambda: commands.inspect(target),
+            self.show_job,
+            screen_id=screen_id,
+        )
         self.commands = commands
         self.target = target
         self.identity = (target.store, target.key)
@@ -57,6 +73,17 @@ class JobDetail(Inspection[Job]):
         elif item.command == "steps":
             self.expanded = not self.expanded
             self.show_job(job)
+        elif item.destination == "review":
+            self.reads.stop()
+            review = ReviewScreen(
+                self.reads,
+                self.commands,
+                self.target,
+                self.offline,
+                lambda: self.commands.retry(self.target, job, self.offline),
+                retry=job,
+            )
+            self.app.push_screen(review, self.return_from_review)
         elif item.destination in DECISIONS:
             self.reads.stop()
             warning = (
@@ -75,6 +102,20 @@ class JobDetail(Inspection[Job]):
             self.app.push_screen(Decision(item.destination, text=text), self.confirm)
         else:
             self.request_command(item.command, job)
+
+    def return_from_review(self, result: Result | None) -> None:
+        if result and result.action.id == "review.job" and self.active:
+            target = Target(self.target.store, result.value, "")
+            detail = JobDetail(
+                self.reads,
+                self.commands,
+                target,
+                self.offline,
+                screen_id=f"job-{len(self.app.screen_stack)}",
+            )
+            self.app.push_screen(detail, self.restore)
+        else:
+            self.reload()
 
     def confirm(self, result: Result | None) -> None:
         if result and self.job:
@@ -98,7 +139,7 @@ class JobDetail(Inspection[Job]):
 
     async def run_command(self, action: str, job: Job) -> None:
         try:
-            result: Job | Review | Problem = await asyncio.to_thread(
+            result: Job | Problem = await asyncio.to_thread(
                 self.commands.execute, action, self.target, job, self.offline
             )
         except Problem as error:
@@ -113,7 +154,5 @@ class JobDetail(Inspection[Job]):
         if isinstance(result, Problem):
             self.present(self.outcome, "Checking current job…", "warning")
             self.reload()
-        elif isinstance(result, Review):
-            self.present(retry_text(result), "Preview only / r: Return to job")
         else:
             self.show_job(result)

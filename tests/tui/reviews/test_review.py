@@ -1,0 +1,306 @@
+import asyncio
+from dataclasses import asdict, replace
+from threading import Event
+
+import pytest
+from textual.widgets import OptionList, Static
+
+from llm_recipes.application.contracts import (
+    Allocation,
+    Estimate,
+    Job,
+    JobState,
+    Progress,
+    Receipt,
+    Request,
+    Row,
+    Snapshot,
+    Workspace,
+)
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step, canonical
+from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.navigation.registry import edges
+from tests.tui.jobs.test_detail import Jobs
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+
+
+class Planner(Jobs):
+    def __init__(self) -> None:
+        super().__init__()
+        self.current = Snapshot(
+            Workspace.PROFILES,
+            "store",
+            "v3",
+            5,
+            (
+                Row("p1", "1", "First", "ready"),
+                Row("p2", "2", "Second", "missing", actions=("prepare",)),
+            ),
+        )
+        resource = {
+            "role": "primary",
+            "key": "[blue]Q4",
+            "state": "verified",
+            "reason": "checked",
+            "remedy": "reuse",
+            "bytes": 8192,
+        }
+        estimate = Estimate(
+            (Allocation("GPU", "KV", None, "unknown", "metadata"),), None, "unknown", ("one slot",)
+        )
+        self.plan = Review(
+            "store",
+            "prepare",
+            "p2",
+            (
+                Step(
+                    "download",
+                    "[red]projector",
+                    (("path", "/stage"),),
+                    size=512,
+                    access=("network",),
+                ),
+                Step("convert", "output", requires=("download",), allow_reuse=True),
+            ),
+            facts=(
+                ("compatibility", "preparation_required"),
+                ("peak_disk", None),
+                ("transfer_bytes", 512),
+                ("resources", canonical([resource])),
+                ("settings", canonical({"context": 4096})),
+                ("estimate", canonical(asdict(estimate))),
+                ("bundle", "sha256:abc"),
+            ),
+            claims=("port:8000",),
+            warnings=("[bold]visible\x1b[31m",),
+        )
+        self.previews: list[tuple[Request, Snapshot]] = []
+        self.approvals: list[tuple[Review, str]] = []
+        self.checks: list[str] = []
+        self.lose = False
+        self.absent = False
+        self.started = Event()
+        self.release = Event()
+        self.release.set()
+
+    def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+        if scope == Workspace.PROFILES:
+            return self.current
+        return super().observe(scope, subject)
+
+    def preview(self, request: Request, snapshot: Snapshot) -> Review:
+        self.previews.append((request, snapshot))
+        return self.plan
+
+    def approve(self, review: Review, submission_id: str) -> Receipt | Review:
+        self.approvals.append((review, submission_id))
+        self.started.set()
+        assert self.release.wait(5)
+        if self.plan.digest != review.digest:
+            return self.plan
+        if self.absent:
+            raise TimeoutError
+        self.receipt = Receipt("store", submission_id, review.digest, "exact-job", 7, "queued")
+        if self.lose:
+            raise Problem(Reason.UNCERTAIN, "Response lost")
+        return self.receipt
+
+    def inspect_submission(self, submission_id: str) -> Receipt | None:
+        self.checks.append(submission_id)
+        if not self.available:
+            raise Problem(Reason.UNAVAILABLE, "Cannot read receipts")
+        return self.receipt
+
+    def inspect_job(self, job_id: str) -> Job:
+        if job_id == "exact-job":
+            self.inspections.append(job_id)
+            return Job(job_id, self.plan, JobState.SUCCEEDED, 2)
+        return super().inspect_job(job_id)
+
+
+@pytest.mark.parametrize("size", [*PRINCIPAL, (110, 28), (100, 26), (160, 45)])
+def test_prepare_shows_exact_material_without_approval_at_supported_sizes(
+    size: tuple[int, int],
+) -> None:
+    async def run() -> None:
+        planner = Planner()
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("p")
+            assert not planner.previews
+            await pilot.press("down")
+            check_bar(app)
+            await pilot.click("#shell-prepare")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert planner.previews == [(Request("prepare", "p2"), planner.current)]
+            assert app.screen.id == "review"
+            check_bar(app)
+            screen = rendered(app)
+            for label in (
+                "p2",
+                "[bold]visible",
+                "Transfer: 512 B",
+                "Peak disk: unknown",
+                "Approve preparation",
+            ):
+                assert label in screen
+            summary = str(app.screen.query_one("#review-summary", Static).content)
+            assert summary.index("[red]projector") < summary.index("convert")
+            assert "network" in summary
+            assert "\x1b" not in summary
+            await pilot.click("#review-expand")
+            details = str(app.screen.query_one("#review-details", Static).content)
+            for label in (
+                "[blue]Q4",
+                "reuse",
+                "8192",
+                "context",
+                "4096",
+                "GPU",
+                "one slot",
+                "sha256:abc",
+                "port:8000",
+                "/stage",
+                planner.plan.digest,
+            ):
+                assert label in details
+            await pilot.press("end")
+            assert "port:8000" in rendered(app)
+            await pilot.press("escape")
+            assert not planner.approvals
+            assert app.table.selected == planner.current.rows[1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_approve_opens_only_receipted_job_on_explicit_handoff(size: tuple[int, int]) -> None:
+    async def run() -> None:
+        planner = Planner()
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("down", "p")
+            assert app.focused is app.screen.query_one("#review-back")
+            await pilot.press("tab", "enter", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert len(planner.approvals) == 1
+            assert planner.approvals[0][0] == planner.plan
+            assert "exact-job" in rendered(app)
+            assert not planner.inspections
+            check_bar(app)
+            await pilot.click("#review-job")
+            assert planner.inspections == ["exact-job"]
+            assert app.screen.id == "job"
+            await pilot.press("escape")
+            assert len(app.screen_stack) == 1
+            assert app.tabs.active == "profiles"
+            assert app.table.selected == planner.current.rows[1]
+
+    asyncio.run(run())
+
+
+def test_approve_requires_new_decision_when_revalidation_changes_material() -> None:
+    async def run() -> None:
+        planner = Planner()
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test() as pilot:
+            await pilot.press("down", "p")
+            planner.plan = replace(planner.plan, steps=(Step("build", "revision-b"),))
+            button = app.screen.query_one("#review-prepare")
+            point = button.region.offset
+            await pilot.click(button)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Review changed" in rendered(app)
+            assert "Approve preparation" not in rendered(app)
+            await pilot.click(offset=point)
+            assert len(planner.approvals) == 1
+            assert not planner.receipt
+            await pilot.click("#review-changes")
+            screen = rendered(app)
+            assert "revision-b" in screen
+            assert "projector" in screen
+            assert "Approve preparation" in screen
+            await pilot.press("question_mark")
+            choices = app.screen.query_one(OptionList)
+            assert choices.get_option_index("review.prepare") >= 0
+            await pilot.press("escape")
+            await pilot.click("#review-prepare")
+            assert len(planner.approvals) == 2
+            assert planner.receipt
+            assert planner.receipt.digest == planner.plan.digest
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("state", ["empty", "blocked", "offline", "store", "target", "intent"])
+def test_prepare_refuses_approval_when_scope_or_prerequisites_fail(state: str) -> None:
+    async def run() -> None:
+        planner = Planner()
+        if state == "empty":
+            planner.plan = replace(planner.plan, steps=())
+        elif state == "blocked":
+            planner.plan = replace(planner.plan, blockers=("Access denied",))
+        elif state == "offline":
+            planner.current = replace(planner.current, offline=True)
+        elif state == "store":
+            planner.plan = replace(planner.plan, store="other")
+        elif state == "target":
+            planner.plan = replace(planner.plan, target="p1")
+        else:
+            planner.plan = replace(planner.plan, operation="start")
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test() as pilot:
+            await pilot.press("down", "p")
+
+            screen = rendered(app)
+            assert "Approve preparation" not in screen
+            if state == "empty":
+                assert "No work needed" in screen
+            elif state == "blocked":
+                assert "Access denied" in screen
+            elif state == "offline":
+                assert "Offline" in screen
+            else:
+                assert "changed" in screen
+            assert not planner.approvals
+
+    asyncio.run(run())
+
+
+def test_retry_failed_approves_exact_subset_from_job_detail() -> None:
+    async def run() -> None:
+        planner = Planner()
+        planner.job = replace(
+            planner.job,
+            state=JobState.FAILED,
+            actions=("retry_failed",),
+            review=replace(
+                planner.job.review, steps=(Step("build", "tag1"), Step("build", "tag2"))
+            ),
+            progress=(Progress("succeeded"), Progress("failed")),
+        )
+        planner.plan = replace(planner.job.review, steps=(Step("build", "tag2"),))
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test() as pilot:
+            await pilot.press("alt+5", "enter", "f")
+            assert "tag2" in rendered(app)
+            assert "tag1" not in rendered(app)
+            assert not planner.approvals
+            await pilot.click("#review-retry")
+
+            assert planner.approvals[0][0] == planner.plan
+            await pilot.press("j")
+            assert "exact-job" in rendered(app)
+            await pilot.press("escape")
+            assert "job1" in rendered(app)
+            assert ("job", "job.retry_failed", "review") in edges()
+            assert ("profiles", "shell.prepare", "review") in edges()
+            assert ("review", "review.job", "job") in edges()
+
+    asyncio.run(run())

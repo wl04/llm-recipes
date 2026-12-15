@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Row
-from llm_recipes.domain.contracts import Review, Step
+from llm_recipes.domain.contracts import Step
 from llm_recipes.tui.components.inventory import plain
 
 STATUS = {
@@ -75,15 +75,3 @@ def job_text(job: Job, now: float, *, expanded: bool) -> str:
     if expanded:
         lines.extend(plain(f"Claim: {claim}") for claim in review.claims)
     return "\n".join(lines)
-
-
-def retry_text(review: Review) -> str:
-    return "\n".join(
-        (
-            "Failed steps / preview only — no work submitted",
-            plain(f"{review.operation}: {review.target}"),
-            *map(step_label, review.steps),
-            *map(plain, review.blockers),
-            *map(plain, review.warnings),
-        )
-    )

@@ -59,9 +59,10 @@ class Dialog(ModalScreen[Result]):
         text: str = "",
         choices: tuple[Option, ...] = (),
         compact_quit: bool = False,
+        screen_id: str | None = None,
     ) -> None:
         # A compact confirmation may cover an existing quit decision.
-        super().__init__(id="compact-quit" if compact_quit else view)
+        super().__init__(id="compact-quit" if compact_quit else screen_id or view)
         self.view = view
         self.text = text
         self.choices = choices

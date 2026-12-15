@@ -2,9 +2,10 @@
 
 from dataclasses import dataclass, field
 
-from llm_recipes.application.contracts import Job, JobState, Operations
+from llm_recipes.application.contracts import Job, JobState, Operations, Receipt
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target
+from llm_recipes.tui.reviews.submission import Intent, Submission
 
 
 def eligible(job: Job, offline: bool) -> tuple[str, ...]:
@@ -37,11 +38,23 @@ def checked(job: Job, target: Target) -> Job:
 class JobCommands:
     operations: Operations
     pending: set[tuple[str, str]] = field(default_factory=set)
+    unanswered: dict[Intent, Submission] = field(default_factory=dict)
+    cleared: dict[tuple[str, str], Receipt] = field(default_factory=dict)
 
     def inspect(self, target: Target) -> Job:
         return checked(self.operations.inspect_job(target.key), target)
 
-    def execute(self, action: str, target: Target, expected: Job, offline: bool) -> Job | Review:
+    def retry(self, target: Target, expected: Job, offline: bool) -> Review:
+        latest = self.inspect(target)
+        if (
+            latest.revision != expected.revision
+            or latest.review.digest != expected.review.digest
+            or "retry_failed" not in eligible(latest, offline)
+        ):
+            raise Problem(Reason.CHANGED, "Job no longer eligible. Inspect again.")
+        return self.operations.retry_failed(latest.id, latest.revision)
+
+    def execute(self, action: str, target: Target, expected: Job, offline: bool) -> Job:
         latest = self.inspect(target)
         if latest.revision != expected.revision:
             return latest
@@ -49,11 +62,6 @@ class JobCommands:
             latest, offline
         ):
             raise Problem(Reason.CHANGED, "Job no longer eligible. Inspect again.")
-        if action == "retry_failed":
-            review = self.operations.retry_failed(latest.id, latest.revision)
-            if review.store != target.store:
-                raise Problem(Reason.CONFLICT, "Retry store changed")
-            return review
         command = {
             "resume_queued": self.operations.resume,
             "cancel": self.operations.cancel,

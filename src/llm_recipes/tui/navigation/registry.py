@@ -7,7 +7,7 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-INSPECTIONS = ("diagnostics", "job")
+INSPECTIONS = ("diagnostics", "job", "review")
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
 DIALOGS = (*SHELL_DIALOGS, *DECISIONS)
@@ -33,6 +33,7 @@ class Context:
     job_rows: bool = False
     interactive: bool = False
     job_actions: tuple[str, ...] = ()
+    prepare: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,11 +54,13 @@ class Action:
             return False
         if self.context == "row" and (self.destination == "job") != current.job_rows:
             return False
+        if self.context == "preparable profile" and not current.prepare:
+            return False
         if self.command == "authenticate" and not current.interactive:
             return False
         if (
-            self.context == "eligible job"
-            and (self.command or self.destination) not in current.job_actions
+            self.context in ("eligible job", "review state")
+            and self.id.removeprefix(f"{self.owner}.") not in current.job_actions
         ):
             return False
         return None if self.reason(current) else True
@@ -65,7 +68,7 @@ class Action:
     def reason(self, current: Context) -> str:
         if current.blocked and self.placement != Placement.BACK:
             return "Resize to continue"
-        return current.row_reason if self.context == "row" else ""
+        return current.row_reason if self.context in ("row", "preparable profile") else ""
 
 
 def _tab(scope: Workspace, number: int) -> Action:
@@ -101,7 +104,7 @@ def _open(
 ) -> Action:
     context = "workspace" if owner == "shell" else "dialog"
     if view in ("details", "job"):
-        context = "row"
+        context = "row" if owner == "shell" else "review state"
     elif view in DECISIONS:
         context = "eligible job"
     return Action(
@@ -142,8 +145,32 @@ def _refresh(owner: str) -> Action:
     )
 
 
+def _review(command: str, label: str, binding: str = "") -> Action:
+    return Action(
+        f"review.{command}",
+        "review",
+        label,
+        binding,
+        Placement.SECONDARY if command in ("expand", "changes") else Placement.PRIMARY,
+        "review state",
+        command=command,
+        recovery="Check submission" if command in ("prepare", "retry", "check") else "Back",
+    )
+
+
 ACTIONS = (
     *(_tab(scope, number) for number, scope in enumerate(Workspace, 1)),
+    Action(
+        "shell.prepare",
+        "shell",
+        "Prepare…",
+        "p",
+        Placement.PRIMARY,
+        "preparable profile",
+        destination="review",
+        returns="origin",
+        recovery="Refresh profiles",
+    ),
     _open("details", "Details", "enter", Placement.PRIMARY),
     _open("job", "Open job", "enter", Placement.PRIMARY),
     _authenticate("shell"),
@@ -172,11 +199,18 @@ ACTIONS = (
         "f",
         Placement.SECONDARY,
         "eligible job",
-        command="retry_failed",
+        destination="review",
+        returns="origin",
         recovery="Inspect job",
     ),
     _open("reconcile", "Reconcile…", "e", Placement.SECONDARY, "job"),
     _open("cancel", "Cancel job…", "c", Placement.SECONDARY, "job"),
+    _review("prepare", "Approve preparation"),
+    _review("retry", "Retry failed steps"),
+    _review("check", "Check submission", "k"),
+    _open("job", "View job", "j", Placement.PRIMARY, "review"),
+    _review("expand", "Resources & details", "s"),
+    _review("changes", "View changes", "v"),
     *(_authenticate(owner) for owner in INSPECTIONS),
     *(
         _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT, owner)
@@ -254,6 +288,8 @@ type Edge = tuple[str, str, str]
 def _sources(item: Action) -> tuple[str, ...]:
     if item.id == "shell.job":
         return (Workspace.JOBS,)
+    if item.id == "shell.prepare":
+        return (Workspace.PROFILES,)
     return ROOTS if item.owner == "shell" else (item.owner,)
 
 
@@ -268,12 +304,36 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
     result = list(routes)
     for item in actions:
         if item.command and item.returns == "origin":
-            result.extend(
-                (item.owner, item.id, origin) for origin, _, view in routes if view == item.owner
-            )
+            for origin, _, view in routes:
+                if view != item.owner:
+                    continue
+                if view == "job" and origin == "review":
+                    # View job replaces the receipt. Back restores the initiating view.
+                    result.extend((view, item.id, src) for src, _, dst in routes if dst == origin)
+                else:
+                    result.append((view, item.id, origin))
     for view in (*ROOTS, *DIALOGS):
         result.extend(((view, "resize", "guard"), ("guard", "restore", view)))
     return tuple(sorted(result))
+
+
+def _destination(item: Action) -> Action:
+    owner = item.owner
+    if item.placement == Placement.TAB and item.destination in ROOTS:
+        return _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
+    if owner == "guard":
+        return lookup("guard.quit")
+    if item.destination == "review" and owner in ("shell", "job"):
+        return lookup("shell.prepare" if owner == "shell" else "job.retry_failed")
+    allowed = {
+        "shell": SHELL_DIALOGS,
+        "job": ("help", *DECISIONS),
+        "review": ("help", "job"),
+        "diagnostics": ("help",),
+    }
+    if item.destination not in allowed.get(owner, ()) or item.placement == Placement.BACK:
+        raise ValueError(f"Invalid destination: {item.id}")
+    return _open(item.destination, item.label, item.binding, item.placement, owner)
 
 
 def _validate_route(item: Action) -> None:
@@ -285,34 +345,21 @@ def _validate_route(item: Action) -> None:
     if bool(item.command) == bool(item.destination):
         raise ValueError(f"Expected one command or destination: {item.id}")
     if item.destination:
-        if item.placement == Placement.TAB and item.destination in ROOTS:
-            expected = _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
-        elif owner == "guard":
-            expected = lookup("guard.quit")
-        else:
-            allowed = {
-                "shell": SHELL_DIALOGS,
-                "job": ("help", *DECISIONS),
-                "diagnostics": ("help",),
-            }
-            if item.destination not in allowed.get(owner, ()) or item.placement == Placement.BACK:
-                raise ValueError(f"Invalid destination: {item.id}")
-            expected = _open(item.destination, item.label, item.binding, item.placement, owner)
+        expected = _destination(item)
     elif item.command == "back" and owner in DIALOGS:
         expected = _back(owner)
     elif item.command == "refresh" and owner in ("shell", *INSPECTIONS):
         expected = _refresh(owner)
     elif item.command == "authenticate" and owner in ("shell", *INSPECTIONS):
         expected = _authenticate(owner)
+    elif owner == "review" and item.command in ("prepare", "retry", "check", "expand", "changes"):
+        expected = lookup(f"review.{item.command}")
     else:
         commands = {
             "apply": ("filter.apply", "dialog", "origin"),
             "exit": ("quit.confirm", "dialog", "exit"),
             **{decision: (f"{decision}.confirm", "dialog", "origin") for decision in DECISIONS},
-            **{
-                key: (f"job.{key}", "eligible job", "stay")
-                for key in ("steps", "resume_queued", "retry_failed")
-            },
+            **{key: (f"job.{key}", "eligible job", "stay") for key in ("steps", "resume_queued")},
         }
         if commands.get(item.command) != (item.id, item.context, item.returns):
             raise ValueError(f"Invalid command or return: {item.id}")

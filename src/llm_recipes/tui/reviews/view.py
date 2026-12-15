@@ -1,0 +1,222 @@
+"""Review one intent, admit it explicitly and recover an unanswered submission."""
+
+import asyncio
+from collections.abc import Callable
+
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.containers import Vertical, VerticalScroll
+from textual.widgets import Static
+
+from llm_recipes.application.contracts import Job, Receipt
+from llm_recipes.domain.contracts import Problem, Reason, Review
+from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.navigation.dialogs import Result
+from llm_recipes.tui.navigation.registry import Action
+from llm_recipes.tui.observations.inspection import Inspection, bindings
+from llm_recipes.tui.observations.reads import Reads, explain
+from llm_recipes.tui.reviews.presentation import details, difference, summary
+from llm_recipes.tui.reviews.submission import Intent, Submission
+from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+
+
+class ReviewScreen(Inspection[Review]):
+    BINDINGS = bindings("review")
+    AUTO_FOCUS = "#review-back"
+
+    def __init__(
+        self,
+        reads: Reads,
+        commands: JobCommands,
+        target: Target,
+        offline: bool,
+        preview: Callable[[], Review],
+        *,
+        retry: Job | None = None,
+    ) -> None:
+        super().__init__("review", reads, offline, preview, self.show_review)
+        self.commands = commands
+        self.retry = retry
+        self.intent: Intent = (target.store, "retry" if retry else "prepare", target.key)
+        self.scope = (
+            target.store,
+            retry.review.operation if retry else "prepare",
+            retry.review.target if retry else target.key,
+        )
+        self.submission = commands.unanswered.get(self.intent)
+        self.receipt: Receipt | None = None
+        self.changes = ""
+        self.changes_seen = False
+        self.body = Static(id="review-summary")
+        self.evidence = Static(id="review-details")
+        self.evidence.display = False
+        self.viewport = VerticalScroll(self.body, self.evidence)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            title = "Review failed steps" if self.retry else "Review preparation"
+            yield Static(title, classes="title")
+            yield self.viewport
+            yield self.bar
+
+    def reload(self, *, manual: bool = False) -> None:
+        if not self.active or self.receipt:
+            return
+        if self.intent in self.commands.unanswered:
+            self.show_unknown()
+            return
+        self.evidence.display = False
+        self.present("Resolving current plan…", "No work submitted")
+        super().reload(manual=manual)
+
+    def show_review(self, review: Review) -> None:
+        if (review.store, review.operation, review.target) != self.scope:
+            self.present(
+                "Review scope changed. Return to the source and refresh.",
+                "Approval unavailable",
+                "failed",
+            )
+            return
+        if receipt := self.commands.cleared.get((review.store, review.digest)):
+            self.show_receipt(review, receipt)
+            return
+        previous = self.submission
+        if previous is None or previous.review.digest != review.digest:
+            self.changes = difference(previous.review, review) if previous else ""
+            self.changes_seen = False
+            self.submission = Submission(review)
+        else:
+            previous.review = review
+        self.evidence.update(Text(details(review)))
+        self.evidence.display = False
+        self.viewport.scroll_to(y=0, animate=False)
+        text = summary(review, self.retry is not None)
+        if self.changes and not self.changes_seen:
+            self.present(
+                text,
+                "Review changed / view changes before deciding",
+                "warning",
+                actions=("expand", "changes"),
+            )
+            return
+        if self.changes:
+            text = f"{self.changes}\n\n{text}"
+        try:
+            review.require(self.scope[0], review.digest)
+            if self.offline and any("network" in step.access for step in review.steps):
+                raise Problem(Reason.BLOCKED, "Offline: upstream access required")
+        except Problem as error:
+            self.present(text, plain(error.detail), "warning", actions=("expand",))
+            return
+        action = "retry" if self.retry else "prepare"
+        self.present(
+            text,
+            "Review changed / decide again" if self.changes else "No work submitted",
+            "warning" if self.changes else "normal",
+            actions=(action, "expand"),
+        )
+
+    def dispatch(self, item: Action) -> None:
+        if not self.active or not item.availability(self.context):
+            return
+        if item.context != "review state":
+            super().dispatch(item)
+            return
+        attempt = self.submission
+        if not attempt or self.bar.layout_result.blocked:
+            return
+        if item.command == "expand":
+            self.evidence.display = not self.evidence.display
+            self.set_focus(self.viewport)
+            self.viewport.scroll_to(y=0, animate=False)
+        elif item.command == "changes":
+            self.set_focus(self.viewport)
+            self.changes_seen = True
+            self.show_review(attempt.review)
+        elif item.command in ("prepare", "retry"):
+            self.approve(attempt)
+        elif item.command == "check" and not attempt.sending:
+            self.present(f"Submission: {attempt.id}", "Checking submission…")
+            self.reads.start(lambda: attempt.inspect(self.commands.operations), self.checked)
+        elif item.destination == "job" and self.receipt and self.receipt.detail_id:
+            self.dismiss(Result(item, self.receipt.detail_id))
+
+    def approve(self, attempt: Submission) -> None:
+        if self.intent in self.commands.unanswered or self.receipt:
+            return
+        self.reads.stop()
+        self.commands.unanswered[self.intent] = attempt
+        attempt.sending = True
+        self.set_focus(self.viewport)
+        self.show_unknown()
+        self.app.run_worker(self.submit(attempt), group="admissions")
+
+    async def submit(self, attempt: Submission) -> None:
+        try:
+            result: Review | Receipt | Problem = await asyncio.to_thread(
+                self.commands.operations.approve, attempt.review, attempt.id
+            )
+        except Problem as error:
+            result = error
+        except OSError:
+            result = Problem(Reason.UNCERTAIN, "Response lost")
+        finally:
+            attempt.sending = False
+        if not self.is_mounted or not self.active:
+            return
+        if isinstance(result, Review):
+            del self.commands.unanswered[self.intent]
+            self.show_review(result)
+        elif isinstance(result, Problem) and result.reason in (
+            Reason.BLOCKED,
+            Reason.INVALID,
+            Reason.DENIED,
+            Reason.CHANGED,
+            Reason.UNSUPPORTED,
+        ):
+            del self.commands.unanswered[self.intent]
+            self.present(explain(result), "Not admitted / refresh to review", "failed")
+        else:
+            self.checked(result)
+
+    def show_unknown(self, error: str = "") -> None:
+        attempt = self.commands.unanswered[self.intent]
+        self.evidence.display = False
+        self.viewport.scroll_to(y=0, animate=False)
+        self.present(
+            plain(f"{attempt.review.operation}: {attempt.review.target}")
+            + f"\nSubmission: {attempt.id}\nWork may be active. Check before retrying.\n{error}",
+            "Submitting…" if attempt.sending else "Submission unknown",
+            "warning",
+            actions=("check",),
+        )
+
+    def checked(self, result: Receipt | Problem | None) -> None:
+        if not self.active:
+            return
+        attempt = self.commands.unanswered[self.intent]
+        if isinstance(result, Problem):
+            self.show_unknown(explain(result))
+        elif result is None:
+            del self.commands.unanswered[self.intent]
+            self.reload()
+        elif not attempt.matches(result):
+            self.show_unknown("Receipt identity changed")
+        else:
+            del self.commands.unanswered[self.intent]
+            if result.history_cleared:
+                self.commands.cleared[result.store, result.digest] = result
+            self.show_receipt(attempt.review, result)
+
+    def show_receipt(self, review: Review, receipt: Receipt) -> None:
+        self.receipt = receipt
+        self.present(
+            plain(f"{review.operation}: {review.target}")
+            + f"\nSubmission: {receipt.submission_id}\n"
+            + plain(f"Job: {receipt.job_id} / {receipt.disposition}")
+            + "\n"
+            + plain(f"Store: {receipt.store}"),
+            "History cleared / previously admitted" if receipt.history_cleared else "Admitted",
+            "success",
+            actions=("job",) if receipt.detail_id else (),
+        )

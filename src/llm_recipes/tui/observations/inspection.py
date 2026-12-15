@@ -31,8 +31,10 @@ class Inspection[T](Dialog):
         offline: bool,
         query: Callable[[], T],
         show_result: Callable[[T], None],
+        *,
+        screen_id: str | None = None,
     ) -> None:
-        super().__init__(view)
+        super().__init__(view, screen_id=screen_id)
         self.reads = reads
         self.offline = offline
         self.query_result = query

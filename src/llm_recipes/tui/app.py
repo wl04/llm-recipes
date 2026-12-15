@@ -12,7 +12,7 @@ from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent, TabPane
 
-from llm_recipes.application.contracts import Observations, Operations, Snapshot, Workspace
+from llm_recipes.application.contracts import Observations, Operations, Request, Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.components.inventory import InventoryTable, Target, details
@@ -30,6 +30,7 @@ from llm_recipes.tui.navigation.registry import Action, Context, Placement, look
 from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.inventory import Selection
 from llm_recipes.tui.observations.reads import Reads, active_inventory
+from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 
@@ -48,7 +49,7 @@ class Origin:
 
 
 class LauncherApp(App[None], inherit_bindings=False):
-    """Browse local inventories and inspect or recover explicitly selected jobs."""
+    """Browse local inventories, review work and inspect explicitly selected jobs."""
 
     ENABLE_COMMAND_PALETTE = False
     CSS = files("llm_recipes").joinpath("tui/styles/shell.tcss").read_text(encoding="utf-8")
@@ -114,10 +115,20 @@ class LauncherApp(App[None], inherit_bindings=False):
     def inventory_context(self) -> Context:
         table = self.table
         snapshot = table.snapshot
+        row = table.selected
         return Context(
             "shell",
             table.reason,
             job_rows=table.scope == Workspace.JOBS and self.commands is not None,
+            prepare=(
+                table.scope == Workspace.PROFILES
+                and self.commands is not None
+                and snapshot is not None
+                and snapshot.scope == table.scope
+                and snapshot.fresh
+                and row is not None
+                and "prepare" in row.actions
+            ),
             interactive=(
                 not table.loading
                 and self.reads.authenticate is not None
@@ -164,6 +175,7 @@ class LauncherApp(App[None], inherit_bindings=False):
             # Disabling a focused action otherwise transfers Enter to its neighbour.
             if isinstance(focus, ActionButton) and focus.item.context in (
                 "row",
+                "preparable profile",
                 "interactive-required",
             ):
                 self.set_focus(table)
@@ -260,6 +272,18 @@ class LauncherApp(App[None], inherit_bindings=False):
             dialog = Diagnostics(self.reads, self.observations, table)
         elif item.destination == "job" and self.commands and table.target and table.snapshot:
             dialog = JobDetail(self.reads, self.commands, table.target, table.snapshot.offline)
+        elif item.destination == "review":
+            snapshot, target, commands = table.snapshot, table.target, self.commands
+            if not snapshot or not target or not commands or not self.context.prepare:
+                return
+            request = Request("prepare", target.key)
+            dialog = ReviewScreen(
+                self.reads,
+                commands,
+                target,
+                snapshot.offline,
+                lambda: commands.operations.preview(request, snapshot),
+            )
         elif item.destination == "more":
             choices = tuple(option(a, self.context) for a in self.bar.layout_result.overflow)
             dialog = Dialog("more", choices=choices)
@@ -278,11 +302,20 @@ class LauncherApp(App[None], inherit_bindings=False):
         table = self.table
         if table.scope != origin.source or self.context.owner != "shell":
             return
+        if result and result.action.id == "review.job" and self.commands and origin.target:
+            target = Target(origin.target.store, result.value, "")
+            offline = table.snapshot is None or table.snapshot.offline
+            detail = JobDetail(self.reads, self.commands, target, offline)
+            self.push_screen(detail, lambda result: self.restore(origin, result))
+            return
         focus = origin.focus
         self.set_focus(table if focus and focus.disabled else focus, scroll_visible=False)
         table.scroll_to(y=origin.scroll, animate=False)
         if result and result.action.owner == "shell":
-            if result.action.context != "row" or origin.target == table.target:
+            if (
+                result.action.context not in ("row", "preparable profile")
+                or origin.target == table.target
+            ):
                 self.action_invoke(result.action.id)
             return
         if origin.destination == "filter":
