@@ -132,6 +132,7 @@ class Benchmarks:
             raise Problem(Reason.FAILED, "Temporary launch refused before creation") from exc
         try:
             native.jobs.record_creation(intent, step, journal, creation.container)
+            native.jobs.authorize_temporary_start(intent, step, journal, creation.container)
             native.images.docker.start(creation)
         except Problem as exc:
             raise Problem(Reason.UNCERTAIN, "Reconcile the temporary benchmark instance") from exc
@@ -143,7 +144,13 @@ class Benchmarks:
         except Problem as exc:
             raise Problem(Reason.UNCERTAIN, "Benchmark process exit not confirmed") from exc
 
-    def _end(self, step: Step, intent: str) -> None:
+    def _end(self, step: Step, intent: str, *, recovering: bool) -> None:
+        try:
+            self._release(step, intent, recovering=recovering)
+        except Problem as exc:
+            raise Problem(Reason.UNCERTAIN, "Cannot confirm benchmark teardown") from exc
+
+    def _release(self, step: Step, intent: str, *, recovering: bool) -> None:
         # Worker exclusion and the durable consumer claim prevent a second dispatch.
         # The inherited process lock also covers a child that outlives its worker.
         self._idle()
@@ -153,7 +160,7 @@ class Benchmarks:
             return
         native = self.serving.preparation.native
         evidence = native.jobs.launch(intent)
-        if not evidence:
+        if not evidence and recovering:
             return  # Creation is forbidden before the durable launch journal.
         created = dict(evidence).get("created")
         if not isinstance(created, str):
@@ -161,11 +168,23 @@ class Benchmarks:
         creation = Creation.restore(
             str(fields["engine"]), str(fields["launch"]), UUID(intent).hex, created
         )
-        if evidence != (*creation.launch.step(creation.engine).inputs, ("created", created)):
+        authorized = dict(evidence).get("start_authorized")
+        expected = (*creation.launch.step(creation.engine).inputs, ("created", created))
+        if type(authorized) is not bool or evidence != (
+            *expected,
+            ("start_authorized", authorized),
+        ):
             raise Problem(Reason.UNCERTAIN, "Temporary creation differs from approval")
         docker = native.images.docker
-        engine = docker.reconnect(creation.engine, creation.launch)
-        stop_temporary(docker, replace(creation, engine=engine))
+        if recovering:
+            engine = docker.reconnect(creation.engine, creation.launch)
+            creation = replace(creation, engine=engine)
+        if not authorized:
+            state = docker.inspect(creation.engine, creation.container, creation.launch)
+            if not recovering or state.running or state.status != "created":
+                raise Problem(Reason.UNCERTAIN, "Unexpected state before temporary start")
+            return
+        stop_temporary(docker, creation)
 
     def _guard(self, creation: Creation) -> None:
         if self.cancelled():
@@ -291,14 +310,14 @@ class Benchmarks:
         try:
             report = self._record(work, creation, root, step, intent)
         finally:
-            self._end(step, intent)
+            self._end(step, intent, recovering=False)
         return _receipt(report, step)
 
     def _recover(self, step: Step, intent: str) -> Options:
-        journal = self.serving.preparation.native.jobs.launch(intent)
         try:
+            journal = self.serving.preparation.native.jobs.launch(intent)
             if "report" not in dict(journal):
-                self._end(step, intent)
+                self._end(step, intent, recovering=True)
             else:
                 self._idle()
         except Problem as exc:

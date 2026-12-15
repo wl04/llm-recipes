@@ -531,8 +531,31 @@ class Jobs:
     def record_creation(self, intent: str, step: Step, launch: Options, container: str) -> None:
         if step.kind not in ("convert", "benchmark") or not launch or "created" in dict(launch):
             raise Problem(Reason.INVALID, "Expected the original launch")
+        receipt: Options = (*launch, ("created", container))
+        if step.kind == "benchmark":
+            receipt = (*receipt, ("start_authorized", False))
         self._bind(
-            intent, step.kind, step.target, (*launch, ("created", container)), previous=launch
+            intent,
+            step.kind,
+            step.target,
+            receipt,
+            previous=launch,
+            allow_cancelling=step.kind == "benchmark",
+        )
+
+    def authorize_temporary_start(
+        self, intent: str, step: Step, launch: Options, container: str
+    ) -> None:
+        """Commit dispatch authority only if cancellation has not won the transaction."""
+        if step.kind != "benchmark":
+            raise Problem(Reason.INVALID, "Not a temporary benchmark")
+        receipt: Options = (*launch, ("created", container))
+        self._bind(
+            intent,
+            step.kind,
+            step.target,
+            (*receipt, ("start_authorized", True)),
+            previous=(*receipt, ("start_authorized", False)),
         )
 
     def launch(self, intent: str) -> Options:
@@ -549,7 +572,14 @@ class Jobs:
         self._bind(intent, step.kind, step.target, (("model", key), ("proof", fingerprint)))
 
     def _bind(
-        self, intent: str, kind: str, target: str, evidence: Options, *, previous: Options = ()
+        self,
+        intent: str,
+        kind: str,
+        target: str,
+        evidence: Options,
+        *,
+        previous: Options = (),
+        allow_cancelling: bool = False,
     ) -> None:
         validate_options(evidence)
         with self.store.transaction() as db:
@@ -561,7 +591,10 @@ class Jobs:
                 raise Problem(Reason.CONFLICT, "Missing or reused staging intent")
             job = _load(db, row["job"])
             step = job.review.steps[row["position"]]
-            if job.state != JobState.RUNNING or step.kind != kind or step.target != target:
+            authorized = job.state == JobState.RUNNING or (
+                allow_cancelling and job.state == JobState.CANCELLING
+            )
+            if not authorized or step.kind != kind or step.target != target:
                 raise Problem(Reason.CHANGED, "Staging no longer authorized")
             db.execute("UPDATE steps SET outputs=? WHERE intent=?", (canonical(evidence), intent))
             _state(db, job.id, job.state)
