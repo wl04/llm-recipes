@@ -262,10 +262,8 @@ def workflow(home: Path, phase: str, family: str) -> None:
     assert "/v1/chat/completions" not in calls
     key = instance["key"]
     invoke("profiles", "edit", profile_id, "--revision", "1", "--settings", '{"context":2048}')
-    assert (
-        invoke("connect", key)["context"]
-        == {"strata": 8192, "tabbyapi": 4096, "radiance": 266240}[family]
-    )
+    context = {"strata": 8192, "tabbyapi": 4096, "radiance": 266240}[family]
+    assert invoke("connect", key)["context"] == context
     finish(submit("check", "verify", key))
     assert calls.count("/v1/chat/completions") == 1
     assert invoke("logs", key)["lines"] == ["loading", "ready"]
@@ -283,7 +281,7 @@ def workflow(home: Path, phase: str, family: str) -> None:
         assert url == "http://127.0.0.1:5190/v1"
         assert dict(invoke("endpoints", "list")["rows"][0]["details"])["leases"]
         target = root / "results.json"
-        target.write_bytes(native(url, "installed-api"))
+        target.write_bytes(native(url, "installed-api", context))
         target.chmod(0o600)
         return 0
 

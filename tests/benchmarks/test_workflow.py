@@ -287,7 +287,7 @@ def test_benchmark_preserves_native_results_without_inventing_success(
 
     app = replace(app, verifier=Verifier(request))
     install(monkeypatch, child, BetterBench(lambda: (("/tool",), "a" * 64)))
-    raw = native("http://127.0.0.1:5190/v1", "local-api")
+    raw = native("http://127.0.0.1:5190/v1", "local-api", 8192)
     child.payload = {
         "partial": raw.replace(b'"ok":true', b'"ok":false', 1),
         "unsupported": raw.replace(b'"schema":2', b'"schema":88'),

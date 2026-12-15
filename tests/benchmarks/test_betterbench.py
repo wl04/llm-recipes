@@ -154,3 +154,123 @@ def test_probe_checks_stream_options_and_explicit_usage_before_load(usage: bytes
         assert calls == [plan.argv]
         assert json.loads(api.requests[-1][2])["stream_options"] == {"include_usage": True}
         assert json.loads(api.requests[-1][2])["top_k"] == 20
+
+
+def full_result(context: int = 65536) -> bytes:
+    doc = json.loads(native(context=context))
+    depths = [2000, 8000, 16000, 32000, 64000]
+    levels = [1, 2, 4, 8]
+    doc["config"].update(
+        run_prefill=True,
+        run_concurrency=True,
+        warmup=3,
+        runs_per_category=20,
+        prefill_depths=depths,
+        prefill_warmup=2,
+        prefill_runs=8,
+        prefill_max_tokens=16,
+        prefill_ctx_margin=256,
+        concurrency_levels=levels,
+        concurrency_requests=48,
+    )
+    for rows in doc["single_stream"].values():
+        rows.extend(rows * 3)
+    doc["prefill"] = [
+        {
+            "target_depth": depth,
+            "pp_tps": [1200.0] * 8,
+            "prompt_tokens": [depth] * 8,
+            "ttft_ms": [8.0] * 8,
+            "batched_runs": 0,
+        }
+        for depth in depths
+    ]
+    doc["concurrency"] = [
+        {"level": level, "requests": 48, "ok": 48, "aggregate_tps": 45.0, "wall_s": 810.0}
+        for level in levels
+    ]
+    return canonical(doc).encode()
+
+
+def test_read_result_distinguishes_estimated_sweeps_from_measured_decode_for_full() -> None:
+    provider = BetterBench(lambda: (("/tool",), "a" * 64))
+    plan = provider.plan(replace(SERVICE, context=65536), "full")
+
+    result = provider.read_result(plan, full_result(), 0)
+
+    assert plan.argv[1:5] == ("run", "--decode", "--prefill", "--concurrency")
+    assert result.outcome == "complete"
+    assert result.completed == ("decode", "prefill", "concurrency")
+    assert len(result.metrics) == 11
+    assert result.metrics[0].samples == 160
+    assert result.metrics[0].source == "usage"
+    assert result.metrics[6].samples == 8
+    assert result.metrics[-1].samples == 48
+    assert all(m.source == "provider estimate" for m in result.metrics[2:])
+
+
+def test_read_result_marks_skipped_prefill_depths_incomplete_when_context_is_small() -> None:
+    provider = BetterBench(lambda: (("/tool",), "a" * 64))
+    plan = provider.plan(SERVICE, "full")
+    doc = json.loads(full_result(4096))
+    for row in doc["prefill"][1:]:
+        row.update(
+            skipped=True, reason="exceeds max context", pp_tps=[], prompt_tokens=[], ttft_ms=[]
+        )
+
+    result = provider.read_result(plan, canonical(doc).encode(), 0)
+
+    assert result.outcome == "partial"
+    assert result.failures == 32
+    assert result.completed == ("decode", "concurrency")
+    assert any("skipped" in msg.casefold() and "64000" in msg for msg in result.warnings)
+    assert not any("64000" in metric.name for metric in result.metrics)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "depth",
+        "margin",
+        "reported",
+        "config",
+        "warmup",
+        "sample",
+        "skipped",
+        "levels",
+        "runs",
+        "requests",
+        "seed",
+        "greedy",
+    ],
+)
+def test_read_result_refuses_contradictory_full_run_evidence(fault: str) -> None:
+    provider = BetterBench(lambda: (("/tool",), "a" * 64))
+    context = {"depth": 2048, "margin": 64000}.get(fault, 65536)
+    plan = provider.plan(replace(SERVICE, context=context), "full")
+    doc = json.loads(full_result(context))
+    if fault == "reported":
+        doc["env"]["max_model_len"] = 4096
+    elif fault == "config":
+        doc["config"]["max_model_len"] = 4096
+    elif fault == "warmup":
+        doc["config"]["prefill_warmup"] = 0
+    elif fault == "sample":
+        doc["prefill"][0]["prompt_tokens"][0] = 70000
+    elif fault == "skipped":
+        doc["prefill"][0].update(skipped=True, reason="error")
+    elif fault == "levels":
+        doc["config"]["concurrency_levels"][0] = True
+    elif fault == "runs":
+        doc["config"]["prefill_runs"] = 8.0
+    elif fault == "requests":
+        doc["concurrency"][0]["requests"] = 48.0
+    elif fault == "seed":
+        doc["config"]["seed"] = 42
+    elif fault == "greedy":
+        doc["config"]["greedy"] = True
+
+    result = provider.read_result(plan, canonical(doc).encode(), 0)
+
+    assert result.outcome == "failed"
+    assert not result.metrics

@@ -9,14 +9,25 @@ USAGE = (
 )
 
 
-def native(endpoint: str = "http://127.0.0.1:5353/v1", model: str = "model-id") -> bytes:
+def native(
+    endpoint: str = "http://127.0.0.1:5353/v1", model: str = "model-id", context: int = 4096
+) -> bytes:
     return canonical(
         {
             "schema": 2,
             "betterbench_version": "26.12.1.1",
             "corpus_version": "1.0",
-            "env": {"endpoint": endpoint, "model": model, "categories": CATEGORIES},
+            "env": {
+                "endpoint": endpoint,
+                "model": model,
+                "categories": CATEGORIES,
+                "max_model_len": context,
+            },
             "config": {
+                "max_model_len": context,
+                "seed": None,
+                "greedy": False,
+                "unique_nonce": True,
                 "runs_per_category": 5,
                 "warmup": 1,
                 "temperature": 0.7,

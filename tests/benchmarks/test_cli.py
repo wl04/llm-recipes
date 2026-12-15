@@ -22,7 +22,7 @@ def test_benchmark_requires_separately_approved_install_before_inspected_quick_r
 ) -> None:
     app, profile = prepared(tmp_path, External())
     live = start(app, profile)
-    child = Child(native("http://127.0.0.1:5190/v1", "local-api"))
+    child = Child(native("http://127.0.0.1:5190/v1", "local-api", 8192))
 
     def api(port: int, path: str, body: bytes) -> bytes:
         if not body:

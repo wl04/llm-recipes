@@ -20,6 +20,8 @@ from llm_recipes.domain.json_input import document
 
 _CATEGORIES = ("chat", "code", "file_edit", "json", "math", "prose", "reasoning", "summarization")
 _DEPTHS = (2000, 8000, 16000, 32000, 64000)
+_PREFILL_OUTPUT = 16
+_PREFILL_MARGIN = 256
 _LEVELS = (1, 2, 4, 8)
 _SAMPLING: Options = (("temperature", 0.7), ("top_p", 0.95), ("top_k", 20))
 _QUICK = Preset("quick", ("decode",), "8 categories, each 1 warmup + 5 passes; up to 900 tokens")
@@ -81,7 +83,7 @@ def _decode(raw: object, passes: int) -> tuple[list[Metric], int]:
     return metrics, passes * len(_CATEGORIES) - len(rates)
 
 
-def _sweep(raw: object, phase: str) -> tuple[list[Metric], int]:
+def _sweep(raw: object, phase: str, context: int, warnings: list[str]) -> tuple[list[Metric], int]:
     prefill = phase == "prefill"
     targets = set(_DEPTHS if prefill else _LEVELS)
     expected = 8 if prefill else 48
@@ -95,9 +97,27 @@ def _sweep(raw: object, phase: str) -> tuple[list[Metric], int]:
         targets.remove(target)
         if prefill:
             if row.get("skipped") is True:
+                _require(isinstance(row.get("reason"), str) and bool(row["reason"]))
+                _require(
+                    all(
+                        row.get(key, []) == []
+                        for key in (
+                            "pp_tps",
+                            "prompt_tokens",
+                            "ttft_ms",
+                            "tokens_per_update",
+                            "cached_tokens",
+                        )
+                    )
+                )
+                warnings.append(f"Skipped prefill depth {target}")
                 failures += expected
                 continue
+            _require("skipped" not in row and target + _PREFILL_OUTPUT + _PREFILL_MARGIN <= context)
+            prompts = _array(row.get("prompt_tokens"), expected)
+            _require(all(type(n) is int and 0 < n <= context for n in prompts))
             samples = [_number(x) for x in _array(row.get("pp_tps"), expected)]
+            _require(len(samples) <= len(prompts))
             count = len(samples)
             if count:
                 metrics.append(
@@ -107,7 +127,12 @@ def _sweep(raw: object, phase: str) -> tuple[list[Metric], int]:
                 )
         else:
             passed = row.get("ok")
-            if type(passed) is not int or not 0 <= passed <= expected or row.get("requests") != 48:
+            if (
+                type(passed) is not int
+                or not 0 <= passed <= expected
+                or type(row.get("requests")) is not int
+                or row["requests"] != expected
+            ):
                 raise Problem(Reason.INVALID, "Invalid concurrency evidence")
             count = passed
             if count:
@@ -135,6 +160,7 @@ def _read(plan: Plan, data: dict[str, object], code: int) -> Evidence:
     )
     env = _object(data.get("env"))
     _require(env.get("model") == plan.service.served_id and env.get("endpoint") == plan.service.url)
+    _require(type(env.get("max_model_len")) is int and env["max_model_len"] == plan.service.context)
     categories = _array(env.get("categories"), len(_CATEGORIES))
     _require(all(isinstance(c, str) for c in categories) and set(categories) == set(_CATEGORIES))
     config = _object(data.get("config"))
@@ -142,23 +168,34 @@ def _read(plan: Plan, data: dict[str, object], code: int) -> Evidence:
     passes = 20 if full else 5
     expected = dict(_SAMPLING)
     expected.update(
+        max_model_len=plan.service.context,
+        greedy=False,
+        unique_nonce=True,
+        seed=None,
         runs_per_category=passes,
         warmup=3 if full else 1,
         run_single_stream=True,
         run_prefill=full,
         run_concurrency=full,
     )
+    if full:
+        expected.update(
+            prefill_runs=8,
+            prefill_warmup=2,
+            prefill_max_tokens=_PREFILL_OUTPUT,
+            prefill_ctx_margin=_PREFILL_MARGIN,
+            concurrency_requests=48,
+        )
+        _require(canonical(config.get("prefill_depths")) == canonical(_DEPTHS))
+        _require(canonical(config.get("concurrency_levels")) == canonical(_LEVELS))
     for key, value in expected.items():
-        _require(canonical(config.get(key)) == canonical(value))
+        _require(key in config and canonical(config[key]) == canonical(value))
     metrics, failures = _decode(data.get("single_stream", {}), passes)
     completed = [] if failures else ["decode"]
     warnings = ["Insufficient samples for reliable tail percentiles"]
     if full:
-        _require(config.get("prefill_depths") == list(_DEPTHS))
-        _require(config.get("concurrency_levels") == list(_LEVELS))
-        _require(config.get("prefill_runs") == 8 and config.get("concurrency_requests") == 48)
         for phase in ("prefill", "concurrency"):
-            more, missing = _sweep(data.get(phase, []), phase)
+            more, missing = _sweep(data.get(phase, []), phase, plan.service.context, warnings)
             failures += missing
             metrics.extend(more)
             if not missing:
