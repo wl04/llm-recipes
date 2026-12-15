@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from llm_recipes.domain.contracts import Problem
-from llm_recipes.infrastructure.releases import distribution
+from llm_recipes.infrastructure.releases import _install, distribution
 from tests.releases import _distribution as fixture
 
 
@@ -201,6 +201,26 @@ def test_stage_installs_private_offline_closure_without_inherited_environment(
     assert distribution.verify(destination, digest) == release
     with pytest.raises(Problem):
         distribution.verify(destination, "0" * 64)
+
+
+def test_stage_seals_release_when_venv_copies_writable_activation_script(
+    source: Path, uv: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _install._run
+
+    def run_with_writable_activation_script(work: Path, command: str, *args: str) -> bytes:
+        output = run(work, command, *args)
+        if args[:4] == ("-I", "-B", "-m", "venv"):
+            (Path(args[-1]) / "bin/Activate.ps1").chmod(0o664)
+        return output
+
+    monkeypatch.setattr(_install, "_run", run_with_writable_activation_script)
+    destination = source.parent / "destination"
+    digest = fixture.manifest(source)
+
+    release = distribution.stage(source, digest, destination, uv)
+
+    assert distribution.verify(destination, digest) == release
 
 
 def test_stage_preserves_existing_destination_on_conflict(source: Path, uv: Path) -> None:

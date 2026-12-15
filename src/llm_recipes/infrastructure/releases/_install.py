@@ -72,6 +72,10 @@ def install(destination: Path, uv: Path, versions: dict[str, str]) -> None:
         if _run(work, str(uv), "--version").split()[:2] != [b"uv", b"0.11.20"]:
             raise Problem(Reason.UNSUPPORTED, "Release staging requires uv 0.11.20")
         _run(work, sys.executable, "-I", "-B", "-m", "venv", "--copies", "--without-pip", str(env))
+        # The launcher uses absolute paths; shell activation scripts are not needed.
+        # venv copies their template permissions regardless of the subprocess umask.
+        for name in ("activate", "activate.csh", "activate.fish", "Activate.ps1"):
+            (env / "bin" / name).unlink(missing_ok=True)
         _run(
             work,
             str(uv),
