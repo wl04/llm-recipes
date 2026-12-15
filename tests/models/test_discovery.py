@@ -1,9 +1,11 @@
+import hashlib
 import json
 import struct
 from pathlib import Path
 
 import pytest
 
+from llm_recipes.application.models import ModelFile, Variant
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.storage.discovery import inspect_local
 from tests.models.fixtures import gguf, safetensors
@@ -51,6 +53,45 @@ def test_scan_checks_exact_importance_quantized_block_size(
     with pytest.raises(Problem) as error:
         inspect_local(source)
     assert error.value.reason == Reason.INVALID
+
+
+def test_scan_verifies_explicit_tensor_directory_before_adapter_validation(tmp_path: Path) -> None:
+    (tmp_path / "mtp-inventory.json").write_bytes(b"{}")
+    (tmp_path / "mtp-manifest.json").write_bytes(b"[]")
+    tensors = tmp_path / "tensors"
+    tensors.mkdir()
+    (tensors / "mtp.layer.bin").write_bytes(b"abc")
+
+    def validate(files: tuple[ModelFile, ...], inventory: bytes, manifest: bytes) -> Variant:
+        assert inventory == b"{}"
+        assert manifest == b"[]"
+        assert [f.name for f in files] == [
+            "mtp-inventory.json",
+            "mtp-manifest.json",
+            "mtp.layer.bin",
+        ]
+        assert files[-1].sha256 == hashlib.sha256(b"abc").hexdigest()
+        return Variant("strata-mtp", "qwen4exp", ("BF16",), ("mtp.layer",), files)
+
+    scan = inspect_local(tmp_path, mtp=validate)
+
+    assert scan.variants[0].format == "strata-mtp"
+    assert not scan.blockers
+    (tmp_path / "mtp.layer.bin").write_bytes(b"abc")
+    with pytest.raises(Problem):
+        inspect_local(tmp_path, mtp=validate)
+
+
+def test_scan_identifies_ple_by_shard_metadata_not_sort_order(tmp_path: Path) -> None:
+    (tmp_path / "z.gguf").write_bytes(gguf("qwen4exp", shard=0, count=2))
+    (tmp_path / "a.gguf").write_bytes(
+        gguf("qwen4exp", tensor="per_layer_token_embd.weight", shard=1, count=2)
+    )
+
+    (variant,) = inspect_local(tmp_path).variants
+
+    assert dict(variant.metadata)["strata.ple_shard"] == 1
+    assert [file.name for file in variant.files] == ["z.gguf", "a.gguf"]
 
 
 def test_scan_combines_split_tensors_and_reports_missing_shard(tmp_path: Path) -> None:

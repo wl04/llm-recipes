@@ -13,8 +13,7 @@ from . import ASSET_ROLES, Draft, Profiles
 
 _KEYS = {"schema", "name", "port", "served_id", "settings", "assets", "runtime", "hardware"}
 _NUMBERS = {"context", "cache_bits", "slots", "concurrency", "output_limit", "resident_experts"}
-_FLAGS = {"vision", "mtp"}
-_CHOICES = {"packing": {"native", "bf16"}}
+_FLAGS = {"vision", "mtp", "compat_bf16"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +30,6 @@ def _settings(raw: object) -> Options:
         if not (
             (key in _NUMBERS and type(value) is int and 0 <= value < 2**63)
             or (key in _FLAGS and type(value) is bool)
-            or (isinstance(value, str) and value in _CHOICES.get(key, set()))
         ):
             raise Problem(Reason.INVALID, "Setting is not portable")
     return tuple(sorted(raw.items()))

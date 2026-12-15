@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from llm_recipes.domain.json_input import document
 from .blobs import require_external
 from .metadata import LIMIT, Header, inspect_header, invalid
 
+type MTPReader = Callable[[tuple[ModelFile, ...], bytes, bytes], Variant]
+_MTP = ("mtp-inventory.json", "mtp-manifest.json")
 _SUPPORT = frozenset(
     {
         "config.json",
@@ -60,7 +63,7 @@ def _target(path: Path) -> Path:
 
 
 def _read(
-    path: Path, name: str, *, external: bool
+    path: Path, name: str, *, external: bool, mtp_files: dict[str, bytes] | None = None
 ) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
     target = _target(path)
     before = target.lstat()
@@ -76,7 +79,14 @@ def _read(
             raise Problem(Reason.CHANGED, "Model file changed before opening")
         if external:
             require_external(fd)
-        if name in _SUPPORT:
+        if mtp_files is not None:
+            header = None
+            if name in _MTP:
+                content = stream.read((1 << 20) + 1)
+                if len(content) > 1 << 20:
+                    raise invalid()
+                mtp_files[name] = content
+        elif name in _SUPPORT:
             header = None
             if name in {"config.json", "model.safetensors.index.json"}:
                 meta = document(stream.read(LIMIT + 1), limit=LIMIT)
@@ -118,6 +128,8 @@ def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, obj
     metadata: dict[str, Scalar] = {}
     if first.format == "gguf":
         for part in parts:
+            if "per_layer_token_embd.weight" in part.header.tensors:
+                metadata["strata.ple_shard"] = part.header.shard
             for key, value in part.header.metadata:
                 if key in metadata and metadata[key] != value:
                     raise invalid()
@@ -153,7 +165,13 @@ def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, obj
     )
 
 
-def _assemble(source: Path, paths: list[tuple[Path, str]], *, external: bool = True) -> Scan:
+def _assemble(
+    source: Path,
+    paths: list[tuple[Path, str]],
+    *,
+    external: bool = True,
+    mtp: MTPReader | None = None,
+) -> Scan:
     variants: list[Variant] = []
     blockers: list[str] = []
     split: list[_Part] = []
@@ -164,10 +182,16 @@ def _assemble(source: Path, paths: list[tuple[Path, str]], *, external: bool = T
     duplicates = 0
     index: dict[str, object] | None = None
     config: dict[str, object] = {}
+    mtp_bytes: dict[str, bytes] = {}
+    mtp_files: dict[str, ModelFile] = {}
+    has_mtp = any(name in _MTP for _, name in paths)
+    if has_mtp and mtp is None:
+        raise Problem(Reason.UNSUPPORTED, "Tensor manifest reader unavailable")
     for path, name in sorted(paths):
         if path.is_dir() and not path.is_symlink():
             continue
-        result = _read(path, name, external=external)
+        tensor = has_mtp and (name in _MTP or (name.startswith("mtp.") and name.endswith(".bin")))
+        result = _read(path, name, external=external, mtp_files=mtp_bytes if tensor else None)
         if not result:
             continue
         file, header, info = result
@@ -177,7 +201,11 @@ def _assemble(source: Path, paths: list[tuple[Path, str]], *, external: bool = T
         if file.sha256 in seen:
             duplicates += file.size
         seen.add(file.sha256)
-        if header is None:
+        if tensor:
+            if name in mtp_files:
+                raise Problem(Reason.INVALID, "Duplicate tensor basename")
+            mtp_files[name] = file
+        elif header is None:
             support.append(file)
             if name == "config.json":
                 config = info
@@ -189,6 +217,11 @@ def _assemble(source: Path, paths: list[tuple[Path, str]], *, external: bool = T
             split.append(_Part(file, header))
         else:
             variants.append(_variant([_Part(file, header)], [], {}))
+    if has_mtp and mtp:
+        if mtp_bytes.keys() != set(_MTP):
+            raise Problem(Reason.INVALID, "Incomplete tensor records")
+        files = tuple(mtp_files[key] for key in sorted(mtp_files))
+        variants.append(mtp(files, mtp_bytes[_MTP[0]], mtp_bytes[_MTP[1]]))
     if split:
         split.sort(key=lambda x: x.header.shard)
         first = split[0].header
@@ -233,7 +266,7 @@ def _assemble(source: Path, paths: list[tuple[Path, str]], *, external: bool = T
     return Scan(str(source), tuple(variants), duplicates, tuple(blockers))
 
 
-def inspect_local(source: Path) -> Scan:
+def inspect_local(source: Path, *, mtp: MTPReader | None = None) -> Scan:
     try:
         if not source.is_absolute() or source.resolve(strict=True) != source or source == Path("/"):
             raise Problem(Reason.INVALID, "Select a canonical local model path")
@@ -245,7 +278,20 @@ def inspect_local(source: Path) -> Scan:
             if len(paths) >= 4096:
                 raise Problem(Reason.BLOCKED, "Select a smaller model directory")
             paths.append(entry)
-        scan = _assemble(source, [(p, p.name) for p in paths])
+        tensor_root = source / "tensors"
+        nested = tensor_root in paths and any(p.name in _MTP for p in paths)
+        tensor_stat = None
+        if nested:
+            tensor_stat = tensor_root.lstat()
+            if not stat.S_ISDIR(tensor_stat.st_mode) or tensor_root.resolve() != tensor_root:
+                raise Problem(Reason.INVALID, "Expected a local tensor directory")
+            for entry in tensor_root.iterdir():
+                if len(paths) >= 4096 or not re.fullmatch(r"mtp\.[\w.-]+\.bin", entry.name):
+                    raise invalid()
+                paths.append(entry)
+        scan = _assemble(source, [(p, p.name) for p in paths], mtp=mtp)
+        if tensor_stat is not None and tensor_root.lstat().st_ctime_ns != tensor_stat.st_ctime_ns:
+            raise Problem(Reason.CHANGED, "Tensor directory changed during inspection")
         after = source.stat()
         if before.st_ctime_ns != after.st_ctime_ns or not os.path.samestat(before, after):
             raise Problem(Reason.CHANGED, "Directory changed during inspection")
@@ -271,9 +317,12 @@ def manifest(path: Path) -> tuple[PinnedFile, ...]:
         raise Problem(Reason.UNAVAILABLE, "Cannot inspect source manifest") from exc
 
 
-def inspect_blobs(source: Path, directory: Path, files: tuple[PinnedFile, ...]) -> Scan:
+def inspect_blobs(
+    source: Path, directory: Path, files: tuple[PinnedFile, ...], *, mtp: MTPReader | None = None
+) -> Scan:
     try:
-        scan = _assemble(source, [(directory / f.sha256, f.name) for f in files], external=False)
+        paths = [(directory / f.sha256, f.name) for f in files]
+        scan = _assemble(source, paths, external=False, mtp=mtp)
     except OSError as exc:
         raise Problem(Reason.UNAVAILABLE, "Cannot inspect acquired files") from exc
     actual = {(f.name, f.sha256, f.size) for v in scan.variants for f in v.files}

@@ -73,6 +73,27 @@ def exported(catalog: Catalog) -> bytes:
     return export_profile(profiles, saved.id)
 
 
+def test_export_preserves_strata_packing_selection(catalog: Catalog) -> None:
+    profiles = register(catalog, "input-")
+    compat = replace(SETTINGS[1], key="compat_bf16")
+    profiles = replace(profiles, descriptors=lambda _: (*SETTINGS, compat))
+    saved = profiles.create(
+        Draft(
+            "Example",
+            "input-variant",
+            "input-release",
+            GPU_A.claim,
+            5211,
+            "api",
+            settings=(("compat_bf16", True),),
+        )
+    )
+
+    record = json.loads(export_profile(profiles, saved.id))
+
+    assert record["settings"]["compat_bf16"] is True
+
+
 def test_export_only_includes_content_and_release_requirements(catalog: Catalog) -> None:
     raw = exported(catalog)
 
