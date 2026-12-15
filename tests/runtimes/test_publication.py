@@ -8,7 +8,8 @@ from typing import Literal
 
 import pytest
 
-from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
+from llm_recipes.application.catalog import Kind
+from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Workspace
 from llm_recipes.application.runtimes.acquisition import (
     Facts,
     Image,
@@ -21,6 +22,7 @@ from llm_recipes.application.runtimes.acquisition import (
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason, canonical
+from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.images.bundles import LocalBundles
 
@@ -265,7 +267,7 @@ def test_materialize_preserves_foreign_tree_when_staging_directory_is_replaced(
     assert not (root / staged[1]).exists()
 
 
-@pytest.mark.parametrize("fault", ["contention", "full"])
+@pytest.mark.parametrize("fault", ["contention", "full", "quota", "denied"])
 def test_worker_releases_claims_after_confirmed_prepublication_failure(
     tmp_path: Path, staged: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
@@ -277,7 +279,8 @@ def test_worker_releases_claims_after_confirmed_prepublication_failure(
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
 
     def full(*args: object, **kwargs: object) -> None:
-        raise OSError(errno.ENOSPC, "failed before rename")
+        code = {"quota": errno.EDQUOT, "denied": errno.EACCES}.get(fault, errno.ENOSPC)
+        raise OSError(code, "failed before rename")
 
     try:
         with monkeypatch.context() as patch:
@@ -292,3 +295,91 @@ def test_worker_releases_claims_after_confirmed_prepublication_failure(
     assert result.state == JobState.FAILED
     assert not (root / staged[1]).exists()
     assert admit(app, staged, "another").job_id != receipt.job_id
+
+
+def test_reconcile_confirms_cancellation_when_rename_failed_before_acknowledgment(
+    tmp_path: Path, staged: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority = tmp_path / "authority"
+    app = launcher(None, True, authority=authority)
+    app.store.initialize()
+    receipt = admit(app, staged)
+    original = Jobs.finish
+
+    def cancel(jobs: Jobs, job: str, owner: str, intent: str, progress: Progress) -> Job:
+        assert progress.state == "failed"
+        jobs.cancel(job, jobs.inspect_job(job).revision)
+        return original(jobs, job, owner, intent, progress)
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "failed before rename")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rename", full)
+        patch.setattr(Jobs, "finish", cancel)
+        outcome = app.run_worker(receipt.job_id, 1)
+    restarted = launcher(None, True, authority=authority)
+    assert outcome.state == JobState.UNCERTAIN
+
+    final = restarted.operations().reconcile(outcome.id, outcome.revision)
+
+    assert final.state == JobState.CANCELLED
+    assert not (app.store.roots.data / "bundles" / staged[1]).exists()
+    assert admit(restarted, staged, "retry").job_id != receipt.job_id
+
+
+def test_worker_keeps_claim_until_reconciled_when_cleanup_fails_after_publication(
+    tmp_path: Path, staged: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority = tmp_path / "authority"
+    app = launcher(None, True, authority=authority)
+    catalog = Catalog(app.store, app.store.initialize())
+    receipt = admit(app, staged)
+    published = app.store.roots.data / "bundles" / staged[1]
+    original = os.stat
+
+    def fail_stage_stat(
+        path: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> os.stat_result:
+        if str(path).startswith(".bundle-") and published.is_dir():
+            raise OSError(errno.EIO, "failed to inspect staging after rename")
+        return original(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", fail_stage_stat)
+        outcome = app.run_worker(receipt.job_id, 1)
+
+    assert published.is_dir()
+    assert outcome.state == JobState.UNCERTAIN
+    assert not catalog.list(Kind.RELEASE)
+    with pytest.raises(Problem):
+        admit(app, staged, "competing")
+    restarted = launcher(None, True, authority=authority)
+    final = restarted.operations().reconcile(outcome.id, outcome.revision)
+    assert final.state == JobState.SUCCEEDED
+    assert len(catalog.list(Kind.RELEASE)) == 1
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_reconcile_registers_published_bundle_when_catalog_reports_failure(
+    tmp_path: Path, staged: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "authority")
+    catalog = Catalog(app.store, app.store.initialize())
+    receipt = admit(app, staged)
+
+    def fail(*args: object) -> None:
+        if cancel:
+            active = app.jobs.inspect_job(receipt.job_id)
+            app.jobs.cancel(active.id, active.revision)
+        raise Problem(Reason.FAILED, "Catalog write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Catalog, "publish", fail)
+        outcome = app.run_worker(receipt.job_id, 1)
+    assert outcome.state == JobState.UNCERTAIN
+
+    final = app.operations().reconcile(outcome.id, outcome.revision)
+
+    assert final.state == (JobState.CANCELLED if cancel else JobState.SUCCEEDED)
+    assert len(catalog.list(Kind.RELEASE)) == 1

@@ -80,6 +80,10 @@ class Journal(Protocol):
     def block(self, job_id: str, owner: str, position: int, detail: str) -> Job: ...
 
 
+def unpublished_bundle(step: Step, intent: str) -> Options:
+    return (("not_published", step.target), ("operation", intent))
+
+
 @dataclass(frozen=True)
 class Worker:
     journal: Journal
@@ -127,7 +131,10 @@ class Worker:
                 outputs = self.perform(step, intent)
             except Problem as exc:
                 state = "failed" if exc.reason == Reason.FAILED else "uncertain"
-                progress = Progress(state, exc.detail)
+                proof: Options = ()
+                if state == "failed" and step.kind == "materialize-bundle":
+                    proof = unpublished_bundle(step, intent)
+                progress = Progress(state, exc.detail, outputs=proof)
             except Exception:  # noqa: BLE001 - no untrusted exception text in durable state
                 progress = Progress("uncertain", "Execution interrupted; inspect effect")
             else:

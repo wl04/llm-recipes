@@ -12,6 +12,7 @@ from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Problem, Reason, Scalar
 from llm_recipes.domain.json_input import document
 
+from .blobs import require_external
 from .metadata import LIMIT, Header, inspect_header, invalid
 
 _SUPPORT = frozenset(
@@ -58,7 +59,9 @@ def _target(path: Path) -> Path:
     return target
 
 
-def _read(path: Path, name: str) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
+def _read(
+    path: Path, name: str, *, external: bool
+) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
     target = _target(path)
     before = target.lstat()
     if not stat.S_ISREG(before.st_mode):
@@ -71,6 +74,8 @@ def _read(path: Path, name: str) -> tuple[ModelFile, Header | None, dict[str, ob
         stat_before = os.fstat(fd)
         if not os.path.samestat(before, stat_before) or not stat.S_ISREG(stat_before.st_mode):
             raise Problem(Reason.CHANGED, "Model file changed before opening")
+        if external:
+            require_external(fd)
         if name in _SUPPORT:
             header = None
             if name in {"config.json", "model.safetensors.index.json"}:
@@ -148,7 +153,7 @@ def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, obj
     )
 
 
-def _assemble(source: Path, paths: list[tuple[Path, str]]) -> Scan:
+def _assemble(source: Path, paths: list[tuple[Path, str]], *, external: bool = True) -> Scan:
     variants: list[Variant] = []
     blockers: list[str] = []
     split: list[_Part] = []
@@ -162,7 +167,7 @@ def _assemble(source: Path, paths: list[tuple[Path, str]]) -> Scan:
     for path, name in sorted(paths):
         if path.is_dir() and not path.is_symlink():
             continue
-        result = _read(path, name)
+        result = _read(path, name, external=external)
         if not result:
             continue
         file, header, info = result
@@ -268,7 +273,7 @@ def manifest(path: Path) -> tuple[PinnedFile, ...]:
 
 def inspect_blobs(source: Path, directory: Path, files: tuple[PinnedFile, ...]) -> Scan:
     try:
-        scan = _assemble(source, [(directory / f.sha256, f.name) for f in files])
+        scan = _assemble(source, [(directory / f.sha256, f.name) for f in files], external=False)
     except OSError as exc:
         raise Problem(Reason.UNAVAILABLE, "Cannot inspect acquired files") from exc
     actual = {(f.name, f.sha256, f.size) for v in scan.variants for f in v.files}

@@ -249,39 +249,45 @@ class LocalBundles:
 
     def materialize(self, source: Path, expected: str) -> Bundle:
         self.inspect(source, expected)
-        with self._managed() as (parent, root):
-            # Only cooperating publishers can write here. Never rename over an empty directory.
-            try:
-                fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                if exc.errno not in (errno.EAGAIN, errno.EACCES):
-                    raise
-                raise Problem(
-                    Reason.CONFLICT, "Bundle publication busy", expected, "Retry"
-                ) from exc
-            if _exists(root, expected):
-                return self.verify(expected)
-            with _stage(root) as (name, fd):
+        publishing = False
+        try:
+            with ExitStack() as stack:
+                parent, root = stack.enter_context(self._managed())
+                # Only cooperating publishers can write here. Never replace an empty directory.
+                try:
+                    fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    if exc.errno not in (errno.EAGAIN, errno.EACCES):
+                        raise
+                    raise Problem(
+                        Reason.CONFLICT, "Bundle publication busy", expected, "Retry"
+                    ) from exc
+                if _exists(root, expected):
+                    return self.verify(expected)
+                name, fd = stack.enter_context(_stage(root))
                 self._read(source, expected, sealed=False, output=fd)
                 self._check(parent, root)
                 _require_same(root, name, fd)
                 if _exists(root, expected):
                     raise Problem(Reason.CONFLICT, "Bundle publication changed")
+                publishing = True
                 try:
                     os.rename(name, expected, src_dir_fd=root, dst_dir_fd=root)
-                except OSError as exc:
-                    if exc.errno == errno.ENOSPC and _exists(root, name):
-                        _require_same(root, name, fd)
-                        raise Problem(Reason.UNAVAILABLE, "Insufficient space for bundle") from exc
-                    raise Problem(Reason.UNCERTAIN, "Check bundle publication", expected) from exc
-                try:
-                    os.fsync(root)
+                except OSError:
+                    # A local atomic rename cannot have committed with this exact stage intact.
                     self._check(parent, root)
-                    return self.verify(expected)
-                except (OSError, Problem) as exc:
-                    raise Problem(
-                        Reason.UNCERTAIN,
-                        "Cannot confirm bundle publication",
-                        expected,
-                        "Verify the published bundle and reconcile",
-                    ) from exc
+                    _require_same(root, name, fd)
+                    publishing = _exists(root, expected)
+                    raise
+                os.fsync(root)
+                self._check(parent, root)
+                return self.verify(expected)
+        except (OSError, Problem) as exc:
+            if not publishing:
+                raise
+            raise Problem(
+                Reason.UNCERTAIN,
+                "Cannot confirm bundle publication",
+                expected,
+                "Verify the published bundle and reconcile",
+            ) from exc

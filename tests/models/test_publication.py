@@ -151,6 +151,38 @@ def test_acquire_refuses_aliased_destinations_before_transfer(tmp_path: Path) ->
     assert not transfer.offsets
 
 
+@pytest.mark.parametrize("directory_scan", [False, True])
+def test_add_rejects_managed_partial_when_interrupted_prefix_is_valid_gguf(
+    tmp_path: Path, directory_scan: bool
+) -> None:
+    transfer = Transfer()
+    transfer.body = gguf("tiny")
+    complete = transfer.body + bytes(16)
+    pin = PinnedFile("w.gguf", URL, len(complete), hashlib.sha256(complete).hexdigest())
+    manifest = tmp_path / "pin.json"
+    manifest.write_text(canonical({"schema": 1, "files": [asdict(pin)]}))
+    app = launcher(None, False, authority=tmp_path / "authority", fetch=transfer)
+    catalog = Catalog(app.store, app.store.initialize())
+    first = submit(app, manifest, "interrupted")
+    assert app.run_worker(first.job_id, 1).state == JobState.FAILED
+    partial = app.store.roots.data / "blobs" / (pin.sha256 + ".part")
+    assert partial.read_bytes() == transfer.body
+    source = partial.parent if directory_scan else partial
+    ops = app.operations(spawn=lambda *_: None)
+
+    with pytest.raises(Problem) as error:
+        ops.preview(Request("models.add", str(source)), app.observe(Workspace.MODELS))
+
+    assert error.value.reason == Reason.BLOCKED
+    assert not catalog.list(Kind.ARTIFACT)
+    transfer.body = complete
+    resumed = submit(app, manifest, "resume")
+    assert app.run_worker(resumed.job_id, 1).state == JobState.SUCCEEDED
+    assert transfer.offsets == [0, len(complete) - 16]
+    assert not partial.exists()
+    assert catalog.list(Kind.ARTIFACT)[0].ownership
+
+
 @pytest.mark.parametrize("matching", [True, False])
 def test_acquire_keeps_registered_external_partial_unmodified(
     tmp_path: Path, matching: bool

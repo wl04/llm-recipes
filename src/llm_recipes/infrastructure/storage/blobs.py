@@ -21,6 +21,17 @@ _FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 _STAGE = "user.llm-recipes.stage"
 
 
+def require_external(fd: int) -> None:
+    """Managed stages retain their marker after publication and are never external inputs."""
+    try:
+        os.getxattr(fd, _STAGE)
+    except OSError as exc:
+        if exc.errno not in (errno.ENODATA, errno.ENOTSUP):
+            raise
+    else:
+        raise Problem(Reason.BLOCKED, "Managed download cannot be registered as an external file")
+
+
 def _regular(fd: int, path: Path) -> os.stat_result:
     info = os.fstat(fd)
     if (

@@ -135,7 +135,12 @@ class Materials:
                 if exc.reason == Reason.UNCERTAIN:
                     raise
                 raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
-            return self._release(bundle, intent)
+            try:
+                return self._release(bundle, intent)
+            except Problem as exc:
+                raise Problem(
+                    Reason.UNCERTAIN, "Verify bundle and catalog registration", step.target
+                ) from exc
         return self.models.perform(step, intent)
 
     def recover(self, step: Step, intent: str) -> Options:

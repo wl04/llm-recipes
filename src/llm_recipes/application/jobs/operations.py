@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Snapshot
-from llm_recipes.application.jobs import Admission, Journal, Submissions, Worker
+from llm_recipes.application.jobs import Admission, Journal, Submissions, Worker, unpublished_bundle
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 
 
@@ -97,6 +97,15 @@ class Controls:
         job = self.inspect_job(job_id)
 
         def probe(step: Step, intent: str) -> Progress | None:
+            if step.kind == "materialize-bundle" and job.cancel_requested:
+                proof = unpublished_bundle(step, intent)
+                for approved, progress in zip(job.review.steps, job.progress, strict=True):
+                    if (
+                        approved == step
+                        and progress.state == "uncertain"
+                        and progress.outputs == proof
+                    ):
+                        return Progress("cancelled", "Bundle not published", outputs=proof)
             try:
                 evidence = self.recover_effect(step, intent)
             except Problem as exc:
