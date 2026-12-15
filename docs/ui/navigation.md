@@ -40,6 +40,7 @@ flowchart LR
     v_results["Results"]
     v_review["Review"]
     v_runtimes["Runtimes"]
+    v_storage["Storage"]
     v_versions["Versions"]
     v_artifacts -->|"? Help"| v_help
     v_artifacts -->|"More…"| v_more
@@ -141,6 +142,9 @@ flowchart LR
     v_models -->|"Variants…"| v_artifacts
     v_instances -->|"Verify inference…"| v_review
     v_runtimes -->|"Versions…"| v_versions
+    v_storage -->|"Help"| v_help
+    v_storage -->|"Initialize"| v_profiles
+    v_storage -->|"Quit…"| v_quit
     v_versions -->|"Build only…"| v_review
     v_versions -->|"Build and verify…"| v_review
     v_versions -->|"? Help"| v_help
@@ -276,6 +280,7 @@ flowchart LR
 | guard | restore | results |
 | guard | restore | review |
 | guard | restore | runtimes |
+| guard | restore | storage |
 | guard | restore | versions |
 | help | help.back | artifacts |
 | help | help.back | benchmark |
@@ -300,6 +305,7 @@ flowchart LR
 | help | help.back | results |
 | help | help.back | review |
 | help | help.back | runtimes |
+| help | help.back | storage |
 | help | help.back | versions |
 | help | resize | guard |
 | instances | resize | guard |
@@ -446,6 +452,7 @@ flowchart LR
 | quit | quit.back | models |
 | quit | quit.back | profiles |
 | quit | quit.back | runtimes |
+| quit | quit.back | storage |
 | quit | resize | guard |
 | reconcile | reconcile.back | job |
 | reconcile | reconcile.confirm | job |
@@ -489,6 +496,10 @@ flowchart LR
 | runtimes | shell.quit | quit |
 | runtimes | shell.runtimes | runtimes |
 | runtimes | shell.versions | versions |
+| storage | resize | guard |
+| storage | storage.help | help |
+| storage | storage.initialize | profiles |
+| storage | storage.quit | quit |
 | versions | resize | guard |
 | versions | versions.back | runtimes |
 | versions | versions.build | review |

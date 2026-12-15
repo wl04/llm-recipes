@@ -60,7 +60,14 @@ def parser() -> Parser:
     root.add_argument("--data", type=Path, help="Absolute managed data path")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("paths", help="Show configured roots without creating them")
-    commands.add_parser("init", help="Explicitly initialize empty managed storage")
+    init = commands.add_parser("init", allow_abbrev=False, help="Initialize empty managed storage")
+    init.add_argument(
+        "--data",
+        dest="save_data",
+        type=Path,
+        metavar="PATH",
+        help="Save an absolute data directory for this new store",
+    )
     releases = commands.add_parser("launcher", help="Manage the offline launcher installation")
     kits = releases.add_subparsers(dest="action", required=True)
     kits.add_parser("status", help="Verify active and previous packages")
@@ -197,11 +204,28 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
     from llm_recipes.application.contracts import Request, Workspace
     from llm_recipes.bootstrap import launcher
 
-    app = launcher(options.data, options.offline, authority=authority)
+    save_data = options.save_data if options.command == "init" else None
+    if save_data is not None and options.data is not None:
+        raise Problem(Reason.INVALID, "Specify --data only once, after init to save the location")
+    app = launcher(save_data or options.data, options.offline, authority=authority)
     if options.command == "tui":
         if options.json:
             raise Problem(Reason.INVALID, "Interactive mode does not produce JSON")
         from llm_recipes.tui.app import LauncherApp
+        from llm_recipes.tui.storage import StorageApp
+
+        try:
+            app.store.require_empty()
+        except Problem:
+            # Registered and ambiguous stores use the normal identity and recovery checks.
+            pass
+        else:
+            setup = app.storage_setup()
+            chooser = StorageApp(app.store.roots.data, setup.preview, setup.initialize)
+            chooser.run()
+            if chooser.selected is None:
+                return {}
+            app = launcher(chooser.selected, options.offline, authority=app.store.authority)
 
         try:
             ui = LauncherApp(
@@ -222,6 +246,8 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
     if options.command == "paths":
         return {key: str(path) for key, path in asdict(app.store.roots).items()}
     if options.command == "init":
+        if save_data is not None:
+            return {"store": app.storage_setup().initialize()}
         return {"store": app.store.initialize()}
     if options.command == "launcher":
         from llm_recipes.infrastructure.releases import activation

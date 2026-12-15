@@ -3,6 +3,7 @@ from xml.etree import ElementTree
 
 import pytest
 from rich.cells import cell_len
+from textual.app import App
 from textual.widgets import DataTable, Input, TabbedContent
 
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
@@ -29,13 +30,13 @@ class Catalog(Inventory):
         return Snapshot(scope, self.store, "1", 5, self.rows)
 
 
-def rendered(app: LauncherApp) -> str:
+def rendered(app: App[None]) -> str:
     svg = ElementTree.fromstring(app.export_screenshot())
     nodes = svg.iter("{http://www.w3.org/2000/svg}text")
     return "".join(node.text or "" for node in nodes).replace("\xa0", " ")
 
 
-def check_bar(app: LauncherApp) -> None:
+def check_bar(app: App[None]) -> None:
     bar = app.screen.query_one(ActionBar)
     assert bar.region.height == 2
     screen = rendered(app)

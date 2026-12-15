@@ -22,6 +22,7 @@ def test_check_rejects_stale_and_missing_screenshots_without_writing(tmp_path: P
     assert stale.read_text() == "old"
     assert {path.name for path in tmp_path.glob("*.svg")} == {"logs.svg"}
     for name in (
+        "storage",
         "first-launch",
         "dashboard",
         "preparation",

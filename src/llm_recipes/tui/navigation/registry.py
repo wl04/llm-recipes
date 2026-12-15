@@ -26,7 +26,7 @@ INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
 DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
-VIEWS = (*ROOTS, *DIALOGS, "guard")
+VIEWS = ("storage", *ROOTS, *DIALOGS, "guard")
 
 
 class Placement(StrEnum):
@@ -114,6 +114,14 @@ class Action:
         if current.blocked and self.placement != Placement.BACK:
             return "Resize to continue"
         if self.requires_row and current.row_reason:
+            return current.row_reason
+        if (
+            self.owner == "storage"
+            and "recovery" in current.actions
+            and self.command in ("edit", "reset")
+        ):
+            return current.row_reason
+        if self.id == "storage.initialize":
             return current.row_reason
         if self.id == "shell.logs" and "logs" not in current.actions:
             return "Logs unavailable. Refresh to check instance identity and access."
@@ -354,7 +362,55 @@ WORKSPACE_ACTIONS = (
 )
 
 
+STORAGE_ACTIONS = (
+    Action(
+        "storage.cancel",
+        "storage",
+        "Cancel",
+        "escape",
+        Placement.BACK,
+        "first run",
+        command="cancel",
+        returns="exit",
+        recovery="Reopen launcher",
+    ),
+    Action(
+        "storage.initialize",
+        "storage",
+        "Initialize",
+        "ctrl+s",
+        Placement.PRIMARY,
+        "first run",
+        destination="profiles",
+        returns="enter launcher",
+        recovery="Check storage and retry",
+    ),
+    Action(
+        "storage.edit",
+        "storage",
+        "Change location",
+        "f2",
+        Placement.PRIMARY,
+        "first run",
+        command="edit",
+        recovery="Edit the data path",
+    ),
+    Action(
+        "storage.reset",
+        "storage",
+        "Reset path",
+        "ctrl+r",
+        Placement.PRIMARY,
+        "first run",
+        command="reset",
+        recovery="Restore proposed path",
+    ),
+    _open("help", "Help", "ctrl+p", Placement.PRIMARY, "storage"),
+    _open("quit", "Quit…", "ctrl+q", Placement.HELP, "storage"),
+)
+
 ACTIONS = (
+    *STORAGE_ACTIONS,
     *(_tab(scope, number) for number, scope in enumerate(Workspace, 1)),
     *(_back(dialog) for dialog in DIALOGS),
     *WORKSPACE_ACTIONS,
@@ -594,7 +650,7 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
                     result.update((view, item.id, src) for src in origins)
                 else:
                     result.add((view, item.id, origin))
-    for view in (*ROOTS, *DIALOGS):
+    for view in ("storage", *ROOTS, *DIALOGS):
         result.update(((view, "resize", "guard"), ("guard", "restore", view)))
     return tuple(sorted(result))
 
@@ -638,6 +694,10 @@ def _destination(item: Action) -> Action:
 
 def _validate_route(item: Action) -> None:
     owner = item.owner
+    if owner == "storage":
+        if item not in STORAGE_ACTIONS:
+            raise ValueError(f"Invalid startup action: {item.id}")
+        return
     if owner not in ("shell", *DIALOGS, "guard") or not re.fullmatch(
         rf"{owner}\.[a-z][a-z0-9_]*", item.id
     ):
@@ -722,7 +782,7 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
         if f"{dialog}.back" not in ids:
             raise ValueError(f"Missing safe exit: {dialog}")
     # Only forward routes can establish reachability, never a guard restore or Back.
-    reachable = {"profiles"}
+    reachable = {"storage", "profiles"}
     while True:
         destinations = {
             item.destination

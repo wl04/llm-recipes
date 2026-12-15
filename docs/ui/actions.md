@@ -213,6 +213,12 @@
 | shell.variants | Variants… | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
 | shell.verify | Verify inference… | shell | selection | h | secondary | review | origin | Refresh inventory |
 | shell.versions | Versions… | shell | selection | v | secondary | versions | origin | Refresh inventory |
+| storage.cancel | Cancel | storage | first run | escape | back | cancel | exit | Reopen launcher |
+| storage.edit | Change location | storage | first run | f2 | primary | edit | stay | Edit the data path |
+| storage.help | Help | storage | dialog | ctrl+p | primary | help | origin | Back |
+| storage.initialize | Initialize | storage | first run | ctrl+s | primary | profiles | enter launcher | Check storage and retry |
+| storage.quit | Quit… | storage | dialog | ctrl+q | help | quit | origin | Back |
+| storage.reset | Reset path | storage | first run | ctrl+r | primary | reset | stay | Restore proposed path |
 | versions.authenticate | Authenticate and inspect | versions | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | versions.back | Back | versions | dialog | escape | back | back | origin | Restore focus |
 | versions.build | Build only… | versions | form | b | secondary | review | origin | Check selection |

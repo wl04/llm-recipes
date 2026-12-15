@@ -25,7 +25,15 @@ The printed value is the SHA-256 of the exact `release.json` bytes. Record it as
 
 ### Choose storage before initialization
 
-Run `"$bootstrap" paths`. Check the XDG configuration, state, data and cache roots. The database is `launcher.sqlite3` under state. Models, runtime bundles, conversions, optional benchmark installation and reports use data. Set `LLM_RECIPES_DATA` to an absolute path **before** initialization if needed. Keep the same environment for subsequent commands. See [path precedence](commands.md).
+Run `"$bootstrap" paths` to inspect the XDG roots. The database is `launcher.sqlite3` under state. Managed models, runtime bundles, conversions, the optional benchmark installation and reports use data. Configuration, state and cache stay in their standard locations.
+
+Choose **one** setup method:
+
+- Run `"$bootstrap" tui` for a new store. Check the proposed path, filesystem and free space. These describe the nearest existing directory, not a reservation. Verify that the intended drive is mounted. Use `F2` to edit the path, `Enter` in the field to check again, or `Ctrl+R` to reset it. Select **Initialize** (`Ctrl+S`) to save the path and open Profiles. `Esc` cancels without writing. An existing or incomplete store bypasses this screen.
+- Run `"$bootstrap" init` to use the current [path configuration](commands.md) without writing settings.
+- Run `"$bootstrap" init --data /mnt/ai/llm-recipes` to save an absolute location without opening the terminal UI.
+
+The chooser and `init --data` save the `data` key in `settings.toml` under the XDG configuration root. They do not overwrite an existing file. If the settings disagree, inspect them before initialization. Unset a conflicting `LLM_RECIPES_DATA` override. Check `"$bootstrap" paths` after setup. If the store was initialized but saving settings was interrupted, verify the selected path and retry `init --data` with **that same path**. Never delete a registration to retry.
 
 The authority is `.llm-recipes-authority` in the account home from the system user database. Changing `HOME`, XDG variables or `--data` does not create a second authority. Never move or copy the database, authority or managed directories to bypass a conflict. Restore the registered paths and permissions instead. Use empty, distinct physical directories, not symlinks, with private state and data (`0700`). Use a filesystem with advisory locks, hard links, user extended attributes and Linux no-replace rename. Keep other writers away from this storage.
 
@@ -90,7 +98,8 @@ These examples use synthetic data, not workstation results:
 
 | Screen | What to check |
 | --- | --- |
-| [First launch](ui/screens/first-launch.svg) | Empty store and first action |
+| [Storage setup](ui/screens/storage.svg) | Selected directory, filesystem and available space |
+| [First profile](ui/screens/first-launch.svg) | Empty store and first action |
 | [Dashboard](ui/screens/dashboard.svg) | Selected profile and readiness |
 | [Preparation](ui/screens/preparation.svg) | Prerequisites, costs and decision |
 | [Running Job](ui/screens/running-job.svg) | Progress at 80 columns |

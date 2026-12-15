@@ -128,6 +128,42 @@ def smoke(work: Path) -> None:
         "import sys; from pathlib import Path; from llm_recipes.cli import main; "
         "raise SystemExit(main(sys.argv[1:], authority=Path.home()/'test-authority'))"
     )
+    run(
+        python,
+        "-I",
+        "-c",
+        """
+import asyncio
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from llm_recipes.cli import main
+from llm_recipes.infrastructure.paths import Roots
+from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.storage import StorageApp
+
+async def choose(app):
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.field.value = str(selected)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.press('ctrl+s')
+        await app.workers.wait_for_complete()
+
+with TemporaryDirectory(dir=Path.home()) as account:
+    os.environ['HOME'] = account
+    selected = Path(account) / 'models'
+    authority = Path(account) / 'authority'
+    with patch.object(StorageApp, 'run', lambda app: asyncio.run(choose(app))), \\
+         patch.object(LauncherApp, 'run') as opened:
+        assert main(['--offline', 'tui'], authority=authority) == 0
+        opened.assert_called_once()
+    assert Roots.resolve().data == selected
+    assert main(['init', '--data', str(selected)], authority=authority) == 0
+    assert main(['jobs', 'list'], authority=authority) == 0
+""",
+    )
     first = run(python, "-I", "-c", isolated, "init", "--json")
     second = run(python, "-I", "-c", isolated, "init", "--json")
     assert first == second
@@ -159,6 +195,8 @@ def smoke(work: Path) -> None:
     assert run(shim, "--version") == run(cli, "--version")
     assert run(shim, "--help") == run(cli, "--help")
     assert run(shim, "init", "--json") == first
+    assert run(shim, "init", "--data", paths["result"]["data"], "--json") == first
+    assert (home / ".config/llm-recipes/settings.toml").is_file()
     assert '"jobs":[]' in run(shim, "jobs", "list", "--json")
     assert trusted in run(shim, "launcher", "status", "--json")
     assert trusted in run(shim, "launcher", "uninstall", "--current", trusted, "--json")

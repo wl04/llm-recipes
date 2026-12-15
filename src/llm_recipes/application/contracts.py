@@ -2,9 +2,22 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol
 
 from llm_recipes.domain.contracts import Options, Reason, Review, Scalar, digest
+
+
+@dataclass(frozen=True, slots=True)
+class StorageLocation:
+    """The nearest existing directory identifies the filesystem before creation."""
+
+    path: Path
+    available: int
+    filesystem: str | None
+    ancestor: Path
+    device: int
+    inode: int
 
 
 class Workspace(StrEnum):

@@ -2,6 +2,8 @@
 
 `llm-recipes` and `python -m llm_recipes` use the same parser. `--help` lists available commands. Put global `--offline`, `--json` and `--data PATH` before a command. `paths` reports effective roots without initializing storage. The data path overrides `LLM_RECIPES_DATA`, then the `data` string in `settings.toml` under the XDG configuration root. A path is not an ownership receipt.
 
+For a new store, `llm-recipes tui` offers interactive storage setup. `llm-recipes init --data PATH` saves the absolute path in `settings.toml` without prompting. `llm-recipes init` uses the effective roots without editing settings. The global `llm-recipes --data PATH init` override applies to that invocation only; repeat it on future commands unless the saved configuration resolves to the same path. Do not combine the two options. No form of `init` relocates a registered store. See [storage setup](operator-guide.md#choose-storage-before-initialization).
+
 Run `llm-recipes tui` for the [interactive workspaces](ui/navigation.md). See the [action reference](ui/actions.md) for shortcuts, destinations and recovery paths.
 
 Exit status: 0 success, 2 invalid input, 3 blocked or unavailable, 4 uncertain effect, 5 confirmed failure. JSON output is one object with `schema: 1` and either `result` or `error` (`reason`, `resource`, `detail`, `remedy`). Human diagnostics go to stderr. Help and version are plain text. Never include credentials in commands or request documents.
@@ -12,7 +14,7 @@ Reviewed Jobs default to preview. To submit, repeat the same arguments with `--a
 
 | Intent | Syntax |
 | --- | --- |
-| Storage and inspection | `init`, `doctor [--profile ID]`, `tui` |
+| Storage and inspection | `init [--data PATH]`, `doctor [--profile ID]`, `tui` |
 | Models | `models list`, `models scan PATH`, `models add PATH [--variant FINGERPRINT]`, `models copy PATH [--variant FINGERPRINT]`, `models acquire MANIFEST.json`, `models pin-projector MANIFEST.json` |
 | Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes versions FAMILY`, `runtimes compare RELEASE`, `runtimes build RELEASE`, `runtimes provision RELEASE`, `runtimes verify RELEASE --installation ID --profile PROFILE` |
 | Profiles | `profiles list`, `profiles devices`, `profiles show ID`, `profiles create`, `profiles edit ID --revision N`, `profiles duplicate ID --revision N --name NAME`, `profiles remove ID --revision N`, `profiles export ID --output FILE`, `profiles import FILE` |

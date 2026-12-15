@@ -11,16 +11,27 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from textual.app import App
+
 from llm_recipes.application import removal
 from llm_recipes.application.benchmarking.workspace import Performance
 from llm_recipes.application.catalog import Kind, Resource
-from llm_recipes.application.contracts import JobState, Progress, Request, Row, Snapshot, Workspace
+from llm_recipes.application.contracts import (
+    JobState,
+    Progress,
+    Request,
+    Row,
+    Snapshot,
+    StorageLocation,
+    Workspace,
+)
 from llm_recipes.application.profiles.workspace import Welcome
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Reason, Review, Step, canonical
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.inventory import Target
 from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.storage import StorageApp
 from llm_recipes.tui.workspaces.jobs import detail
 from llm_recipes.tui.workspaces.manage import LABELS
 from llm_recipes.tui.workspaces.results import Results
@@ -119,7 +130,7 @@ class SampleReports:
         raise AssertionError("Read-only screenshots")
 
 
-def screenshot(app: LauncherApp, *labels: str) -> bytes:
+def screenshot(app: App[None], *labels: str) -> bytes:
     check_bar(app)
     text = " ".join(rendered(app).split())
     for label in labels:
@@ -134,6 +145,19 @@ def screenshot(app: LauncherApp, *labels: str) -> bytes:
 
 async def capture(root: Path) -> dict[str, bytes]:
     images: dict[str, bytes] = {}
+    location = StorageLocation(
+        Path("/mnt/ai/llm-recipes"), 604 << 30, "ext4", Path("/mnt/ai"), 1, 2
+    )
+
+    def refuse_initialization(selected: StorageLocation) -> str:
+        raise AssertionError("Read-only screenshots")
+
+    chooser = StorageApp(location.path, lambda _: location, refuse_initialization)
+    async with chooser.run_test(size=(80, 24)) as pilot:
+        await chooser.workers.wait_for_complete()
+        chooser.query_one("#storage-initialize").focus()
+        await pilot.pause()
+        images["storage"] = screenshot(chooser, "604.0 GiB", "ext4", "Initialize", "Cancel")
     backend = launcher(
         None, False, authority=root / "authority", host=Hardware(root), run=External()
     )

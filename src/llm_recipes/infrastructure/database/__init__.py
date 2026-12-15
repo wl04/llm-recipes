@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from llm_recipes.application.contracts import StorageLocation
 from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.paths import Roots
@@ -78,6 +79,40 @@ def _atomic(db: sqlite3.Connection) -> Iterator[None]:
     finally:
         if db.in_transaction:
             db.execute("ROLLBACK")
+
+
+@contextmanager
+def _initialization(*, persistent: bool) -> Iterator[None]:
+    """After claiming the authority, an error is not permission to select a new path."""
+    try:
+        yield
+    except (Problem, OSError, sqlite3.Error) as exc:
+        if not persistent:
+            raise
+        raise Problem(
+            Reason.UNCERTAIN,
+            "Storage initialization may be incomplete",
+            remedy="Check registration and settings before retrying init --data with the same path",
+        ) from exc
+
+
+def _require_location(location: StorageLocation, path: Path, *, created: bool = False) -> None:
+    try:
+        ancestor = location.ancestor.lstat()
+        matches = (
+            path == location.path
+            and path.is_relative_to(location.ancestor)
+            and stat.S_ISDIR(ancestor.st_mode)
+            and (ancestor.st_dev, ancestor.st_ino) == (location.device, location.inode)
+        )
+        if created:
+            matches = matches and path.lstat().st_dev == location.device
+        elif location.ancestor != path:
+            matches = matches and not path.exists()
+    except FileNotFoundError:
+        matches = False
+    if not matches:
+        raise Problem(Reason.CHANGED, "Storage changed; check the location again")
 
 
 @dataclass(frozen=True)
@@ -194,36 +229,84 @@ class Store:
             ):
                 raise Problem(Reason.INVALID, "Overlapping or noncanonical storage roots")
 
-    def initialize(self) -> str:
+    def require_empty(self) -> None:
+        """A missing authority alone does not prove this is a new store."""
+        self._validate_roots()
+        with _errors():
+            try:
+                self.authority.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise Problem(Reason.CONFLICT, "Authority already exists; inspect storage")
+            for root in (self.roots.state, self.roots.data):
+                try:
+                    _identity(root)
+                except FileNotFoundError:
+                    continue
+                if any(root.iterdir()):
+                    raise Problem(Reason.CONFLICT, "Choose an empty directory for launcher storage")
+
+    def initialize(self, *, location: StorageLocation | None = None) -> str:
         """Explicitly claim empty storage. Never resume incomplete initialization implicitly."""
         self._validate_roots()
         with _errors():
-            if self.authority.exists():
+            if location is None and self.authority.exists():
                 return self.identity()
-            for root in (self.roots.state, self.roots.data):
-                if root.exists() and any(root.iterdir()):
-                    raise Problem(Reason.CONFLICT, "Refusing to adopt an existing directory")
+            self.require_empty()
+            if location:
+                _require_location(location, self.roots.data)
             _create_parents(self.authority)
             self.authority.mkdir(mode=0o700)
-            with self._guard(True) as fd:
+            with _initialization(persistent=location is not None), self._guard(True) as fd:
+                if location:
+                    _require_location(location, self.roots.data)
                 for root in (self.roots.state, self.roots.data):
                     _create_parents(root)
                     root.mkdir(mode=0o700, exist_ok=True)
                     _identity(root)
                     if any(root.iterdir()):
                         raise Problem(Reason.CONFLICT, "Storage no longer empty")
+                data_identity = _identity(self.roots.data)
+                if location:
+                    _require_location(location, self.roots.data, created=True)
                 self.path.touch(mode=0o600, exist_ok=False)
                 store = str(uuid4())
                 with self._connect(write=True) as db, _atomic(db):
                     initialize_schema(db, store)
                 record = {**self._scope(), "store": store}
+                if record["data"] != data_identity:
+                    raise Problem(Reason.CHANGED, "Storage changed during initialization")
                 record_fd = os.open(self.registration, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(record_fd, "w", encoding="utf-8") as stream:
                     stream.write(canonical(record))
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.fsync(fd)
+                if self._registered() != store:
+                    raise Problem(Reason.CHANGED, "Registration changed during initialization")
                 return store
+
+    def sync_registration(self, expected: str) -> None:
+        """Retry both syncs under the shared admission used by installed clients."""
+        with self._guard(False) as directory:
+            if self._registered() != expected:
+                raise Problem(Reason.CHANGED, "Store changed before saving settings")
+            with _initialization(persistent=True):
+                fd = os.open(
+                    self.registration.name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=directory,
+                )
+                try:
+                    if not os.path.samestat(os.fstat(fd), self.registration.lstat()):
+                        raise Problem(Reason.CHANGED, "Registration replaced")
+                    os.fsync(fd)
+                    os.fsync(directory)
+                    if self._registered() != expected:
+                        raise Problem(Reason.CHANGED, "Registration changed while syncing")
+                finally:
+                    os.close(fd)
 
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:

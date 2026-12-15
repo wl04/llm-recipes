@@ -52,6 +52,7 @@ from llm_recipes.infrastructure.database.bindings import Bindings
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.database.jobs import Jobs
+from llm_recipes.infrastructure.database.setup import StorageSetup
 from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.infrastructure.diagnostics import target_checks
 from llm_recipes.infrastructure.docker import Docker
@@ -181,6 +182,9 @@ class Launcher:
     verifier: Verifier = field(default_factory=lambda: Verifier(_request))
     benchmark_process: Process | None = None
     tool_runner: Runner | None = None
+
+    def storage_setup(self) -> StorageSetup:
+        return StorageSetup(self.store)
 
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
