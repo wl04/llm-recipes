@@ -189,6 +189,7 @@ def test_tui_rechecks_changed_location_before_saving_and_allows_correction(
 
 
 @pytest.mark.parametrize("orphan", ["state", "data", "authority"])
+@pytest.mark.integration
 def test_tui_keeps_recovery_read_only_for_incomplete_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: External, orphan: str
 ) -> None:

@@ -35,6 +35,7 @@ def test_approval_refuses_mutable_input_sequence(field: str) -> None:
 
 
 @pytest.mark.parametrize("kind", ["fifo", "deep"])
+@pytest.mark.integration
 def test_paths_rejects_unsafe_settings_with_bounded_diagnostic(tmp_path: Path, kind: str) -> None:
     config = tmp_path / "config/llm-recipes/settings.toml"
     config.parent.mkdir(parents=True)
