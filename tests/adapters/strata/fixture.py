@@ -13,7 +13,8 @@ def _string(text: str) -> bytes:
 
 
 # All tensors occupy 32 bytes except the final Q8_0 matrix (68 bytes).
-_TENSORS = (
+type Tensor = tuple[str, int, tuple[int, ...]]
+TENSORS: tuple[Tensor, ...] = (
     ("token_embd.weight", 1, (4, 4)),
     ("output_norm.weight", 0, (8,)),
     ("blk.0.ffn_gate_inp.weight", 0, (4, 2)),
@@ -27,31 +28,37 @@ _TENSORS = (
     ("per_layer_token_embd.weight", 1, (4, 4)),
     ("blk.0.attn_q.weight", 8, (32, 2)),
 )
+DENSE_PREFIX: tuple[Tensor, ...] = (
+    ("blk.0.ffn_gate.weight", 0, (4, 2)),
+    ("blk.0.ffn_up.weight", 0, (4, 2)),
+    ("blk.0.ffn_down.weight", 0, (2, 4)),
+)
 _PAYLOAD = 11 * 32 + 68
 
 
-def gguf() -> bytes:
-    """Return two routing blocks with two experts each and one native dense matrix."""
+def gguf(*, tensors: tuple[Tensor, ...] = TENSORS, blocks: int = 2) -> bytes:
+    """Return two routing blocks with two experts each and one native dense matrix by default."""
     fields = {
         "general.architecture": "qwen4exp",
         "tokenizer.ggml.model": "gpt2",
         "qwen4exp.context_length": 131072,
-        "qwen4exp.block_count": 2,
+        "qwen4exp.block_count": blocks,
         "qwen4exp.expert_count": 2,
         "qwen4exp.embedding_length": 2560,
         "qwen4exp.attention.head_count": 20,
         "qwen4exp.attention.head_count_kv": 1,
     }
-    raw = struct.pack("<4sIQQ", b"GGUF", 3, len(_TENSORS), len(fields))
+    raw = struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(fields))
     for key, value in fields.items():
         raw += _string(key)
         if isinstance(value, str):
             raw += struct.pack("<I", 8) + _string(value)
         else:
             raw += struct.pack("<II", 4, value)
-    for i, (name, dtype, shape) in enumerate(_TENSORS):
+    for i, (name, dtype, shape) in enumerate(tensors):
         raw += _string(name) + struct.pack(f"<I{len(shape)}QIQ", len(shape), *shape, dtype, i * 32)
-    return raw + bytes(-len(raw) % 32 + _PAYLOAD)
+    payload = (len(tensors) - 1) * 32 + (68 if tensors[-1][1] == 8 else 32)
+    return raw + bytes(-len(raw) % 32 + payload)
 
 
 def write_pack(root: Path, files: tuple[ModelFile, ...], *, compat_bf16: bool = True) -> None:

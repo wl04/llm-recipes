@@ -67,8 +67,9 @@ def test_verify_outputs_requires_converted_storage_for_quantized_float_roles(
         ("qwen4exp.nextn_predict_layers", 1),
         ("qwen4exp.expert_count", 4),
         ("strata.dense.blk.0.attn_q.weight", "99:32:2"),
-        ("strata.expert.blk.0.ffn_gate_exps.weight", "0:1:999999:32"),
-        ("strata.expert.blk.0.ffn_gate_exps.weight", "0:1:64:31"),
+        ("strata.expert.blk.0.ffn_gate_exps.weight", "0:1:999999:32:4:2:2"),
+        ("strata.expert.blk.0.ffn_gate_exps.weight", "0:1:64:31:4:2:2"),
+        ("strata.expert.blk.0.ffn_gate_exps.weight", "0:1:64:32"),
     ],
 )
 def test_resolve_blocks_unsupported_or_inconsistent_source_layout_before_conversion(

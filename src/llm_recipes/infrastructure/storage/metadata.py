@@ -181,7 +181,7 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         raise invalid()
     names, types = set(), set()
     ranges: list[tuple[int, int]] = []
-    experts: dict[str, tuple[int, int, int]] = {}
+    experts: dict[str, tuple[int, int, int, tuple[int, ...]]] = {}
     dense: dict[str, str] = {}
     for _ in range(count):
         name, rank = reader.text(), reader.uint(4)
@@ -205,7 +205,7 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         length = math.prod(shape) // block * width
         ranges.append((offset, offset + length))
         if re.fullmatch(r"blk\.[0-9]+\.ffn_(gate|up|down)_exps\.weight", name):
-            experts[name] = (dtype, offset, length)
+            experts[name] = (dtype, offset, length, shape)
         elif arch == "qwen4exp" or (shard > 0 and arch is None):
             dense[f"strata.dense.{name}"] = ":".join(map(str, (dtype, *shape)))
     data_start = stream.tell() + (-stream.tell() % alignment)
@@ -228,8 +228,9 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         k: v for k, v in metadata.items() if not k.startswith("strata.") and k.endswith(keys)
     }
     selected.update(dense)
-    for name, (dtype, offset, length) in experts.items():
-        selected[f"strata.expert.{name}"] = f"{shard}:{dtype}:{data_start + offset}:{length}"
+    for name, (dtype, offset, length, shape) in experts.items():
+        span = (shard, dtype, data_start + offset, length, *shape)
+        selected[f"strata.expert.{name}"] = ":".join(map(str, span))
     facts = tuple(sorted(selected.items()))
     return Header("gguf", tuple(sorted(names)), tuple(sorted(types)), arch, shard, total, facts)
 

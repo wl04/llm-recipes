@@ -75,6 +75,7 @@ class ExpertTensor(NamedTuple):
     kind: int
     offset: int
     length: int
+    shape: tuple[int, int, int]
 
 
 class PackLayout(NamedTuple):
@@ -101,7 +102,7 @@ def _dense_kind(name: str, dtype: int, compat: bool) -> int | None:
 
 
 def _dense_tensors(
-    names: set[str], facts: dict[str, Scalar], count: int, compat: bool
+    names: set[str], facts: dict[str, Scalar], compat: bool
 ) -> tuple[DenseTensor, ...] | None:
     dense = []
     for name in sorted(names):
@@ -112,25 +113,41 @@ def _dense_tensors(
             return None
         dtype, *shape = map(int, value.split(":"))
         kind = _dense_kind(name, dtype, compat)
-        if kind is None or (name.endswith(".ffn_gate_inp.weight") and shape[1:] != [count]):
+        if kind is None:
             return None
         dense.append(DenseTensor(name, kind, tuple(shape)))
     return tuple(dense)
 
 
+def _dense_prefix(shapes: dict[str, tuple[int, ...]], blocks: int, width: int) -> bool:
+    for layer in range(blocks):
+        gate = shapes.get(f"blk.{layer}.ffn_gate.weight", ())
+        if (
+            len(gate) != 2
+            or gate[0] != width
+            or shapes.get(f"blk.{layer}.ffn_up.weight") != gate
+            or shapes.get(f"blk.{layer}.ffn_down.weight") != gate[::-1]
+        ):
+            return False
+    return True
+
+
 def _expert_tensor(files: tuple[ModelFile, ...], span: Scalar, count: int) -> ExpertTensor | None:
-    if not isinstance(span, str) or not re.fullmatch(r"(?:[0-9]{1,20}:){3}[0-9]{1,20}", span):
+    if not isinstance(span, str) or not re.fullmatch(r"(?:[0-9]{1,20}:){6}[0-9]{1,20}", span):
         return None
-    shard, kind, offset, length = map(int, span.split(":"))
+    shard, kind, offset, length, ne0, ne1, ne2 = map(int, span.split(":"))
     if (
         shard >= len(files)
         or (kind not in _FLOAT_KINDS and kind not in _QUANTIZED)
         or not length
         or length % count
         or offset + length > files[shard].size
+        or not ne0
+        or not ne1
+        or ne2 != count
     ):
         return None
-    return ExpertTensor(Path(files[shard].name).name, kind, offset, length)
+    return ExpertTensor(Path(files[shard].name).name, kind, offset, length, (ne0, ne1, ne2))
 
 
 def pack_layout(model: Variant, compat: bool) -> PackLayout | None:
@@ -161,8 +178,17 @@ def pack_layout(model: Variant, compat: bool) -> PackLayout | None:
     experts = {n for n in names if n.startswith("blk.") and n.endswith("_exps.weight")}
     if len(experts) != 3 * len(routers):
         return None
+    dense = _dense_tensors(names - experts - {"per_layer_token_embd.weight"}, facts, compat)
+    if not dense:
+        return None
+    shapes = {tensor.name: tensor.shape for tensor in dense}
+    width = shapes[f"blk.{routed.start}.ffn_gate_inp.weight"][0]
+    if not _dense_prefix(shapes, routed.start, width):
+        return None
     layers = []
     for layer in routed:
+        if shapes[f"blk.{layer}.ffn_gate_inp.weight"] != (width, count):
+            return None
         roles = []
         for role in ("gate", "up", "down"):
             name = f"blk.{layer}.ffn_{role}_exps.weight"
@@ -171,11 +197,16 @@ def pack_layout(model: Variant, compat: bool) -> PackLayout | None:
                 return None
             roles.append(tensor)
         gate, up, down = roles
-        if gate.kind != up.kind or gate.length != up.length:
+        if (
+            gate.kind != up.kind
+            or gate.length != up.length
+            or gate.shape != up.shape
+            or gate.shape[0] != width
+            or down.shape != (gate.shape[1], width, count)
+        ):
             return None
         layers.append((gate, up, down))
-    dense = _dense_tensors(names - experts - {"per_layer_token_embd.weight"}, facts, count, compat)
-    return PackLayout(dense, count, tuple(layers)) if dense else None
+    return PackLayout(dense, count, tuple(layers))
 
 
 @dataclass(frozen=True, slots=True)

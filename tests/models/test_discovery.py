@@ -41,7 +41,7 @@ def test_scan_uses_measured_shard_extents_instead_of_claimed_expert_offsets(tmp_
     (variant,) = inspect_local(path).variants
 
     facts = dict(variant.metadata)
-    assert facts[key] == f"0:1:{len(model) - 8}:8"
+    assert facts[key] == f"0:1:{len(model) - 8}:8:4"
     assert facts["qwen4exp.expert_count"] == 2
     assert facts["qwen4exp.nextn_predict_layers"] == 1
 

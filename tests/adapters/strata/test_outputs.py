@@ -6,8 +6,9 @@ import pytest
 from llm_recipes.adapters.strata import resolve, verify_outputs
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.domain.contracts import Problem
+from llm_recipes.infrastructure.storage.discovery import inspect_local
 
-from .fixture import write_pack
+from .fixture import DENSE_PREFIX, TENSORS, gguf, write_pack
 
 
 @pytest.mark.parametrize(
@@ -157,25 +158,27 @@ def test_verify_outputs_accepts_v4_shapes_and_narrowed_storage_with_dense_prefix
     def shift(text: str) -> str:
         return text.replace("blk.1.", "blk.2.").replace("blk.0.", "blk.1.")
 
-    metadata = dict(inputs.variant.metadata)
-    metadata["qwen4exp.block_count"] = 3
-    metadata["strata.dense.ple_conv1d.weight"] = "0:2:2:2"
-    tensors = (*map(shift, inputs.variant.tensors), "ple_conv1d.weight")
-    facts = tuple((shift(k), v) for k, v in metadata.items())
-    model = replace(inputs.variant, tensors=tensors, metadata=facts)
+    shifted = tuple((shift(name), dtype, shape) for name, dtype, shape in TENSORS)
+    tensors = (*DENSE_PREFIX, ("ple_conv1d.weight", 0, (2, 2, 2)), *shifted)
+    source = tmp_path / "prefix.gguf"
+    source.write_bytes(gguf(tensors=tensors, blocks=3))
+    (model,) = inspect_local(source).variants
     plan = resolve(replace(inputs, variant=model))
     (pack,) = plan.conversions
     write_pack(tmp_path, pack.files)
     index = tmp_path / "pack/index.txt"
     header, _, *rows = shift(index.read_text()).splitlines()
-    lines = [header.replace("v3", "v4"), "# align 64 pool 320 tensors 6"]
+    lines = [header.replace("v3", "v4"), "# align 64 pool 512 tensors 9"]
     for row in rows:
         fields = row.split()
         fields.insert(9, "0")
         lines.append(" ".join(fields))
     lines.append("ple_conv1d.weight 0 3 256 32 256 16 2 2 2 0 0 1" + " 0" * 7)
+    lines.append("blk.0.ffn_gate.weight 0 2 320 32 320 32 4 2 0 0 0 1" + " 0" * 7)
+    lines.append("blk.0.ffn_up.weight 0 2 384 32 384 32 4 2 0 0 0 1" + " 0" * 7)
+    lines.append("blk.0.ffn_down.weight 0 2 448 32 448 32 2 4 0 0 0 1" + " 0" * 7)
     index.write_text("\n".join(lines))
-    (tmp_path / "pack/dense.bin").write_bytes(bytes(288))
+    (tmp_path / "pack/dense.bin").write_bytes(bytes(480))
 
     assert not plan.assessment.compatibility.blockers
     verify_outputs(pack, tmp_path)
