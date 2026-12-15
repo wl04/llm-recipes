@@ -19,6 +19,7 @@ HEADINGS = {
     Workspace.MODELS: "Choose model variant",
     Workspace.RUNTIMES: "Choose runtime release",
     Workspace.PROFILES: "Choose replacement profile",
+    Workspace.JOBS: "Choose benchmark report",
 }
 
 
@@ -30,7 +31,7 @@ class ResourcePicker(ModalScreen[Target]):
     def __init__(self, snapshot: Snapshot, selected: Target | None = None) -> None:
         super().__init__(id="picker")
         if snapshot.scope not in HEADINGS:
-            raise Problem(Reason.INVALID, "Expected model variants, runtime releases or profiles")
+            raise Problem(Reason.INVALID, "Unsupported selection scope")
         self.heading = HEADINGS[snapshot.scope]
         options: list[Option] = []
         self.targets: list[Target | None] = []

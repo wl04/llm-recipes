@@ -24,7 +24,7 @@ CANDIDATES = Snapshot(
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
-@pytest.mark.parametrize("scope", [Workspace.MODELS, Workspace.RUNTIMES])
+@pytest.mark.parametrize("scope", [Workspace.MODELS, Workspace.RUNTIMES, Workspace.JOBS])
 def test_pick_returns_exact_identity_by_key_or_pointer_when_labels_collide(
     size: tuple[int, int],
     scope: Workspace,
