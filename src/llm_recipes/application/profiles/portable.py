@@ -191,13 +191,24 @@ def import_profile(profiles: Profiles, content: bytes) -> Imported:
                 blockers.append("Incomplete settings")
         except Problem:
             blockers.append("Incompatible runtime settings")
-    devices = [
-        g.claim
-        for g in profiles.devices()
-        if g.gfx == portable.gfx and g.vram_bytes >= portable.vram
-    ]
-    if len(devices) != 1:
-        blockers.append("Select one matching device" if devices else "No matching device")
+    try:
+        observed = profiles.devices()
+    except Problem as error:
+        if error.reason not in (
+            Reason.DENIED,
+            Reason.UNAVAILABLE,
+            Reason.UNSUPPORTED,
+            Reason.MISSING,
+        ):
+            raise
+        blockers.append(f"Device inspection {error.reason}")
+        devices = []
+    else:
+        devices = [
+            g.claim for g in observed if g.gfx == portable.gfx and g.vram_bytes >= portable.vram
+        ]
+        if len(devices) != 1:
+            blockers.append("Select one matching device" if devices else "No matching device")
     resolved = dict(local)
     if len(releases) == 1:
         resolved["release"] = releases[0]

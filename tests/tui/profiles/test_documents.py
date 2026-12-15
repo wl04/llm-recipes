@@ -6,6 +6,7 @@ from textual.widgets import Input, Static
 
 from llm_recipes.application.catalog import Kind
 from llm_recipes.bootstrap import launcher
+from llm_recipes.domain.contracts import Problem, Reason
 from tests.instances.external import External, Hardware
 from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
@@ -13,9 +14,11 @@ from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import check_bar, rendered
 
 
+@pytest.mark.parametrize("denied", [False, True])
 def test_import_preserves_missing_roles_without_creating_data_on_empty_offline_store(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    denied: bool,
 ) -> None:
     path = tmp_path / "portable.json"
     source, profile = selected(tmp_path, External())
@@ -23,6 +26,12 @@ def test_import_preserves_missing_roles_without_creating_data_on_empty_offline_s
     for kind in ("STATE", "CACHE", "CONFIG", "DATA"):
         monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path / "second" / kind))
     run = External()
+    if denied:
+
+        def refuse_probe(_host: Hardware) -> None:
+            raise Problem(Reason.DENIED, "Device inventory denied")
+
+        monkeypatch.setattr(Hardware, "gpus", refuse_probe)
     backend = launcher(
         tmp_path / "separate",
         True,
@@ -48,7 +57,11 @@ def test_import_preserves_missing_roles_without_creating_data_on_empty_offline_s
             text = str(app.screen.query_one("#profile-estimate", Static).content)
             assert "Missing model" in text
             assert "Missing runtime" in text
-            assert "gfx1201" in rendered(app)
+            if denied:
+                assert "Device inspection denied" in text
+                assert "No matching device" not in text
+            else:
+                assert "gfx1201" in rendered(app)
             assert not app.screen.query_one("#editor-save").display
             check_bar(app)
             await pilot.press("escape")
