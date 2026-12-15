@@ -34,7 +34,7 @@ The launcher and runtime bundles are separate. The supported bundles target Linu
 1. Run `llm-recipes tui`. On first launch, check the [storage location](docs/ui/screens/storage.svg) and available space. Accept the proposed directory or enter a new, empty absolute path. Select **Initialize** (`Ctrl+S`) to save it and open **Profiles**. `Esc` cancels without creating a store.
 2. In **Profiles**, press `n`. Use `Ctrl+L` to register a local model and `Ctrl+T` to install a trusted bundle. You can also manage them in **Models** and **Runtimes**.
 3. Choose the variant, release and device. Save with `Ctrl+S`. Review preparation with `p` and follow the work in **Jobs**. Check the exact launch with `g`.
-4. In **Instances**, inspect logs, connect, verify inference or stop the service. Monitor needs no benchmark tool. BetterBench is a separate, optional installation.
+4. In **Instances**, inspect logs, connect, verify inference or stop the service. You can [connect Pi to the running model](docs/clients/pi.md#connect-pi-to-a-local-model) with a separate approval. Monitor needs no benchmark tool. BetterBench is a separate, optional installation.
 
 For noninteractive setup, run `llm-recipes init` for the configured location or `llm-recipes init --data /mnt/ai/llm-recipes` to save a custom directory. Check `llm-recipes paths` before and after setup. Initialization does not move an existing store. See [storage and recovery](docs/operator-guide.md#choose-storage-before-initialization).
 

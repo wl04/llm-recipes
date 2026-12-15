@@ -61,7 +61,7 @@ Use the absolute command or put that directory on `PATH` after checking which co
 3. In **Models**, register an existing compatible local file or complete shard set. Choose external references to keep the files in place, or select a managed copy. Neither authorizes source deletion. Downloads require [explicit HTTPS pins](commands.md#local-registration-and-acquisition).
 4. In **Profiles**, create a [saved profile](commands.md#profiles-in-the-terminal). Check the device, port, served ID, context, model, settings and optional assets. Resolving a portable document or saving a profile does not start work.
 5. Review **Prepare**. Check transfers, reuse, conversions, memory, disk, access and blockers. Inspect any changes before approving. Follow the Job. Repeat the preview to check verified reuse. Start separately, then open the exact instance from its Job.
-6. Use Logs and Connect. **Ready** only confirms the expected model was advertised. **Verify** tests inference. **Monitor** observes host resources. **Benchmark** measures load and needs a [separate optional tool](commands.md#optional-benchmarks-and-reports). Local serving uses loopback; a bridge can still allow outbound traffic. Stop the selected service explicitly. A managed Pi binding survives Stop.
+6. Use Logs and Connect. **Ready** only confirms the expected model was advertised. **Verify** tests inference. **Monitor** observes host resources. **Benchmark** measures load and needs a [separate optional tool](commands.md#optional-benchmarks-and-reports). Local serving uses loopback; a bridge can still allow outbound traffic. Stop the selected service explicitly. A managed [Pi binding](clients/pi.md#configure-a-running-instance) survives Stop.
 
 ## Recovery
 

@@ -121,7 +121,7 @@ Review `start PROFILE --dry-run` after preparation. Check the image, mounts, arg
 
 Use `connect INSTANCE` for live identity-checked discovery and curl and Python examples. `logs INSTANCE` reads a bounded tail. The launcher hides sensitive lines and ambiguous structured fragments because a tail can start mid-record. Do not send credentials to a runtime or share unreviewed logs. In **Instances**, Enter opens Logs; Back returns without stopping. A reviewed `stop INSTANCE` acts on the original launch even after a profile edit. Do not retry an uncertain start: reconcile its Job.
 
-Pi is optional. `clients pi INSTANCE` reviews a separate change to `~/.pi/agent/models.json` under the account home. The parent directory must be private. Do not run concurrent unmanaged editors. Existing unrelated providers are preserved. A private backup can contain secrets. Protect it as carefully as the original. The stable provider key is `llm-recipes-PORT`.
+[Pi setup](clients/pi.md#connect-pi-to-a-local-model) is optional. `clients pi INSTANCE` reviews a separate change to `~/.pi/agent/models.json` under the account home. The parent directory must be private. Do not run concurrent unmanaged editors. Existing unrelated providers are preserved. A private backup can contain secrets. Protect it as carefully as the original. The stable provider key is `llm-recipes-PORT`.
 
 A managed reservation survives Stop. Inspect `endpoints list` for the current revision. Release removes the managed provider before freeing the port. Rebind requires a different prepared service on the same port and an explicit review. Reconcile an interrupted edit before reusing the port. These reservations constrain the launcher, not unrelated host processes. Recheck live identity before use.
 
