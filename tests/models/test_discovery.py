@@ -28,6 +28,31 @@ def test_scan_finds_verified_variants_without_inferring_format_from_name(tmp_pat
     assert scan.blockers == ()
 
 
+@pytest.mark.parametrize(
+    ("code", "label", "elements", "width"),
+    [
+        (18, "IQ3_XXS", 256, 98),
+        (20, "IQ4_NL", 32, 18),
+        (21, "IQ3_S", 256, 110),
+        (23, "IQ4_XS", 256, 136),
+    ],
+)
+def test_scan_checks_exact_importance_quantized_block_size(
+    tmp_path: Path, code: int, label: str, elements: int, width: int
+) -> None:
+    source = tmp_path / "model.gguf"
+    raw = gguf("tiny", dtype=code, elements=elements, payload=width)
+    source.write_bytes(raw)
+
+    scanned = inspect_local(source)
+
+    assert scanned.variants[0].quantization == (label,)
+    source.write_bytes(raw[:-1])
+    with pytest.raises(Problem) as error:
+        inspect_local(source)
+    assert error.value.reason == Reason.INVALID
+
+
 def test_scan_combines_split_tensors_and_reports_missing_shard(tmp_path: Path) -> None:
     (tmp_path / "one").write_bytes(gguf("tiny", shard=0, count=2))
 

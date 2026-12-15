@@ -10,7 +10,14 @@ def _text(text: str) -> bytes:
 
 
 def gguf(
-    architecture: str, *, tensor: str = "weight", shard: int = 0, count: int = 1, dtype: int = 0
+    architecture: str,
+    *,
+    tensor: str = "weight",
+    shard: int = 0,
+    count: int = 1,
+    dtype: int = 0,
+    elements: int = 4,
+    payload: int | None = None,
 ) -> bytes:
     header = (
         struct.pack("<4sIQQ", b"GGUF", 3, 1, 4)
@@ -25,9 +32,10 @@ def gguf(
         + _text("split.count")
         + struct.pack("<IH", 2, count)
         + _text(tensor)
-        + struct.pack("<IQIQ", 1, 4, dtype, 0)
+        + struct.pack("<IQIQ", 1, elements, dtype, 0)
     )
-    return header + bytes(-len(header) % 32) + bytes(8 if dtype == 1 else 16)
+    size = payload if payload is not None else (8 if dtype == 1 else 16)
+    return header + bytes(-len(header) % 32) + bytes(size)
 
 
 def safetensors(tensor: str) -> bytes:
