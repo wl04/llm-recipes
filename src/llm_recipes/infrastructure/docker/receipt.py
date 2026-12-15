@@ -2,11 +2,19 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from llm_recipes.application.contracts import InstanceKey
+from llm_recipes.application.contracts import GPU, InstanceKey
 from llm_recipes.domain.contracts import Problem, Reason
-from llm_recipes.infrastructure.docker.policy import ENVIRONMENT, LABEL, SCRATCH, Engine, Launch
+from llm_recipes.domain.json_input import document
+from llm_recipes.infrastructure.docker.policy import (
+    ENVIRONMENT,
+    LABEL,
+    SCRATCH,
+    Engine,
+    Launch,
+    Mount,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +31,13 @@ class Creation:
     launch: Launch
     container: str
 
+    @classmethod
+    def restore(cls, engine: str, launch: str, operation: str, container: str) -> Creation:
+        if not re.fullmatch("[a-f0-9]{64}", container):
+            raise Problem(Reason.INVALID, "Expected a full container ID")
+        scope, command = restore_launch(engine, launch, operation)
+        return cls(scope, command, container)
+
     @property
     def instance(self) -> InstanceKey:
         return InstanceKey(self.engine.endpoint, self.engine.daemon, self.container)
@@ -30,6 +45,33 @@ class Creation:
     @property
     def claim(self) -> str:
         return f"docker:{self.engine.daemon}:{self.container}"
+
+
+def restore_launch(engine: str, launch: str, operation: str) -> tuple[Engine, Launch]:
+    """Restore only canonical, approved commands. The operation label comes from durable intent."""
+    document(launch.encode())
+    document(engine.encode())
+    try:
+        raw = json.loads(launch)
+        scope = Engine(**json.loads(engine))
+        raw["command"] = tuple(raw["command"])
+        raw["mounts"] = tuple(Mount(**item) for item in raw["mounts"])
+        if raw["gpu"] is not None:
+            hardware = raw["gpu"]
+            hardware["groups"] = tuple(hardware["groups"])
+            raw["gpu"] = GPU(**hardware)
+        command = Launch(**raw)
+        if (
+            scope.route not in ("direct", "cached")
+            or command.operation not in ("0" * 32, operation)
+            or dict(command.step(scope).inputs) != {"engine": engine, "launch": launch}
+        ):
+            raise Problem(Reason.CHANGED, "Launch approval changed")
+        bound = replace(command, operation=operation)
+        bound.step(scope)
+    except (KeyError, ValueError, TypeError, AttributeError) as error:
+        raise Problem(Reason.INVALID, "Invalid launch record") from error
+    return scope, bound
 
 
 def _require(matches: bool) -> None:

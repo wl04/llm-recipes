@@ -8,14 +8,26 @@ from typing import Literal
 
 from llm_recipes.application.diagnostics import Check
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.docker.policy import LABEL, Launch, Mount, Route
 from llm_recipes.infrastructure.docker.policy import Engine as Engine
-from llm_recipes.infrastructure.docker.policy import Launch, Mount, Route
 from llm_recipes.infrastructure.docker.receipt import Container, Creation, parse
 from llm_recipes.infrastructure.hardware import GPU
 from llm_recipes.infrastructure.processes import Result, Runner
 
 _SUDO = ("/usr/bin/sudo", "-n", "-N", "--")
 _SOCKET = "unix:///var/run/docker.sock"
+
+
+def _safe_log(line: str) -> str:
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
+    text = "".join(c for c in text if c.isprintable())
+    if re.search(
+        r"(?i)authorization|bearer\s|api[ _-]?key|passw(?:or)?d|secret|token\s*[:=]|"
+        r"(?:hf_|sk-|ghp_)[a-z0-9_-]{5,}|https?://[^\s]+[@?]|cookie\s*:",
+        text,
+    ):
+        return "[redacted]"
+    return text[:4096]
 
 
 def _read(result: Result, resource: str = "docker") -> str:
@@ -165,6 +177,35 @@ class Docker:
                 "Reconcile the operation label before continuing",
             ) from error
         return Creation(engine, launch, identity)
+
+    def recover(self, engine: Engine, launch: Launch) -> Creation:
+        launch.step(engine)
+        matches = self._query(
+            engine,
+            "container",
+            "ls",
+            "--all",
+            "--quiet",
+            "--no-trunc",
+            "--filter",
+            f"label={LABEL}={launch.operation}",
+        ).splitlines()
+        if len(matches) != 1:
+            raise Problem(Reason.UNCERTAIN, "No unique container for this operation")
+        self.inspect(engine, matches[0], launch)
+        return Creation(engine, launch, matches[0])
+
+    def logs(self, creation: Creation, limit: int) -> tuple[str, ...]:
+        if type(limit) is not int or not 1 <= limit <= 2000:
+            raise Problem(Reason.INVALID, "Expected 1 to 2000 log lines")
+        engine, container = creation.engine, creation.container
+        self.inspect(engine, container, creation.launch)
+        self._require(engine)
+        result = self._command(engine.route, "container", "logs", "--tail", str(limit), container)
+        _read(result, container)
+        self.inspect(engine, container, creation.launch)
+        lines = result.out.splitlines() + result.err.splitlines()
+        return tuple(_safe_log(line) for line in lines[-limit:])
 
     def start(self, creation: Creation) -> None:
         self._transition(creation, "start")
