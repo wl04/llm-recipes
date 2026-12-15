@@ -21,11 +21,11 @@ ActionButton {
     min-width: 0; height: 1; min-height: 1; padding: 0; margin: 0;
     border: none; background: $boost; color: $text; text-style: bold;
 }
-ActionButton:focus { background: $primary; color: $text-primary; text-style: reverse underline; }
+ActionButton:focus { background: $foreground; color: auto; text-style: bold underline; }
 ActionButton:disabled { opacity: 1; color: $text-muted; text-style: italic; }
 Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; background: $surface; }
 .dialog { width: 90%; max-width: 90; height: 80%; padding: 0 1; background: $panel; }
-.title { height: 2; text-style: bold; color: $accent; }
+.title { height: 2; text-style: bold; color: $foreground; }
 .dialog OptionList { height: 1fr; border: none; padding: 0; }
 .dialog VerticalScroll { height: 1fr; }
 #guard .dialog, #quit .dialog { height: 11; max-height: 100%; max-width: 60; }

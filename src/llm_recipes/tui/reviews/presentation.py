@@ -1,4 +1,4 @@
-"""Present the planner's ordered effects and evidence without recomputing policy."""
+"""Present ordered effects and evidence without recomputing preparation policy."""
 
 import json
 from dataclasses import asdict
@@ -7,15 +7,32 @@ from difflib import unified_diff
 from llm_recipes.domain.contracts import Review, Step, canonical
 from llm_recipes.tui.components.inventory import plain
 
+_STRUCTURED = ("identity", "request", "inputs", "settings", "resources", "estimate")
+
 
 def size(value: object) -> str:
     return f"{value} B" if type(value) is int else "unknown"
 
 
+def _unpack(key: str, value: object) -> object:
+    if key in _STRUCTURED and isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError, RecursionError:
+            pass
+    return value
+
+
 def step_summary(index: int, step: Step) -> str:
     access = f" / access: {', '.join(step.access)}" if step.access else ""
     reuse = " / reuse allowed" if step.allow_reuse else ""
-    return plain(f"{index}. {step.kind}: {step.target} / {size(step.size)}{access}{reuse}")
+    fields = dict(step.inputs)
+    lifecycle = ""
+    if step.kind == "verify":
+        lifecycle = f" / {fields.get('lifecycle')} service on port {fields.get('port')}"
+    return plain(
+        f"{index}. {step.kind}: {step.target} / {size(step.size)}{access}{reuse}{lifecycle}"
+    )
 
 
 def summary(review: Review, retry: bool) -> str:
@@ -28,57 +45,103 @@ def summary(review: Review, retry: bool) -> str:
     lines.extend(plain(f"Blocked: {reason}") for reason in review.blockers)
     lines.extend(plain(f"Warning: {warning}") for warning in review.warnings)
     if "compatibility" in facts:
-        lines.append(plain(f"Compatibility: {facts['compatibility']}"))
+        status = str(facts["compatibility"]).replace("_", " ")
+        lines.append(plain(f"Compatibility: {status}"))
     if "transfer_bytes" in facts or "peak_disk" in facts:
         lines.append(
             f"Transfer: {size(facts.get('transfer_bytes'))} / "
             f"Peak disk: {size(facts.get('peak_disk'))}"
         )
+    estimate = _unpack("estimate", facts.get("estimate"))
+    costs = []
+    if "additional_disk" in facts:
+        costs.append(f"Additional disk: {size(facts['additional_disk'])}")
+    if isinstance(estimate, dict):
+        costs.append(plain(f"Memory: {estimate.get('fit', 'unknown')}"))
+    if costs:
+        lines.append(" / ".join(costs))
     lines.extend(step_summary(i, step) for i, step in enumerate(review.steps, 1))
     return "\n".join(lines)
 
 
+def _resource(entry: dict[str, object]) -> str:
+    parts = [f"{entry.get('role')}: {entry.get('key')}", str(entry.get("state"))]
+    if entry.get("bytes") is not None or entry.get("state") not in ("verified", "disabled"):
+        parts.append(size(entry.get("bytes")))
+    for name in ("partial", "scratch"):
+        if name in entry and entry[name] != 0:
+            parts.append(f"{name}: {size(entry[name])}")
+    parts.extend(str(entry[key]) for key in ("reason", "remedy") if entry.get(key))
+    return plain(" / ".join(parts))
+
+
+def _allocation(entry: dict[str, object]) -> str:
+    amount = size(entry.get("bytes"))
+    if entry.get("upper_bytes") is not None:
+        amount += " to " + size(entry["upper_bytes"])
+    parts = [f"{entry.get('device')} / {entry.get('component')}: {amount}"]
+    parts.extend(str(entry[k]) for k in ("confidence", "source") if entry.get(k))
+    if not entry.get("fresh", True):
+        parts.append("stale")
+    for key in ("shared_id", "calibration"):
+        if entry.get(key):
+            parts.append(f"{key}: {entry[key]}")
+    return plain(" / ".join(parts))
+
+
 def fact_text(key: str, value: object) -> str:
-    if key in ("resources", "estimate", "settings") and isinstance(value, str):
-        try:
-            parsed: object = json.loads(value)
-        except ValueError, RecursionError:
-            return plain(f"{key}: {value}")
-        if (
-            key == "resources"
-            and isinstance(parsed, list)
-            and all(isinstance(entry, dict) for entry in parsed)
-        ):
-            return "Resources:\n" + "\n".join(
-                plain(
-                    f"{entry.get('role')}: {entry.get('key')} / {entry.get('state')} / "
-                    f"{size(entry.get('bytes'))} / {entry.get('reason')} / {entry.get('remedy')}"
+    parsed = _unpack(key, value)
+    lines = [plain(f"{key.title()}:")]
+    if key == "resources" and isinstance(parsed, list) and all(isinstance(r, dict) for r in parsed):
+        lines.extend(_resource(entry) for entry in parsed)
+    elif isinstance(parsed, dict):
+        for name, item in parsed.items():
+            if (
+                name == "allocations"
+                and isinstance(item, list)
+                and all(isinstance(a, dict) for a in item)
+            ):
+                lines.extend(_allocation(a) for a in item)
+            elif isinstance(item, list) and name in ("assumptions", "recommendations"):
+                lines.extend(plain(f"  {text}") for text in item)
+            else:
+                lines.append(
+                    plain(f"  {name}: {item if isinstance(item, str) else canonical(item)}")
                 )
-                for entry in parsed
-            )
-        return f"{key.title()}:\n" + json.dumps(parsed, indent=2)
-    return plain(f"{key}: {canonical(value)}")
+    else:
+        return plain(f"{key}: {canonical(value)}")
+    return "\n".join(lines)
 
 
 def details(review: Review) -> str:
-    lines = [fact_text(key, value) for key, value in review.facts]
+    facts = dict(review.facts)
+    first = ("resources", "identity", "settings", "estimate")
+    lines = [fact_text(key, facts[key]) for key in first if key in facts]
+    lines.extend(fact_text(key, value) for key, value in review.facts if key not in first)
     for index, step in enumerate(review.steps, 1):
         lines.append(step_summary(index, step))
         lines.extend(plain(f"  Requires: {label}") for label in step.requires)
-        lines.extend(plain(f"  {key}: {canonical(value)}") for key, value in step.inputs)
+        lines.extend(fact_text(key, value) for key, value in step.inputs)
     lines.extend(plain(f"Claim: {claim}") for claim in review.claims)
     lines.extend((plain(f"Store: {review.store}"), f"Schema: {review.schema}", review.digest))
     return "\n".join(lines)
 
 
 def material(review: Review) -> list[str]:
+    lines = [
+        f"Step {i} / {key}: {canonical(value)}"
+        for i, step in enumerate(review.steps, 1)
+        for key, value in asdict(step).items()
+    ]
+    for key, raw in review.facts:
+        value = _unpack(key, raw)
+        if isinstance(value, dict) and value:
+            lines.extend(plain(f"{key}.{name}: {canonical(item)}") for name, item in value.items())
+        else:
+            lines.append(plain(f"{key}: {canonical(value)}"))
     return [
-        *(
-            f"Step {i} / {key}: {canonical(value)}"
-            for i, step in enumerate(review.steps, 1)
-            for key, value in asdict(step).items()
-        ),
-        *(f"{canonical(key)}: {canonical(value)}" for key, value in review.facts),
+        *lines,
+        f"Schema: {review.schema}",
         f"Offline: {review.offline}",
         f"Claims: {canonical(review.claims)}",
         f"Blockers: {canonical(review.blockers)}",
