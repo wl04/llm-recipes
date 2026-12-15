@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.contracts import GPU
+from llm_recipes.application.models.pins import projector_pin
 from llm_recipes.application.runtimes.bundles import check_sha256
 from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
 from llm_recipes.domain.json_input import document, fields, positive_integer
@@ -66,6 +67,9 @@ def _runtime(record: Resource) -> dict[str, str]:
 
 
 def _files(catalog: Resources, variant: Resource) -> list[dict[str, object]]:
+    if variant.kind == Kind.PROJECTOR_PIN:
+        pin = projector_pin(variant)
+        return [{"sha256": pin.sha256, "size": pin.size}]
     files: list[dict[str, object]] = []
     for _, key in variant.inputs:
         record = catalog.get(key)

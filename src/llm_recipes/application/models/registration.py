@@ -20,6 +20,7 @@ from llm_recipes.application.models.local import (
 from llm_recipes.application.models.local import (
     selection_key as selection_key,
 )
+from llm_recipes.application.models.pins import projector_record
 from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.domain.json_input import document
@@ -134,6 +135,15 @@ class Models:
     record_registration: Callable[[str, Step, str, str], None]
     registration: Callable[[str], tuple[str, str]]
     copy_blob: Callable[[ModelFile, str, bool], tuple[ModelFile, bool]] | None = None
+
+    def pin_projector(self, source: Path, *, expected: tuple[PinnedFile, ...] | None = None) -> str:
+        """Save metadata only. A profile must separately select and approve acquisition."""
+        files = self.manifest(source)
+        if expected is not None and files != expected:
+            raise Problem(Reason.CHANGED, "Projector manifest changed; inspect again")
+        record = projector_record(files)
+        publish_missing(self.catalog, (record,))
+        return record.id
 
     def preview(
         self,

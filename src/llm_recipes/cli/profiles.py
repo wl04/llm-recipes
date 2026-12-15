@@ -40,7 +40,9 @@ def configure(command: argparse.ArgumentParser) -> None:
                 "--installation", help="Exact installation ID; empty clears the pin"
             )
             parser.add_argument("--settings", help="Replace all overrides with a JSON object")
-            parser.add_argument("--assets", help="Replace role to variant ID mapping (JSON)")
+            parser.add_argument(
+                "--assets", help="Replace role to variant or projector pin ID mapping (JSON)"
+            )
 
 
 def _draft(profiles: Profiles, args: argparse.Namespace) -> Draft:

@@ -8,6 +8,7 @@ from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU, Row
 from llm_recipes.application.materials import Materials
 from llm_recipes.application.models import Variant
+from llm_recipes.application.models.pins import projector_pin
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.runtimes.adapters import Adapter, Plan, Select
 from llm_recipes.domain.contracts import Problem, Reason, canonical
@@ -166,6 +167,11 @@ class ProfileWorkspace:
                 architecture = fields.get("architecture") or "unknown"
                 summary = f"{fields.get('format', '?')} / {architecture} / {len(item.inputs)} files"
             rows.append(Row(item.id, str(item.revision), label, "Fit not checked", summary))
+        if role == "projector":
+            for item in self.profiles.catalog.list(Kind.PROJECTOR_PIN):
+                pin = projector_pin(item)
+                summary = f"{pin.size} B / {pin.sha256} / {pin.url}"
+                rows.append(Row(item.id, item.fingerprint, pin.name, "Pinned download", summary))
         return tuple(rows)
 
     def inspect(

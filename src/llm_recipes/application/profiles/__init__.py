@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.contracts import GPU, Setting
+from llm_recipes.application.models.pins import projector_pin
 from llm_recipes.domain.contracts import Options, Problem, Reason, canonical, validate_options
 from llm_recipes.domain.json_input import document, fields
 from llm_recipes.domain.settings import resolve
@@ -160,6 +161,9 @@ class Profiles:
     def _resolve(self, key: str, revision: int, draft: Draft) -> Profile:
         for role, reference in draft.references:
             resource = self.catalog.get(reference)
+            if role == "projector" and resource.kind == Kind.PROJECTOR_PIN:
+                projector_pin(resource)
+                continue
             kind = {"release": Kind.RELEASE, "installation": Kind.INSTALLATION}.get(
                 role, Kind.VARIANT
             )

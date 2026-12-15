@@ -143,6 +143,9 @@ def parser() -> Parser:
                 )
             _approval(operation)
         if group == "models":
+            resources.add_parser(
+                "pin-projector", help="Save one public GGUF pin without downloading"
+            ).add_argument("path", type=Path, metavar="MANIFEST")
             resources.add_parser("scan", help="Inspect only the specified source").add_argument(
                 "path", type=Path
             )
@@ -340,6 +343,9 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             return workspace.preview(selection, ops, app.observe(Workspace.RUNTIMES))
 
         return _reviewed(options, ops, provision)
+    if options.command == "models" and options.action == "pin-projector":
+        models = app.materials(app.store.identity()).models
+        return {"id": models.pin_projector(options.path.absolute())}
     if options.command == "models" and options.action == "scan":
         from llm_recipes.application.models.registration import selection_key
 

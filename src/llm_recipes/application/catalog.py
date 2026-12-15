@@ -11,6 +11,7 @@ from llm_recipes.domain.json_input import document
 class Kind(StrEnum):
     MODEL = "model"
     VARIANT = "variant"
+    PROJECTOR_PIN = "projector_pin"
     ARTIFACT = "artifact"
     RUNTIME = "runtime"
     RELEASE = "release"
