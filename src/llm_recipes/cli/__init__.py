@@ -201,18 +201,20 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         from llm_recipes.tui.app import LauncherApp
 
         try:
-            operations = app.operations()
+            ui = LauncherApp(
+                app,
+                operations=app.operations(),
+                authenticate=app.authenticate,
+                instances=app.instances(),
+                profiles=app.editor(),
+                runtimes=app.runtimes(),
+                performance=app.performance(),
+                cleanup=app.cleanup(),
+            )
         except Problem:
-            # Keep Doctor and read-only inventory available when authority is unavailable.
-            operations = None
-        LauncherApp(
-            app,
-            operations=operations,
-            authenticate=app.authenticate,
-            instances=app.instances() if operations else None,
-            profiles=app.editor() if operations else None,
-            runtimes=app.runtimes() if operations else None,
-        ).run()
+            # A conflicting or missing authority must not expose partially initialized commands.
+            ui = LauncherApp(app, authenticate=app.authenticate)
+        ui.run()
         return {}
     if options.command == "paths":
         return {key: str(path) for key, path in asdict(app.store.roots).items()}

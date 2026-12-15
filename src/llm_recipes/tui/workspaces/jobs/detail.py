@@ -14,7 +14,7 @@ from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.instances.identity import Launch
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text, launched
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text, launched, report_target
 
 
 class JobDetail(Inspection[Job]):
@@ -59,6 +59,8 @@ class JobDetail(Inspection[Job]):
         actions = eligible(job, self.offline) if self.identity not in self.commands.pending else ()
         if self.commands.launches and launched(job):
             actions += ("instance",)
+        if self.commands.performance and report_target(job):
+            actions += ("results",)
         resumable = "resume_queued" in actions
         if self.challenge_for != job or not resumable:
             self.challenge_for = None
@@ -76,6 +78,14 @@ class JobDetail(Inspection[Job]):
         if not self.active or not item.availability(self.context):
             return
         job = self.job
+        if item.id == "job.results" and job and self.commands.performance:
+            from llm_recipes.tui.workspaces.results import Results
+
+            if target := report_target(job):
+                self.reads.stop()
+                screen = Results(self.reads, self.commands.performance, self.offline, target=target)
+                self.app.push_screen(screen, self.restore)
+            return
         if item.id == "job.instance" and job and self.commands.launches and (key := launched(job)):
             self.reads.stop()
             launch = Launch(self.target.store, key)

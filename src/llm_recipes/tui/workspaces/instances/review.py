@@ -40,7 +40,7 @@ def bound_review(
     if profile:
         options += (("profile", profile.key), ("profile_revision", profile.revision))
         lines.append(plain(f"Replacement profile: {profile.key} / revision: {profile.revision}"))
-    request = Request(operation, row.key, options)
+    request = Request(operation, row.key, () if operation == "instances.verify" else options)
     binding = tuple(pair for pair in row.details if pair[0] in ("port", "service"))
 
     def preview() -> Review:

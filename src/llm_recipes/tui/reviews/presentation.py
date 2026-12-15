@@ -29,6 +29,11 @@ def step_summary(index: int, step: Step) -> str:
     reuse = " / reuse allowed" if step.allow_reuse else ""
     fields = dict(step.inputs)
     lifecycle = ""
+    if step.kind == "cleanup":
+        label = f"{fields.get('kind')}: {fields.get('label')}"
+        references = fields.get("references")
+        suffix = f" / references: {references}" if references and references != "[]" else ""
+        return plain(f"{index}. {label} / {step.target} / {size(step.size)}{access}{suffix}")
     if step.kind == "verify":
         lifecycle = f" / {fields.get('lifecycle')} service on port {fields.get('port')}"
     return plain(
@@ -49,6 +54,34 @@ def summary(review: Review, retry: bool) -> str:
                 "Start does not verify inference. Check API readiness in Instances.",
             )
         )
+    elif review.operation == "cleanup":
+        lines.append(
+            plain(
+                f"{facts.get('count')} selected / Reclaimable: "
+                f"{size(facts.get('reclaimable_bytes'))}"
+            )
+        )
+    elif review.operation == "instances.verify":
+        lines.insert(0, "Functional check, not a benchmark. The existing service stays running.")
+        lines.append(plain(f"Check advertised model and chat inference: {facts.get('served_id')}"))
+    elif review.operation == "benchmark" and review.steps:
+        inputs = dict(review.steps[0].inputs)
+        lines = [
+            plain(f"{facts.get('provider')} {facts.get('version')} / {facts.get('preset')}"),
+            plain(f"Load: {facts.get('load')} / Duration: unknown"),
+            plain(f"Model: {facts.get('model')} / Context: {facts.get('context')}"),
+            plain(f"GPU: {inputs.get('device')} / {facts.get('url')}"),
+            plain(f"Report: {facts.get('report')}"),
+            *lines,
+        ]
+    elif review.operation == "benchmark.install" and review.steps:
+        inputs = dict(review.steps[0].inputs)
+        lines.extend(
+            plain(f"{name.title()}: {inputs[name]}")
+            for name in ("destination", "version", "license", "effect", "policy")
+            if name in inputs
+        )
+        lines.append("Executes version and help probes only. No inference or benchmark.")
     if retry:
         lines.append("Only confirmed failures will run. Completed steps are excluded.")
     if review.offline:

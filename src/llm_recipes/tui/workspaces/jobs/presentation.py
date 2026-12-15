@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from llm_recipes.application.contracts import InstanceKey, Job, JobState, Progress, Row
 from llm_recipes.domain.contracts import Step
-from llm_recipes.tui.components.inventory import plain
+from llm_recipes.tui.components.inventory import Target, plain
 
 STATUS = {
     JobState.QUEUED: "Queued / waiting for a worker",
@@ -76,6 +76,37 @@ def launched(job: Job) -> InstanceKey | None:
     ):
         return None
     return InstanceKey(endpoint, daemon, container)
+
+
+def report_target(job: Job) -> Target | None:
+    review = job.review
+    if (
+        review.operation != "benchmark"
+        or not job.state.terminal
+        or len(review.steps) != 1
+        or review.steps[0].kind != "benchmark"
+        or review.steps[0].target != review.target
+        or len(job.progress) != 1
+    ):
+        return None
+    progress = job.progress[0]
+    receipt = dict(progress.outputs)
+    key, proof = receipt.get("report"), receipt.get("proof")
+    outcomes = {
+        "succeeded": ("complete",),
+        "failed": ("failed", "partial", "unsupported"),
+        "cancelled": ("cancelled", "partial", "failed", "complete", "unsupported"),
+    }
+    if (
+        not isinstance(key, str)
+        or not re.fullmatch("report:[a-f0-9]{32}", key)
+        or not isinstance(proof, str)
+        or not re.fullmatch("[a-f0-9]{64}", proof)
+        or progress.state != job.state.value
+        or receipt.get("outcome") not in outcomes.get(progress.state, ())
+    ):
+        return None
+    return Target(review.store, key, proof)
 
 
 def job_text(job: Job, now: float, *, expanded: bool, resumable: bool = False) -> str:

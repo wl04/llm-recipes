@@ -180,7 +180,7 @@ class Results(Inspection[Snapshot | str]):
 
     def export(self, target: Target, path: Path) -> None:
         _verified(self.service, target)
-        self.service.reports.export(target.key, path)
+        self.service.reports.export(target.key, path, expected=target.revision)
 
     async def publish(self, target: Target, path: Path) -> None:
         try:

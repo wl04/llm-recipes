@@ -4,18 +4,22 @@ from dataclasses import dataclass
 
 from llm_recipes.application.contracts import Snapshot
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
+from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.tui.components.inventory import InventoryTable, Target
 from llm_recipes.tui.navigation.dialogs import Dialog
 from llm_recipes.tui.navigation.registry import WORKSPACE_ACTIONS, Action
 from llm_recipes.tui.observations.reads import Reads
+from llm_recipes.tui.workspaces.benchmark import Benchmark
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
+from llm_recipes.tui.workspaces.manage import Manage
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
 from llm_recipes.tui.workspaces.profiles.documents import Duplicate, ImportProfile, Remove
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from llm_recipes.tui.workspaces.profiles.export import Export
 from llm_recipes.tui.workspaces.profiles.launch import start
+from llm_recipes.tui.workspaces.results import Results
 from llm_recipes.tui.workspaces.runtimes import RegisterBundle, Versions
 
 
@@ -25,6 +29,7 @@ class Resources:
     commands: JobCommands
     profiles: ProfileWorkspace
     runtimes: RuntimeWorkspace
+    cleanup: Inventory | None = None
 
     def actions(self, table: InventoryTable) -> tuple[str, ...]:
         snapshot = table.snapshot
@@ -38,12 +43,19 @@ class Resources:
             or snapshot.store != self.runtimes.materials.models.store
         ):
             return ()
+        service = self.commands.performance
         return tuple(
             action.id.removeprefix("shell.")
             for action in WORKSPACE_ACTIONS
             if table.scope in action.scopes
-            and action.destination not in ("benchmark", "monitor", "results", "manage")
-            and action.id != "shell.verify"
+            and (
+                action.destination not in ("benchmark", "results")
+                or (service and service.store == snapshot.store)
+            )
+            and (
+                action.destination != "manage"
+                or (self.cleanup and self.cleanup.store == snapshot.store)
+            )
             and (not action.requires_row or table.selected)
             and (
                 action.id not in ("shell.start", "shell.preparation")
@@ -67,6 +79,14 @@ class Resources:
         key = item.id.removeprefix("shell.")
         if snapshot is None or key not in self.actions(table):
             return None
+
+        service = self.commands.performance
+        if key == "benchmark" and row and service:
+            return Benchmark(self.reads, self.commands, service, snapshot, row)
+        if key == "results" and service:
+            return Results(self.reads, service, snapshot.offline)
+        if key == "manage" and self.cleanup:
+            return Manage(self.reads, self.commands, self.cleanup, snapshot)
 
         def editor(variant: str = "") -> Dialog:
             return Editor(

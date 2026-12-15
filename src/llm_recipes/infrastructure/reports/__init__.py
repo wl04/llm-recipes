@@ -246,10 +246,12 @@ class Reports:
         """Verify the full inventory before returning public metadata."""
         return self._verified(key)[0]
 
-    def export(self, key: str, target: Path) -> None:
+    def export(self, key: str, target: Path, *, expected: str | None = None) -> None:
         """Copy sensitive verified bytes into a new private directory outside managed data."""
         if target.is_relative_to(self._data) or target.name in ("", ".."):
             raise Problem(Reason.INVALID, "Choose a new external report directory")
-        _, snapshot = self._verified(key)
+        record, snapshot = self._verified(key)
+        if expected is not None and record.fingerprint != expected:
+            raise Problem(Reason.CHANGED, "Report changed before export")
         with files.errors():
             files.export(target, snapshot.contents)

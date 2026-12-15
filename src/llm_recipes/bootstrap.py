@@ -10,6 +10,7 @@ from pathlib import Path
 from llm_recipes.adapters import radiance, strata, tabbyapi
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.benchmarking import INSTALL, RUN
+from llm_recipes.application.benchmarking.workspace import Performance
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import (
@@ -300,6 +301,16 @@ class Launcher:
             Monitor(self.host),
             Reports(data, store, runtime.profiles.catalog),
             lambda: self.jobs.inspect_job(job_id).cancel_requested,
+        )
+
+    def performance(self) -> Performance:
+        service = self.benchmarks()
+        return Performance(
+            service.store,
+            tuple(provider.describe() for provider in service.providers),
+            self,
+            service.reports,
+            installable="betterbench",
         )
 
     def clients(self) -> Clients:

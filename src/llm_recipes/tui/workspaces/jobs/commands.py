@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 
+from llm_recipes.application.benchmarking.workspace import Performance
 from llm_recipes.application.contracts import (
     Instances,
     Job,
@@ -48,6 +49,7 @@ class JobCommands:
     unanswered: dict[Intent, Submission] = field(default_factory=dict)
     cleared: dict[tuple[str, str], Receipt] = field(default_factory=dict)
     launches: tuple[Observations, Instances] | None = None
+    performance: Performance | None = None
 
     def inspect(self, target: Target) -> Job:
         return checked(self.operations.inspect_job(target.key), target)

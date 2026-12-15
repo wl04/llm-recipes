@@ -27,6 +27,47 @@ from tests.preparation.test_execution import admit, start
 from tests.tui.shell.test_shell import rendered
 
 
+@pytest.mark.parametrize("conflict", ["other-database", "during-startup"])
+def test_tui_blocks_writes_and_management_on_authority_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conflict: str
+) -> None:
+    authority = tmp_path / "fixed"
+    backend = launcher(None, True, authority=authority)
+    store = backend.store.initialize()
+    review = Review(store, "build", "one", (Step("build", "one"),))
+    admitted = backend.jobs.admit(review, "submit")
+    original = backend.store.roots.data
+    other = tmp_path / "other"
+    if conflict == "other-database":
+        monkeypatch.setenv("XDG_STATE_HOME", str(other))
+    else:
+        cleanup = Launcher.cleanup
+
+        def change_root(app: Launcher) -> object:
+            original.rename(other)
+            return cleanup(app)
+
+        monkeypatch.setattr(Launcher, "cleanup", change_root)
+
+    async def inspect(ui: LauncherApp) -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            for key in ("n", "alt+5", "ctrl+g"):
+                await ui.workers.wait_for_complete()
+                assert ui.table.reason
+                assert ui.table.selected is None
+                await pilot.press(key)
+                assert len(ui.screen_stack) == 1
+            assert "Remove selected" not in rendered(ui)
+
+    monkeypatch.setattr(LauncherApp, "run", lambda self: asyncio.run(inspect(self)))
+
+    assert main(["--offline", "tui"], authority=authority) == 0
+    if conflict == "during-startup":
+        other.rename(original)
+    assert backend.jobs.inspect_job(admitted.job_id).state == JobState.QUEUED
+    assert not other.exists()
+
+
 def test_tui_opens_offline_workspace_with_admitted_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

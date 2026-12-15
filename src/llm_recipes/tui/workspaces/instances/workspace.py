@@ -7,10 +7,12 @@ from llm_recipes.tui.connections.view import Connect
 from llm_recipes.tui.logs.view import Logs
 from llm_recipes.tui.navigation.dialogs import Dialog
 from llm_recipes.tui.observations.reads import Reads
+from llm_recipes.tui.workspaces.benchmark import Benchmark
 from llm_recipes.tui.workspaces.instances.endpoints import Endpoints
 from llm_recipes.tui.workspaces.instances.identity import Launch, identity
 from llm_recipes.tui.workspaces.instances.review import bound_review
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.results import Monitor
 
 
 class InstanceWorkspace:
@@ -44,6 +46,12 @@ class InstanceWorkspace:
             available.extend(action for action in ("logs", "connect") if action in row.actions)
         if self.commands and "stop" in row.actions and not dict(row.details).get("leases"):
             available.append("stop")
+        performance = self.commands.performance if self.commands else None
+        if performance and snapshot.store == performance.store and not table.loading:
+            if "logs" in row.actions:
+                available.append("monitor")
+            if "stop" in available and "connect" in row.actions:
+                available.extend(("verify", "benchmark"))
         return tuple(available)
 
     def dialog(self, action: str, table: InventoryTable) -> Dialog | None:
@@ -61,15 +69,24 @@ class InstanceWorkspace:
         if not snapshot or not row or not (key := identity(row)):
             return None
         launch = Launch(snapshot.store, key)
-        if action == "stop" and self.commands:
+        if self.commands and (service := self.commands.performance):
+            if action == "benchmark":
+                return Benchmark(self.reads, self.commands, service, snapshot, row)
+            if action == "monitor":
+                return Monitor(self.reads, service, snapshot, row)
+        if action in ("stop", "verify") and self.commands:
 
             def recheck() -> None:
                 _, current = launch.inspect(self.observations, "stop")
-                if current.revision != row.revision or dict(current.details).get("leases"):
+                if (
+                    current.revision != row.revision
+                    or dict(current.details).get("leases")
+                    or (action == "verify" and "connect" not in current.actions)
+                ):
                     raise Problem(Reason.CHANGED, "Instance changed. Return and refresh.")
 
             return bound_review(
-                self.reads, self.commands, snapshot, row, "instances.stop", recheck=recheck
+                self.reads, self.commands, snapshot, row, f"instances.{action}", recheck=recheck
             )
         if not self.instances:
             return None

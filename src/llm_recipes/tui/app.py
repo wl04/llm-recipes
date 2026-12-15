@@ -12,6 +12,7 @@ from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent, TabPane
 
+from llm_recipes.application.benchmarking.workspace import Performance
 from llm_recipes.application.contracts import (
     Instances,
     Observations,
@@ -22,6 +23,7 @@ from llm_recipes.application.contracts import (
     Workspace,
 )
 from llm_recipes.application.profiles.workspace import ProfileWorkspace, Welcome
+from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
@@ -84,6 +86,8 @@ class LauncherApp(App[None], inherit_bindings=False):
         instances: Instances | None = None,
         profiles: ProfileWorkspace | None = None,
         runtimes: RuntimeWorkspace | None = None,
+        performance: Performance | None = None,
+        cleanup: Inventory | None = None,
         authenticate: Callable[[], None] | None = None,
     ) -> None:
         validate()
@@ -93,12 +97,16 @@ class LauncherApp(App[None], inherit_bindings=False):
         self.welcome: Welcome | None = None
         self.reads = Reads(self, authenticate)
         self.commands = (
-            JobCommands(operations, launches=(observations, instances) if instances else None)
+            JobCommands(
+                operations,
+                launches=(observations, instances) if instances else None,
+                performance=performance,
+            )
             if operations
             else None
         )
         self.resources = (
-            Resources(self.reads, self.commands, profiles, runtimes)
+            Resources(self.reads, self.commands, profiles, runtimes, cleanup)
             if self.commands and profiles and runtimes
             else None
         )
@@ -353,14 +361,15 @@ class LauncherApp(App[None], inherit_bindings=False):
             dialog = ProfileDetails(
                 self.reads, self.resources.commands, table.snapshot, table.selected
             )
-        elif item.scopes and self.resources:
+        elif item.scopes and self.resources and table.scope != Workspace.INSTANCES:
             dialog = self.resources.dialog(item, table)
             if not dialog:
                 self.refresh_inventory()
                 return
         elif (
             self.instances
-            and item.context in ("instance", "instance inventory")
+            and (item.context in ("instance", "instance inventory") or item.scopes)
+            and table.scope == Workspace.INSTANCES
             and (item.destination != "details")
         ):
             dialog = self.instances.dialog(item.id.removeprefix("shell."), table)
