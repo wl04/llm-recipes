@@ -99,6 +99,29 @@ def test_start_uses_exact_service_approval_and_exposes_connection_and_logs(
     assert "stop" not in run.effects
 
 
+def test_resume_rejects_stale_queued_revision_in_both_execution_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from llm_recipes.domain.contracts import Reason
+
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
+    args = ("start", profile.id)
+    digest = call(tmp_path, *args)["digest"]
+    key = call(tmp_path, *args, "--approve", digest, "--submission-id", "pending")["job_id"]
+    before = run.effects.copy()
+    resume = ("jobs", "resume", key, "--revision", "2")
+
+    ordinary = call(tmp_path, *resume, status=3)
+    foreground = call(tmp_path, *resume, "--foreground", status=3)
+
+    assert ordinary["reason"] == Reason.CHANGED
+    assert foreground == ordinary
+    assert app.jobs.inspect_job(key).state == JobState.QUEUED
+    assert run.effects == before
+
+
 def test_resume_runs_queued_worker_in_foreground_when_grant_is_terminal_scoped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

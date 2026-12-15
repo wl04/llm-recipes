@@ -230,12 +230,15 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
 
             return _reviewed(options, ops, retry)
         if options.action in ("resume", "reconcile"):
-            ops = app.operations()
+
+            def run_here(key: str, revision: int) -> None:
+                app.run_worker(key, revision)
+
+            foreground = options.action == "resume" and options.foreground
+            ops = app.operations(spawn=run_here if foreground else None)
             job = ops.inspect_job(options.id)
             revision = job.revision if options.revision is None else options.revision
             if options.action == "resume":
-                if options.foreground:
-                    return asdict(app.run_worker(job.id, revision))
                 return asdict(ops.resume(job.id, revision))
             return asdict(ops.reconcile(job.id, revision))
         return asdict(app.jobs.inspect_job(options.id))
