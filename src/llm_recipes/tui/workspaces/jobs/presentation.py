@@ -1,0 +1,89 @@
+"""Display job journal evidence without inferring outcomes from elapsed time."""
+
+from datetime import UTC, datetime
+
+from llm_recipes.application.contracts import Job, JobState, Progress, Row
+from llm_recipes.domain.contracts import Review, Step
+from llm_recipes.tui.components.inventory import plain
+
+STATUS = {
+    JobState.QUEUED: "Queued / waiting for a worker",
+    JobState.RUNNING: "Running / see current step",
+    JobState.BLOCKED: "Blocked / check prerequisites",
+    JobState.CANCELLING: "Cancellation requested / stop not yet confirmed",
+    JobState.UNCERTAIN: "Effects uncertain / reconcile before retry",
+    JobState.CANCELLED: "Cancelled / completed effects remain",
+    JobState.FAILED: "Failed / inspect individual results",
+    JobState.SUCCEEDED: "Succeeded / inspect outputs",
+}
+
+
+def timestamp(value: float) -> str:
+    try:
+        return datetime.fromtimestamp(value, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except OSError, OverflowError, ValueError:
+        return "unknown"
+
+
+def row_progress(row: Row) -> str:
+    values = dict(row.details)
+    if "completed" not in values or "steps" not in values:
+        return row.summary
+    count = f"{values['completed']}/{values['steps']}"
+    started = values.get("started_at")
+    when = timestamp(started)[11:19] if isinstance(started, int | float) else "-"
+    return f"{count} {when} {row.summary}"
+
+
+def step_label(step: Step) -> str:
+    upstream = " / upstream required" if "network" in step.access else ""
+    return plain(f"{step.kind}: {step.target}{upstream}")
+
+
+def progress_label(progress: Progress) -> str:
+    count = ""
+    if progress.completed is not None or progress.total is not None or progress.state == "running":
+        completed = "?" if progress.completed is None else str(progress.completed)
+        total = "?" if progress.total is None else str(progress.total)
+        count = f" {completed} / {total}"
+    return plain(f"{progress.state}{count} {progress.detail}").strip()
+
+
+def job_text(job: Job, now: float, *, expanded: bool) -> str:
+    review = job.review
+    lines = [
+        plain(f"{review.operation}: {review.target} / {job.state}"),
+        plain(f"Store: {review.store} / Job: {job.id}"),
+        f"Attempt: {job.attempt} / Revision: {job.revision}",
+    ]
+    if job.started_at is not None:
+        end = job.ended_at if job.ended_at is not None else now
+        lines.append(f"Started: {timestamp(job.started_at)} / Elapsed: {end - job.started_at:.0f}s")
+    else:
+        lines.append("Start time not recorded")
+    if job.ended_at is not None:
+        lines.append(f"Ended: {timestamp(job.ended_at)}")
+    completed = sum(p.state == "succeeded" for p in job.progress)
+    lines.append(f"Steps: {completed} / {len(review.steps)} succeeded")
+    for index, step in enumerate(review.steps):
+        progress = job.progress[index] if index < len(job.progress) else None
+        status = progress_label(progress) if progress else "No evidence"
+        lines.append(f"{index + 1}. {step_label(step)} / {status}")
+        if expanded and progress:
+            lines.extend(plain(f"  Output / {key}: {value}") for key, value in progress.outputs)
+            lines.extend(plain(f"  Requires: {label}") for label in step.requires)
+    if expanded:
+        lines.extend(plain(f"Claim: {claim}") for claim in review.claims)
+    return "\n".join(lines)
+
+
+def retry_text(review: Review) -> str:
+    return "\n".join(
+        (
+            "Failed steps / preview only — no work submitted",
+            plain(f"{review.operation}: {review.target}"),
+            *map(step_label, review.steps),
+            *map(plain, review.blockers),
+            *map(plain, review.warnings),
+        )
+    )

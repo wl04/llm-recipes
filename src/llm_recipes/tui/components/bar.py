@@ -60,6 +60,11 @@ class ActionBar(Vertical):
         self.status = Static("", classes="status")
         self.message = ""
         self.buttons = tuple(ActionButton(item) for item in self.actions)
+        for button in self.buttons:
+            button.display = (
+                button.item.placement != Placement.OVERFLOW
+                and button.item.availability(self.context) is not False
+            )
         self.row = Horizontal(*self.buttons)
 
     def compose(self) -> ComposeResult:

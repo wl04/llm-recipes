@@ -1,6 +1,6 @@
 """Textual launcher shell for immutable workspace observations."""
 
-import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import ClassVar
@@ -12,13 +12,26 @@ from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent, TabPane
 
-from llm_recipes.application.contracts import Observations, Snapshot, Workspace
+from llm_recipes.application.contracts import Observations, Operations, Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.components.inventory import InventoryTable, Target, details
 from llm_recipes.tui.components.summary import summary
-from llm_recipes.tui.navigation.dialogs import Dialog, ResizeGuard, Result, option, undersized
+from llm_recipes.tui.diagnostics.view import Diagnostics
+from llm_recipes.tui.navigation.dialogs import (
+    Dialog,
+    ResizeGuard,
+    Result,
+    help_options,
+    option,
+    undersized,
+)
 from llm_recipes.tui.navigation.registry import Action, Context, Placement, lookup, owned, validate
+from llm_recipes.tui.observations.inspection import Inspection
+from llm_recipes.tui.observations.inventory import Selection
+from llm_recipes.tui.observations.reads import Reads, active_inventory
+from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 
 WIDTHS = [(0, "-compact"), (120, "-wide")]
 HEIGHTS = [(0, "-short"), (26, "-tall")]
@@ -35,7 +48,7 @@ class Origin:
 
 
 class LauncherApp(App[None], inherit_bindings=False):
-    """Browse the five inventories without acquiring resources or submitting work."""
+    """Browse local inventories and inspect or recover explicitly selected jobs."""
 
     ENABLE_COMMAND_PALETTE = False
     CSS = files("llm_recipes").joinpath("tui/styles/shell.tcss").read_text(encoding="utf-8")
@@ -47,15 +60,23 @@ class LauncherApp(App[None], inherit_bindings=False):
         if item.binding and item.binding != "enter"
     ]
 
-    def __init__(self, observations: Observations) -> None:
+    def __init__(
+        self,
+        observations: Observations,
+        *,
+        operations: Operations | None = None,
+        authenticate: Callable[[], None] | None = None,
+    ) -> None:
         validate()
         super().__init__()
         self.observations = observations
+        self.reads = Reads(self, authenticate)
+        self.commands = JobCommands(operations) if operations is not None else None
         self.tabs = TabbedContent(initial="profiles")
         self.tables = {scope: InventoryTable(scope) for scope in Workspace}
         self.summaries = {scope: Static() for scope in Workspace}
         self.bar = ActionBar("shell")
-        self.generation = 0
+        self.first_read = True
 
     def compose(self) -> ComposeResult:
         with self.tabs:
@@ -66,6 +87,20 @@ class LauncherApp(App[None], inherit_bindings=False):
                         yield self.summaries[scope]
         yield self.bar
 
+    def on_mount(self) -> None:
+        self.reads.timer = self.set_interval(2, self.poll, pause=True)
+
+    def on_unmount(self) -> None:
+        self.reads.close()
+
+    def poll(self) -> None:
+        if self.reads.worker or undersized(self.size):
+            return
+        if isinstance(self.screen, JobDetail) and self.screen.polling:
+            self.screen.reload()
+        elif self.context.owner == "shell" and active_inventory(self.table.snapshot):
+            self.refresh_inventory(background=True)
+
     @property
     def table(self) -> InventoryTable:
         return self.tables[Workspace(self.tabs.active or "profiles")]
@@ -74,7 +109,22 @@ class LauncherApp(App[None], inherit_bindings=False):
     def context(self) -> Context:
         if len(self.screen_stack) != 1 or undersized(self.size):
             return Context("covered")
-        return Context("shell", self.table.reason)
+        return self.inventory_context()
+
+    def inventory_context(self) -> Context:
+        table = self.table
+        snapshot = table.snapshot
+        return Context(
+            "shell",
+            table.reason,
+            job_rows=table.scope == Workspace.JOBS and self.commands is not None,
+            interactive=(
+                not table.loading
+                and self.reads.authenticate is not None
+                and snapshot is not None
+                and snapshot.problem == Reason.INTERACTIVE
+            ),
+        )
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "invoke":
@@ -88,6 +138,7 @@ class LauncherApp(App[None], inherit_bindings=False):
 
     def check_size(self) -> None:
         if undersized(self.size):
+            self.reads.stop()
             if not any(isinstance(screen, ResizeGuard) for screen in self.screen_stack):
                 self.push_screen(ResizeGuard())
             return
@@ -95,59 +146,53 @@ class LauncherApp(App[None], inherit_bindings=False):
             self.screen.dismiss()
         if isinstance(self.screen, ResizeGuard):
             self.screen.dismiss()
-            self.refresh_inventory()
+            if isinstance(self.screen, Inspection):
+                self.screen.reload()
+            elif self.context.owner == "shell" or self.screen.id == "details":
+                self.refresh_inventory()
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         if event.pane.id == self.tabs.active and self.context.owner == "shell":
             self.refresh_inventory()
 
-    def refresh_inventory(self) -> None:
-        self.generation += 1
+    def refresh_inventory(self, *, manual: bool = False, background: bool = False) -> None:
+        table = self.table
+        screen = self.screen
+        selection = Selection.capture(table)
         focus = self.focused
-        # Disabling a focused action otherwise transfers Enter to its neighbour.
-        if isinstance(focus, ActionButton) and focus.item.context == "row":
-            self.set_focus(self.table)
-        self.table.loading = True
-        self.present()
-        self.run_worker(
-            self.read_inventory(self.table, self.generation, focus),
-            group="inventory",
-            exclusive=True,
-        )
-
-    async def read_inventory(
-        self, table: InventoryTable, generation: int, focus: Widget | None
-    ) -> None:
-        try:
-            snapshot = await asyncio.to_thread(self.observations.observe, table.scope)
-            if snapshot.scope != table.scope:
-                raise Problem(Reason.CHANGED, "Workspace changed")
-            if len({row.key for row in snapshot.rows}) != len(snapshot.rows):
-                raise Problem(Reason.CONFLICT, "Ambiguous inventory keys")
-        except Problem as error:
-            snapshot = Snapshot(
-                table.scope,
-                "",
-                "",
-                0,
-                problem=error.reason,
-                blockers=(error.detail, error.remedy),
-                fresh=False,
-            )
-        if self.generation != generation or table is not self.table:
-            return
-        table.observe(snapshot)
-        self.present()
-        if self.context.owner == "shell":
-            if generation == 1 or self.focused is None:
-                self.set_focus(table)
-            elif (
-                isinstance(focus, ActionButton)
-                and focus.item.context == "row"
-                and not focus.disabled
-                and self.focused is table
+        if not background:
+            # Disabling a focused action otherwise transfers Enter to its neighbour.
+            if isinstance(focus, ActionButton) and focus.item.context in (
+                "row",
+                "interactive-required",
             ):
-                self.set_focus(focus)
+                self.set_focus(table)
+            table.loading = True
+            self.present()
+
+        def apply(result: Snapshot | Problem) -> None:
+            if screen is not self.screen or table is not self.table or undersized(self.size):
+                return
+            if selection != Selection.capture(table):
+                self.refresh_inventory(background=background)
+                return
+            snapshot = selection.failure(result) if isinstance(result, Problem) else result
+            table.observe(snapshot)
+            self.present()
+            if self.context.owner == "shell":
+                self.reads.schedule(active_inventory(snapshot))
+                if self.first_read or self.focused is None:
+                    self.set_focus(table)
+                elif (
+                    isinstance(focus, ActionButton)
+                    and not focus.disabled
+                    and self.focused is table
+                    and not background
+                ):
+                    self.set_focus(focus)
+                self.first_read = False
+
+        self.reads.start(lambda: selection.read(self.observations), apply, manual=manual)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         if event.data_table is self.table:
@@ -157,7 +202,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         table = self.table
         body, message, tone = summary(table)
         self.summaries[table.scope].update(body)
-        self.bar.present(Context("shell", table.reason), message, tone)
+        self.bar.present(self.inventory_context(), message, tone)
         if isinstance(self.screen, Dialog) and self.screen.view == "details":
             row = table.selected
             self.screen.body.update(Text(table.reason or (details(row) if row else "")))
@@ -166,7 +211,7 @@ class LauncherApp(App[None], inherit_bindings=False):
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         row = self.table.selected
         if event.data_table is self.table and row and event.row_key.value == row.key:
-            self.action_invoke("shell.details")
+            self.action_invoke("shell.job" if self.context.job_rows else "shell.details")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if isinstance(event.button, ActionButton):
@@ -183,7 +228,18 @@ class LauncherApp(App[None], inherit_bindings=False):
                 self.set_focus(None)
                 self.tabs.active = item.destination
         elif item.command == "refresh":
-            self.refresh_inventory()
+            self.refresh_inventory(manual=True)
+        elif item.command == "authenticate":
+            selection = Selection.capture(self.table)
+            error = self.reads.challenge()
+            if selection == Selection.capture(self.table) and self.context.interactive:
+                if error:
+                    prefix = (
+                        "Offline / " if selection.snapshot and selection.snapshot.offline else ""
+                    )
+                    self.bar.present(self.context, prefix + error, "failed")
+                else:
+                    self.refresh_inventory()
         else:
             self.open_dialog(item)
 
@@ -197,21 +253,24 @@ class LauncherApp(App[None], inherit_bindings=False):
             self.focused,
             item.destination,
         )
-        choices: tuple[Action, ...] = ()
-        if item.destination == "more":
-            choices = self.bar.layout_result.overflow
+        self.reads.stop()
+        dialog: Dialog
+        if item.destination == "diagnostics":
+            dialog = Diagnostics(self.reads, self.observations, table)
+        elif item.destination == "job" and self.commands and table.target and table.snapshot:
+            dialog = JobDetail(self.reads, self.commands, table.target, table.snapshot.offline)
+        elif item.destination == "more":
+            choices = tuple(option(a, self.context) for a in self.bar.layout_result.overflow)
+            dialog = Dialog("more", choices=choices)
         elif item.destination == "help":
-            choices = tuple(action for action in owned("shell") if action != item)
-        text = (
-            details(table.selected)
-            if item.context == "row" and table.selected
-            else table.filter_text
-        )
-        dialog = Dialog(
-            item.destination,
-            text=text,
-            choices=tuple(option(choice, self.context) for choice in choices),
-        )
+            dialog = Dialog("help", choices=help_options(self.context))
+        else:
+            text = (
+                details(table.selected)
+                if item.context == "row" and table.selected
+                else table.filter_text
+            )
+            dialog = Dialog(item.destination, text=text)
         self.push_screen(dialog, lambda result: self.restore(origin, result))
 
     def restore(self, origin: Origin, result: Result | None) -> None:

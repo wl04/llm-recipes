@@ -1,0 +1,119 @@
+"""Inspect an admitted job without taking ownership of its execution."""
+
+import asyncio
+import time
+
+from llm_recipes.application.contracts import Job
+from llm_recipes.domain.contracts import Problem, Review
+from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.navigation.dialogs import Decision, Result
+from llm_recipes.tui.navigation.registry import DECISIONS, Action
+from llm_recipes.tui.observations.inspection import Inspection, bindings
+from llm_recipes.tui.observations.reads import Reads, explain
+from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text, retry_text
+
+
+class JobDetail(Inspection[Job]):
+    BINDINGS = bindings("job")
+
+    def __init__(self, reads: Reads, commands: JobCommands, target: Target, offline: bool) -> None:
+        super().__init__("job", reads, offline, lambda: commands.inspect(target), self.show_job)
+        self.commands = commands
+        self.target = target
+        self.identity = (target.store, target.key)
+        self.job: Job | None = None
+        self.expanded = False
+        self.outcome = ""
+
+    @property
+    def polling(self) -> bool:
+        return self.job is not None and not self.job.state.terminal and not self.pending
+
+    def receive(self, result: Job | Problem) -> None:
+        if isinstance(result, Problem):
+            self.job = None
+        super().receive(result)
+
+    def show_job(self, job: Job) -> None:
+        self.job = job
+        actions = eligible(job, self.offline) if self.identity not in self.commands.pending else ()
+        self.present(
+            job_text(job, time.time(), expanded=self.expanded),
+            self.outcome or STATUS[job.state],
+            "warning" if self.outcome else "normal",
+            actions=("steps", *actions),
+        )
+        self.reads.schedule(self.polling)
+
+    def dispatch(self, item: Action) -> None:
+        if not self.active or not item.availability(self.context):
+            return
+        job = self.job
+        if item.context != "eligible job" or job is None:
+            if item.command == "refresh":
+                self.outcome = ""
+            super().dispatch(item)
+        elif item.command == "steps":
+            self.expanded = not self.expanded
+            self.show_job(job)
+        elif item.destination in DECISIONS:
+            self.reads.stop()
+            warning = (
+                "Request cancellation? Completed effects remain. Wait for confirmed stop."
+                if item.destination == "cancel"
+                else "Check ownership and record confirmed effects? This does not retry work."
+            )
+            text = "\n".join(
+                (
+                    warning,
+                    plain(f"Job: {job.id} / Revision: {job.revision}"),
+                    plain(f"{job.review.operation}: {job.review.target}"),
+                    plain(f"Store: {job.review.store}"),
+                )
+            )
+            self.app.push_screen(Decision(item.destination, text=text), self.confirm)
+        else:
+            self.request_command(item.command, job)
+
+    def confirm(self, result: Result | None) -> None:
+        if result and self.job:
+            self.request_command(result.action.command, self.job)
+        else:
+            self.reload()
+
+    def request_command(self, action: str, job: Job) -> None:
+        if (
+            not self.active
+            or self.identity in self.commands.pending
+            or action not in eligible(job, self.offline)
+        ):
+            return
+        self.reads.stop()
+        self.pending = True
+        self.commands.pending.add(self.identity)
+        self.outcome = ""
+        self.present(job_text(job, time.time(), expanded=self.expanded), "Request in progress…")
+        self.app.run_worker(self.run_command(action, job), group="job-commands")
+
+    async def run_command(self, action: str, job: Job) -> None:
+        try:
+            result: Job | Review | Problem = await asyncio.to_thread(
+                self.commands.execute, action, self.target, job, self.offline
+            )
+        except Problem as error:
+            result = error
+        finally:
+            self.pending = False
+            self.commands.pending.discard(self.identity)
+        if isinstance(result, Problem):
+            self.outcome = explain(result)
+        if not self.is_mounted or not self.active:
+            return
+        if isinstance(result, Problem):
+            self.present(self.outcome, "Checking current job…", "warning")
+            self.reload()
+        elif isinstance(result, Review):
+            self.present(retry_text(result), "Preview only / r: Return to job")
+        else:
+            self.show_job(result)
