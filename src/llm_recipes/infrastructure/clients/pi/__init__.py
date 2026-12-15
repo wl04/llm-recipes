@@ -158,7 +158,10 @@ class PiFile:
             if not os.path.samestat(info, os.fstat(fd)):
                 raise Problem(Reason.CHANGED, "Pi models file replaced")
             raw = stream.read(_LIMIT + 1)
-            current = os.stat(_NAME, dir_fd=directory, follow_symlinks=False)
+            try:
+                current = os.stat(_NAME, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                raise Problem(Reason.CHANGED, "Pi models file removed during read") from None
             if (
                 not os.path.samestat(info, current)
                 or current.st_ctime_ns != info.st_ctime_ns
@@ -233,6 +236,7 @@ class PiFile:
             raw, _ = self._read(directory)
             _, providers = _models(raw)
             try:
+                os.fsync(directory)
                 confirm(_fingerprint(providers, key))
             except Exception as exc:
                 if isinstance(exc, Problem):

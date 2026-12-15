@@ -135,6 +135,7 @@ class Instances:
                 ("profile_revision", active.profile_revision),
                 ("image", active.image),
                 ("served_id", connection.served_id),
+                ("pi_managed", active.managed),
                 ("started_at", active.started),
             ),
             tuple(actions),

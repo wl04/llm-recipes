@@ -86,3 +86,33 @@ def test_rebind_and_release_use_reservation_after_stop_and_profile_removal(tmp_p
             assert set(json.loads(path.read_bytes())["providers"]) == {"unrelated"}
 
     asyncio.run(exercise())
+
+
+def test_connect_shows_management_independently_of_provider_edit_availability(
+    tmp_path: Path,
+) -> None:
+    backend, profile = prepared(tmp_path, External())
+    start(backend, profile)
+
+    async def exercise() -> None:
+        ui = interface(backend)
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await activate(pilot, False, "", "alt+4")
+            await activate(pilot, False, "", "c")
+            body = ui.screen.query_one("#connection-values", Static)
+            assert "Pi unmanaged: use discovery" in str(body.content)
+            (tmp_path / ".pi/agent").mkdir(mode=0o700, parents=True)
+            await activate(pilot, True, "#connect-pi")
+            await activate(pilot, True, "#review-pi")
+            finish(backend, "clients.pi")
+
+        reopened = interface(backend)
+        async with reopened.run_test(size=(80, 24)) as pilot:
+            await activate(pilot, False, "", "alt+4")
+            await activate(pilot, False, "", "c")
+            body = reopened.screen.query_one("#connection-values", Static)
+            assert "Pi managed" in str(body.content)
+            assert "Pi unmanaged" not in str(body.content)
+            assert not reopened.screen.query_one("#connect-pi").display
+
+    asyncio.run(exercise())

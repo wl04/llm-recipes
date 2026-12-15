@@ -1,6 +1,7 @@
 """Inspect a live loopback API. Client changes require a separate review."""
 
 from dataclasses import dataclass
+from functools import partial
 
 from textual.widgets import Static
 
@@ -37,7 +38,9 @@ def examples(connection: Connection, *, managed: bool) -> str:
         ),
         "Select text to copy. Check the live identity before reuse.",
     ]
-    if not managed:
+    if managed:
+        lines.append("Pi managed: a launcher binding reserves this endpoint.")
+    else:
         lines.append("Pi unmanaged: use discovery at the URL above and select the API model ID.")
     for name, fallback in chat_examples(connection):
         example = capabilities.get(name, fallback)
@@ -45,6 +48,32 @@ def examples(connection: Connection, *, managed: bool) -> str:
             lines.append(f"\n{name}:")
             lines.extend(plain(line) for line in example.split("\n"))
     return "\n".join(lines)
+
+
+def _access(
+    observations: Observations, instances: Instances, launch: Launch, original: Row
+) -> Access:
+    expected = dict(original.details)
+    snapshot, row = launch.inspect(observations, "connect")
+    facts = dict(row.details)
+    port = facts.get("port")
+    if (
+        row.revision != original.revision
+        or type(port) is not int
+        or not 0 < port <= 65535
+        or port != expected.get("port")
+        or facts.get("served_id") != expected.get("served_id")
+    ):
+        raise Problem(Reason.CHANGED, "Service changed. Return and refresh.")
+    descriptor = instances.describe_connection(launch.key)
+    if (
+        descriptor.instance != launch.key
+        or descriptor.url != f"http://127.0.0.1:{port}/v1"
+        or not descriptor.served_id
+        or descriptor.served_id != facts.get("served_id")
+    ):
+        raise Problem(Reason.CHANGED, "Endpoint or API model changed. Return and refresh.")
+    return Access(snapshot, row, descriptor)
 
 
 class Connect(Inspection[Access]):
@@ -60,30 +89,7 @@ class Connect(Inspection[Access]):
         original: Row,
         offline: bool,
     ) -> None:
-        expected = dict(original.details)
-
-        def read() -> Access:
-            snapshot, row = launch.inspect(observations, "connect")
-            facts = dict(row.details)
-            port = facts.get("port")
-            if (
-                row.revision != original.revision
-                or type(port) is not int
-                or not 0 < port <= 65535
-                or port != expected.get("port")
-                or facts.get("served_id") != expected.get("served_id")
-            ):
-                raise Problem(Reason.CHANGED, "Service changed. Return and refresh.")
-            descriptor = instances.describe_connection(launch.key)
-            if (
-                descriptor.instance != launch.key
-                or descriptor.url != f"http://127.0.0.1:{port}/v1"
-                or not descriptor.served_id
-                or descriptor.served_id != facts.get("served_id")
-            ):
-                raise Problem(Reason.CHANGED, "Endpoint or API model changed. Return and refresh.")
-            return Access(snapshot, row, descriptor)
-
+        read = partial(_access, observations, instances, launch, original)
         super().__init__("connect", reads, offline, read, self.show_access)
         self.body = Static(id="connection-values", markup=False)
         self.commands = commands
@@ -105,13 +111,15 @@ class Connect(Inspection[Access]):
             not previous
             or access.descriptor != previous.descriptor
             or access.row.actions != previous.row.actions
+            or access.row.details != previous.row.details
             or access.snapshot.offline != previous.snapshot.offline
         ):
-            managed = self.commands is not None and "pi" in access.row.actions
+            can_attach = self.commands is not None and "pi" in access.row.actions
+            managed = dict(access.row.details).get("pi_managed") is True
             self.present(
                 examples(access.descriptor, managed=managed),
                 "Live endpoint / no client changes",
-                actions=("pi",) if managed else (),
+                actions=("pi",) if can_attach else (),
             )
         self.reads.schedule(True)
 

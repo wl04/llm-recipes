@@ -188,3 +188,34 @@ def test_attach_rechecks_live_identity_inside_client_lock_before_reserving(
     assert not path.exists()
     assert result.state == JobState.FAILED
     assert not Endpoints(app.store).list()[0].clients
+
+
+def test_release_retains_binding_until_directory_sync_succeeds_during_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    app, _, path = bound(tmp_path)
+    key = approve(app, preview(app, Request("endpoints.release", "port:5190")), "release")
+    original = path.stat()
+    sync = os.fsync
+
+    def fail_after_swap(fd: int) -> None:
+        if (
+            os.path.samestat(os.fstat(fd), path.parent.stat())
+            and path.stat().st_ino != original.st_ino
+        ):
+            raise OSError("Directory flush failed")
+        sync(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail_after_swap)
+        pending = app.run_worker(key, 1)
+        assert pending.state == JobState.UNCERTAIN
+        uncertain = app.operations().reconcile(key, pending.revision)
+
+    assert uncertain.state == JobState.UNCERTAIN
+    assert Endpoints(app.store).list()[0].clients == ("llm-recipes-5190",)
+    assert app.operations().reconcile(key, uncertain.revision).state == JobState.SUCCEEDED
+    assert not Endpoints(app.store).list()
