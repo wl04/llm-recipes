@@ -27,6 +27,7 @@ flowchart LR
     v_job["Job"]
     v_jobs["Jobs"]
     v_logs["Logs"]
+    v_manage["Manage"]
     v_models["Models"]
     v_monitor["Monitor"]
     v_more["More"]
@@ -87,6 +88,9 @@ flowchart LR
     v_job -->|"Results…"| v_results
     v_job -->|"Review failed…"| v_review
     v_logs -->|"? Help"| v_help
+    v_manage -->|"? Help"| v_help
+    v_manage -->|"More…"| v_more
+    v_manage -->|"Review selection…"| v_review
     v_monitor -->|"? Help"| v_help
     v_monitor -->|"More…"| v_more
     v_picker -->|"Choose"| v_review
@@ -120,6 +124,7 @@ flowchart LR
     v_jobs -->|"Open job"| v_job
     v_shell -->|"Jobs"| v_jobs
     v_instances -->|"Logs"| v_logs
+    v_jobs -->|"Manage resources…"| v_manage
     v_shell -->|"Models"| v_models
     v_instances -->|"Monitor…"| v_monitor
     v_shell -->|"More…"| v_more
@@ -258,6 +263,7 @@ flowchart LR
 | guard | restore | job |
 | guard | restore | jobs |
 | guard | restore | logs |
+| guard | restore | manage |
 | guard | restore | models |
 | guard | restore | monitor |
 | guard | restore | more |
@@ -285,6 +291,7 @@ flowchart LR
 | help | help.back | job |
 | help | help.back | jobs |
 | help | help.back | logs |
+| help | help.back | manage |
 | help | help.back | models |
 | help | help.back | monitor |
 | help | help.back | portable |
@@ -323,6 +330,7 @@ flowchart LR
 | job | job.back | instances |
 | job | job.back | job |
 | job | job.back | jobs |
+| job | job.back | manage |
 | job | job.back | profiles |
 | job | job.back | runtimes |
 | job | job.back | versions |
@@ -341,6 +349,7 @@ flowchart LR
 | jobs | shell.instances | instances |
 | jobs | shell.job | job |
 | jobs | shell.jobs | jobs |
+| jobs | shell.manage | manage |
 | jobs | shell.models | models |
 | jobs | shell.more | more |
 | jobs | shell.profiles | profiles |
@@ -351,6 +360,11 @@ flowchart LR
 | logs | logs.back | job |
 | logs | logs.help | help |
 | logs | resize | guard |
+| manage | manage.back | jobs |
+| manage | manage.help | help |
+| manage | manage.more | more |
+| manage | manage.review | review |
+| manage | resize | guard |
 | models | resize | guard |
 | models | shell.acquire | discover |
 | models | shell.add | discover |
@@ -379,6 +393,7 @@ flowchart LR
 | more | more.back | export |
 | more | more.back | instances |
 | more | more.back | jobs |
+| more | more.back | manage |
 | more | more.back | models |
 | more | more.back | monitor |
 | more | more.back | portable |
@@ -453,6 +468,7 @@ flowchart LR
 | review | review.back | endpoints |
 | review | review.back | instances |
 | review | review.back | job |
+| review | review.back | manage |
 | review | review.back | profiles |
 | review | review.back | runtimes |
 | review | review.back | versions |

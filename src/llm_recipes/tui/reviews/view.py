@@ -30,6 +30,7 @@ INTENTS = {
     "instances.verify": ("verify", "Review functional verification"),
     "benchmark": ("benchmark", "Review benchmark"),
     "benchmark.install": ("install_tool", "Review optional tool installation"),
+    "cleanup": ("cleanup", "Review irreversible removal"),
     "instances.stop": ("stop", "Review instance stop"),
     "clients.pi": ("pi", "Review Pi configuration"),
     "endpoints.release": ("release", "Review endpoint release"),

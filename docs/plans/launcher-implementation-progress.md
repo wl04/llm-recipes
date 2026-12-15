@@ -132,6 +132,8 @@ Start `b0a2cad`. Workflow `74a79ba9-66fa-4121-b399-c1aa7829659e`: `launcher-b6-f
 
 Both workers completed. Verified owned paths, clean worker trees and 13 integrated LSP probes. `a435813` → `b4614a5`: 47 isolated tests; Linux `statx` birth time and mount ID plus `renameat2` required. `0fa9a2d` → `14de7de`: 53 tests including real offline uv with synthetic wheels. Launcher activation must bind the seal independently. Lead established registry and read ports for U6 Benchmark, Results and Monitor (11 red, 25 navigation tests passed).
 
+`1a5670e` binds owned blobs, bundles, conversions, reports and untagged installations to independently verified identities. Inspect all container users and mounts, journal exact dispatch, preserve uncertain claims and never reissue image removal on recovery. Preexisting trees and interrupted bundle publication without a catalog receipt confer no ownership. **1,097 passed in 73.14 s**. Workflow `2a11c672`: integrated `launcher-u6-benchmark` (`c670568` → `5ae46a5`) and `launcher-u6-results` (`c1afcc5` → `da0aaaa`, picker prerequisite `40fb669`). Compared owned trees, 13 primary probes, **61 passed in 36.19 s**. Inspected Benchmark and Results renders across five sizes. Next: management, performance shell wiring, release kit and compatible activation; no G6 review yet.
+
 ## Operator only
 
 No real host changes, credential challenge, network model transfers, Docker builds, inference, benchmarks or client writes. At release, validate the workstation sequence in the backend plan per engine and record evidence separately.

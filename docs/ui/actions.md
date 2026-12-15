@@ -109,6 +109,12 @@
 | logs.help | ? Help | logs | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | logs.pause | Pause | logs | reader state | p | primary | pause | stay | Back |
 | logs.refresh | Refresh | logs | dialog | r | help | refresh | stay | Retry refresh |
+| manage.authenticate | Authenticate and inspect | manage | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| manage.back | Back | manage | dialog | escape | back | back | origin | Restore focus |
+| manage.help | ? Help | manage | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| manage.more | More… | manage | dialog | ctrl+o | more | more | origin | Back |
+| manage.refresh | Refresh | manage | dialog | r | help | refresh | stay | Retry refresh |
+| manage.review | Review selection… | manage | form | ctrl+s | primary | review | origin | Check selection |
 | monitor.authenticate | Authenticate and inspect | monitor | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | monitor.back | Back | monitor | dialog | escape | back | back | origin | Restore focus |
 | monitor.help | ? Help | monitor | dialog | question_mark,ctrl+p | hint | help | origin | Back |
@@ -147,6 +153,7 @@
 | review.build_verify | Build and verify | review | review state | — | primary | build_verify | stay | Check submission |
 | review.changes | View changes | review | review state | v | secondary | changes | stay | Back |
 | review.check | Check submission | review | review state | k | primary | check | stay | Check submission |
+| review.cleanup | Remove selected items | review | review state | — | primary | cleanup | stay | Check submission |
 | review.copy | Copy into managed storage | review | review state | — | primary | copy | stay | Check submission |
 | review.download | Download files | review | review state | — | primary | download | stay | Check submission |
 | review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
@@ -187,6 +194,7 @@
 | shell.job | Open job | shell | row | enter | primary | job | origin | Back |
 | shell.jobs | Jobs | shell | workspace | alt+5 | tab | jobs | retain selection | Choose tab |
 | shell.logs | Logs | shell | instance | enter | primary | logs | origin | Refresh instances |
+| shell.manage | Manage resources… | shell | collection | ctrl+g | secondary | manage | origin | Refresh inventory |
 | shell.models | Models | shell | workspace | alt+2 | tab | models | retain selection | Choose tab |
 | shell.monitor | Monitor… | shell | selection | z | secondary | monitor | origin | Refresh inventory |
 | shell.more | More… | shell | workspace | m | more | more | origin | Back |

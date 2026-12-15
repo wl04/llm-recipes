@@ -20,6 +20,7 @@ FORMS = (
     "benchmark",
     "monitor",
     "results",
+    "manage",
 )
 INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *FORMS)
 DECISIONS = ("cancel", "reconcile")
@@ -342,6 +343,8 @@ WORKSPACE_ACTIONS = (
     _entry("verify", "Verify inference…", "h", "review", Workspace.INSTANCES, row=True),
     _entry("monitor", "Monitor…", "z", "monitor", Workspace.INSTANCES, row=True),
     _entry("results", "Results…", "ctrl+t", "results", Workspace.JOBS),
+    _entry("manage", "Manage resources…", "ctrl+g", "manage", Workspace.JOBS),
+    _form("manage", "review", "Review selection…", "ctrl+s", "review", primary=True),
     _form("job", "results", "Results…", "t", "results", primary=True),
     _form("benchmark", "run", "Review benchmark…", "ctrl+s", "review", primary=True),
     _form("benchmark", "install", "Review tool install…", "ctrl+t", "review"),
@@ -465,6 +468,7 @@ ACTIONS = (
     _review("verify", "Verify inference"),
     _review("benchmark", "Run benchmark"),
     _review("install_tool", "Install tool"),
+    _review("cleanup", "Remove selected items"),
     _review("stop", "Stop instance"),
     _review("pi", "Configure Pi"),
     _review("release", "Release endpoint"),
@@ -664,6 +668,7 @@ def _validate_route(item: Action) -> None:
         "verify",
         "benchmark",
         "install_tool",
+        "cleanup",
         "stop",
         "pi",
         "release",

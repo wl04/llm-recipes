@@ -1,9 +1,10 @@
 """Explicit cleanup scopes. Forgetting a record never grants file removal."""
 
 from dataclasses import asdict
+from typing import Protocol
 
 from llm_recipes.application.catalog import Kind, Resource
-from llm_recipes.application.contracts import Request
+from llm_recipes.application.contracts import Request, Row
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.domain.json_input import decode
 
@@ -15,6 +16,12 @@ STORAGE = "storage"
 INSTALLATION = "installation"
 MODES = (HISTORY, FORGET, STORAGE, INSTALLATION)
 MAX_ITEMS = 32
+
+
+class Inventory(Protocol):
+    @property
+    def store(self) -> str: ...
+    def list(self, mode: str) -> tuple[Row, ...]: ...
 
 
 def category(record: Resource) -> str:

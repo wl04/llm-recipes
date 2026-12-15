@@ -42,7 +42,7 @@ class Resources:
             action.id.removeprefix("shell.")
             for action in WORKSPACE_ACTIONS
             if table.scope in action.scopes
-            and action.destination not in ("benchmark", "monitor", "results")
+            and action.destination not in ("benchmark", "monitor", "results", "manage")
             and action.id != "shell.verify"
             and (not action.requires_row or table.selected)
             and (

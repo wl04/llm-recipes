@@ -16,6 +16,8 @@ from llm_recipes.tui.reviews.view import INTENTS
         ("job", "job.results", "results"),
         ("jobs", "shell.results", "results"),
         ("results", "results.select", "picker"),
+        ("jobs", "shell.manage", "manage"),
+        ("manage", "manage.review", "review"),
     ],
 )
 def test_navigation_returns_to_exact_origin_from_performance_views(
@@ -29,7 +31,7 @@ def test_navigation_returns_to_exact_origin_from_performance_views(
     assert (destination, f"{destination}.back", owner) in routes
 
 
-@pytest.mark.parametrize("operation", ["benchmark", "benchmark.install"])
+@pytest.mark.parametrize("operation", ["benchmark", "benchmark.install", "cleanup"])
 def test_approval_requires_explicit_confirmation_for_performance_work(operation: str) -> None:
     action, _ = INTENTS[operation]
 
