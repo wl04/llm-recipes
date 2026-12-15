@@ -36,9 +36,10 @@ class Target:
 
 
 class InventoryTable(DataTable[Text]):
-    def __init__(self, scope: Workspace) -> None:
-        super().__init__(id=f"{scope}-table", cursor_type="row")
+    def __init__(self, scope: Workspace, *, subject: str = "") -> None:
+        super().__init__(id=f"{subject or scope}-table", cursor_type="row")
         self.scope = scope
+        self.subject = subject or scope.value
         self.snapshot: Snapshot | None = None
         self.filter_text = ""
         self.loading = True
@@ -76,7 +77,7 @@ class InventoryTable(DataTable[Text]):
             return "Stale inspection. Refresh to check availability."
         if self.scope == Workspace.JOBS:
             return "No jobs. Active and recent jobs appear here."
-        return f"No {self.scope}"
+        return f"No {self.subject}"
 
     def observe(self, snapshot: Snapshot) -> None:
         previous = self.target
@@ -118,7 +119,7 @@ class InventoryTable(DataTable[Text]):
         available = max(3, width - 6 - extra)
         name, state = available // 3, available // 4
         sizes = (name, state, available - name - state) + ((extra - 2,) if extra else ())
-        labels = (self.scope.title(), "State", "Summary", "Revision")[: len(sizes)]
+        labels = (self.subject.title(), "State", "Summary", "Revision")[: len(sizes)]
         columns_changed = sizes != self.column_sizes
         keys_changed = tuple(row and row.key for row in rows) != tuple(
             row and row.key for row in self.visible_rows

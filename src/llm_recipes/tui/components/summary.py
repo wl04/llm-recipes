@@ -2,7 +2,9 @@
 
 from rich.text import Text
 
+from llm_recipes.application.contracts import Workspace
 from llm_recipes.tui.components.inventory import InventoryTable, plain
+from llm_recipes.tui.workspaces.instances.identity import identity, launch_summary
 
 
 def summary(table: InventoryTable) -> tuple[Text, str, str]:
@@ -14,7 +16,15 @@ def summary(table: InventoryTable) -> tuple[Text, str, str]:
     if snapshot:
         body.extend(plain(blocker) for blocker in snapshot.blockers)
         if row:
-            body.append(plain(f"{row.label} / {row.state} / {row.summary}"))
+            if table.scope == Workspace.INSTANCES and identity(row):
+                body.append(launch_summary(snapshot, row))
+                facts = dict(row.details)
+                body.append(plain(row.summary))
+                if facts.get("leases"):
+                    body.append("Active verification or benchmarking prevents stop.")
+                body.append(plain(f"Image: {facts.get('image', 'unknown')}"))
+            else:
+                body.append(plain(f"{row.label} / {row.state} / {row.summary}"))
             body.extend(f"{plain(key)}: {plain(value)}" for key, value in row.details)
         if snapshot.problem:
             tone = "failed"

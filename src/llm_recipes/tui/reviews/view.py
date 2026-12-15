@@ -9,7 +9,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Static
 
 from llm_recipes.application.contracts import Job, Receipt
-from llm_recipes.domain.contracts import Problem, Reason, Review
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action
@@ -18,6 +18,16 @@ from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.presentation import details, difference, summary
 from llm_recipes.tui.reviews.submission import Intent, Submission
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+
+INTENTS = {
+    "prepare": ("prepare", "Review preparation"),
+    "runtimes.build": ("build", "Review build only"),
+    "instances.stop": ("stop", "Review instance stop"),
+    "clients.pi": ("pi", "Review Pi configuration"),
+    "endpoints.release": ("release", "Review endpoint release"),
+    "endpoints.rebind": ("rebind", "Review endpoint replacement"),
+    "endpoints.reconcile": ("reconcile", "Review endpoint reconciliation"),
+}
 
 
 class ReviewScreen(Inspection[Review]):
@@ -34,13 +44,19 @@ class ReviewScreen(Inspection[Review]):
         *,
         retry: Job | None = None,
         operation: str = "prepare",
+        subject: str = "",
+        pinned: Options = (),
     ) -> None:
         super().__init__("review", reads, offline, preview, self.show_review)
         self.commands = commands
         self.retry = retry
-        if operation not in ("prepare", "runtimes.build"):
+        if operation not in INTENTS:
             raise Problem(Reason.INVALID, "Unsupported review intent")
-        self.action = "retry" if retry else "build" if operation == "runtimes.build" else "prepare"
+        self.action, self.heading = (
+            ("retry", "Review failed steps") if retry else INTENTS[operation]
+        )
+        self.subject = subject
+        self.pinned = pinned
         self.intent: Intent = (target.store, "retry" if retry else operation, target.key)
         self.scope = (
             target.store,
@@ -58,12 +74,7 @@ class ReviewScreen(Inspection[Review]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            title = {
-                "build": "Review build only",
-                "prepare": "Review preparation",
-                "retry": "Review failed steps",
-            }[self.action]
-            yield Static(title, classes="title")
+            yield Static(self.heading, classes="title")
             yield self.viewport
             yield self.bar
 
@@ -78,7 +89,10 @@ class ReviewScreen(Inspection[Review]):
         super().reload(manual=manual)
 
     def show_review(self, review: Review) -> None:
-        if (review.store, review.operation, review.target) != self.scope:
+        facts = dict(review.facts)
+        if (review.store, review.operation, review.target) != self.scope or any(
+            key in facts and facts[key] != value for key, value in self.pinned
+        ):
             self.present(
                 "Review scope changed. Return to the source and refresh.",
                 "Approval unavailable",
@@ -99,6 +113,18 @@ class ReviewScreen(Inspection[Review]):
         self.evidence.display = False
         self.viewport.scroll_to(y=0, animate=False)
         text = summary(review, self.retry is not None)
+        if self.subject:
+            text = "\n".join(
+                (
+                    self.subject,
+                    *(
+                        plain(f"{key.title()}: {facts[key]}")
+                        for key in ("changes", "port", "service", "replacement")
+                        if key in facts
+                    ),
+                    text,
+                )
+            )
         if self.changes and not self.changes_seen:
             self.present(
                 text,

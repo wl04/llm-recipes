@@ -7,7 +7,7 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-INSPECTIONS = ("diagnostics", "job", "review", "logs")
+INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints")
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
 DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
@@ -71,9 +71,17 @@ class Action:
         if self.command == "authenticate" and not current.interactive:
             return False
         if (
-            self.context in ("eligible job", "review state", "reader state")
-            and self.id.removeprefix(f"{self.owner}.") not in current.actions
-        ):
+            self.context
+            in (
+                "eligible job",
+                "review state",
+                "reader state",
+                "live connection",
+                "managed endpoint",
+                "instance inventory",
+            )
+            or self.id in ("shell.stop", "shell.connect")
+        ) and self.id.removeprefix(f"{self.owner}.") not in current.actions:
             return False
         return None if self.reason(current) else True
 
@@ -170,9 +178,35 @@ def _review(command: str, label: str, binding: str = "") -> Action:
         Placement.SECONDARY if command in ("expand", "changes") else Placement.PRIMARY,
         "review state",
         command=command,
-        recovery=(
-            "Check submission" if command in ("prepare", "build", "retry", "check") else "Back"
-        ),
+        recovery="Back" if command in ("expand", "changes") else "Check submission",
+    )
+
+
+def _instance(key: str, label: str, binding: str, view: str) -> Action:
+    return Action(
+        f"shell.{key}",
+        "shell",
+        label,
+        binding,
+        Placement.PRIMARY if key == "logs" else Placement.SECONDARY,
+        "instance inventory" if key == "endpoints" else "instance",
+        destination=view,
+        returns="origin",
+        recovery="Refresh instances",
+    )
+
+
+def _endpoint(key: str, label: str, binding: str) -> Action:
+    return Action(
+        f"endpoints.{key}",
+        "endpoints",
+        label,
+        binding,
+        Placement.SECONDARY,
+        "managed endpoint",
+        destination="picker" if key == "rebind" else "review",
+        returns="origin",
+        recovery="Refresh endpoints",
     )
 
 
@@ -206,35 +240,19 @@ ACTIONS = (
         "Choose",
         "enter",
         Placement.PRIMARY,
-        "runtime release",
+        "exact resource",
         destination="review",
         returns="origin",
-        recovery="Refresh runtimes",
+        recovery="Refresh resources",
     ),
     _open("details", "Details", "enter", Placement.PRIMARY),
     _open("job", "Open job", "enter", Placement.PRIMARY),
-    Action(
-        "shell.logs",
-        "shell",
-        "Logs",
-        "enter",
-        Placement.PRIMARY,
-        "instance",
-        destination="logs",
-        returns="origin",
-        recovery="Refresh instances",
-    ),
-    Action(
-        "shell.instance_details",
-        "shell",
-        "Details",
-        "i",
-        Placement.SECONDARY,
-        "instance",
-        destination="details",
-        returns="origin",
-    ),
+    _instance("logs", "Logs", "enter", "logs"),
     _authenticate("shell"),
+    _instance("connect", "Connect…", "c", "connect"),
+    _instance("stop", "Stop…", "s", "review"),
+    _instance("endpoints", "Manage endpoints…", "e", "endpoints"),
+    _instance("instance_details", "Details", "i", "details"),
     _open("filter", "Filter…", "/", Placement.SECONDARY),
     _open("diagnostics", "Diagnostics", "d", Placement.SECONDARY),
     _open("more", "More…", "m", Placement.MORE),
@@ -246,6 +264,20 @@ ACTIONS = (
     Action(
         "logs.follow", "logs", "Follow", "f", Placement.PRIMARY, "reader state", command="follow"
     ),
+    Action(
+        "connect.pi",
+        "connect",
+        "Configure Pi…",
+        "p",
+        Placement.PRIMARY,
+        "live connection",
+        destination="review",
+        returns="origin",
+        recovery="Inspect connection",
+    ),
+    _endpoint("release", "Release endpoint…", "l"),
+    _endpoint("rebind", "Rebind…", "b"),
+    _endpoint("reconcile", "Reconcile…", "e"),
     Action("job.steps", "job", "Steps", "s", Placement.PRIMARY, "eligible job", command="steps"),
     Action(
         "job.resume_queued",
@@ -272,6 +304,11 @@ ACTIONS = (
     _open("cancel", "Cancel job…", "c", Placement.SECONDARY, "job"),
     _review("prepare", "Approve preparation"),
     _review("build", "Approve build only"),
+    _review("stop", "Stop instance"),
+    _review("pi", "Configure Pi"),
+    _review("release", "Release endpoint"),
+    _review("rebind", "Rebind endpoint"),
+    _review("reconcile", "Reconcile endpoint"),
     _review("retry", "Retry failed steps"),
     _review("check", "Check submission", "k"),
     _open("job", "View job", "j", Placement.PRIMARY, "review"),
@@ -358,7 +395,7 @@ def _sources(item: Action) -> tuple[str, ...]:
         return (Workspace.PROFILES,)
     if item.id == "shell.build":
         return (Workspace.RUNTIMES,)
-    if item.context == "instance":
+    if item.context in ("instance", "instance inventory"):
         return (Workspace.INSTANCES,)
     return ROOTS if item.owner == "shell" else (item.owner,)
 
@@ -371,26 +408,26 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
         if item.destination
         for source in _sources(item)
     ]
-    result = list(routes)
+    # Choose and View job replace the picker and review respectively.
+    origins = {source for source, _, view in routes if view == "picker"}
+    review_origins = origins | {
+        src for src, _, dst in routes if dst == "review" and src != "picker"
+    }
+    result = set(routes)
     for item in actions:
         if item.command and item.returns == "origin":
             for origin, _, view in routes:
                 if view != item.owner:
                     continue
                 if view == "job" and origin == "review":
-                    # View job and release selection replace their source screens.
-                    result.extend(
-                        (view, item.id, Workspace.RUNTIMES if src == "picker" else src)
-                        for src, _, dst in routes
-                        if dst == origin
-                    )
+                    result.update((view, item.id, src) for src in review_origins)
                 elif view == "review" and origin == "picker":
-                    result.append((view, item.id, Workspace.RUNTIMES))
+                    result.update((view, item.id, src) for src in origins)
                 else:
-                    result.append((view, item.id, origin))
+                    result.add((view, item.id, origin))
     for view in (*ROOTS, *DIALOGS):
-        result.extend(((view, "resize", "guard"), ("guard", "restore", view)))
-    return tuple(sorted(set(result)))
+        result.update(((view, "resize", "guard"), ("guard", "restore", view)))
+    return tuple(sorted(result))
 
 
 def _destination(item: Action) -> Action:
@@ -399,7 +436,17 @@ def _destination(item: Action) -> Action:
         return _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
     if owner == "guard":
         return lookup("guard.quit")
-    if item.id in ("shell.logs", "shell.instance_details"):
+    if item.id in (
+        "shell.logs",
+        "shell.instance_details",
+        "shell.stop",
+        "shell.connect",
+        "shell.endpoints",
+        "connect.pi",
+        "endpoints.rebind",
+        "endpoints.release",
+        "endpoints.reconcile",
+    ):
         return lookup(item.id)
     if owner == "shell" and item.destination == "picker":
         return lookup("shell.build")
@@ -408,11 +455,10 @@ def _destination(item: Action) -> Action:
     if item.destination == "review" and owner in ("shell", "job"):
         return lookup("shell.prepare" if owner == "shell" else "job.retry_failed")
     allowed = {
+        **dict.fromkeys(INSPECTIONS, ("help",)),
         "shell": SHELL_DIALOGS,
         "job": ("help", *DECISIONS),
         "review": ("help", "job"),
-        "diagnostics": ("help",),
-        "logs": ("help",),
     }
     if item.destination not in allowed.get(owner, ()) or item.placement == Placement.BACK:
         raise ValueError(f"Invalid destination: {item.id}")
@@ -438,6 +484,11 @@ def _validate_route(item: Action) -> None:
     elif owner == "review" and item.command in (
         "prepare",
         "build",
+        "stop",
+        "pi",
+        "release",
+        "rebind",
+        "reconcile",
         "retry",
         "check",
         "expand",

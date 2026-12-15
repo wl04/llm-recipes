@@ -1,4 +1,4 @@
-"""Choose an exact candidate from the caller's model variant or runtime release snapshot."""
+"""Choose an exact candidate from the caller's resource snapshot."""
 
 from typing import ClassVar
 
@@ -15,6 +15,12 @@ from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import undersized
 
+HEADINGS = {
+    Workspace.MODELS: "Choose model variant",
+    Workspace.RUNTIMES: "Choose runtime release",
+    Workspace.PROFILES: "Choose replacement profile",
+}
+
 
 class ResourcePicker(ModalScreen[Target]):
     """Return only a chosen identity. Never resolve a missing selection by position."""
@@ -23,13 +29,9 @@ class ResourcePicker(ModalScreen[Target]):
 
     def __init__(self, snapshot: Snapshot, selected: Target | None = None) -> None:
         super().__init__(id="picker")
-        if snapshot.scope not in (Workspace.MODELS, Workspace.RUNTIMES):
-            raise Problem(Reason.INVALID, "Expected model variants or runtime releases")
-        self.heading = (
-            "Choose model variant"
-            if snapshot.scope == Workspace.MODELS
-            else "Choose runtime release"
-        )
+        if snapshot.scope not in HEADINGS:
+            raise Problem(Reason.INVALID, "Expected model variants, runtime releases or profiles")
+        self.heading = HEADINGS[snapshot.scope]
         options: list[Option] = []
         self.targets: list[Target | None] = []
         if snapshot.problem or not snapshot.fresh or not snapshot.store:

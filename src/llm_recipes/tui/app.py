@@ -27,7 +27,6 @@ from llm_recipes.tui.components.inventory import InventoryTable, Target, details
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.components.summary import summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
-from llm_recipes.tui.logs.view import Logs
 from llm_recipes.tui.navigation.dialogs import (
     Dialog,
     ResizeGuard,
@@ -41,7 +40,7 @@ from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.inventory import Selection
 from llm_recipes.tui.observations.reads import Reads, active_inventory
 from llm_recipes.tui.reviews.view import ReviewScreen
-from llm_recipes.tui.workspaces.instances.identity import Launch, identity
+from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 
@@ -83,9 +82,13 @@ class LauncherApp(App[None], inherit_bindings=False):
         validate()
         super().__init__()
         self.observations = observations
-        self.instances = instances
         self.reads = Reads(self, authenticate)
         self.commands = JobCommands(operations) if operations is not None else None
+        self.instances = (
+            InstanceWorkspace(self.reads, observations, instances, self.commands)
+            if instances is not None or self.commands is not None
+            else None
+        )
         self.tabs = TabbedContent(initial="profiles")
         self.tables = {scope: InventoryTable(scope) for scope in Workspace}
         self.summaries = {scope: Static() for scope in Workspace}
@@ -131,22 +134,22 @@ class LauncherApp(App[None], inherit_bindings=False):
         row = table.selected
         actions = (
             row.actions
-            if snapshot and snapshot.scope == table.scope and snapshot.fresh and row
+            if self.commands
+            and snapshot
+            and snapshot.scope == table.scope
+            and snapshot.fresh
+            and row
             else ()
         )
-        instance_rows = table.scope == Workspace.INSTANCES and self.instances is not None
+        instances = self.instances if table.scope == Workspace.INSTANCES else None
         return Context(
             "shell",
             table.reason,
             job_rows=table.scope == Workspace.JOBS and self.commands is not None,
-            instance_rows=instance_rows,
-            actions=actions if instance_rows and row and identity(row) else (),
-            prepare=bool(
-                self.commands and table.scope == Workspace.PROFILES and "prepare" in actions
-            ),
-            build=bool(
-                self.commands and table.scope == Workspace.RUNTIMES and "runtimes.build" in actions
-            ),
+            instance_rows=instances is not None,
+            actions=instances.actions(table) if instances else (),
+            prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
+            build=table.scope == Workspace.RUNTIMES and "runtimes.build" in actions,
             interactive=(
                 not table.loading
                 and self.reads.authenticate is not None
@@ -286,21 +289,18 @@ class LauncherApp(App[None], inherit_bindings=False):
             item.destination,
         )
         self.reads.stop()
-        dialog: Dialog
+        dialog: Dialog | None
         if item.destination == "diagnostics":
             dialog = Diagnostics(self.reads, self.observations, table)
-        elif item.destination == "logs":
-            if not self.instances or not table.snapshot or not table.selected:
+        elif (
+            self.instances
+            and item.context in ("instance", "instance inventory")
+            and (item.destination != "details")
+        ):
+            dialog = self.instances.dialog(item.id.removeprefix("shell."), table)
+            if dialog is None:
+                self.refresh_inventory()
                 return
-            if not (key := identity(table.selected)):
-                return
-            dialog = Logs(
-                self.reads,
-                self.observations,
-                self.instances,
-                Launch(table.snapshot.store, key),
-                table.snapshot.offline,
-            )
         elif item.destination == "job" and self.commands and table.target and table.snapshot:
             dialog = JobDetail(self.reads, self.commands, table.target, table.snapshot.offline)
         elif item.destination == "picker":
