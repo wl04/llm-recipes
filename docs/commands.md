@@ -16,6 +16,6 @@ The following contracts govern the implementation lanes. Commands appear in help
 | Profiles | `profiles create NAME --model ID --runtime ID`, `profiles export ID --output FILE`, `profiles import FILE` |
 | Lifecycle | `prepare PROFILE`, `start PROFILE [--dry-run]`, `instances logs ID`, `instances stop ID` |
 | Evidence | `verify INSTANCE`, `benchmark INSTANCE [--preset NAME]` |
-| Jobs | `jobs show ID`, `jobs submission KEY`, `jobs cancel ID`, `jobs resume ID`, `jobs reconcile ID` |
+| Jobs | `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID`, `jobs reconcile ID` |
 
 IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused default, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.

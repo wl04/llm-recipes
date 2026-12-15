@@ -26,6 +26,8 @@ def parser() -> Parser:
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("paths", help="Show configured roots without creating them")
     commands.add_parser("init", help="Explicitly initialize empty managed storage")
+    doctor = commands.add_parser("doctor", help="Inspect store, storage, devices and Docker")
+    doctor.add_argument("--profile", metavar="ID")
     jobs = commands.add_parser("jobs", help="Inspect or cancel admitted work")
     operations = jobs.add_subparsers(dest="action", required=True)
     operations.add_parser("list", help="List recent operations")
@@ -45,6 +47,10 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         return {key: str(path) for key, path in asdict(app.store.roots).items()}
     if options.command == "init":
         return {"store": app.store.initialize()}
+    if options.command == "doctor":
+        scope = "profile" if options.profile else "host"
+        findings = app.diagnose(scope, options.profile or "")
+        return {"findings": [asdict(item) for item in findings]}
     if options.command == "jobs":
         if options.action == "list":
             return {"jobs": [asdict(job) for job in app.jobs.recent()]}

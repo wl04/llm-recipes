@@ -99,6 +99,8 @@ class Store:
                 record = document(stream.read(8193), limit=8192)
             if record.get("database") != str(self.path):
                 raise Problem(Reason.CONFLICT, "Another database manages this workstation")
+            if record.get("data_path") != str(self.roots.data):
+                raise Problem(Reason.CHANGED, "Configured data path differs from registration")
             store = record.pop("store", None)
             if not isinstance(store, str) or not store or record != self._scope():
                 raise Problem(Reason.CHANGED, "Registered store or storage identity changed")
