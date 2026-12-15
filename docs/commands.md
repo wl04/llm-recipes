@@ -28,6 +28,8 @@ Reviewed Jobs default to preview. To submit, repeat the same arguments with `--a
 
 IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused default, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.
 
+`doctor --profile ID --json` adds checks for the saved selection to the host report. Inspect each finding's `reason`, `expected`, `observed`, `fresh` and `remedy` fields. A successful command means the report is available, not that every check passed. Missing resources, denied access, changed identities and port conflicts require different actions. Diagnosis neither prepares resources nor repairs them.
+
 ## Local registration and acquisition
 
 Use `models scan PATH` on the selected local file or directory. Check the formats, architectures, quantization, missing shards and duplicate bytes. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
@@ -101,13 +103,15 @@ With vision enabled, review the exact projector source, byte count and hash, ima
 
 Compare transfer bytes, peak disk, additional space beyond existing partials, and the per-device memory estimate. An unknown value is not zero. A predicted overrun is a warning; missing critical evidence blocks approval. Review each step's inputs, access and reuse policy. A verified cache hit can make a new review a no-op. No-op and blocked reviews cannot be submitted.
 
+For conversion and temporary verification, inspect **Resources & details** or the `resources` review fact. Check each host source, container path and access mode. The `{intent}` segment denotes the private output directory for the named conversion slot, not a user-supplied path. A consumer can use that slot only after verification. `/tmp` is private writable memory-backed storage. A conversion also writes to `/output`; the model and runtime inputs are read-only.
+
 The CLI reconstructs the preview from the current inputs. If a different writer has already completed a reusable step, run the preview again and approve its new digest. An open TUI review retains the original plan and can accept the exact verified output when that plan explicitly permits reuse.
 
 In **Profiles**, select a preparable row and press `p`. Use **Resources & details** to inspect the plan. **Approve preparation** submits exactly that review. If material facts change, use **View changes** and make a new decision. **Check submission** looks up an unanswered submission without creating work. Keep the displayed submission ID for lookup if you leave the application. **History cleared** confirms earlier admission and disposition even though the detail is gone.
 
 In **Runtimes**, select a family and press `b` for **Build only**. Choose an exact release, inspect the build steps, then select **Approve build only**. This operation does not require a profile or a model. Build only is never a fallback for a blocked preparation.
 
-Use `jobs retry ID --revision N` or **Jobs → Review failed…** for a confirmed failure. Review the recalculated costs and submit separately. Retry does not run the remaining unstarted steps. If a failed producer or a required input changed, review the full operation instead. The launcher retains the parent detail while an admitted retry needs it.
+Use `jobs retry ID --revision N` or **Jobs → Review failed…** for a confirmed failure. Review the recalculated costs and submit separately. Retry does not run the remaining unstarted steps. An offline retry can use completed, verified inputs but cannot repeat a failed download. If a failed producer or a required input changed, review the full operation instead. The launcher retains the parent detail while an admitted retry needs it.
 
 ## Running services and client bindings
 
