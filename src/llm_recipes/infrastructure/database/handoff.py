@@ -151,7 +151,7 @@ def transfer(db: sqlite3.Connection, job: Job, intent: str, progress: Progress) 
             return Progress("uncertain", "Confirm the installation receipt")
     if (
         job.cancel_requested
-        and job.review.operation in (START, STOP)
+        and job.review.operation in (START, STOP, CLEANUP)
         and progress.state == "failed"
     ):
         # A confirmed refusal or exit leaves no in-flight transition to reconcile.

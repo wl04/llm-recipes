@@ -185,12 +185,13 @@ class Physical:
         def guard_storage() -> None:
             # A container can acquire a bind mount while the inventory is hashed.
             # Check the original path and approved inodes, including after quarantine.
+            first = not sent
+            guard()
             try:
                 docker.require_unused(engine, path=path, objects=objects)
             except Problem as exc:
-                reason = Reason.UNCERTAIN if sent else Reason.FAILED
+                reason = Reason.FAILED if first else Reason.UNCERTAIN
                 raise Problem(reason, "Cannot exclude storage users") from exc
-            guard()
 
         if recover:
             try:

@@ -171,12 +171,17 @@ class Docker:
             raise Problem(Reason.UNCERTAIN, "Image inventory is inconclusive", image)
 
     def remove_image(self, engine: Engine, image: str, guard: Callable[[], None]) -> None:
-        try:
-            self.require_unused(engine, image=image)
-            self._require(engine)
-        except Problem as exc:
-            raise Problem(Reason.FAILED, "Image removal refused before dispatch", image) from exc
+        def check_scope() -> None:
+            try:
+                self.require_unused(engine, image=image)
+                self._require(engine)
+            except Problem as exc:
+                raise Problem(Reason.FAILED, "Image removal not dispatched", image) from exc
+
+        check_scope()
         guard()
+        # The journal transaction can outlive the daemon or its ownership evidence.
+        check_scope()
         try:
             result = self._command(engine.route, "image", "rm", "--no-prune", image)
             self._require(engine)

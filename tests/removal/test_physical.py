@@ -10,7 +10,8 @@ from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import JobState, Progress, Request
 from llm_recipes.application.removal import removed
 from llm_recipes.bootstrap import Launcher, launcher
-from llm_recipes.domain.contracts import Problem, Reason, Review
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step
+from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.docker import Docker, Engine
 from llm_recipes.infrastructure.processes import Result
 from llm_recipes.infrastructure.removal import files
@@ -28,6 +29,7 @@ from tests.removal.test_management import selection
 class Boundary(External):
     accessible: bool = True
     invalid_identity: bool = False
+    other_daemon: bool = False
     foreign: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     tagged: bool = False
     removed: bool = False
@@ -35,6 +37,8 @@ class Boundary(External):
 
     def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
         args = argv[5:]
+        if self.other_daemon and args[0] == "info":
+            return Result(0, "daemon-b 28.1.0")
         if self.invalid_identity and args[0] == "info":
             return Result(0, "invalid")
         if not self.accessible:
@@ -181,6 +185,28 @@ def test_remove_preserves_bytes_when_container_mounts_during_final_hash(
     assert result.state == (JobState.FAILED if phase == "original" else JobState.UNCERTAIN)
     retained = path if phase == "original" else next(path.parent.glob(".removing-*"))
     assert retained.read_bytes() == gguf()
+    assert app.profiles().catalog.get(record.id) == record
+
+
+def test_remove_preserves_original_when_bind_appears_during_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = Boundary()
+    app, record, path = blob(tmp_path, run)
+    key = approve(app, preview(app, selection("storage", record.id)), "remove")
+    guard = Jobs.guard_removal
+
+    def mount(jobs: Jobs, intent: str, step: Step, *, dispatch: bool = False) -> None:
+        guard(jobs, intent, step, dispatch=dispatch)
+        if dispatch:
+            run.foreign["c" * 64] = [{"Type": "bind", "Source": str(path)}]
+
+    monkeypatch.setattr(Jobs, "guard_removal", mount)
+
+    result = app.run_worker(key, 1)
+
+    assert path.read_bytes() == gguf()
+    assert result.state == JobState.FAILED
     assert app.profiles().catalog.get(record.id) == record
 
 
@@ -339,6 +365,36 @@ def test_reconcile_releases_maintenance_when_image_probe_fails_before_dispatch(
 
     assert not run.removed
     assert recovered.state == JobState.FAILED
+    assert app.profiles().catalog.get(record.id) == record
+    execute(app, selection("history", key), "unrelated")
+
+
+@pytest.mark.parametrize("change", ["daemon", "access", "cancel", "tag", "user"])
+def test_remove_refuses_image_without_retaining_claim_when_scope_changes_during_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    run = Boundary()
+    app, record = build(tmp_path, run)
+    key = approve(app, preview(app, selection("installation", record.id)), "remove")
+    guard = Jobs.guard_removal
+
+    def change_scope(jobs: Jobs, intent: str, step: Step, *, dispatch: bool = False) -> None:
+        guard(jobs, intent, step, dispatch=dispatch)
+        if dispatch:
+            if change == "cancel":
+                jobs.cancel(key, jobs.inspect_job(key).revision)
+            run.other_daemon = change in ("daemon", "cancel")
+            run.accessible = change != "access"
+            run.tagged = change == "tag"
+            if change == "user":
+                run.foreign["d" * 64] = []
+
+    monkeypatch.setattr(Jobs, "guard_removal", change_scope)
+
+    result = app.run_worker(key, 1)
+
+    assert "remove-image" not in run.effects
+    assert result.state == (JobState.CANCELLED if change == "cancel" else JobState.FAILED)
     assert app.profiles().catalog.get(record.id) == record
     execute(app, selection("history", key), "unrelated")
 
