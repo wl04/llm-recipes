@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from textual.widgets import Static
 
 from llm_recipes.application.contracts import Connection, Instances, Observations, Row, Snapshot
+from llm_recipes.application.instances.examples import examples as chat_examples
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.navigation.registry import Action
@@ -38,8 +39,8 @@ def examples(connection: Connection, *, managed: bool) -> str:
     ]
     if not managed:
         lines.append("Pi unmanaged: use discovery at the URL above and select the API model ID.")
-    for name in ("curl", "python"):
-        example = capabilities.get(name)
+    for name, fallback in chat_examples(connection):
+        example = capabilities.get(name, fallback)
         if isinstance(example, str):
             lines.append(f"\n{name}:")
             lines.extend(plain(line) for line in example.split("\n"))
