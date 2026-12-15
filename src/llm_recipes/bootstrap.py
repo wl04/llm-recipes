@@ -78,6 +78,9 @@ class Launcher:
             materials.observe,
         )
 
+    def authenticate(self) -> None:
+        self.docker.authenticate()
+
     def run_worker(self, job_id: str, revision: int) -> Job:
         return self.operations(job_id=job_id).run(job_id, revision)
 

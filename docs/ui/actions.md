@@ -4,18 +4,38 @@
 
 | ID | Label | Owner | Context | Keys | Placement | Target | Return | Recovery |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cancel.back | Back | cancel | dialog | escape | back | back | origin | Restore focus |
+| cancel.confirm | Cancel job | cancel | dialog | — | secondary | cancel | origin | Inspect job |
 | details.back | Back | details | dialog | escape | back | back | origin | Restore focus |
+| diagnostics.authenticate | Authenticate and inspect | diagnostics | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| diagnostics.back | Back | diagnostics | dialog | escape | back | back | origin | Restore focus |
+| diagnostics.help | ? Help | diagnostics | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| diagnostics.refresh | Refresh | diagnostics | dialog | r | help | refresh | stay | Retry refresh |
 | filter.apply | Apply filter | filter | dialog | enter | primary | apply | origin | Clear filter |
 | filter.back | Back | filter | dialog | escape | back | back | origin | Restore focus |
 | guard.quit | Quit… | guard | resize | ctrl+q | primary | quit | origin | Back |
 | help.back | Back | help | dialog | escape | back | back | origin | Restore focus |
+| job.authenticate | Authenticate and inspect | job | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| job.back | Back | job | dialog | escape | back | back | origin | Restore focus |
+| job.cancel | Cancel job… | job | eligible job | c | secondary | cancel | origin | Back |
+| job.help | ? Help | job | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| job.reconcile | Reconcile… | job | eligible job | e | secondary | reconcile | origin | Back |
+| job.refresh | Refresh | job | dialog | r | help | refresh | stay | Retry refresh |
+| job.resume_queued | Resume queued job | job | eligible job | u | secondary | resume_queued | stay | Inspect job |
+| job.retry_failed | Review failed… | job | eligible job | f | secondary | retry_failed | stay | Inspect job |
+| job.steps | Steps | job | eligible job | s | primary | steps | stay | Back |
 | more.back | Back | more | dialog | escape | back | back | origin | Restore focus |
 | quit.back | Back | quit | dialog | escape | back | back | origin | Restore focus |
 | quit.confirm | Quit | quit | dialog | — | primary | exit | exit | Reopen launcher |
+| reconcile.back | Back | reconcile | dialog | escape | back | back | origin | Restore focus |
+| reconcile.confirm | Reconcile | reconcile | dialog | — | secondary | reconcile | origin | Inspect job |
+| shell.authenticate | Authenticate and inspect | shell | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | shell.details | Details | shell | row | enter | primary | details | origin | Back |
+| shell.diagnostics | Diagnostics | shell | workspace | d | secondary | diagnostics | origin | Back |
 | shell.filter | Filter… | shell | workspace | / | secondary | filter | origin | Back |
 | shell.help | ? Help | shell | workspace | question_mark,ctrl+p | hint | help | origin | Back |
 | shell.instances | Instances | shell | workspace | alt+4 | tab | instances | retain selection | Choose tab |
+| shell.job | Open job | shell | row | enter | primary | job | origin | Back |
 | shell.jobs | Jobs | shell | workspace | alt+5 | tab | jobs | retain selection | Choose tab |
 | shell.models | Models | shell | workspace | alt+2 | tab | models | retain selection | Choose tab |
 | shell.more | More… | shell | workspace | m | more | more | origin | Back |

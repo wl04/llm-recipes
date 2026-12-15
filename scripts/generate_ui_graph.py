@@ -51,7 +51,9 @@ def documents() -> dict[str, str]:
         )
         actions.append("| " + " | ".join(map(cell, fields)) + " |")
         if action.destination:
-            graph.append(f'    v_{action.owner} -->|"{cell(action.label)}"| v_{action.destination}')
+            sources = {source for source, key, _ in edges() if key == action.id}
+            owner = next(iter(sources)) if len(sources) == 1 else action.owner
+            graph.append(f'    v_{owner} -->|"{cell(action.label)}"| v_{action.destination}')
     graph.extend(
         [
             '    v_shell -.->|"Resize"| v_guard',

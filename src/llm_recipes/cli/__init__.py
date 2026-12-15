@@ -62,7 +62,12 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             raise Problem(Reason.INVALID, "Interactive mode does not produce JSON")
         from llm_recipes.tui.app import LauncherApp
 
-        LauncherApp(app).run()
+        try:
+            operations = app.operations()
+        except Problem:
+            # Keep Doctor and read-only inventory available when authority is unavailable.
+            operations = None
+        LauncherApp(app, operations=operations, authenticate=app.authenticate).run()
         return {}
     if options.command == "paths":
         return {key: str(path) for key, path in asdict(app.store.roots).items()}

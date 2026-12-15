@@ -8,22 +8,32 @@ covers the active view with the resize guard. The table expands all return paths
 ```mermaid
 flowchart LR
     v_shell["Active workspace"]
+    v_cancel["Cancel"]
     v_details["Details"]
+    v_diagnostics["Diagnostics"]
     v_filter["Filter"]
     v_guard["Guard"]
     v_help["Help"]
     v_instances["Instances"]
+    v_job["Job"]
     v_jobs["Jobs"]
     v_models["Models"]
     v_more["More"]
     v_profiles["Profiles"]
     v_quit["Quit"]
+    v_reconcile["Reconcile"]
     v_runtimes["Runtimes"]
+    v_diagnostics -->|"? Help"| v_help
     v_guard -->|"Quit…"| v_quit
+    v_job -->|"Cancel job…"| v_cancel
+    v_job -->|"? Help"| v_help
+    v_job -->|"Reconcile…"| v_reconcile
     v_shell -->|"Details"| v_details
+    v_shell -->|"Diagnostics"| v_diagnostics
     v_shell -->|"Filter…"| v_filter
     v_shell -->|"? Help"| v_help
     v_shell -->|"Instances"| v_instances
+    v_jobs -->|"Open job"| v_job
     v_shell -->|"Jobs"| v_jobs
     v_shell -->|"Models"| v_models
     v_shell -->|"More…"| v_more
@@ -35,12 +45,22 @@ flowchart LR
 
 | Source | Action | Destination |
 | --- | --- | --- |
+| cancel | cancel.back | job |
+| cancel | cancel.confirm | job |
+| cancel | resize | guard |
 | details | details.back | instances |
 | details | details.back | jobs |
 | details | details.back | models |
 | details | details.back | profiles |
 | details | details.back | runtimes |
 | details | resize | guard |
+| diagnostics | diagnostics.back | instances |
+| diagnostics | diagnostics.back | jobs |
+| diagnostics | diagnostics.back | models |
+| diagnostics | diagnostics.back | profiles |
+| diagnostics | diagnostics.back | runtimes |
+| diagnostics | diagnostics.help | help |
+| diagnostics | resize | guard |
 | filter | filter.apply | instances |
 | filter | filter.apply | jobs |
 | filter | filter.apply | models |
@@ -53,17 +73,23 @@ flowchart LR
 | filter | filter.back | runtimes |
 | filter | resize | guard |
 | guard | guard.quit | quit |
+| guard | restore | cancel |
 | guard | restore | details |
+| guard | restore | diagnostics |
 | guard | restore | filter |
 | guard | restore | help |
 | guard | restore | instances |
+| guard | restore | job |
 | guard | restore | jobs |
 | guard | restore | models |
 | guard | restore | more |
 | guard | restore | profiles |
 | guard | restore | quit |
+| guard | restore | reconcile |
 | guard | restore | runtimes |
+| help | help.back | diagnostics |
 | help | help.back | instances |
+| help | help.back | job |
 | help | help.back | jobs |
 | help | help.back | models |
 | help | help.back | profiles |
@@ -71,6 +97,7 @@ flowchart LR
 | help | resize | guard |
 | instances | resize | guard |
 | instances | shell.details | details |
+| instances | shell.diagnostics | diagnostics |
 | instances | shell.filter | filter |
 | instances | shell.help | help |
 | instances | shell.instances | instances |
@@ -80,11 +107,18 @@ flowchart LR
 | instances | shell.profiles | profiles |
 | instances | shell.quit | quit |
 | instances | shell.runtimes | runtimes |
+| job | job.back | jobs |
+| job | job.cancel | cancel |
+| job | job.help | help |
+| job | job.reconcile | reconcile |
+| job | resize | guard |
 | jobs | resize | guard |
 | jobs | shell.details | details |
+| jobs | shell.diagnostics | diagnostics |
 | jobs | shell.filter | filter |
 | jobs | shell.help | help |
 | jobs | shell.instances | instances |
+| jobs | shell.job | job |
 | jobs | shell.jobs | jobs |
 | jobs | shell.models | models |
 | jobs | shell.more | more |
@@ -93,6 +127,7 @@ flowchart LR
 | jobs | shell.runtimes | runtimes |
 | models | resize | guard |
 | models | shell.details | details |
+| models | shell.diagnostics | diagnostics |
 | models | shell.filter | filter |
 | models | shell.help | help |
 | models | shell.instances | instances |
@@ -110,6 +145,7 @@ flowchart LR
 | more | resize | guard |
 | profiles | resize | guard |
 | profiles | shell.details | details |
+| profiles | shell.diagnostics | diagnostics |
 | profiles | shell.filter | filter |
 | profiles | shell.help | help |
 | profiles | shell.instances | instances |
@@ -126,8 +162,12 @@ flowchart LR
 | quit | quit.back | profiles |
 | quit | quit.back | runtimes |
 | quit | resize | guard |
+| reconcile | reconcile.back | job |
+| reconcile | reconcile.confirm | job |
+| reconcile | resize | guard |
 | runtimes | resize | guard |
 | runtimes | shell.details | details |
+| runtimes | shell.diagnostics | diagnostics |
 | runtimes | shell.filter | filter |
 | runtimes | shell.help | help |
 | runtimes | shell.instances | instances |
