@@ -22,12 +22,16 @@ flowchart LR
     v_profiles["Profiles"]
     v_quit["Quit"]
     v_reconcile["Reconcile"]
+    v_review["Review"]
     v_runtimes["Runtimes"]
     v_diagnostics -->|"? Help"| v_help
     v_guard -->|"Quit…"| v_quit
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"? Help"| v_help
     v_job -->|"Reconcile…"| v_reconcile
+    v_job -->|"Review failed…"| v_review
+    v_review -->|"? Help"| v_help
+    v_review -->|"View job"| v_job
     v_shell -->|"Details"| v_details
     v_shell -->|"Diagnostics"| v_diagnostics
     v_shell -->|"Filter…"| v_filter
@@ -37,6 +41,7 @@ flowchart LR
     v_shell -->|"Jobs"| v_jobs
     v_shell -->|"Models"| v_models
     v_shell -->|"More…"| v_more
+    v_profiles -->|"Prepare…"| v_review
     v_shell -->|"Profiles"| v_profiles
     v_shell -->|"Quit…"| v_quit
     v_shell -->|"Runtimes"| v_runtimes
@@ -86,6 +91,7 @@ flowchart LR
 | guard | restore | profiles |
 | guard | restore | quit |
 | guard | restore | reconcile |
+| guard | restore | review |
 | guard | restore | runtimes |
 | help | help.back | diagnostics |
 | help | help.back | instances |
@@ -93,6 +99,7 @@ flowchart LR
 | help | help.back | jobs |
 | help | help.back | models |
 | help | help.back | profiles |
+| help | help.back | review |
 | help | help.back | runtimes |
 | help | resize | guard |
 | instances | resize | guard |
@@ -107,10 +114,13 @@ flowchart LR
 | instances | shell.profiles | profiles |
 | instances | shell.quit | quit |
 | instances | shell.runtimes | runtimes |
+| job | job.back | job |
 | job | job.back | jobs |
+| job | job.back | profiles |
 | job | job.cancel | cancel |
 | job | job.help | help |
 | job | job.reconcile | reconcile |
+| job | job.retry_failed | review |
 | job | resize | guard |
 | jobs | resize | guard |
 | jobs | shell.details | details |
@@ -152,6 +162,7 @@ flowchart LR
 | profiles | shell.jobs | jobs |
 | profiles | shell.models | models |
 | profiles | shell.more | more |
+| profiles | shell.prepare | review |
 | profiles | shell.profiles | profiles |
 | profiles | shell.quit | quit |
 | profiles | shell.runtimes | runtimes |
@@ -165,6 +176,11 @@ flowchart LR
 | reconcile | reconcile.back | job |
 | reconcile | reconcile.confirm | job |
 | reconcile | resize | guard |
+| review | resize | guard |
+| review | review.back | job |
+| review | review.back | profiles |
+| review | review.help | help |
+| review | review.job | job |
 | runtimes | resize | guard |
 | runtimes | shell.details | details |
 | runtimes | shell.diagnostics | diagnostics |

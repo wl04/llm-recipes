@@ -22,13 +22,23 @@
 | job.reconcile | Reconcile… | job | eligible job | e | secondary | reconcile | origin | Back |
 | job.refresh | Refresh | job | dialog | r | help | refresh | stay | Retry refresh |
 | job.resume_queued | Resume queued job | job | eligible job | u | secondary | resume_queued | stay | Inspect job |
-| job.retry_failed | Review failed… | job | eligible job | f | secondary | retry_failed | stay | Inspect job |
+| job.retry_failed | Review failed… | job | eligible job | f | secondary | review | origin | Inspect job |
 | job.steps | Steps | job | eligible job | s | primary | steps | stay | Back |
 | more.back | Back | more | dialog | escape | back | back | origin | Restore focus |
 | quit.back | Back | quit | dialog | escape | back | back | origin | Restore focus |
 | quit.confirm | Quit | quit | dialog | — | primary | exit | exit | Reopen launcher |
 | reconcile.back | Back | reconcile | dialog | escape | back | back | origin | Restore focus |
 | reconcile.confirm | Reconcile | reconcile | dialog | — | secondary | reconcile | origin | Inspect job |
+| review.authenticate | Authenticate and inspect | review | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| review.back | Back | review | dialog | escape | back | back | origin | Restore focus |
+| review.changes | View changes | review | review state | v | secondary | changes | stay | Back |
+| review.check | Check submission | review | review state | k | primary | check | stay | Check submission |
+| review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
+| review.help | ? Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| review.job | View job | review | review state | j | primary | job | origin | Back |
+| review.prepare | Approve preparation | review | review state | — | primary | prepare | stay | Check submission |
+| review.refresh | Refresh | review | dialog | r | help | refresh | stay | Retry refresh |
+| review.retry | Retry failed steps | review | review state | — | primary | retry | stay | Check submission |
 | shell.authenticate | Authenticate and inspect | shell | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | shell.details | Details | shell | row | enter | primary | details | origin | Back |
 | shell.diagnostics | Diagnostics | shell | workspace | d | secondary | diagnostics | origin | Back |
@@ -39,6 +49,7 @@
 | shell.jobs | Jobs | shell | workspace | alt+5 | tab | jobs | retain selection | Choose tab |
 | shell.models | Models | shell | workspace | alt+2 | tab | models | retain selection | Choose tab |
 | shell.more | More… | shell | workspace | m | more | more | origin | Back |
+| shell.prepare | Prepare… | shell | preparable profile | p | primary | review | origin | Refresh profiles |
 | shell.profiles | Profiles | shell | workspace | alt+1 | tab | profiles | retain selection | Choose tab |
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |
 | shell.refresh | Refresh | shell | workspace | r | help | refresh | stay | Retry refresh |
