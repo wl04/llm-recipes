@@ -1,7 +1,6 @@
 """Explicit offline BetterBench installation and read-only receipt verification."""
 
 import hashlib
-import json
 import os
 import re
 import sys
@@ -9,11 +8,13 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Protocol
 
 from llm_recipes.application.contracts import Request
 from llm_recipes.benchmarks.installation import files, wheels
 from llm_recipes.benchmarks.installation.publication import Publication, stage_path
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
+from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.processes import Runner
 
 _OPERATION = "benchmark.install"
@@ -64,11 +65,17 @@ def _prefix(root: Path) -> tuple[str, ...]:
     return (str(bin_dir / "python"), "-I", "-B", str(bin_dir / "betterbench"))
 
 
+class InstallationJournal(Protocol):
+    def record_installation_stage(self, intent: str, step: Step, proof: str) -> None: ...
+    def installation_stage(self, intent: str) -> str | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class Tool:
     data: Path
     store: str
     run: Runner
+    journal: InstallationJournal
     cancelled: Callable[[], bool] = lambda: False
 
     @property
@@ -267,7 +274,8 @@ class Tool:
             raise Problem(Reason.UNSUPPORTED, "Expected the pinned uv installer")
         self._require_current(material)
         self._check_cancelled()
-        publication.create()
+        proof = publication.create()
+        self.journal.record_installation_stage(publication.intent, material.step, proof)
         root = publication.stage
         for name in wheels.LIMITS:
             self._check_cancelled()
@@ -303,20 +311,23 @@ class Tool:
         except FileNotFoundError as error:
             raise Problem(Reason.MISSING, "BetterBench is not installed") from error
         raw = files.read(self._root / "receipt.json", 32768)
-        record = json.loads(raw)
+        try:
+            record = document(raw, limit=32768)
+        except Problem as error:
+            raise _changed() from error
+        source, operation = record.get("source"), record.get("intent")
         if (
-            not isinstance(record, dict)
-            or not isinstance(record.get("source"), str)
-            or not isinstance(record.get("intent"), str)
-            or not record["intent"]
-            or (intent is not None and intent != record["intent"])
+            not isinstance(source, str)
+            or not isinstance(operation, str)
+            or not operation
+            or (intent is not None and intent != operation)
         ):
             raise _changed()
-        material = self._material(record["source"], published=True)
+        material = self._material(source, published=True)
         if step is not None and digest(asdict(step)) != digest(asdict(material.step)):
             raise _changed()
         inventory = files.inventory(self._root, {**material.expected, "receipt.json": raw})
-        if raw != _receipt(material, record["intent"], inventory):
+        if raw != _receipt(material, operation, inventory):
             raise _changed()
         return raw
 
@@ -336,8 +347,10 @@ class Tool:
                 or inputs.get("data_identity") != f"{data.st_dev}:{data.st_ino}"
             ):
                 raise _changed()
-            publication = Publication(self._root, data, step, intent)
+            proof = self.journal.installation_stage(intent) if recover else None
+            publication = Publication(self._root, data, step, intent, proof)
             if recover:
+                publication.require_destination()
                 receipt = self._verify(step, intent)
             else:
                 publication.require_fresh()

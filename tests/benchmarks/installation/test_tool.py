@@ -9,7 +9,7 @@ import pytest
 
 from llm_recipes.application.contracts import Request
 from llm_recipes.benchmarks.installation import Tool, wheels
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, Step
 from llm_recipes.infrastructure.processes import Result
 
 TOOL = "betterbench-26.12.1.1-py3-none-any.whl"
@@ -100,6 +100,19 @@ class Commands:
 
 
 @dataclass
+class Journal:
+    stages: dict[str, str] = field(default_factory=dict)
+
+    def record_installation_stage(self, intent: str, step: Step, proof: str) -> None:
+        assert step.kind == "benchmark.install"
+        assert intent not in self.stages
+        self.stages[intent] = proof
+
+    def installation_stage(self, intent: str) -> str | None:
+        return self.stages.get(intent)
+
+
+@dataclass
 class Case:
     tool: Tool
     request: Request
@@ -131,7 +144,11 @@ def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Case:
     )
     run = Commands()
     return Case(
-        Tool(data, "store", run), Request("benchmark.install", str(source)), run, source, data
+        Tool(data, "store", run, Journal()),
+        Request("benchmark.install", str(source)),
+        run,
+        source,
+        data,
     )
 
 
@@ -255,7 +272,7 @@ def test_perform_refuses_before_dispatch_when_approval_stale(case: Case, change:
     elif change == "step":
         step = replace(step, access=("network",))
     elif change == "store":
-        tool = Tool(case.data, "other", case.run)
+        tool = replace(case.tool, store="other")
     else:
         case.data.rename(case.data.with_name("old"))
         case.data.mkdir(mode=0o700)
@@ -295,7 +312,7 @@ def test_perform_withholds_receipt_and_never_replays_when_install_invalid(
         case.tool.perform(step, "operation", recover=True)
     assert recovery.value.reason == Reason.FAILED
     assert case.run.calls == calls
-    fresh = Tool(case.data, "store", Commands())
+    fresh = replace(case.tool, run=Commands())
     (retry,) = fresh.plan(case.request).steps
     assert fresh.perform(retry, "retry", recover=False)
 
@@ -349,7 +366,7 @@ def test_recovery_refuses_when_ownership_no_longer_proven(case: Case, change: st
     if change == "intent":
         intent = "other"
     elif change == "store":
-        tool = Tool(case.data, "other", case.run)
+        tool = replace(case.tool, store="other")
     elif change == "alias":
         (case.data / "alias").hardlink_to(root / "env/bin/python")
     elif change == "link":

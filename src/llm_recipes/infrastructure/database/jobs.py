@@ -561,6 +561,24 @@ class Jobs:
     def launch(self, intent: str) -> Options:
         return self._pending(intent)
 
+    def record_installation_stage(self, intent: str, step: Step, proof: str) -> None:
+        if step.kind != "benchmark.install" or not re.fullmatch("[a-f0-9]{64}", proof):
+            raise Problem(Reason.INVALID, "Invalid installation stage")
+        self._bind(intent, step.kind, step.target, (("stage", proof),))
+
+    def installation_stage(self, intent: str) -> str | None:
+        evidence = self._pending(intent)
+        if not evidence:
+            return None
+        proof = dict(evidence).get("stage")
+        if (
+            not isinstance(proof, str)
+            or evidence != (("stage", proof),)
+            or not re.fullmatch("[a-f0-9]{64}", proof)
+        ):
+            raise Problem(Reason.UNCERTAIN, "Contradictory installation stage evidence")
+        return proof
+
     def record_staging(self, intent: str, sha256: str, device: int, inode: int) -> None:
         """Bind a verified staging inode before publication, not ownership of the destination."""
         evidence: Options = (("sha256", sha256), ("device", device), ("inode", inode))

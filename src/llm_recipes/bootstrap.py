@@ -3,7 +3,7 @@
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
 
@@ -55,7 +55,7 @@ from llm_recipes.infrastructure.images.managed import ManagedImages
 from llm_recipes.infrastructure.loopback import Loopback
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.infrastructure.preparation import Preparation
-from llm_recipes.infrastructure.processes import LocalRunner, Runner
+from llm_recipes.infrastructure.processes import LocalRunner, Runner, installation_runner
 from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
@@ -232,7 +232,7 @@ class Launcher:
         runner = self.tool_runner
         if runner is None:
             runner = LocalRunner(cancelled=cancelled, timeout=300)
-        return Tool(self.store.roots.data, self.store.identity(), runner, cancelled)
+        return Tool(self.store.roots.data, self.store.identity(), runner, self.jobs, cancelled)
 
     def benchmarks(self, job_id: str = "") -> Benchmarks:
 
@@ -283,7 +283,11 @@ class Launcher:
 
         def perform(step: Step, intent: str, *, recover: bool) -> Options:
             if step.kind == INSTALL:
-                return self.tool(job_id).perform(step, intent, recover=recover)
+                tool = self.tool(job_id)
+                with installation_runner(self.store.roots.state, tool.run) as bound:
+                    if self.store.identity() != identity or tool.store != identity:
+                        raise Problem(Reason.UNCERTAIN, "Installer authority changed")
+                    return replace(tool, run=bound).perform(step, intent, recover=recover)
             if step.kind == RUN:
                 return self.benchmarks(job_id).perform(step, intent, recover=recover)
             if step.kind in CLIENTS:

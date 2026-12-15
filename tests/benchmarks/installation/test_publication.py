@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.benchmarks.installation import Tool
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.processes import Result
 from tests.benchmarks.installation.test_tool import Case
@@ -15,7 +14,7 @@ from tests.benchmarks.installation.test_tool import case as case
 def test_perform_stops_before_next_effect_when_cancelled_between_commands(
     case: Case, completed: int
 ) -> None:
-    tool = Tool(case.data, "store", case.run, lambda: len(case.run.calls) >= completed)
+    tool = replace(case.tool, cancelled=lambda: len(case.run.calls) >= completed)
     (step,) = tool.plan(case.request).steps
 
     with pytest.raises(Problem) as error:
@@ -35,7 +34,7 @@ def test_perform_keeps_receipt_private_when_cancelled_at_commit(case: Case) -> N
     def cancelled() -> bool:
         return any(case.data.glob("*.stage/receipt.json"))
 
-    tool = Tool(case.data, "store", case.run, cancelled)
+    tool = replace(case.tool, cancelled=cancelled)
     (step,) = tool.plan(case.request).steps
 
     with pytest.raises(Problem) as error:
@@ -50,7 +49,7 @@ def test_perform_keeps_receipt_private_when_cancelled_at_commit(case: Case) -> N
 
 def test_perform_confirms_same_receipt_when_cancellation_arrives_after_commit(case: Case) -> None:
     destination = case.data / "betterbench"
-    tool = Tool(case.data, "store", case.run, destination.exists)
+    tool = replace(case.tool, cancelled=destination.exists)
     (step,) = tool.plan(case.request).steps
 
     result = tool.perform(step, "operation", recover=False)
@@ -68,7 +67,7 @@ def test_perform_preserves_empty_directory_when_destination_appears_at_commit(ca
             destination.mkdir(mode=0o700)
         return False
 
-    tool = Tool(case.data, "store", case.run, compete)
+    tool = replace(case.tool, cancelled=compete)
     (step,) = tool.plan(case.request).steps
 
     with pytest.raises(Problem) as error:
@@ -92,7 +91,7 @@ def test_perform_never_reuses_or_removes_partial_when_worker_interrupted(case: C
             raise Interrupted
         return result
 
-    tool = Tool(case.data, "store", interrupt)
+    tool = replace(case.tool, run=interrupt)
     (step,) = tool.plan(case.request).steps
     with pytest.raises(Interrupted):
         tool.perform(step, "operation", recover=False)
@@ -192,7 +191,7 @@ def test_perform_retains_uncertainty_when_live_stage_and_marker_disappear(case: 
             marker.rename(case.data / "other")
         return result
 
-    tool = Tool(case.data, "store", move)
+    tool = replace(case.tool, run=move)
     (step,) = tool.plan(case.request).steps
 
     with pytest.raises(Problem) as error:
@@ -201,6 +200,9 @@ def test_perform_retains_uncertainty_when_live_stage_and_marker_disappear(case: 
     assert error.value.reason == Reason.UNCERTAIN
     assert not (case.data / "betterbench").exists()
     assert not any("install" in argv for argv in case.run.calls)
+    with pytest.raises(Problem) as recovery:
+        replace(tool, run=case.run).perform(step, "operation", recover=True)
+    assert recovery.value.reason == Reason.UNCERTAIN
 
 
 def test_perform_leaves_foreign_scratch_intact_when_runner_swaps_directory(case: Case) -> None:
@@ -213,7 +215,7 @@ def test_perform_leaves_foreign_scratch_intact_when_runner_swaps_directory(case:
             (scratch / "unknown").write_bytes(b"keep")
         return result
 
-    tool = Tool(case.data, "store", swap)
+    tool = replace(case.tool, run=swap)
     (step,) = tool.plan(case.request).steps
 
     with pytest.raises(Problem):

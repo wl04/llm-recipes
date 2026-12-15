@@ -47,6 +47,7 @@ class Publication:
     authority: os.stat_result
     step: Step
     intent: str
+    recorded: str | None = None
     _created: os.stat_result | None = field(default=None, init=False)
 
     @property
@@ -72,7 +73,7 @@ class Publication:
             if any(_present(fd, path.name) for path in paths):
                 raise _changed()
 
-    def create(self) -> None:
+    def create(self) -> str:
         self.require_fresh()
         with _opened(self.destination.parent, self.authority) as fd:
             os.mkdir(self.stage.name, mode=0o700, dir_fd=fd)
@@ -82,7 +83,15 @@ class Publication:
                 raise _changed()
             files.create(self.destination.parent, self._marker.name, self._proof(self._created))
             os.fsync(fd)
-        self.require_stage()
+        return self._proof(self.require_stage()).decode()
+
+    def require_destination(self) -> None:
+        self._require_data()
+        info = files.directory(self.destination, private=True)
+        if self.recorded != self._proof(info).decode() or files.read(
+            self._marker, 64
+        ) != self._proof(info):
+            raise _changed()
 
     def require_stage(self) -> os.stat_result:
         self._require_data()
@@ -90,6 +99,7 @@ class Publication:
         if (
             info.st_dev != self.authority.st_dev
             or (self._created is not None and not os.path.samestat(self._created, info))
+            or (self.recorded is not None and self.recorded != self._proof(info).decode())
             or files.read(self._marker, 64) != self._proof(info)
         ):
             raise _changed()
@@ -103,6 +113,7 @@ class Publication:
                 return False
             if (
                 self._created is not None
+                or self.recorded is not None
                 or _present(fd, self.stage.name)
                 or _present(fd, self._marker.name)
             ):
