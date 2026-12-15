@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from llm_recipes.application.contracts import GPU, InstanceKey
 from llm_recipes.domain.contracts import Problem, Reason
-from llm_recipes.domain.json_input import document
+from llm_recipes.domain.json_input import decode, document
 from llm_recipes.infrastructure.docker.policy import (
     ENVIRONMENT,
     LABEL,
@@ -82,7 +82,7 @@ def _require(matches: bool) -> None:
 
 def parse(engine: Engine, identity: str, output: str, launch: Launch | None) -> Container:
     try:
-        rows = json.loads(output)
+        rows = decode(output.encode())
         if not isinstance(rows, list) or len(rows) != 1:
             raise ValueError
         item = rows[0]
@@ -154,7 +154,9 @@ def parse(engine: Engine, identity: str, output: str, launch: Launch | None) -> 
             if running:
                 ports = item["NetworkSettings"]["Ports"] or {}
                 _require({p: v for p, v in ports.items() if v} == bindings)
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+    except (Problem, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        if isinstance(error, Problem) and error.reason != Reason.INVALID:
+            raise
         raise Problem(Reason.FAILED, "Invalid Docker inspection evidence") from error
     return Container(
         InstanceKey(engine.endpoint, engine.daemon, identity), image, status, running, exit_code

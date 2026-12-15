@@ -19,9 +19,11 @@ from tests.instances.test_temporary import verify
 from tests.instances.test_verification import API
 
 
+@pytest.mark.parametrize("fault", ["invalid", "duplicate", "nonfinite"])
 def test_start_keeps_claims_when_inspection_fails_after_dispatch_and_during_recovery(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    fault: str,
 ) -> None:
     run = External()
     app, profile = prepared(tmp_path, run)
@@ -35,6 +37,10 @@ def test_start_keeps_claims_when_inspection_fails_after_dispatch_and_during_reco
         if proc.status == "running":
             reads += 1
             if reads > 1:
+                if fault != "invalid":
+                    field = '"Running":false,' if fault == "duplicate" else '"extra":NaN,'
+                    raw = original(proc).out.replace('"Running":', field + '"Running":')
+                    return Result(0, raw)
                 return Result(0, "not-json")
         return original(proc)
 
@@ -117,6 +123,31 @@ def test_prepare_releases_claims_when_cancelled_before_temporary_launch_reservat
     assert pending.state == JobState.CANCELLED
     assert run.effects == effects
     assert approve(app, plan, "new") != key
+
+
+def test_verify_does_not_certify_incomplete_attempt_receipt(tmp_path: Path) -> None:
+    from llm_recipes.application.catalog import Resource
+    from llm_recipes.domain.contracts import canonical, digest
+
+    app, profile = prepared(tmp_path, External())
+    instance = start(app, profile)
+    service = app.instances()
+    step = preview(app, Request("instances.verify", instance.key)).steps[0]
+    intent = "5a74df67-9bc1-491f-b44e-eb16c907264a"
+    incomplete = Resource(
+        digest(("verify", service.store, instance.key, intent)),
+        Kind.VERIFICATION,
+        "Functional verification",
+        canonical({"model": "passed"}),
+        (("instance", instance.key),),
+        canonical({"store": service.store, "intent": intent}),
+    )
+    service.catalog.publish((incomplete,))
+
+    with pytest.raises(Problem) as refusal:
+        service.perform(step, intent, recover=True)
+
+    assert refusal.value.reason == Reason.UNCERTAIN
 
 
 def test_verify_recovers_attempt_result_after_lease_release_and_stop(

@@ -212,9 +212,17 @@ class Instances:
                 or record.ownership != canonical({"store": self.store, "intent": intent})
             ):
                 raise Problem(Reason.UNCERTAIN, "Unrelated verification evidence")
-            results: Options = tuple(
-                (k, str(v)) for k, v in document(record.payload.encode()).items()
-            )
+            observed = document(record.payload.encode())
+            expected: tuple[str, ...] = ("model",)
+            if observed.get("model") == "passed":
+                expected += ("inference",)
+                if observed.get("inference") == "passed":
+                    expected += _checks(step.inputs[3:])
+            if observed.keys() != set(expected) or any(
+                outcome not in ("passed", "failed") for outcome in observed.values()
+            ):
+                raise Problem(Reason.UNCERTAIN, "Incomplete verification evidence")
+            results: Options = tuple((name, str(observed[name])) for name in expected)
         else:
             try:
                 live = self._running(step.target)

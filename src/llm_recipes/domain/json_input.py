@@ -39,7 +39,7 @@ def _check(value: object, depth: int) -> None:
         value.encode("utf-8")
 
 
-def document(raw: bytes, *, limit: int = 1 << 20) -> dict[str, object]:
+def decode(raw: bytes, *, limit: int = 1 << 20) -> object:
     if len(raw) > limit:
         _invalid()
     try:
@@ -52,6 +52,11 @@ def document(raw: bytes, *, limit: int = 1 << 20) -> dict[str, object]:
         _check(value, 0)
     except (ValueError, RecursionError) as exc:
         raise Problem(Reason.INVALID, "Invalid JSON document") from exc
+    return value
+
+
+def document(raw: bytes, *, limit: int = 1 << 20) -> dict[str, object]:
+    value = decode(raw, limit=limit)
     if not isinstance(value, dict):
         _invalid()
     return value
