@@ -1,0 +1,34 @@
+name: Maintenance task
+description: Scope a dependency, packaging, documentation, tooling or validation task.
+labels: [maintenance]
+projects: ["wl04/1"]
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Remove credentials, private data and identifying paths from evidence.
+  - type: textarea
+    id: need
+    attributes:
+      label: Why is this needed?
+      description: Identify the current risk, missing evidence or cost of leaving it unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and boundaries
+      description: Name affected components and what must remain unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria and checks
+      description: Specify what to verify and what evidence is needed. Flag any operator-only checks.
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies and risks
+      description: Link related issues and record prerequisites, compatibility constraints or recovery steps.

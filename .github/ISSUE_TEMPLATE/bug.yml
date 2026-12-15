@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a reproducible failure or unexpected launcher behavior.
+labels: [bug]
+projects: ["wl04/1"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Remove credentials, private prompts, model names and local paths
+        from commands, logs and screenshots. Do not repeat destructive steps to gather evidence.
+  - type: input
+    id: version
+    attributes:
+      label: Launcher version or commit
+      description: Include how you installed it. If the command cannot start, give the install source.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the starting state and the shortest sequence of CLI commands or terminal actions.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include a short, sanitized error message or exit code if available.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Relevant environment
+      description: For example, OS, terminal dimensions, offline mode, Docker version, GPU, driver or runtime release.
