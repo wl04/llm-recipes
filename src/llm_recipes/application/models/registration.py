@@ -134,6 +134,7 @@ class Models:
     publish_blob: Callable[[PinnedFile, str, bool], tuple[ModelFile, bool]]
     record_registration: Callable[[str, Step, str, str], None]
     registration: Callable[[str], tuple[str, str]]
+    partial_size: Callable[[PinnedFile], int]
     copy_blob: Callable[[ModelFile, str, bool], tuple[ModelFile, bool]] | None = None
 
     def pin_projector(self, source: Path, *, expected: tuple[PinnedFile, ...] | None = None) -> str:

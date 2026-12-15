@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 
 from llm_recipes.application.contracts import Setting
 from llm_recipes.application.models import Variant
+from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation.assessment import Assessment, Inputs
 from llm_recipes.domain.capacity import Demand
 from llm_recipes.domain.contracts import Options, Problem, Reason
@@ -70,7 +71,7 @@ def resolve(
     inputs: Inputs,
     overrides: Options = (),
     *,
-    projector: Variant | None = None,
+    projector: Variant | PinnedFile | None = None,
     mtp: Variant | None = None,
     host_bytes: int | None = None,
     served_id: str = "local-model",

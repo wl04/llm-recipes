@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 from llm_recipes.application.catalog import Kind, Resource
+from llm_recipes.application.models import Variant
 from llm_recipes.application.models.registration import publish_missing
 from llm_recipes.application.runtimes.adapters import Select
 from llm_recipes.application.runtimes.bundles import check_sha256
@@ -18,6 +19,7 @@ from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.docker.policy import Launch, Mount
 from llm_recipes.infrastructure.docker.receipt import restore_launch
 from llm_recipes.infrastructure.images.managed import ManagedImages
+from llm_recipes.infrastructure.storage.projectors import conversion_input
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -183,12 +185,21 @@ class Native:
         role = str(fields["role"])
         release = str(fields["release_id"])
         source, installation = work.inputs
+        pin = fields.get("projector_pin")
+
+        def resolve_source() -> Variant:
+            if pin is None:
+                return materials.variant(source.key)
+            if not isinstance(pin, str) or role != "projector":
+                raise Problem(Reason.CHANGED, "Unexpected projector pin")
+            return conversion_input(materials.models, source, pin)
+
         try:
             if recover:
                 saved = self.inspect(work)
                 if saved:
                     return saved
-            variant = materials.variant(source.key)
+            variant = resolve_source()
             bundle = materials.release(release)
             engine = docker.access()
             _, image = self.images.installation(installation.key, engine)
@@ -230,7 +241,7 @@ class Native:
                 raise Problem(Reason.CHANGED, "Conversion recipe changed")
             root = self._root(operation, create=not recover)
             mounts = tuple(
-                Mount.capture(Path(f.path), "/model/" + Path(f.name).name) for f in conversion.files
+                Mount.capture(Path(f.path), "/model/" + Path(f.name).name) for f in variant.files
             )
             launch = Launch(
                 "convert",
@@ -271,7 +282,7 @@ class Native:
                 raise Problem(Reason.CHANGED, "Converter stage replaced")
             proof = _inventory(root, role, seal=True)
             validate(root)
-            if materials.variant(source.key) != variant or materials.release(release) != bundle:
+            if resolve_source() != variant or materials.release(release) != bundle:
                 raise Problem(Reason.CHANGED, "Input changed during conversion")
         except (Problem, OSError) as exc:
             raise Problem(
@@ -282,7 +293,10 @@ class Native:
             Kind.CONVERSION,
             role,
             canonical({"producer": work.identity, "inventory": proof, "recipe": conversion.key}),
-            (("installation", installation.key), ("source", source.key)),
+            (
+                ("installation", installation.key),
+                ("source", str(pin) if pin is not None else source.key),
+            ),
             canonical(
                 {
                     "store": materials.models.store,

@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, replace
 
 from llm_recipes.application.contracts import Request
 from llm_recipes.application.models import Variant
+from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation import Target, verification_targets
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.profiles import Profile, Profiles
@@ -14,6 +15,7 @@ from llm_recipes.domain.contracts import Problem, Reason, Step, canonical, diges
 from llm_recipes.domain.preparation import Need, Output, State, Work, ordered
 from llm_recipes.infrastructure.docker.policy import Engine
 from llm_recipes.infrastructure.hardware import LinuxHost
+from llm_recipes.infrastructure.storage import projectors
 from llm_recipes.infrastructure.storage.native import Native
 from llm_recipes.infrastructure.temporary import Temporary, verification_step
 
@@ -68,16 +70,22 @@ class Preparation:
         needs = list(runtime.needs)
         for role, variant in variants.items():
             label = "model" if role == "pack" else role
+            if isinstance(variant, PinnedFile):
+                partial = materials.models.partial_size(variant)
+                needs.append(projectors.prerequisite(variant, partial))
+                continue
             needs.append(Need(label, ids[role], State.VERIFIED, proof=digest(asdict(variant))))
         conversions = []
         for conversion in plan.conversions:
             role = conversion.role
-            source = ids[role]
             variant = variants[role]
-            if conversion.files != variant.files:
+            pin = isinstance(variant, PinnedFile)
+            source = variant.sha256 if isinstance(variant, PinnedFile) else ids[role]
+            files = (variant,) if isinstance(variant, PinnedFile) else variant.files
+            if conversion.files != files:
                 raise Problem(Reason.CHANGED, "Conversion inputs differ from selection")
             gpu = role in adapter.gpu_conversions
-            recipe = ("conversion", installation, source, conversion.key)
+            recipe = ("conversion", installation, ids[role], conversion.key)
             slot = digest((*recipe, draft.device) if gpu else recipe)
             step = Step(
                 "convert",
@@ -94,6 +102,7 @@ class Preparation:
                     ("argv", canonical(conversion.argv)),
                     ("outputs", canonical(conversion.outputs)),
                     ("inputs", canonical([f.name for f in conversion.files])),
+                    *((("projector_pin", ids[role]),) if pin else ()),
                     *(
                         (
                             ("device", draft.device),
@@ -136,6 +145,9 @@ class Preparation:
             ("installation", draft.installation),
         )
         target = replace(runtime, needs=tuple(needs), identity=identity, settings=profile.effective)
+        draft_variant = variants.get("draft")
+        if isinstance(draft_variant, PinnedFile):
+            raise Problem(Reason.UNSUPPORTED, "Select an existing draft variant")
         return Selected(
             profile,
             inputs,
@@ -144,7 +156,7 @@ class Preparation:
             plan.assessment.apply(target),
             installation,
             tuple(conversions),
-            variants.get("draft"),
+            draft_variant,
         )
 
     def resolve(self, request: Request) -> Target:
@@ -165,6 +177,8 @@ class Preparation:
         return replace(base.target, needs=ordered(tuple(needs)))
 
     def inspect(self, work: Work) -> Output | None:
+        if work.step.kind == "download":
+            return projectors.inspect(self.native.images.materials.models, work)
         if work.step.kind == "verify":
             return Temporary(self, work).inspect()
         if work.step.kind == "convert":
@@ -172,6 +186,8 @@ class Preparation:
         return self.native.images.inspect(work)
 
     def execute(self, work: Work, intent: str) -> Output:
+        if work.step.kind == "download":
+            return projectors.acquire(self.native.images.materials.models, work, intent)
         if work.step.kind == "verify":
             return Temporary(self, work).execute(intent=intent)
         if work.step.kind == "convert":
@@ -179,6 +195,10 @@ class Preparation:
         return self.native.images.execute(work=work, intent=intent)
 
     def recover(self, work: Work, intent: str) -> Output:
+        if work.step.kind == "download":
+            return projectors.acquire(
+                self.native.images.materials.models, work, intent, recover=True
+            )
         if work.step.kind == "verify":
             return Temporary(self, work).recover(intent)
         if work.step.kind == "convert":

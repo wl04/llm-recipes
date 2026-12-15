@@ -5,6 +5,7 @@ import struct
 from pathlib import Path
 
 from llm_recipes.application.models import ModelFile
+from llm_recipes.application.models.sources import PinnedFile
 
 
 def _string(text: str) -> bytes:
@@ -61,7 +62,9 @@ def gguf(*, tensors: tuple[Tensor, ...] = TENSORS, blocks: int = 2) -> bytes:
     return raw + bytes(-len(raw) % 32 + payload)
 
 
-def write_pack(root: Path, files: tuple[ModelFile, ...], *, compat_bf16: bool = True) -> None:
+def write_pack(
+    root: Path, files: tuple[ModelFile | PinnedFile, ...], *, compat_bf16: bool = True
+) -> None:
     """Write the mandatory iq_pack v3 metadata for a fake external executor."""
     pack = root / "pack"
     (pack / "tokenizer").mkdir(parents=True)

@@ -217,6 +217,8 @@ def _review(
     estimates = [target.estimate] if target.estimate else []
     for step in steps:
         claims.add(f"slot:{step.target}")
+        if step.kind == "download":
+            claims.add(f"blob:{step.target}")
         if "gpu" in step.access:
             device = dict(step.inputs).get("device")
             if not isinstance(device, str) or not device.startswith("gpu:"):
@@ -389,6 +391,14 @@ class Planner:
     def perform(self, job: Job, step: Step, intent: str, *, recover: bool = False) -> Options:
         work = _bind(job, step)
         if recover:
+            progress = job.progress[job.review.steps.index(step)]
+            if step.kind == "download" and "slot" in dict(progress.outputs):
+                # Cancellation can arrive after publication replaces the staging journal.
+                saved = self.provider.inspect(work)
+                if saved is None or saved.receipt() != progress.outputs:
+                    raise Problem(Reason.UNCERTAIN, "Check the published download", step.target)
+                work.require(saved)
+                return saved.receipt()
             result = self.provider.recover(work, intent)
         else:
             try:

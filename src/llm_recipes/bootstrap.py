@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 from llm_recipes.adapters import radiance, strata, tabbyapi
+from llm_recipes.adapters.strata.assessment import supports_projector
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.benchmarking import INSTALL, RUN
 from llm_recipes.application.benchmarking.workspace import Performance
@@ -95,6 +96,8 @@ def _strata_conversion(
         case "pack":
             result = pack(bundle, variant, dict(settings).get("compat_bf16") is True)
         case "projector":
+            if not supports_projector(variant):
+                raise Problem(Reason.CHANGED, "Expected a verified BF16 projector")
             result = projector_conversion(bundle, variant)
         case "mtp":
             result = draft_conversion(bundle, variant)
@@ -110,6 +113,12 @@ def _tabby_conversion(
     return result, partial(tabbyapi.verify_outputs, result)
 
 
+def _registered(asset: Variant | PinnedFile | None) -> Variant | None:
+    if isinstance(asset, PinnedFile):
+        raise Problem(Reason.UNSUPPORTED, "Select an existing variant for this role")
+    return asset
+
+
 _ADAPTERS = {
     "strata": Adapter(
         strata.SETTINGS,
@@ -118,7 +127,7 @@ _ADAPTERS = {
             inputs,
             settings,
             projector=assets.get("projector"),
-            mtp=assets.get("mtp"),
+            mtp=_registered(assets.get("mtp")),
             host_bytes=host,
             served_id=name,
         ),
@@ -131,7 +140,7 @@ _ADAPTERS = {
         lambda inputs, settings, assets, host, name: tabbyapi.resolve(
             inputs,
             settings,
-            draft=assets.get("draft"),
+            draft=_registered(assets.get("draft")),
             host_bytes=host,
             served_id=name,
         ),
@@ -205,6 +214,7 @@ class Launcher:
             publish,
             self.jobs.record_registration,
             self.jobs.registration,
+            partial_size=blobs.partial_size,
             copy_blob=publish,
         )
 

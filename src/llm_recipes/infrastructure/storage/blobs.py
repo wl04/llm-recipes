@@ -158,6 +158,35 @@ class Blobs:
                 ):
                     raise Problem(Reason.CHANGED, "Managed blob identity changed", file.sha256)
 
+    def partial_size(self, file: PinnedFile) -> int:
+        """Count only bytes eligible for a checked resume, not verified content."""
+        name = file.sha256 + ".part"
+        path = self.directory / name
+        with _storage_errors():
+            self._check()
+            try:
+                directory = os.open(self.directory, os.O_DIRECTORY | _FLAGS)
+            except FileNotFoundError:
+                return 0
+            try:
+                self._check(directory)
+                try:
+                    fd = os.open(name, os.O_RDONLY | _FLAGS, dir_fd=directory)
+                except FileNotFoundError:
+                    return 0
+                with os.fdopen(fd, "rb"):
+                    stamp = _regular(fd, path)
+                    self._require_marker(fd, file, stamp)
+                    if (
+                        stamp.st_size > file.size
+                        or _regular(fd, path).st_ctime_ns != stamp.st_ctime_ns
+                    ):
+                        raise Problem(Reason.CHANGED, "Inspect partial content", file.name)
+                    self._check(directory)
+                    return stamp.st_size
+            finally:
+                os.close(directory)
+
     def available(self, file: Blob) -> bool:
         if isinstance(file, ModelFile):
             validate_local(file)

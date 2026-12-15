@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from llm_recipes.application.models import Variant
+from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.domain.capacity import Allocation, Demand, Device
 from llm_recipes.domain.compatibility import Check
@@ -65,19 +66,26 @@ def _layout(model: Variant, layout: PackLayout | None) -> bool | None:
     return type(ple) is int and ple == len(model.files) - 1
 
 
-def _vision(asset: Variant | None) -> bool | None:
-    if not asset:
+PROJECTOR_SOURCE = (
+    907543008,
+    "b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0",
+)
+
+
+def supports_projector(asset: Variant | PinnedFile | None) -> bool | None:
+    if asset is None:
         return None
-    return (
-        asset.format == "gguf"
-        and asset.architecture == "clip"
-        and "BF16" in asset.quantization
-        and len(asset.files) == 1
-        and asset.files[0].name.endswith(".gguf")
-        and asset.files[0].size == 907543008
-        and asset.files[0].sha256
-        == "b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0"
-    )
+    if isinstance(asset, Variant):
+        if (
+            asset.format != "gguf"
+            or asset.architecture != "clip"
+            or "BF16" not in asset.quantization
+            or len(asset.files) != 1
+        ):
+            return False
+        file = asset.files[0]
+        return file.name.endswith(".gguf") and (file.size, file.sha256) == PROJECTOR_SOURCE
+    return asset.name.endswith(".gguf") and (asset.size, asset.sha256) == PROJECTOR_SOURCE
 
 
 def _draft(asset: Variant | None) -> bool | None:
@@ -98,7 +106,11 @@ def _draft(asset: Variant | None) -> bool | None:
 
 
 def checks(
-    inputs: Inputs, context: int, settings: Options, projector: Variant | None, mtp: Variant | None
+    inputs: Inputs,
+    context: int,
+    settings: Options,
+    projector: Variant | PinnedFile | None,
+    mtp: Variant | None,
 ) -> tuple[Check, ...]:
     model = inputs.variant
     validate_options(model.metadata)
@@ -146,7 +158,7 @@ def checks(
         result.append(
             Check(
                 "vision",
-                _vision(projector),
+                supports_projector(projector),
                 "Pinned BF16 CPU projector required",
                 "Register the matching Qwen3.8 projector",
             )

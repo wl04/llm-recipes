@@ -7,6 +7,7 @@ from typing import Protocol
 
 from llm_recipes.application.contracts import Setting
 from llm_recipes.application.models import ModelFile, Variant
+from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation.assessment import Assessment, Inputs
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.domain.contracts import Options
@@ -29,7 +30,7 @@ class Conversion(Protocol):
     @property
     def key(self) -> str: ...
     @property
-    def files(self) -> tuple[ModelFile, ...]: ...
+    def files(self) -> tuple[ModelFile | PinnedFile, ...]: ...
     @property
     def argv(self) -> tuple[str, ...]: ...
     @property
@@ -55,7 +56,8 @@ class Plan(Protocol):
     def port(self) -> int: ...
 
 
-type Resolve = Callable[[Inputs, Options, Mapping[str, Variant], int | None, str], Plan]
+type Asset = Variant | PinnedFile
+type Resolve = Callable[[Inputs, Options, Mapping[str, Asset], int | None, str], Plan]
 type Convert = Callable[[Bundle, Variant, str, Options], tuple[Conversion, Callable[[Path], None]]]
 
 

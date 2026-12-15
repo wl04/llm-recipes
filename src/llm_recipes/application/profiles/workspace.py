@@ -7,10 +7,9 @@ from pathlib import Path
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU, Row
 from llm_recipes.application.materials import Materials
-from llm_recipes.application.models import Variant
 from llm_recipes.application.models.pins import projector_pin
 from llm_recipes.application.preparation.assessment import Inputs
-from llm_recipes.application.runtimes.adapters import Adapter, Plan, Select
+from llm_recipes.application.runtimes.adapters import Adapter, Asset, Plan, Select
 from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.recommendations import Configuration, Preset, configure
@@ -37,7 +36,7 @@ class Evidence:
     release: str
     inputs: Inputs
     roles: tuple[tuple[str, str], ...]
-    assets: tuple[tuple[str, Variant], ...]
+    assets: tuple[tuple[str, Asset], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +52,14 @@ class Projection:
     def hardware(self) -> GPU:
         (device,) = self.inputs.inputs.devices
         return device
+
+
+def _asset(materials: Materials, role: str, key: str) -> Asset:
+    if role == "projector":
+        record = materials.models.catalog.get(key)
+        if record.kind == Kind.PROJECTOR_PIN:
+            return projector_pin(record)
+    return materials.variant(key)
 
 
 def resolve_plan(
@@ -88,7 +95,7 @@ def resolve_plan(
     variants = (
         cached.assets
         if cached and cached.roles == roles
-        else tuple((role, materials.variant(key)) for role, key in roles)
+        else tuple((role, _asset(materials, role, key)) for role, key in roles)
     )
     evidence = Evidence(store, draft.model, draft.release, inputs, roles, variants)
     plan = adapter.resolve(

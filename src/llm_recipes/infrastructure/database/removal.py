@@ -4,6 +4,7 @@ import sqlite3
 
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import Job, Progress
+from llm_recipes.application.models.pins import projector_pin
 from llm_recipes.application.removal import (
     CLEANUP,
     FORGET,
@@ -16,6 +17,7 @@ from llm_recipes.application.removal import (
     removed,
 )
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
+from llm_recipes.domain.json_input import document
 
 from .catalog import _load
 from .reservations import require_available
@@ -23,6 +25,17 @@ from .reservations import require_available
 
 def protect(db: sqlite3.Connection, record: Resource) -> tuple[str, ...]:
     users = {row[0] for row in db.execute("SELECT consumer FROM edges WHERE input=?", (record.id,))}
+    if record.kind == Kind.ARTIFACT and record.ownership:
+        # A source pin can precede the blob and survive an interrupted conversion.
+        sha256 = document(record.payload.encode()).get("sha256")
+        pins = db.execute(
+            "SELECT * FROM resources WHERE kind=? AND id IN (SELECT input FROM edges)",
+            (Kind.PROJECTOR_PIN,),
+        )
+        for row in pins:
+            pin = _load(db, row)
+            if projector_pin(pin).sha256 == sha256:
+                users.add(pin.id)
     # A registered variant needs its discovery source. An unpinned profile can
     # also consume an installation or a conversion through a shared input.
     role = {Kind.MODEL: "variant", Kind.INSTALLATION: "release", Kind.CONVERSION: "source"}

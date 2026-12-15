@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from llm_recipes.application.models import ModelFile, Variant
+from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.runtimes.bundles import Bundle, check_sha256
 from llm_recipes.domain.contracts import Options, Problem, Reason, Scalar, digest
 
@@ -215,7 +216,7 @@ class Conversion:
 
     role: str
     key: str
-    files: tuple[ModelFile, ...]
+    files: tuple[ModelFile | PinnedFile, ...]
     argv: tuple[str, ...]
     outputs: tuple[str, ...]
     settings: Options
@@ -226,7 +227,7 @@ class Conversion:
 
 def _conversion(
     bundle: Bundle,
-    variant: Variant,
+    variant: Variant | PinnedFile,
     tokens: tuple[str, ...],
     settings: Options,
     outputs: tuple[str, ...],
@@ -234,10 +235,13 @@ def _conversion(
     scratch: int,
     layout: PackLayout | None = None,
 ) -> Conversion:
-    names = [Path(file.name).name for file in variant.files]
+    files: tuple[ModelFile | PinnedFile, ...]
+    files = variant.files if isinstance(variant, Variant) else (variant,)
+    names = [Path(file.name).name for file in files]
     if not names or len(set(names)) != len(names):
         raise Problem(Reason.INVALID, "Expected distinct Strata source basenames")
-    for name, file in zip(names, variant.files, strict=True):
+    for file in files:
+        name = Path(file.name).name
         if (
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,254}", name)
             or type(file.size) is not int
@@ -246,10 +250,10 @@ def _conversion(
             raise Problem(Reason.INVALID, "Invalid Strata source file")
         check_sha256(file.sha256)
     argv = ("/runtime/convert", "--model", "/model", "--output", "/output", *tokens)
-    sources = [(Path(f.name).name, f.sha256, f.size) for f in variant.files]
+    sources = [(Path(f.name).name, f.sha256, f.size) for f in files]
     identity = ("strata-v1", bundle.sha256, bundle.architecture, sources, argv, settings, outputs)
     key = digest((*identity, layout) if tokens[0] == "pack" else identity)
-    return Conversion(tokens[0], key, variant.files, argv, outputs, settings, size, scratch, layout)
+    return Conversion(tokens[0], key, files, argv, outputs, settings, size, scratch, layout)
 
 
 def pack(bundle: Bundle, variant: Variant, compat_bf16: bool) -> Conversion:
@@ -280,7 +284,7 @@ def pack(bundle: Bundle, variant: Variant, compat_bf16: bool) -> Conversion:
     )
 
 
-def projector_conversion(bundle: Bundle, variant: Variant) -> Conversion:
+def projector_conversion(bundle: Bundle, variant: Variant | PinnedFile) -> Conversion:
     return _conversion(
         bundle,
         variant,
