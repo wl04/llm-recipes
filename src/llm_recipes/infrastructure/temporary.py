@@ -233,19 +233,54 @@ class Temporary:
             self._stop(creation)
         return self._confirmed(intent, creation)
 
+    def _unpublished_creation(self, intent: str, journal: Options) -> Creation:
+        """Prove the exact container recorded before the catalog write and Start authorization."""
+        fields = dict(journal)
+        approved = dict(self.work.step.inputs)
+        creation = Creation.restore(
+            str(approved.get("engine")),
+            str(fields.get("launch")),
+            UUID(intent).hex,
+            str(fields.get("created")),
+        )
+        launch = creation.launch
+        images = [item.proof for item in self.work.inputs if item.key == self.installation]
+        if (
+            launch.kind != "serve"
+            or launch.host_port != approved.get("port")
+            or launch.container_port != approved.get("container_port")
+            or launch.gpu is None
+            or launch.gpu.claim != approved.get("device")
+            or canonical(launch.command) != approved.get("command")
+            or images != [launch.image.removeprefix("sha256:")]
+        ):
+            raise Problem(Reason.CHANGED, "Unpublished creation differs from verification")
+        return creation
+
+    def _restore(self, intent: str, journal: Options) -> Creation:
+        try:
+            receipt = self.preparation.profiles.catalog.get(digest(("temporary", intent)))
+        except Problem as exc:
+            if exc.reason != Reason.MISSING or dict(journal).get("start_authorized") is not False:
+                raise
+            return self._unpublished_creation(intent, journal)
+        fields = document(receipt.payload.encode())
+        creation = Creation.restore(
+            str(fields.get("engine")),
+            str(fields.get("launch")),
+            UUID(intent).hex,
+            str(fields.get("container")),
+        )
+        if receipt != self._creation(intent, creation):
+            raise Problem(Reason.CHANGED, "Temporary creation receipt changed")
+        return creation
+
     def recover(self, intent: str) -> Output:
         try:
             journal = self.preparation.native.jobs.launch(intent)
             if not journal:
                 raise Problem(Reason.MISSING, "No launch journal")
-            receipt = self.preparation.profiles.catalog.get(digest(("temporary", intent)))
-            fields = document(receipt.payload.encode())
-            creation = Creation.restore(
-                str(fields.get("engine")),
-                str(fields.get("launch")),
-                UUID(intent).hex,
-                str(fields.get("container")),
-            )
+            creation = self._restore(intent, journal)
             launch = creation.launch.step(creation.engine).inputs
             created = (*launch, ("created", creation.container))
             authorized = dict(journal).get("start_authorized")
@@ -254,8 +289,8 @@ class Temporary:
             else:
                 # Older launch journals and a final receipt cannot prove Start was withheld.
                 matches = journal in (launch, self._output().receipt())
-            if receipt != self._creation(intent, creation) or not matches:
-                raise Problem(Reason.CHANGED, "Temporary creation receipt changed")
+            if not matches:
+                raise Problem(Reason.CHANGED, "Temporary launch journal changed")
             docker = self.preparation.native.images.docker
             creation = replace(creation, engine=docker.reconnect(creation.engine, creation.launch))
         except Problem as exc:

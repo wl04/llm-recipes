@@ -4,11 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.application.catalog import Kind
+from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import JobState, Request
 from llm_recipes.application.verification import Verifier
-from llm_recipes.bootstrap import Launcher
+from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.processes import Result
 from tests.instances.external import DEVICE, External, Hardware
@@ -303,3 +304,54 @@ def test_verify_suppresses_remaining_dispatch_after_cancellation(
     assert not any(p.status == "running" for p in run.processes.values())
     assert not results(app)
     assert approve(app, review, "new") != key
+
+
+@pytest.mark.parametrize("condition", ["created", "cancelled", "substituted", "running", "exited"])
+def test_reconcile_proves_withheld_start_after_interrupted_creation_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, condition: str
+) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    api = API()
+    app = replace(app, verifier=Verifier(api))
+    review = preview(app, verify(profile.id, profile.id))
+    key = approve(app, review, "interrupted")
+    run.effects.clear()
+    publish = Catalog.publish
+
+    def interrupt(catalog: Catalog, records: tuple[Resource, ...]) -> None:
+        if records[0].kind == Kind.VERIFICATION:
+            if condition == "cancelled":
+                app.jobs.cancel(key, app.jobs.inspect_job(key).revision)
+            raise Problem(Reason.UNAVAILABLE, "Publication interrupted")
+        publish(catalog, records)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Catalog, "publish", interrupt)
+        pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    journal = dict(pending.progress[0].outputs)
+    assert journal["start_authorized"] is False
+    assert not app.profiles().catalog.list(Kind.VERIFICATION)
+    created = run.processes[str(journal["created"])]
+    if condition == "substituted":
+        created.id = "e" * 64
+    elif condition in ("running", "exited"):
+        created.status = condition
+    reopened = launcher(
+        None, False, authority=app.store.authority, host=Hardware(tmp_path), run=run
+    )
+    reopened = replace(reopened, verifier=Verifier(api))
+
+    job = reopened.operations().reconcile(key, pending.revision)
+
+    assert run.effects == ["create"]
+    assert not api.requests
+    if condition in ("created", "cancelled"):
+        assert job.state == (JobState.FAILED if condition == "created" else JobState.CANCELLED)
+        assert approve(reopened, review, "new") != key
+    else:
+        assert job.state == JobState.UNCERTAIN
+        with pytest.raises(Problem) as conflict:
+            reopened.jobs.submit(review, "concurrent")
+        assert conflict.value.reason == Reason.CONFLICT
