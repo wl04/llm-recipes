@@ -101,7 +101,7 @@ class Controls:
             if progress.state == "failed"
         )
         if request.operation in INTENTS:
-            fresh = self._planner().plan(request, failed=failed)
+            fresh = self._planner().plan(request, failed_job=job)
         else:
             fresh = self.plan(request)
         selected = tuple(step for step in fresh.steps if step in failed)

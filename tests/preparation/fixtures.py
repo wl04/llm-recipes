@@ -7,7 +7,7 @@ from llm_recipes.application.preparation import Target, verification_targets
 from llm_recipes.application.preparation.assessment import Selection
 from llm_recipes.domain.capacity import Demand, Device
 from llm_recipes.domain.compatibility import Check
-from llm_recipes.domain.contracts import Options, Problem, Reason, Step, digest
+from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical, digest
 from llm_recipes.domain.preparation import Need, Output, State, Work
 
 SETTINGS = (
@@ -98,18 +98,6 @@ class Engine:
             )
             needs.append(Need("conversion", "packed", State.REQUIRED, convert, scratch=10))
             prerequisites = ("image", "packed")
-        targets = verification_targets(request)
-        for profile in targets:
-            key = "check:" + profile
-            step = Step(
-                "verify",
-                key,
-                (("profile", profile), ("lifecycle", "temporary")),
-                prerequisites,
-                size=0,
-                access=("docker", "gpu"),
-            )
-            needs.append(Need("verification", key, State.REQUIRED, step))
 
         def demand(values: Options) -> Demand:
             context = dict(values)["context"]
@@ -128,6 +116,28 @@ class Engine:
                 Check("layout", supported[self.compatibility], self.compatibility, "Check"),
             ),
         )
+        targets = verification_targets(request)
+        for profile in targets:
+            key = "check:" + profile
+            step = Step(
+                "verify",
+                key,
+                (
+                    ("profile", profile),
+                    ("lifecycle", "temporary"),
+                    ("revision", self.revision),
+                    ("model", self.source),
+                    ("release", self.release),
+                    ("device", self.gpu),
+                    ("port", 5191 if profile == "two" else 5190),
+                    ("settings", canonical(dict(assessment.configuration.effective))),
+                ),
+                prerequisites,
+                size=0,
+                access=("docker", "gpu"),
+            )
+            needs.append(Need("verification", key, State.REQUIRED, step))
+
         target = Target(
             tuple(needs),
             (
@@ -138,7 +148,6 @@ class Engine:
                 ("device", self.gpu),
             ),
             settings=assessment.configuration.effective,
-            claims=(self.gpu,) if targets else (),
         )
         return assessment.apply(target)
 

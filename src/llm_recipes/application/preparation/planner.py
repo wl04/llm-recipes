@@ -13,26 +13,61 @@ _BUILD = frozenset({"pull-base", "build-image"})
 _PREPARE = _BUILD | {"download", "pull-image", "convert", "verify"}
 
 
-def _validate(request: Request, needs: tuple[Need, ...]) -> None:
+def _verification(step: Step, target: Target) -> str:
+    fields = dict(step.inputs)
+    profile, revision, port = fields.get("profile"), fields.get("revision"), fields.get("port")
+    settings = fields.get("settings")
+    if (
+        not isinstance(profile, str)
+        or not profile.strip()
+        or fields.get("lifecycle") != "temporary"
+        or step.allow_reuse
+        or type(revision) is not int
+        or revision <= 0
+        or type(port) is not int
+        or not 1 <= port <= 65535
+        or not isinstance(settings, str)
+        or not isinstance(fields.get("model"), str)
+        or not fields.get("model")
+        or not fields.get("release")
+        or fields.get("release") != dict(target.identity).get("release")
+        or "docker" not in step.access
+    ):
+        raise Problem(Reason.INVALID, "Expected an exact temporary verification target")
+    document(settings.encode())
+    return profile
+
+
+def _validate(request: Request, target: Target, needs: tuple[Need, ...]) -> None:
     expected = verification_targets(request)
     allowed = _BUILD if request.operation == "runtimes.build" else _PREPARE
     tests = []
+    images = {
+        item.key
+        for item in needs
+        if item.role == "runtime"
+        and (
+            item.state == State.VERIFIED
+            or (item.producer and item.producer.kind in ("build-image", "pull-image"))
+        )
+    }
     for item in needs:
         step = item.producer
         if not step:
             continue
         if step.kind not in allowed:
             raise Problem(Reason.INVALID, "Effect outside requested operation", step.kind)
+        upstream = step.kind in ("download", "pull-base", "pull-image")
+        if (
+            upstream != ("network" in step.access)
+            or (step.kind in _BUILD | {"pull-image"} and "docker" not in step.access)
+            or ("gpu" in step.access and step.kind not in ("verify", "convert"))
+        ):
+            raise Problem(Reason.INVALID, "Inconsistent preparation access", step.target)
         if step.kind == "verify":
-            fields = dict(step.inputs)
-            profile = fields.get("profile")
-            if (
-                not isinstance(profile, str)
-                or fields.get("lifecycle") != "temporary"
-                or step.allow_reuse
-            ):
-                raise Problem(Reason.INVALID, "Expected an explicit temporary verification")
-            tests.append(profile)
+            if len(images) != 1 or not images.issubset(step.requires):
+                raise Problem(Reason.INVALID, "Verification requires one shared runtime image")
+            tests.append(_verification(step, target))
     if tuple(sorted(tests)) != expected:
         raise Problem(Reason.CHANGED, "Verification targets changed")
 
@@ -94,6 +129,13 @@ def _review(
     claims = set(target.claims)
     for step in steps:
         claims.add(f"slot:{step.target}")
+        if "gpu" in step.access:
+            device = dict(step.inputs).get("device")
+            if not isinstance(device, str) or not device.startswith("gpu:"):
+                raise Problem(Reason.INVALID, "Missing exclusive GPU identity", step.target)
+            claims.add(device)
+        if step.kind == "verify":
+            claims.add(f"port:{dict(step.inputs)['port']}")
         if request.offline and "network" in step.access:
             blockers.append(f"Offline: missing {step.target}")
     budget = costs(needs)
@@ -133,6 +175,29 @@ def _completed(job: Job | None) -> dict[str, Options]:
     }
 
 
+def _retry(parent: Job, needs: list[Need], pinned: list[Output]) -> list[Need]:
+    failed = {
+        step.target: step
+        for step, progress in zip(parent.review.steps, parent.progress, strict=True)
+        if progress.state == "failed"
+    }
+    available = {output.key: output for output in pinned}
+    selected = []
+    for item in needs:
+        step = item.producer
+        if not step or item.key not in failed:
+            continue
+        if any(key not in available for key in step.requires):
+            raise Problem(Reason.BLOCKED, "A prerequisite needs a separate review")
+        proposed = Work(step, tuple(available[key] for key in step.requires))
+        if proposed.identity != _bind(parent, failed[item.key]).identity:
+            raise Problem(Reason.CHANGED, "Failed producer or its inputs changed", item.key)
+        selected.append(item)
+    if not selected or len(selected) != len(failed):
+        raise Problem(Reason.CHANGED, "Failed operation changed; review preparation")
+    return [item for item in needs if not item.producer or item in selected]
+
+
 @dataclass(frozen=True, slots=True)
 class Planner:
     store: str
@@ -144,12 +209,12 @@ class Planner:
         *,
         approved: Review | None = None,
         job: Job | None = None,
-        failed: tuple[Step, ...] | None = None,
+        failed_job: Job | None = None,
     ) -> Review:
         verification_targets(request)
         target = self.provider.resolve(request)
         needs = ordered(target.needs)
-        _validate(request, needs)
+        _validate(request, target, needs)
         planned = {s.target: s for s in approved.steps} if approved else {}
         completed = _completed(job)
         observed: dict[str, Output] = {}
@@ -181,14 +246,8 @@ class Planner:
                         observed[item.key] = result
                         resource = Need(item.role, item.key, State.VERIFIED, proof=result.proof)
             projected.append(resource)
-        if failed is not None:
-            selected = [item for item in projected if item.producer in failed]
-            if not selected or len(selected) != len(failed):
-                raise Problem(Reason.CHANGED, "Failed operation changed; review preparation")
-            available = {output.key for output in pinned}
-            if any(key not in available for step in failed for key in step.requires):
-                raise Problem(Reason.BLOCKED, "A prerequisite needs a separate review")
-            projected = [item for item in projected if not item.producer or item in selected]
+        if failed_job is not None:
+            projected = _retry(failed_job, projected, pinned)
         return _review(self.store, request, target, tuple(projected), tuple(pinned))
 
     def perform(self, job: Job, step: Step, intent: str, *, recover: bool = False) -> Options:
