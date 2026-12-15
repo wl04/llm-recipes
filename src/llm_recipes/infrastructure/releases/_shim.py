@@ -171,6 +171,14 @@ def _management(args: list[str]) -> bool:
     return False
 
 
+def invocation(python: str, authority: Path, *args: str) -> tuple[str, ...]:
+    start = (
+        "from pathlib import Path; from llm_recipes.cli import main; "
+        f"raise SystemExit(main(authority=Path({str(authority)!r})))"
+    )
+    return python, "-I", "-B", "-c", start, *args
+
+
 def launch(authority: Path, identity: str) -> None:
     try:
         fd = os.open(authority, _READ | os.O_DIRECTORY)
@@ -187,11 +195,7 @@ def launch(authority: Path, identity: str) -> None:
         python = str(root / "env/bin/python")
         # Only management commands replace shared admission with the exclusive upgrade lock.
         os.set_inheritable(fd, not _management(sys.argv[1:]))
-        start = (
-            "from pathlib import Path; from llm_recipes.cli import main; "
-            f"raise SystemExit(main(authority=Path({str(authority)!r})))"
-        )
-        os.execv(python, [python, "-I", "-B", "-c", start, *sys.argv[1:]])
+        os.execv(python, invocation(python, authority, *sys.argv[1:]))
     except OSError, ValueError, TypeError, KeyError, RecursionError:
         print("Launcher busy or unverifiable; inspect the installed release.", file=sys.stderr)
         raise SystemExit(3) from None

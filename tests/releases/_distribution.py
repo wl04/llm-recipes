@@ -17,7 +17,7 @@ CLI = """import os, sys
 from importlib.metadata import version
 import sample_lib
 
-def main():
+def main(*, authority=None):
     assert not os.getenv("TEST_SECRET")
     assert not os.getenv("VIRTUAL_ENV")
     assert sys.flags.isolated and sys.dont_write_bytecode

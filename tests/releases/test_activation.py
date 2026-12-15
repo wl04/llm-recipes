@@ -154,6 +154,24 @@ def test_install_recovers_on_either_side_of_atomic_switch(
     assert case.run() == "first 2 1 1"
 
 
+def test_install_keeps_old_client_when_candidate_rejects_stable_entry_authority(
+    case: Case,
+) -> None:
+    old = case.install(*case.release("first", writer=1))
+    source = case.entry.parent.parent / "incompatible"
+    source.mkdir()
+    cli = CLIENT.replace("def main(*, authority=None):", "def main():")
+    fixture.wheels(source, cli=cli, schema=SCHEMA.replace("WRITER_LEVEL", "2"))
+    fixture.sdist(source)
+    digest = fixture.manifest(source, maximum=2, writer=2)
+
+    with pytest.raises(Problem):
+        case.install(source, digest, current=old)
+
+    assert activation.status(case.store).active.digest == old
+    assert case.run() == "first 1 0 1"
+
+
 @pytest.mark.parametrize("invalid", ["new-read", "old-read", "manifest", "writer"])
 def test_install_rejects_incompatible_copy_before_live_migration(case: Case, invalid: str) -> None:
     incompatible = (

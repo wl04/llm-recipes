@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 from llm_recipes.domain.contracts import Problem, Reason
 
+from . import _shim
+
 _OFFLINE = ("--offline", "--no-config", "--no-cache", "--no-python-downloads")
 _OUTPUT_LIMIT = 128 << 10
 
@@ -48,9 +50,11 @@ def _smoke(work: Path, env: Path, version: str) -> None:
     for flag in ("--version", "--help"):
         package = _run(work, python, "-I", "-B", "-m", "llm_recipes", flag)
         script = _run(work, python, "-I", "-B", entry, flag)
+        stable = _run(work, *_shim.invocation(python, work / "test-authority", flag))
         if (
             not package.strip()
             or package != script
+            or package != stable
             or (flag == "--version" and package.strip() != f"llm-recipes {version}".encode())
         ):
             raise Problem(Reason.INVALID, "Installed launcher identity or entry point mismatch")
