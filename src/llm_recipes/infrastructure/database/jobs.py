@@ -589,10 +589,14 @@ class Jobs:
         self._bind(intent, step.kind, step.target, launch)
 
     def record_creation(self, intent: str, step: Step, launch: Options, container: str) -> None:
-        if step.kind not in ("convert", "benchmark") or not launch or "created" in dict(launch):
+        if (
+            step.kind not in ("convert", "benchmark", "verify")
+            or not launch
+            or "created" in dict(launch)
+        ):
             raise Problem(Reason.INVALID, "Expected the original launch")
         receipt: Options = (*launch, ("created", container))
-        if step.kind == "benchmark":
+        if step.kind in ("benchmark", "verify"):
             receipt = (*receipt, ("start_authorized", False))
         self._bind(
             intent,
@@ -600,15 +604,15 @@ class Jobs:
             step.target,
             receipt,
             previous=launch,
-            allow_cancelling=step.kind == "benchmark",
+            allow_cancelling=step.kind in ("benchmark", "verify"),
         )
 
     def authorize_temporary_start(
         self, intent: str, step: Step, launch: Options, container: str
     ) -> None:
         """Commit dispatch authority only if cancellation has not won the transaction."""
-        if step.kind != "benchmark":
-            raise Problem(Reason.INVALID, "Not a temporary benchmark")
+        if step.kind not in ("benchmark", "verify"):
+            raise Problem(Reason.INVALID, "Not a temporary service")
         receipt: Options = (*launch, ("created", container))
         self._bind(
             intent,
@@ -617,6 +621,18 @@ class Jobs:
             (*receipt, ("start_authorized", True)),
             previous=(*receipt, ("start_authorized", False)),
         )
+
+    def require_verification(self, intent: str, step: Step) -> None:
+        """Reject further probes once the exact verification has been cancelled."""
+        with self.store.read() as db:
+            row = db.execute(
+                "SELECT job,position FROM steps WHERE intent=? AND state='running'", (intent,)
+            ).fetchone()
+            if not row or step.kind != "verify":
+                raise Problem(Reason.UNCERTAIN, "Missing active verification")
+            job = _load(db, row["job"])
+            if job.review.steps[row["position"]] != step or job.state != JobState.RUNNING:
+                raise Problem(Reason.CHANGED, "Verification no longer authorized")
 
     def launch(self, intent: str) -> Options:
         return self._pending(intent)

@@ -10,6 +10,7 @@ from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.database.endpoints import Endpoints
+from llm_recipes.infrastructure.processes import Result
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_lifecycle import prepared
 from tests.instances.test_prepare import selected
@@ -250,4 +251,55 @@ def test_reconcile_confirms_termination_when_cancellation_races_inference(tmp_pa
     assert result.state == JobState.CANCELLED
     assert run.effects[-3:] == ["create", "start", "stop"]
     assert sum(bool(body) for _, _, body in api.requests) == 1
+    assert approve(app, review, "new") != key
+
+
+@pytest.mark.parametrize("phase", ["create", "ready", "before-inference"])
+def test_verify_suppresses_remaining_dispatch_after_cancellation(
+    tmp_path: Path, phase: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    api = API(listing=b'{"data":[{"id":"local-api"}]}', model="local-api")
+
+    def cancel() -> None:
+        app.jobs.cancel(key, app.jobs.inspect_job(key).revision)
+
+    def answer(port: int, path: str, body: bytes) -> bytes:
+        reply = api(port, path, body)
+        if phase != "create" and len(api.requests) == (1 if phase == "ready" else 2):
+            cancel()
+        return reply
+
+    app = replace(app, verifier=Verifier(answer))
+    review = preview(app, verify(profile.id, profile.id))
+    key = approve(app, review, "cancel")
+    run.effects.clear()
+    command = External.__call__
+
+    def intercept(self: External, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        result = command(self, argv, foreground=foreground)
+        if phase == "create" and argv[5:7] == ("container", "create"):
+            cancel()
+        return result
+
+    monkeypatch.setattr(External, "__call__", intercept)
+
+    pending = app.run_worker(key, 1)
+
+    assert pending.state == JobState.UNCERTAIN
+    assert not any(body for _, _, body in api.requests)
+    assert len(api.requests) == {"create": 0, "ready": 1, "before-inference": 2}[phase]
+    effects = ["create"] if phase == "create" else ["create", "start", "stop"]
+    assert run.effects == effects
+    if phase == "create":
+        assert dict(pending.progress[0].outputs)["start_authorized"] is False
+    with pytest.raises(Problem) as conflict:
+        app.jobs.submit(review, "concurrent")
+    assert conflict.value.reason == Reason.CONFLICT
+    final = app.operations().reconcile(key, pending.revision)
+    assert final.state == JobState.CANCELLED
+    assert run.effects == effects
+    assert not any(p.status == "running" for p in run.processes.values())
+    assert not results(app)
     assert approve(app, review, "new") != key

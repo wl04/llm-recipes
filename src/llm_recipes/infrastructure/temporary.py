@@ -148,7 +148,7 @@ class Temporary:
                 return self._output()
         return None
 
-    def _checks(self, creation: Creation) -> Options:
+    def _checks(self, creation: Creation, intent: str) -> Options:
         from llm_recipes.infrastructure.serving import connection
 
         docker = self.preparation.native.images.docker
@@ -162,6 +162,7 @@ class Temporary:
             state = docker.inspect(creation.engine, creation.container, creation.launch)
             if state.status != "running" or not state.running:
                 raise Problem(Reason.CHANGED, "Temporary instance no longer running")
+            self.preparation.native.jobs.require_verification(intent, self.work.step)
 
         deadline = monotonic() + _READY_SECONDS
         while True:
@@ -206,7 +207,8 @@ class Temporary:
         catalog = self.preparation.profiles.catalog
         try:
             engine, launch = self._launch(intent)
-            native.jobs.record_launch(intent, self.work.step, launch.step(engine).inputs)
+            journal = launch.step(engine).inputs
+            native.jobs.record_launch(intent, self.work.step, journal)
         except Problem as exc:
             raise Problem(Reason.FAILED, "Temporary launch precondition failed") from exc
         try:
@@ -216,12 +218,16 @@ class Temporary:
                 raise
             raise Problem(Reason.FAILED, "Temporary creation precondition failed") from exc
         try:
+            native.jobs.record_creation(intent, self.work.step, journal, creation.container)
             catalog.publish((self._creation(intent, creation),))
+            native.jobs.authorize_temporary_start(
+                intent, self.work.step, journal, creation.container
+            )
             docker.start(creation)
         except Problem as exc:
             raise Problem(Reason.UNCERTAIN, "Inspect temporary creation") from exc
         try:
-            checks = self._checks(creation)
+            checks = self._checks(creation, intent)
             catalog.publish((self._result(intent, creation.container, checks),))
         finally:
             self._stop(creation)
@@ -240,15 +246,24 @@ class Temporary:
                 UUID(intent).hex,
                 str(fields.get("container")),
             )
-            # A concurrent cancellation can replace the launch journal with the final proof.
-            if receipt != self._creation(intent, creation) or journal not in (
-                creation.launch.step(creation.engine).inputs,
-                self._output().receipt(),
-            ):
+            launch = creation.launch.step(creation.engine).inputs
+            created = (*launch, ("created", creation.container))
+            authorized = dict(journal).get("start_authorized")
+            if type(authorized) is bool:
+                matches = journal == (*created, ("start_authorized", authorized))
+            else:
+                # Older launch journals and a final receipt cannot prove Start was withheld.
+                matches = journal in (launch, self._output().receipt())
+            if receipt != self._creation(intent, creation) or not matches:
                 raise Problem(Reason.CHANGED, "Temporary creation receipt changed")
             docker = self.preparation.native.images.docker
             creation = replace(creation, engine=docker.reconnect(creation.engine, creation.launch))
         except Problem as exc:
             raise Problem(Reason.UNCERTAIN, "Cannot prove temporary creation") from exc
+        if authorized is False:
+            state = docker.inspect(creation.engine, creation.container, creation.launch)
+            if state.running or state.status != "created":
+                raise Problem(Reason.UNCERTAIN, "Unexpected state before verification start")
+            raise Problem(Reason.FAILED, "Verification did not start")
         self._stop(creation)
         return self._confirmed(intent, creation)
