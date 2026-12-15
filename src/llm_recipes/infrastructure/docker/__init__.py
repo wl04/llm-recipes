@@ -9,6 +9,7 @@ from typing import Literal
 from llm_recipes.application.diagnostics import Check
 from llm_recipes.application.runtimes.bundles import check_reference, check_sha256
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.docker import usage
 from llm_recipes.infrastructure.docker.policy import LABEL, Launch, Mount, Route
 from llm_recipes.infrastructure.docker.policy import Engine as Engine
 from llm_recipes.infrastructure.docker.receipt import Container, Creation, parse
@@ -136,6 +137,47 @@ class Docker:
         ):
             raise Problem(Reason.FAILED, "Invalid Docker inventory")
         return tuple(rows)
+
+    def require_unused(
+        self,
+        engine: Engine,
+        *,
+        path: Path | None = None,
+        objects: frozenset[tuple[int, int]] = frozenset(),
+        image: str = "",
+    ) -> None:
+        before = self.inventory(engine)
+        for key in before:
+            text = self._query(engine, "container", "inspect", "--format", usage.CONTAINER, key)
+            usage.require_unused(text, key, image, path, objects)
+        if set(before) != set(self.inventory(engine)):
+            raise Problem(Reason.CHANGED, "Container inventory changed during inspection")
+        if image:
+            if not re.fullmatch("sha256:[a-f0-9]{64}", image):
+                raise Problem(Reason.INVALID, "Expected an immutable image ID")
+            text = self._query(engine, "image", "inspect", "--format", usage.IMAGE, image)
+            usage.require_untagged(text, image)
+
+    def confirm_absent(self, engine: Engine, image: str) -> None:
+        try:
+            self.image(engine, image)
+        except Problem as exc:
+            if exc.reason != Reason.MISSING:
+                raise
+        else:
+            raise Problem(Reason.UNCERTAIN, "Image still present; do not repeat removal", image)
+        ids = self._query(engine, "image", "ls", "--all", "--no-trunc", "--quiet").splitlines()
+        if image in ids or any(not re.fullmatch("sha256:[a-f0-9]{64}", key) for key in ids):
+            raise Problem(Reason.UNCERTAIN, "Image inventory is inconclusive", image)
+
+    def remove_image(self, engine: Engine, image: str, guard: Callable[[], None]) -> None:
+        self.require_unused(engine, image=image)
+        guard()
+        try:
+            self._query(engine, "image", "rm", "--no-prune", image)
+            self.confirm_absent(engine, image)
+        except Problem as exc:
+            raise Problem(Reason.UNCERTAIN, "Confirm removal of the exact image", image) from exc
 
     def image(self, engine: Engine, reference: str) -> str:
         if not re.fullmatch(

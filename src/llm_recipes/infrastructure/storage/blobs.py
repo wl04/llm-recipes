@@ -139,6 +139,25 @@ class Blobs:
         if marker != self._marker(file, info):
             raise Problem(Reason.CHANGED, "Staging receipt does not match file", file.name)
 
+    def require_owned(self, file: ModelFile) -> None:
+        validate_local(file)
+        path = self.directory / file.sha256
+        with _storage_errors():
+            self._check()
+            with os.fdopen(os.open(path, _FLAGS | os.O_RDONLY), "rb") as stream:
+                fd = stream.fileno()
+                stamp = _regular(fd, path)
+                self._require_marker(fd, file, stamp)
+                if (
+                    str(path) != file.path
+                    or (stamp.st_dev, stamp.st_ino) != (file.device, file.inode)
+                    or stamp.st_ctime_ns != file.changed_ns
+                    or stamp.st_size != file.size
+                    or hashlib.file_digest(stream, "sha256").hexdigest() != file.sha256
+                    or _regular(fd, path).st_ctime_ns != file.changed_ns
+                ):
+                    raise Problem(Reason.CHANGED, "Managed blob identity changed", file.sha256)
+
     def available(self, file: Blob) -> bool:
         if isinstance(file, ModelFile):
             validate_local(file)

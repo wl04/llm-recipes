@@ -19,6 +19,8 @@ from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.database.removal import protect
 
+from .physical import Physical
+
 
 def _history(job: Job) -> Step:
     if not job.state.terminal:
@@ -41,6 +43,7 @@ def _history(job: Job) -> Step:
 class Cleanup:
     catalog: Catalog
     jobs: Jobs
+    physical: Physical
 
     @property
     def store(self) -> str:
@@ -102,7 +105,7 @@ class Cleanup:
             ("references", canonical(record.inputs)),
         )
         if mode != FORGET or record.kind == Kind.INSTANCE:
-            raise Problem(Reason.BLOCKED, "Physical ownership inspection required", key)
+            return self.physical.plan(record, fields)
         return Step(CLEANUP, key, fields, size=0)
 
     def plan(self, value: Request) -> Review:
@@ -119,14 +122,20 @@ class Cleanup:
             try:
                 steps.append(self._step(value.target, key))
             except Problem as error:
-                if error.reason not in (Reason.BLOCKED, Reason.MISSING):
+                if error.reason == Reason.INTERACTIVE:
                     raise
                 blockers.append(f"{key}: {error.detail}")
         return review(self.store, value, tuple(steps), tuple(blockers))
 
     def perform(self, step: Step, intent: str, *, recover: bool) -> Options:
         # SQLite retires these records in the same transaction as the step outcome.
-        mode = HISTORY if dict(step.inputs).get("kind") == "job" else FORGET
+        if dict(step.inputs).get("kind") == "job":
+            mode = HISTORY
+        else:
+            mode = category(self.catalog.get(step.target))
+            if mode != FORGET:
+                self.physical.remove(step, intent, recover=recover)
+                return removed(step, intent)
         if step != self._step(mode, step.target):
             reason = Reason.UNCERTAIN if recover else Reason.FAILED
             raise Problem(reason, "Cleanup target changed")

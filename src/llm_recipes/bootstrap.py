@@ -73,6 +73,7 @@ from llm_recipes.infrastructure.profile_files import (
     write_profile,
 )
 from llm_recipes.infrastructure.removal import Cleanup
+from llm_recipes.infrastructure.removal.physical import Physical
 from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
@@ -212,7 +213,9 @@ class Launcher:
 
         return Materials(
             models,
-            LocalBundles(self.store.roots.data / "bundles", "linux/amd64", authorize=authorize),
+            LocalBundles(
+                self.store.roots.data / "bundles", "linux/amd64", authorize=authorize, store=store
+            ),
         )
 
     def profiles(self) -> Profiles:
@@ -309,7 +312,16 @@ class Launcher:
         )
 
     def cleanup(self) -> Cleanup:
-        return Cleanup(Catalog(self.store, self.store.identity()), self.jobs)
+        identity = self.store.identity()
+        catalog = Catalog(self.store, identity)
+        data = self.store.roots.data
+        physical = Physical(
+            catalog,
+            self.runtime(self.materials(identity)).native,
+            Blobs(data, self.store.identity, identity, self.fetch),
+            Reports(data, identity, catalog),
+        )
+        return Cleanup(catalog, self.jobs, physical)
 
     def operations(
         self, *, spawn: Callable[[str, int], None] | None = None, job_id: str = ""

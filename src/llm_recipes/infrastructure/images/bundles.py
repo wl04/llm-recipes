@@ -19,7 +19,7 @@ from llm_recipes.application.runtimes.bundles import (
     check_sha256,
     parse_manifest,
 )
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, canonical, digest
 
 _DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -191,11 +191,17 @@ def _exists(parent: int, name: str) -> bool:
 
 class LocalBundles:
     def __init__(
-        self, root: Path, platform: str, *, authorize: Callable[[], None] | None = None
+        self,
+        root: Path,
+        platform: str,
+        *,
+        authorize: Callable[[], None] | None = None,
+        store: str = "",
     ) -> None:
         self._root = root
         self._platform = platform
         self._authorize = authorize
+        self._store = store
 
     def _check(self, parent: int, root: int | None = None) -> None:
         if self._authorize:
@@ -241,6 +247,33 @@ class LocalBundles:
     def verify(self, expected: str) -> Bundle:
         return self._read(self._root / check_sha256(expected), expected, sealed=True)
 
+    def ownership(self, bundle: Bundle) -> str | None:
+        """Fingerprint a sealed tree for comparison with its publication receipt."""
+        if not self._store:
+            return None
+        stamps: list[tuple[str, int, int, int]] = []
+
+        def record(fd: int, tree: _Tree, prefix: str) -> None:
+            stamp = os.fstat(fd)
+            stamps.append((prefix, stamp.st_dev, stamp.st_ino, stamp.st_ctime_ns))
+            for name, item in tree.items():
+                if isinstance(item, Input):
+                    try:
+                        stamp = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    except OSError as exc:
+                        raise Problem(Reason.CHANGED, "Bundle inventory unavailable") from exc
+                    stamps.append((prefix + name, stamp.st_dev, stamp.st_ino, stamp.st_ctime_ns))
+                else:
+                    child = os.open(name, _DIRECTORY, dir_fd=fd)
+                    try:
+                        record(child, item, prefix + name + "/")
+                    finally:
+                        os.close(child)
+
+        with _directory(self._root / check_sha256(bundle.sha256)) as fd:
+            record(fd, _inventory(bundle), "")
+        return canonical({"store": self._store, "bundle": bundle.sha256, "tree": digest(stamps)})
+
     def path(self, expected: str, relative: str) -> Path:
         bundle = self.verify(expected)
         if not any(item.path == relative for item in bundle.files):
@@ -248,6 +281,10 @@ class LocalBundles:
         return bundle.source / relative
 
     def materialize(self, source: Path, expected: str) -> Bundle:
+        return self.publish(source, expected)[0]
+
+    def publish(self, source: Path, expected: str) -> tuple[Bundle, str | None]:
+        """Issue removal authority only to the original, uninterrupted publisher."""
         self.inspect(source, expected)
         publishing = False
         try:
@@ -263,7 +300,7 @@ class LocalBundles:
                         Reason.CONFLICT, "Bundle publication busy", expected, "Retry"
                     ) from exc
                 if _exists(root, expected):
-                    return self.verify(expected)
+                    return self.verify(expected), None
                 name, fd = stack.enter_context(_stage(root))
                 self._read(source, expected, sealed=False, output=fd)
                 self._check(parent, root)
@@ -281,7 +318,10 @@ class LocalBundles:
                     raise
                 os.fsync(root)
                 self._check(parent, root)
-                return self.verify(expected)
+                bundle = self.verify(expected)
+                receipt = self.ownership(bundle)
+                _require_same(root, expected, fd)
+                return bundle, receipt
         except (OSError, Problem) as exc:
             if not publishing:
                 raise

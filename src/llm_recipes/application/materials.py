@@ -31,6 +31,8 @@ class Bundles(Protocol):
     def inspect(self, source: Path, expected: str) -> Bundle: ...
     def verify(self, expected: str) -> Bundle: ...
     def materialize(self, source: Path, expected: str) -> Bundle: ...
+    def publish(self, source: Path, expected: str) -> tuple[Bundle, str | None]: ...
+    def ownership(self, bundle: Bundle) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -137,12 +139,26 @@ class Materials:
             return self.bundles.inspect(source, expected).review(self.models.store, request.offline)
         raise Problem(Reason.UNSUPPORTED, "Unsupported operation or options")
 
-    def _release(self, bundle: Bundle, intent: str) -> Options:
+    def _release(self, bundle: Bundle, intent: str, ownership: str | None = None) -> Options:
         family_id = str(uuid5(UUID(self.models.store), "runtime:" + bundle.family))
         release_id = str(uuid5(UUID(family_id), bundle.sha256))
         family = Resource(family_id, Kind.RUNTIME, bundle.family, "{}")
+        if ownership is None:
+            try:
+                prior = self.models.catalog.get(release_id)
+            except Problem as exc:
+                if exc.reason != Reason.MISSING:
+                    raise
+            else:
+                if prior.ownership:
+                    ownership = self.bundles.ownership(bundle)
         release = Resource(
-            release_id, Kind.RELEASE, bundle.release, _payload(bundle), (("family", family_id),)
+            release_id,
+            Kind.RELEASE,
+            bundle.release,
+            _payload(bundle),
+            (("family", family_id),),
+            ownership,
         )
         publish_missing(self.models.catalog, (family, release))
         return (("release", release_id), ("bundle", bundle.sha256), ("operation", intent))
@@ -151,13 +167,13 @@ class Materials:
         if step.kind == "materialize-bundle":
             source = Path(str(dict(step.inputs)["source"]))
             try:
-                bundle = self.bundles.materialize(source, step.target)
+                bundle, ownership = self.bundles.publish(source, step.target)
             except Problem as exc:
                 if exc.reason == Reason.UNCERTAIN:
                     raise
                 raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
             try:
-                return self._release(bundle, intent)
+                return self._release(bundle, intent, ownership)
             except Problem as exc:
                 raise Problem(
                     Reason.UNCERTAIN, "Verify bundle and catalog registration", step.target

@@ -79,5 +79,9 @@ def review(
     return result
 
 
+def dispatched(step: Step, intent: str) -> Options:
+    return (("dispatch", digest((intent, asdict(step)))),)
+
+
 def removed(step: Step, intent: str) -> Options:
     return (("removed", step.target), ("operation", intent), ("proof", digest(asdict(step))))

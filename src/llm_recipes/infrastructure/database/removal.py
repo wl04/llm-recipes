@@ -12,6 +12,7 @@ from llm_recipes.application.removal import (
     MODES,
     RESERVATION,
     category,
+    dispatched,
     removed,
 )
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
@@ -131,8 +132,9 @@ def retire(db: sqlite3.Connection, job: Job, intent: str, outcome: Progress) -> 
     if outcome.outputs != removed(step, intent):
         return Progress("uncertain", "Missing exact removal evidence")
     if mode not in (HISTORY, FORGET):
-        return Progress("uncertain", "Physical removal not verified")
-    if job.cancel_requested:
+        if job.progress[row[0]].outputs != dispatched(step, intent):
+            return Progress("uncertain", "Physical removal not dispatched")
+    elif job.cancel_requested:
         return Progress("cancelled", "No record removed")
     require_item(db, mode, step)
     if mode == HISTORY:

@@ -135,6 +135,8 @@ class Controls:
         job = self.inspect_job(job_id)
         if job.revision != revision or job.state != JobState.FAILED:
             raise Problem(Reason.CHANGED, "Confirmed failed attempt required")
+        if job.review.operation == CLEANUP:
+            raise Problem(Reason.BLOCKED, "Select exact remaining items for a new cleanup review")
         request = self._original(job.review)
         failed = tuple(
             step

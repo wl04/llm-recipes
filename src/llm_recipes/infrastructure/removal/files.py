@@ -40,6 +40,15 @@ def inspect(data: Path, path: Path) -> Plan:
         raise Problem(Reason.UNAVAILABLE, "Cannot inspect removal target") from exc
 
 
+def objects(data: Path, path: Path, proof: str) -> frozenset[tuple[int, int]]:
+    """Return all approved inodes, including aliases that a bind mount could reach."""
+    try:
+        with opened(data, path) as store:
+            return frozenset((store.roots[1], item.inode) for item in store.approved(proof))
+    except OSError as exc:
+        raise Problem(Reason.UNAVAILABLE, "Cannot check approved storage identities") from exc
+
+
 def _present(parent: int, name: str) -> bool:
     try:
         os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -102,11 +111,14 @@ def _erase(store: Store, quarantine: str, live: list[Entry], guard: Callable[[],
                     os.fsync(parent)
                     remaining[item.parent] = store.stamp(parent, item.parent)
                     continue
-                if expected.directory:
-                    os.rmdir(component, dir_fd=parent)
-                else:
-                    os.unlink(component, dir_fd=parent)
-                os.fsync(parent)
+                try:
+                    if expected.directory:
+                        os.rmdir(component, dir_fd=parent)
+                    else:
+                        os.unlink(component, dir_fd=parent)
+                    os.fsync(parent)
+                except OSError as exc:
+                    raise Problem(Reason.UNCERTAIN, "Quarantine entry removal unconfirmed") from exc
                 require(not _present(parent, component))
                 if item.name:
                     remaining[item.parent] = store.stamp(parent, item.parent)

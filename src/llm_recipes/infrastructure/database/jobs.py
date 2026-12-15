@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
-from llm_recipes.application.removal import CLEANUP
+from llm_recipes.application.removal import CLEANUP, INSTALLATION, STORAGE, dispatched
 from llm_recipes.domain.contracts import (
     Options,
     Problem,
@@ -24,7 +24,7 @@ from llm_recipes.domain.json_input import document
 
 from . import Store
 from .handoff import LIFECYCLE, check_claims, reserve_stop, transfer
-from .removal import check_admission, clear_history
+from .removal import check_admission, clear_history, require_item
 
 HISTORY_LIMIT = 512
 
@@ -414,6 +414,8 @@ class Jobs:
                         state = JobState.UNCERTAIN
                     elif outcome.state != "succeeded" or position == len(job.progress) - 1:
                         state = JobState(outcome.state)
+                    elif job.cancel_requested:
+                        state = JobState.CANCELLED
                 elif job.state == JobState.UNCERTAIN:
                     raise Problem(Reason.UNCERTAIN, "Missing external intent")
                 _state(
@@ -546,6 +548,40 @@ class Jobs:
             db.execute("UPDATE jobs SET active_intent=? WHERE id=?", (intent, job_id))
             _state(db, job_id, JobState.RUNNING)
             return intent
+
+    def guard_removal(self, intent: str, step: Step, *, dispatch: bool = False) -> None:
+        """Authorize at most one quarantine or image removal, then guard that exact effect."""
+        context = self.store.transaction(journal=True) if dispatch else self.store.read()
+        with context as db:
+            row = db.execute(
+                "SELECT job,position FROM steps WHERE intent=? "
+                "AND state IN ('running','uncertain')",
+                (intent,),
+            ).fetchone()
+            if not row:
+                raise Problem(Reason.UNCERTAIN, "Missing active cleanup intent")
+            job = _load(db, row["job"])
+            position = row["position"]
+            if (
+                job.review.operation != CLEANUP
+                or job.review.target not in (STORAGE, INSTALLATION)
+                or job.review.steps[position] != step
+            ):
+                raise Problem(Reason.UNCERTAIN, "Cleanup intent or approval changed")
+            require_item(db, job.review.target, step)
+            previous = job.progress[position].outputs
+            evidence = dispatched(step, intent)
+            if dispatch:
+                if previous or job.state != JobState.RUNNING:
+                    raise Problem(Reason.CONFLICT, "Cleanup cancelled or previously dispatched")
+                db.execute(
+                    "UPDATE steps SET outputs=? WHERE intent=?", (canonical(evidence), intent)
+                )
+                _state(db, job.id, job.state)
+            elif not previous:
+                raise Problem(Reason.FAILED, "Removal was not dispatched")
+            elif previous != evidence:
+                raise Problem(Reason.UNCERTAIN, "Removal dispatch evidence changed")
 
     def record_launch(self, intent: str, step: Step, launch: Options) -> None:
         if step.kind not in ("convert", "verify", "start", "benchmark"):
@@ -713,7 +749,7 @@ class Jobs:
             ):
                 state = JobState.CANCELLED
             elif any(step.state == "unstarted" for step in job.progress):
-                state = JobState.RUNNING
+                state = JobState.CANCELLED if job.cancel_requested else JobState.RUNNING
             else:
                 state = JobState.SUCCEEDED
             _state(db, job_id, state, effects_accounted=transferred)

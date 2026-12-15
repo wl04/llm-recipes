@@ -18,7 +18,7 @@ from .endpoints import Endpoint, _detach, _endpoint, _idle
 
 START = "instances.start"
 STOP = "instances.stop"
-LIFECYCLE = (START, STOP, *CLIENTS, INSTALL)
+LIFECYCLE = (START, STOP, *CLIENTS, INSTALL, CLEANUP)
 
 
 @dataclass(frozen=True)
