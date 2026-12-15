@@ -177,7 +177,17 @@ class Native:
                 or digest(asdict(variant)) != source.proof
             ):
                 raise Problem(Reason.CHANGED, "Conversion inputs changed")
-            convert = self.adapter(bundle).convert
+            adapter = self.adapter(bundle)
+            convert = adapter.convert
+            gpu = None
+            if (role in adapter.gpu_conversions) != ("gpu" in step.access):
+                raise Problem(Reason.CHANGED, "Conversion access changed")
+            if "gpu" in step.access:
+                devices = docker.gpus() if docker.gpus else ()
+                selected = tuple(d for d in devices if d.claim == fields.get("device"))
+                if len(selected) != 1 or canonical(asdict(selected[0])) != fields.get("gpu"):
+                    raise Problem(Reason.CHANGED, "Conversion GPU changed")
+                gpu = selected[0]
             if convert is None:
                 raise Problem(Reason.UNSUPPORTED, "Runtime does not support conversion")
             params = document(str(fields["conversion_settings"]).encode())
@@ -209,6 +219,7 @@ class Native:
                 os.getgid(),
                 conversion.argv,
                 (*mounts, Mount.capture(bundle.source, "/runtime"), Mount.capture(root, "/output")),
+                gpu,
             )
             if recover:
                 journal = dict(self.jobs.launch(intent))

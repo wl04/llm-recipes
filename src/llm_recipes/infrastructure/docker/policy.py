@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from llm_recipes.adapters.radiance import valid_command as radiance_command
+from llm_recipes.adapters.tabbyapi import valid_command as tabby_command
 from llm_recipes.domain.contracts import Problem, Reason, Step, canonical
 from llm_recipes.infrastructure.hardware import GPU
 
@@ -14,7 +15,7 @@ type Route = Literal["direct", "cached"]
 LABEL = "llm-recipes.operation"
 ENVIRONMENT = ("HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "HF_HUB_DISABLE_TELEMETRY=1")
 SCRATCH = "/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777"
-_MODEL_FILE = re.compile(r"/model/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,254}")
+_MODEL_FILE = re.compile(r"/(?:model|draft)/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,254}")
 _START = ("/runtime/start", "--model", "/model")
 _CONVERT = ("/runtime/convert", "--model", "/model", "--output", "/output")
 
@@ -74,7 +75,11 @@ def _validate_mounts(mounts: tuple[Mount, ...], serving: bool, file_view: bool) 
     if file_view:
         suffix = ("/runtime",) if serving else ("/runtime", "/output")
         names = tuple(m.target for m in mounts[: -len(suffix)])
-        if not names or len(set(names)) != len(names) or not all(map(_MODEL_FILE.fullmatch, names)):
+        if (
+            not names
+            or len(set(names)) != len(names)
+            or not all(_MODEL_FILE.fullmatch(name) or name == "/draft" for name in names)
+        ):
             raise Problem(Reason.INVALID, "Expected distinct model view entries")
         targets = (*names, *suffix)
     else:
@@ -134,6 +139,23 @@ class Launch:
 
     def _public_command(self) -> bool:
         if not isinstance(self.command, tuple) or not all(isinstance(v, str) for v in self.command):
+            return False
+        targets = tuple(m.target for m in self.mounts)
+        draft_mounts = tuple(
+            name for name in targets if name == "/draft" or name.startswith("/draft/")
+        )
+        if tabby_command(self.command):
+            if not any(name.startswith("/model/") for name in targets):
+                return False
+            if self.kind == "convert":
+                return self.command[:5] == _CONVERT and self.gpu is not None and not draft_mounts
+            return (
+                self.command[:3] == _START
+                and self.container_port == 8000
+                and (self.command[5] == "draft") == bool(draft_mounts)
+                and ("/draft" not in draft_mounts or len(draft_mounts) == 1)
+            )
+        if draft_mounts or (self.kind == "convert" and self.gpu is not None):
             return False
         if not self.file_view:
             return True

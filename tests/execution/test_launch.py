@@ -183,6 +183,8 @@ def test_argv_accepts_only_explicit_strata_conversions(
     assert "--network=none" in launch.argv()
     with pytest.raises(Problem):
         replace(launch, command=(*command, "unexpected")).argv()
+    with pytest.raises(Problem):
+        replace(launch, gpu=serving.gpu).argv()
 
 
 @pytest.mark.parametrize("fault", ["basename", "context", "port", "token", "extra"])

@@ -6,29 +6,31 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.adapters import radiance, strata
+from llm_recipes.adapters import radiance, strata, tabbyapi
 from llm_recipes.adapters.radiance import adapter as rad
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState, Request, Workspace
 from llm_recipes.application.profiles import Draft, Profile
+from llm_recipes.application.profiles.portable import export_profile, import_profile
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from tests.adapters.radiance.fixture import create_model
 from tests.adapters.strata.fixture import gguf
-from tests.instances.external import DEVICE, External, Hardware
+from tests.adapters.tabbyapi.fixture import write_model
+from tests.instances.external import DEVICE, External, Hardware, Process
 from tests.instances.test_lifecycle import ready, start
 from tests.instances.test_runtime import approve, preview
 
 
-@pytest.fixture(params=["strata", "radiance"])
+@pytest.fixture(params=["strata", "radiance", "tabbyapi"])
 def family(request: pytest.FixtureRequest) -> str:
     return str(request.param)
 
 
 def release(app: Launcher, family: str, path: Path) -> str:
     path.mkdir()
-    provider = {"strata": strata, "radiance": radiance}[family]
+    provider = {"strata": strata, "radiance": radiance, "tabbyapi": tabbyapi}[family]
     bundle = provider.stage(Path(__file__).resolve().parents[2] / "runtimes" / family, path)
     request = Request("runtimes.install", str(path), (("digest", bundle.sha256),))
     with pytest.raises(Problem):
@@ -51,6 +53,8 @@ def configured(
         patch.setattr(
             rad, "MODEL_PIN", (source.stat().st_size, sha256(source.read_bytes()).hexdigest())
         )
+    elif compatible and family == "tabbyapi":
+        source = write_model(path / "main")
     elif compatible:
         source.write_bytes(gguf())
     else:
@@ -59,6 +63,8 @@ def configured(
     assert app.run_worker(key, 1).state == JobState.SUCCEEDED
     (variant,) = app.materials(store).models.catalog.list(Kind.VARIANT)
     draft = Draft("API", variant.id, runtime, DEVICE.claim, 5190, "local-api", (("context", 4096),))
+    if source.is_dir():
+        source = source / "model.safetensors"
     return replace(app, verifier=Verifier(ready)), app.profiles().create(draft), source
 
 
@@ -131,6 +137,76 @@ def test_prepare_rejects_missing_approved_source_before_build(
     with pytest.raises(Problem) as refusal:
         app.run_worker(job, 1)
 
-    assert refusal.value.reason == Reason.MISSING
+    expected = Reason.CHANGED if family == "tabbyapi" else Reason.MISSING
+    assert refusal.value.reason == expected
     assert app.jobs.inspect_job(job).state == JobState.QUEUED
+    assert not run.effects
+
+
+@pytest.mark.parametrize("mode", ["native", "convert", "recover", "bad-output"])
+def test_prepare_limits_gpu_use_to_reviewed_draft_and_binds_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    run = External(lost="wait" if mode == "recover" else "")
+    app, profile, _ = configured(tmp_path, "tabbyapi", run, monkeypatch)
+    source = write_model(tmp_path / "draft", native=mode == "native", split=True)
+    job = approve(app, preview(app, Request("models.add", str(source))), "draft")
+    assert app.run_worker(job, 1).state == JobState.SUCCEEDED
+    models = app.materials(app.store.identity()).models.catalog.list(Kind.VARIANT)
+    (draft,) = (m for m in models if m.id != profile.draft.model)
+    settings = (("draft", True), ("draft_bits", 5))
+    profile = app.profiles().edit(
+        profile.id, 1, replace(profile.draft, assets=(("draft", draft.id),), settings=settings)
+    )
+    portable = export_profile(app.profiles(), profile.id)
+    imported = import_profile(app.profiles(), portable.replace(b'"API"', b'"Copy"'))
+    assert not imported.blockers
+    assert imported.draft is not None
+    assert imported.draft.assets == profile.draft.assets
+    request = Request("prepare", profile.id)
+    review = preview(app, request)
+    assert not review.blockers
+    assert (DEVICE.claim in review.claims) == (mode != "native")
+
+    def convert(proc: Process) -> None:
+        assert "--network=none" in proc.args
+        assert "--device" in proc.args
+        assert proc.args[-3:] == ("tabbyapi", "draft", "5")
+        write_model(
+            proc.mounts["/output"] / "draft", split=True, bits=4 if mode == "bad-output" else 5
+        )
+
+    monkeypatch.setattr(Process, "convert", convert)
+    key = approve(app, review, "prepare")
+    result = app.run_worker(key, 1)
+
+    if mode == "bad-output":
+        assert result.state == JobState.FAILED
+        assert not app.materials(app.store.identity()).models.catalog.list(Kind.CONVERSION)
+        return
+    if mode == "recover":
+        assert result.state == JobState.UNCERTAIN
+        result = app.operations().reconcile(key, result.revision)
+    assert result.state == JobState.SUCCEEDED, result.progress
+    assert run.effects.count("start") == int(mode != "native")
+    assert not preview(app, request).steps
+    instance = start(app, profile)
+    mounts = run.processes[instance.container].mounts
+    if mode == "native":
+        assert mounts["/draft/config.json"] == source / "config.json"
+    else:
+        assert mounts["/draft"].is_relative_to(app.store.roots.data / "conversions")
+        assert "/draft/config.json" not in mounts
+
+
+def test_prepare_blocks_draft_when_selection_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External()
+    app, profile, _ = configured(tmp_path, "tabbyapi", run, monkeypatch)
+    app.profiles().edit(profile.id, 1, replace(profile.draft, settings=(("draft", True),)))
+
+    review = preview(app, Request("prepare", profile.id))
+
+    assert review.blockers
     assert not run.effects

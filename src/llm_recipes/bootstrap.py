@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 
-from llm_recipes.adapters import radiance, strata
+from llm_recipes.adapters import radiance, strata, tabbyapi
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
@@ -77,6 +77,13 @@ def _strata_conversion(
     return result, partial(strata.verify_outputs, result)
 
 
+def _tabby_conversion(
+    bundle: Bundle, variant: Variant, role: str, settings: Options
+) -> tuple[tabbyapi.Conversion, Callable[[Path], None]]:
+    result = tabbyapi.conversion(bundle, variant, role, settings)
+    return result, partial(tabbyapi.verify_outputs, result)
+
+
 _ADAPTERS = {
     "strata": Adapter(
         strata.SETTINGS,
@@ -91,6 +98,20 @@ _ADAPTERS = {
         ),
         (("projector", "vision"), ("mtp", "mtp")),
         _strata_conversion,
+    ),
+    "tabbyapi": Adapter(
+        tabbyapi.SETTINGS,
+        tabbyapi.build,
+        lambda inputs, settings, assets, host, name: tabbyapi.resolve(
+            inputs,
+            settings,
+            draft=assets.get("draft"),
+            host_bytes=host,
+            served_id=name,
+        ),
+        (("draft", "draft"),),
+        _tabby_conversion,
+        ("draft",),
     ),
     "radiance": Adapter(
         radiance.SETTINGS,

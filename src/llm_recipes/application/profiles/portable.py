@@ -12,8 +12,16 @@ from llm_recipes.domain.settings import resolve
 from . import ASSET_ROLES, Draft, Profiles
 
 _KEYS = {"schema", "name", "port", "served_id", "settings", "assets", "runtime", "hardware"}
-_NUMBERS = {"context", "cache_bits", "slots", "concurrency", "output_limit", "resident_experts"}
-_FLAGS = {"vision", "mtp", "compat_bf16"}
+_NUMBERS = {
+    "context",
+    "cache_bits",
+    "draft_bits",
+    "slots",
+    "concurrency",
+    "output_limit",
+    "resident_experts",
+}
+_FLAGS = {"vision", "mtp", "draft", "compat_bf16"}
 
 
 @dataclass(frozen=True, slots=True)

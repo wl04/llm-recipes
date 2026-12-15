@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass, replace
 
 from llm_recipes.application.contracts import Request
+from llm_recipes.application.models import Variant
 from llm_recipes.application.preparation import Target, verification_targets
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.profiles import Profile, Profiles
@@ -25,6 +26,7 @@ class Selected:
     target: Target
     installation: str
     conversions: tuple[tuple[str, str], ...]
+    draft: Variant | None
 
 
 @dataclass(frozen=True)
@@ -78,7 +80,10 @@ class Preparation:
             variant = variants[role]
             if conversion.files != variant.files:
                 raise Problem(Reason.CHANGED, "Conversion inputs differ from selection")
-            slot = digest(("conversion", installation, source, conversion.key))
+            gpu = role in adapter.gpu_conversions
+            slot = digest(
+                ("conversion", installation, source, conversion.key, draft.device if gpu else None)
+            )
             step = Step(
                 "convert",
                 slot,
@@ -92,10 +97,18 @@ class Preparation:
                     ("argv", canonical(conversion.argv)),
                     ("outputs", canonical(conversion.outputs)),
                     ("inputs", canonical([f.name for f in conversion.files])),
+                    *(
+                        (
+                            ("device", draft.device),
+                            ("gpu", canonical(asdict(profile.hardware))),
+                        )
+                        if gpu
+                        else ()
+                    ),
                 ),
                 (source, installation),
                 size=conversion.size,
-                access=("docker", "network-none"),
+                access=("docker", "network-none", "gpu") if gpu else ("docker", "network-none"),
                 allow_reuse=True,
             )
             needs.append(Need("conversion", slot, State.REQUIRED, step, scratch=conversion.scratch))
@@ -121,6 +134,7 @@ class Preparation:
             plan.assessment.apply(target),
             installation,
             tuple(conversions),
+            variants.get("draft"),
         )
 
     def resolve(self, request: Request) -> Target:

@@ -158,8 +158,13 @@ class Serving:
             if record.fingerprint != inputs[key].proof:
                 raise Problem(Reason.CHANGED, "Conversion changed before launch")
             name = "projector.gguf" if role == "projector" else role
-            mounts.append(Mount.capture(root / name, "/model/" + name))
+            target = "/draft" if role == "draft" else "/model/" + name
+            mounts.append(Mount.capture(root / name, target))
             refs["conversion:" + role] = key
+        if selected.draft and "draft" not in dict(selected.conversions):
+            mounts.extend(
+                Mount.capture(Path(f.path), "/draft/" + f.name) for f in selected.draft.files
+            )
         mounts.append(Mount.capture(selected.inputs.bundle.source, "/runtime"))
         launch = Launch(
             "serve",
