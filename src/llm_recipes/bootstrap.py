@@ -353,6 +353,8 @@ class Launcher:
             store = self.store.identity()
             if scope == Workspace.INSTANCES and subject == "endpoints":
                 rows = self.clients().rows()
+            elif scope == Workspace.INSTANCES and subject.startswith("monitor:"):
+                rows = (self._monitor(store, subject.removeprefix("monitor:")),)
             else:
                 rows = self._rows(scope, store)
                 if subject:
@@ -370,6 +372,36 @@ class Launcher:
             )
         revision = digest([asdict(row) for row in rows])
         return Snapshot(scope, store, revision, time.time(), rows, offline=self.offline)
+
+    def _monitor(self, store: str, key: str) -> Row:
+        serving = Serving(self.runtime(self.materials(store)), Endpoints(self.store))
+        active = serving.active(key)
+        creation = serving.creation(key)
+        gpu = creation.launch.gpu
+        if active.state != "running" or not gpu or active.connection.instance != creation.instance:
+            raise Problem(Reason.CHANGED, "Select a running instance to monitor")
+        reading = Monitor(self.host).sample(gpu)
+        if serving.active(key) != active:
+            raise Problem(Reason.CHANGED, "Instance changed during observation")
+        cpu, memory, device = reading.cpu, reading.memory, reading.gpu
+        details: Options = (
+            ("device", gpu.claim),
+            ("cpu_busy_ticks", cpu.busy_ticks if cpu else None),
+            ("cpu_total_ticks", cpu.total_ticks if cpu else None),
+            ("memory_available_bytes", memory.available_bytes if memory else None),
+            ("memory_total_bytes", memory.total_bytes if memory else None),
+            ("gpu_busy_percent", device.busy_percent if device else None),
+            ("vram_used_bytes", device.vram_used_bytes if device else None),
+            ("vram_total_bytes", device.vram_total_bytes if device else None),
+            ("unavailable", ", ".join(reading.failures) or None),
+        )
+        return Row(
+            key,
+            str(reading.monotonic_ns),
+            "Host-wide resources",
+            "Incomplete" if reading.failures else "Observed",
+            details=details,
+        )
 
     def _rows(self, scope: Workspace, store: str) -> tuple[Row, ...]:
         if scope == Workspace.JOBS:

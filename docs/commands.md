@@ -19,6 +19,7 @@ The following contracts govern the implementation lanes. Commands appear in help
 | Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances list`, `logs INSTANCE [--limit N]`, `connect INSTANCE`, `stop INSTANCE` |
 | Clients | `clients pi INSTANCE [--revision N]`, `endpoints list`, `endpoints release port:PORT --revision N`, `endpoints rebind port:PORT --revision N --profile ID --profile-revision N`, `endpoints reconcile port:PORT --revision N` |
 | Verification | `verify INSTANCE [--streaming] [--images] [--tools]` |
+| Monitoring | `monitor INSTANCE` |
 | Benchmarking | `benchmark providers`, `benchmark install WHEEL_DIRECTORY`, `benchmark run INSTANCE_OR_PROFILE [--provider NAME] [--preset NAME] [--instance ID \| --temporary]` |
 | Reports | `reports list`, `reports show REPORT`, `reports export REPORT --output NEW_DIRECTORY` |
 | Jobs | `jobs list`, `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID [--revision N] [--foreground]`, `jobs reconcile ID`, `jobs retry ID [--revision N]` |
@@ -91,6 +92,8 @@ Use `connect INSTANCE` for live identity-checked discovery and curl and Python e
 Pi is optional. `clients pi INSTANCE` reviews a separate change to `~/.pi/agent/models.json` under the account home. The parent directory must be private. Do not run concurrent unmanaged editors. Existing unrelated providers are preserved. A private backup can contain secrets. Protect it as carefully as the original. The stable provider key is `llm-recipes-PORT`.
 
 A managed reservation survives Stop. Inspect `endpoints list` for the current revision. Release removes the managed provider before freeing the port. Rebind requires a different prepared service on the same port and an explicit review. Reconcile an interrupted edit before reusing the port. These reservations constrain the launcher, not unrelated host processes. Recheck live identity before use.
+
+`monitor INSTANCE` reads one host-wide CPU, memory and selected GPU sample for a running instance. It does not run inference or need BetterBench. CPU ticks are cumulative; compare two samples for a rate. Missing readings are null with a reason, not zero. The readings are not per-container usage.
 
 ## Optional benchmarks and reports
 

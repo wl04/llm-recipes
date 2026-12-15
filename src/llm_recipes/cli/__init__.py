@@ -69,12 +69,12 @@ def parser() -> Parser:
     _approval(prepare)
     profiles.configure(commands.add_parser("profiles", help="Manage local profile references"))
     commands.add_parser("instances").add_subparsers(dest="action", required=True).add_parser("list")
-    for action in ("start", "stop", "verify", "connect", "logs"):
+    for action in ("start", "stop", "verify", "connect", "logs", "monitor"):
         parser = commands.add_parser(action, allow_abbrev=False)
         parser.add_argument("id", metavar="PROFILE" if action == "start" else "INSTANCE")
         if action == "logs":
             parser.add_argument("--limit", type=int, default=100)
-        elif action != "connect":
+        elif action not in ("connect", "monitor"):
             _approval(parser)
         if action == "verify":
             for check in ("streaming", "images", "tools"):
@@ -180,6 +180,11 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         return asdict(app.observe(Workspace.INSTANCES))
     if options.command == "endpoints" and options.action == "list":
         return asdict(app.observe(Workspace.INSTANCES, "endpoints"))
+    if options.command == "monitor":
+        snapshot = app.observe(Workspace.INSTANCES, "monitor:" + options.id)
+        if snapshot.problem:
+            raise Problem(snapshot.problem, snapshot.blockers[0])
+        return asdict(snapshot)
     if options.command in ("logs", "connect"):
         from llm_recipes.application.instances.examples import examples
 
