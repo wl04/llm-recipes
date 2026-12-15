@@ -6,11 +6,23 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | cancel.back | Back | cancel | dialog | escape | back | back | origin | Restore focus |
 | cancel.confirm | Cancel job | cancel | dialog | — | secondary | cancel | origin | Inspect job |
+| connect.authenticate | Authenticate and inspect | connect | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| connect.back | Back | connect | dialog | escape | back | back | origin | Restore focus |
+| connect.help | ? Help | connect | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| connect.pi | Configure Pi… | connect | live connection | p | primary | review | origin | Inspect connection |
+| connect.refresh | Refresh | connect | dialog | r | help | refresh | stay | Retry refresh |
 | details.back | Back | details | dialog | escape | back | back | origin | Restore focus |
 | diagnostics.authenticate | Authenticate and inspect | diagnostics | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | diagnostics.back | Back | diagnostics | dialog | escape | back | back | origin | Restore focus |
 | diagnostics.help | ? Help | diagnostics | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | diagnostics.refresh | Refresh | diagnostics | dialog | r | help | refresh | stay | Retry refresh |
+| endpoints.authenticate | Authenticate and inspect | endpoints | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| endpoints.back | Back | endpoints | dialog | escape | back | back | origin | Restore focus |
+| endpoints.help | ? Help | endpoints | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| endpoints.rebind | Rebind… | endpoints | managed endpoint | b | secondary | picker | origin | Refresh endpoints |
+| endpoints.reconcile | Reconcile… | endpoints | managed endpoint | e | secondary | review | origin | Refresh endpoints |
+| endpoints.refresh | Refresh | endpoints | dialog | r | help | refresh | stay | Retry refresh |
+| endpoints.release | Release endpoint… | endpoints | managed endpoint | l | secondary | review | origin | Refresh endpoints |
 | filter.apply | Apply filter | filter | dialog | enter | primary | apply | origin | Clear filter |
 | filter.back | Back | filter | dialog | escape | back | back | origin | Restore focus |
 | guard.quit | Quit… | guard | resize | ctrl+q | primary | quit | origin | Back |
@@ -24,9 +36,15 @@
 | job.resume_queued | Resume queued job | job | eligible job | u | secondary | resume_queued | stay | Inspect job |
 | job.retry_failed | Review failed… | job | eligible job | f | secondary | review | origin | Inspect job |
 | job.steps | Steps | job | eligible job | s | primary | steps | stay | Back |
+| logs.authenticate | Authenticate and inspect | logs | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| logs.back | Back | logs | dialog | escape | back | back | origin | Restore focus |
+| logs.follow | Follow | logs | reader state | f | primary | follow | stay | Back |
+| logs.help | ? Help | logs | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| logs.pause | Pause | logs | reader state | p | primary | pause | stay | Back |
+| logs.refresh | Refresh | logs | dialog | r | help | refresh | stay | Retry refresh |
 | more.back | Back | more | dialog | escape | back | back | origin | Restore focus |
 | picker.back | Back | picker | dialog | escape | back | back | origin | Restore focus |
-| picker.choose | Choose | picker | runtime release | enter | primary | review | origin | Refresh runtimes |
+| picker.choose | Choose | picker | exact resource | enter | primary | review | origin | Refresh resources |
 | quit.back | Back | quit | dialog | escape | back | back | origin | Restore focus |
 | quit.confirm | Quit | quit | dialog | — | primary | exit | exit | Reopen launcher |
 | reconcile.back | Back | reconcile | dialog | escape | back | back | origin | Restore focus |
@@ -39,18 +57,27 @@
 | review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
 | review.help | ? Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | review.job | View job | review | review state | j | primary | job | origin | Back |
+| review.pi | Configure Pi | review | review state | — | primary | pi | stay | Check submission |
 | review.prepare | Approve preparation | review | review state | — | primary | prepare | stay | Check submission |
+| review.rebind | Rebind endpoint | review | review state | — | primary | rebind | stay | Check submission |
+| review.reconcile | Reconcile endpoint | review | review state | — | primary | reconcile | stay | Check submission |
 | review.refresh | Refresh | review | dialog | r | help | refresh | stay | Retry refresh |
+| review.release | Release endpoint | review | review state | — | primary | release | stay | Check submission |
 | review.retry | Retry failed steps | review | review state | — | primary | retry | stay | Check submission |
+| review.stop | Stop instance | review | review state | — | primary | stop | stay | Check submission |
 | shell.authenticate | Authenticate and inspect | shell | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | shell.build | Build only… | shell | buildable runtime | b | primary | picker | origin | Refresh runtimes |
+| shell.connect | Connect… | shell | instance | c | secondary | connect | origin | Refresh instances |
 | shell.details | Details | shell | row | enter | primary | details | origin | Back |
 | shell.diagnostics | Diagnostics | shell | workspace | d | secondary | diagnostics | origin | Back |
+| shell.endpoints | Manage endpoints… | shell | instance inventory | e | secondary | endpoints | origin | Refresh instances |
 | shell.filter | Filter… | shell | workspace | / | secondary | filter | origin | Back |
 | shell.help | ? Help | shell | workspace | question_mark,ctrl+p | hint | help | origin | Back |
+| shell.instance_details | Details | shell | instance | i | secondary | details | origin | Refresh instances |
 | shell.instances | Instances | shell | workspace | alt+4 | tab | instances | retain selection | Choose tab |
 | shell.job | Open job | shell | row | enter | primary | job | origin | Back |
 | shell.jobs | Jobs | shell | workspace | alt+5 | tab | jobs | retain selection | Choose tab |
+| shell.logs | Logs | shell | instance | enter | primary | logs | origin | Refresh instances |
 | shell.models | Models | shell | workspace | alt+2 | tab | models | retain selection | Choose tab |
 | shell.more | More… | shell | workspace | m | more | more | origin | Back |
 | shell.prepare | Prepare… | shell | preparable profile | p | primary | review | origin | Refresh profiles |
@@ -58,3 +85,4 @@
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |
 | shell.refresh | Refresh | shell | workspace | r | help | refresh | stay | Retry refresh |
 | shell.runtimes | Runtimes | shell | workspace | alt+3 | tab | runtimes | retain selection | Choose tab |
+| shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
