@@ -18,7 +18,9 @@ The following contracts govern the implementation lanes. Commands appear in help
 | Profiles | `profiles list`, `profiles devices`, `profiles show ID`, `profiles create`, `profiles edit ID --revision N`, `profiles duplicate ID --revision N --name NAME`, `profiles remove ID --revision N`, `profiles export ID --output FILE`, `profiles import FILE` |
 | Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances list`, `logs INSTANCE [--limit N]`, `connect INSTANCE`, `stop INSTANCE` |
 | Clients | `clients pi INSTANCE [--revision N]`, `endpoints list`, `endpoints release port:PORT --revision N`, `endpoints rebind port:PORT --revision N --profile ID --profile-revision N`, `endpoints reconcile port:PORT --revision N` |
-| Evidence | `verify INSTANCE [--streaming] [--images] [--tools]`, `benchmark INSTANCE [--preset NAME]` |
+| Verification | `verify INSTANCE [--streaming] [--images] [--tools]` |
+| Benchmarking | `benchmark providers`, `benchmark install WHEEL_DIRECTORY`, `benchmark run INSTANCE_OR_PROFILE [--provider NAME] [--preset NAME] [--instance ID \| --temporary]` |
+| Reports | `reports list`, `reports show REPORT`, `reports export REPORT --output NEW_DIRECTORY` |
 | Jobs | `jobs list`, `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID [--revision N] [--foreground]`, `jobs reconcile ID`, `jobs retry ID [--revision N]` |
 
 IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused default, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.
@@ -47,6 +49,11 @@ python -I -c 'from llm_recipes.adapters.strata import stage; from pathlib import
 ```
 
 Compare the output with the trusted release digest, not a digest supplied by an untrusted folder. See the [reference bundle evidence](plans/launcher-dependency-evidence.md). Preview `llm-recipes runtimes install "$bundle" --digest "$TRUSTED_SHA256"`. After the Job succeeds the managed copy is independent of the staging folder. A fresh approval is required if Docker access changes between review and execution, including for Stop. A verified installed image can remain usable when a build-only base is no longer present.
+
+For TabbyAPI or Radiance, use the corresponding `llm_recipes.adapters.tabbyapi` or `llm_recipes.adapters.radiance` stage function and the matching audited directory. The supported bundles target Linux x86-64 and one `gfx1201` GPU. Review provisioning costs separately from model memory estimates.
+
+- **TabbyAPI v1.6.7** serves a supported dense Qwen3 or Llama text model with verified ExLlamaV3 (EXL3) tensors. Use `context` in multiples of 256 (1024–131072, default 4096, limited by the model) and `cache_bits` of 4, 6 or 8. To enable drafting, select the `draft` asset and set `draft` to true. A native draft shares the tokenizer and vocabulary; an unquantized compatible draft requires a separately visible GPU conversion in Prepare. `draft_bits` accepts 3, 4, 5, 6 or 8 and does not change a native draft. Unsupported layouts, incomplete shards and vision are blocked.
+- **Radiance v2.9.0** accepts only the [pinned RAD artifact](plans/launcher-dependency-evidence.md), not any file with a matching name. Text only, one slot, i8 KV cache, no draft or vision. Use a lowercase served ID with digits, hyphen or underscore. `context` is a multiple of 256 from 1024 to 266240 (default). A projection is not a measured fit.
 
 ## Local profiles
 
@@ -84,6 +91,24 @@ Use `connect INSTANCE` for live identity-checked discovery and curl and Python e
 Pi is optional. `clients pi INSTANCE` reviews a separate change to `~/.pi/agent/models.json` under the account home. The parent directory must be private. Do not run concurrent unmanaged editors. Existing unrelated providers are preserved. A private backup can contain secrets. Protect it as carefully as the original. The stable provider key is `llm-recipes-PORT`.
 
 A managed reservation survives Stop. Inspect `endpoints list` for the current revision. Release removes the managed provider before freeing the port. Rebind requires a different prepared service on the same port and an explicit review. Reconcile an interrupted edit before reusing the port. These reservations constrain the launcher, not unrelated host processes. Recheck live identity before use.
+
+## Optional benchmarks and reports
+
+`benchmark providers` lists presets, not installed tools. Verification and serving do not need BetterBench. Use an independently audited build of the [exact pinned wheel pair](plans/launcher-dependency-evidence.md) in a physical directory. Use ordinary user-owned files with no links or group/other write access. Use CPython 3.14 on Linux x86-64 and `/usr/bin/uv` 0.11.20. Preview `llm-recipes --offline benchmark install /absolute/wheels`, check the digests and interpreter, then approve that installation Job separately. Installation does not run a workload. Do not install these wheels into the launcher environment.
+
+Choose **one** target, then preview and approve the workload with its own submission ID:
+
+```sh
+llm-recipes benchmark run INSTANCE
+llm-recipes benchmark run PROFILE --instance INSTANCE
+llm-recipes benchmark run PROFILE --temporary --preset full
+```
+
+A borrowed instance stays running. Stop, rebind and release are blocked during its lease. `--temporary` includes an explicit GPU launch and teardown, not preparation. Review access, exact model, context, private output, telemetry and load. A temporary launch does not create a persistent instance. The launcher checks streaming with usage before dispatch. It does not accept a free-form endpoint. Cancel via Jobs. If exit or teardown is uncertain, restore access and reconcile the Job. Do not repeat the load to recover evidence.
+
+BetterBench defaults to **quick**: decode only, eight categories, one warmup and five measured passes each. **full** requests three warmups and 20 passes each, prefill at 2000, 8000, 16000, 32000 and 64000 tokens (two warmups and eight measured passes per depth), and 48 requests at each concurrency of 1, 2, 4 and 8. Depths require 272 additional tokens of headroom. Skipped or missing measurements leave incomplete evidence. Estimated throughput is not measured usage. No benchmark result proves readiness.
+
+`reports list` shows catalog entries. `reports show REPORT` verifies the files before returning the normalized result. Use `reports export REPORT --output /private/new-directory` to copy sensitive native evidence, not to open HTML. Export never overwrites a directory. An interrupted export may leave a partial directory. Host-wide telemetry is optional and is not per-process usage. Storage allows 32 attempt directories including incomplete attempts. Each allows up to 16 MiB each of JSON and optional HTML, 8 MiB of telemetry, a 128 KiB summary and a 1 KiB execution record. Clearing a Job does not remove its report.
 
 ## Recover an interrupted submission
 

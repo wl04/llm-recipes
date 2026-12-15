@@ -21,3 +21,25 @@ The GGUF trial used a writer-generated synthetic 8,388,736-byte F32 container. R
 The host does not import container tools. The separate `linux/amd64`, `gfx1201` bundle uses the v0.2.28 source lock and two hash-pinned Python dependency locks. Stage only audited inputs from the matching runtime directory. For this release the staged `manifest.json` SHA-256 is `319a84e41f84adb9a32ab1320a1c5d6efcec9622b674ff6b87e6de802fb787a5`. Compare a separately trusted digest before approving materialization. Ubuntu package repositories and the Python package index remain network inputs during a build. The bundle is not evidence of an installed image or a byte-reproducible OS environment.
 
 The [pinned GGUF writer](https://github.com/ggml-org/llama.cpp/blob/3cf03257f219afbe7334045ff7c6a06ac68c627d/gguf-py/gguf/gguf_writer.py) and [Strata converter](https://github.com/Niko1221/Strata/blob/e654c31512de7dce66cd767c210ffb28d8e26fb9/terminal/tools/iq_pack.py) provide interface evidence. Synthetic tests check split metadata, tensor geometry, expert spans, dense index rows, pool allocation and shard offsets. They cannot establish numerical equivalence, real model fit, GPU execution or upstream build success. Python 3.12 helper tests use simulated package and converter commands; they neither install the container dependencies nor fetch sources.
+
+## B4 — TabbyAPI and Radiance
+
+The verified staged `manifest.json` SHA-256 values for `linux/amd64`, `gfx1201` are:
+
+| Adapter | SHA-256 | Upstream evidence |
+| --- | --- | --- |
+| TabbyAPI v1.6.7 | `c2c67225eee563acf8fd9faa262cfe9f4342d6224f2f37ee203a95aa9a77798a` | [TabbyAPI](https://github.com/theroyallab/tabbyAPI/tree/8f92fac5d9307bf1e09668c3715b32ff46ad0333), [ExLlamaV3](https://github.com/turboderp-org/exllamav3/tree/8c593e4e5c88da76a4aaf8f1b1838bb7c1fce4e0), ROCm 10.2.0, PyTorch 2.15.0, Python 3.12 |
+| Radiance v2.9.0 | `87963e2ce7dcef504d2fdbeb59883fdb08877bb4a3a0e097e2a8b5fbd65b4fc7` | [Radiance](https://codeberg.org/StillDeadcode/radiance/src/tag/v2.9.0), ROCm 10.1, `docker.io/stilldeadcode/radiance@sha256:e89e74c1905f7ec25c75a37af7921d4cc0859ee003ac391edb5cb974c5e6df13` |
+
+TabbyAPI uses pinned source archives and a separate container dependency lock. EXL3 compatibility requires physical projections, dimensions, quantization evidence and tokenizer files. Synthetic tests use small tensors, not real weights. The [Radiance model pin](https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/tree/d9d4be884da6da7b7b80cdc77fd3de6c38202bee) is `qwen4-35b-a3b-iq4r-v4-df2.rad`, 43,512,446,976 bytes, SHA-256 `22a77600f3848e6697bef8ca68754bc30a5f8e51a539c4a38ae07a61c35d2c43`. The card's streamed layers and projected resident weights are inputs to estimates, not a GPU measurement. Installed CPU fixtures substitute a small test pin in the test process only.
+
+## B4 — Optional BetterBench
+
+[BetterBench v26.12.1.1](https://github.com/GGZ14/BetterBench/releases/tag/v26.12.1.1), Apache-2.0, [revision `2e6e42a0d8257c3777d11a6e98a6697edad3d822`](https://github.com/GGZ14/BetterBench/tree/2e6e42a0d8257c3777d11a6e98a6697edad3d822), corpus 1.0, results schema 2. Release metadata shows no immutable release asset or signed tag. No matching PyPI release was found. Do not trust a version string, an installation script or an editable checkout. Build the pure wheel independently from that audited revision in an isolated build environment with reviewed build tools. The launcher accepts two local files only:
+
+- `betterbench-26.12.1.1-py3-none-any.whl`: validate 25 package files against the pinned Git inventory. SHA-256 of the canonical sorted `[path, Git blob ID]` pairs: `f32b1ea0c61134a591eebcb32d542297b4840d191ac58080aeb3b2510500fd0a`. Check wheel metadata, entry point and RECORD separately. Review the SHA-256 of the actual operator-built archive.
+- [`numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl`](https://pypi.org/pypi/numpy/2.5.5/json), SHA-256 `c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe`. This is the only runtime dependency, outside the host closure.
+
+The installer uses a copied interpreter, no pip bootstrap, and pinned offline uv with no index or dependency resolution. It verifies installed bytes, version and CLI options before publication. The consumer invokes the CLI with update checks and HTML disabled. A private directory lock survives worker exit while the trusted single-process tool keeps the inherited descriptor. The file size limit applies per file, not as a disk quota. This requires private local Linux storage and cooperating processes under a trusted account.
+
+The CPU gate uses synthetic wheels, controlled runners and native-format fixtures. It does not prove a real operator build, upstream runtime compatibility or an actual workload. Verify the wheel pair, stream options, usage, skipped depths, output files and telemetry on each authorized workstation. The launcher does not bundle BetterBench or import its modules.
