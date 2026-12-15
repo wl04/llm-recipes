@@ -130,3 +130,20 @@ def test_plan_recomputes_fit_from_bound_context_and_rejects_invalid_settings() -
     engine.context = 0
     with pytest.raises(Problem):
         planner.plan(PREPARE)
+
+
+@pytest.mark.parametrize("staging", [1000, None])
+def test_plan_preserves_larger_or_unknown_staging_requirement_from_adapter(
+    staging: int | None,
+) -> None:
+    class Staging(Engine):
+        def resolve(self, request: Request) -> Target:
+            target = super().resolve(request)
+            assert target.estimate is not None
+            return replace(target, estimate=replace(target.estimate, peak_disk=staging))
+
+    review = Planner("store", Staging()).plan(PREPARE)
+
+    assert dict(review.facts)["peak_disk"] == staging
+    assert dict(review.facts)["additional_disk"] == staging
+    assert json.loads(str(dict(review.facts)["estimate"]))["peak_disk"] == staging

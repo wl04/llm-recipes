@@ -1,14 +1,31 @@
 """Evaluate native settings, placement and compatibility on the same pinned selection."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
-from llm_recipes.application.contracts import Allocation, Estimate, Setting
+from llm_recipes.application.contracts import GPU, Allocation, Estimate, Setting
+from llm_recipes.application.models import Variant
+from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.domain import capacity, compatibility, recommendations
-from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
+from llm_recipes.domain.contracts import Options, Problem, Reason, canonical, digest
 from llm_recipes.domain.recommendations import Configuration, Preset, Ranking
 
 from . import Target
+
+
+@dataclass(frozen=True, slots=True)
+class Inputs:
+    variant: Variant
+    bundle: Bundle
+    devices: tuple[GPU, ...]
+
+    def selection(self, descriptors: tuple[Setting, ...]) -> Selection:
+        claims = tuple(device.claim for device in self.devices)
+        if not claims or len(set(claims)) != len(claims):
+            raise Problem(Reason.INVALID, "Expected distinct selected devices")
+        return Selection(
+            digest(asdict(self.variant)), self.bundle.sha256, claims, descriptors, self
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,10 +34,20 @@ class Selection:
     release: str
     devices: tuple[str, ...]
     descriptors: tuple[Setting, ...]
+    inputs: Inputs | None = None
+
+    def __post_init__(self) -> None:
+        if self.inputs and (
+            self.release != self.inputs.bundle.sha256
+            or self.model != digest(asdict(self.inputs.variant))
+            or self.devices != tuple(device.claim for device in self.inputs.devices)
+        ):
+            raise Problem(Reason.CHANGED, "Selection does not match verified inputs")
 
     @property
     def target(self) -> recommendations.Target:
-        return recommendations.Target(self.model, self.release, self.devices)
+        hardware = digest([asdict(d) for d in self.inputs.devices]) if self.inputs else ""
+        return recommendations.Target(self.model, self.release, self.devices, hardware)
 
     def assess(
         self,
@@ -40,14 +67,39 @@ class Selection:
             devices != self.devices
             or request.model not in ("", self.model)
             or request.runtime not in ("", self.release)
+            or request.hardware not in ("", self.target.hardware)
             or (request.settings and canonical(request.settings) != canonical(config.effective))
         ):
             raise Problem(Reason.CHANGED, "Placement does not match selection")
-        exact = replace(request, model=self.model, runtime=self.release, settings=config.effective)
+        constraints = checks(config.effective)
+        if self.inputs:
+            gpus = {gpu.claim: gpu for gpu in self.inputs.devices}
+            for pool in request.devices:
+                if pool.name == "host":
+                    continue
+                gpu = gpus[pool.name]
+                if pool.capacity_bytes is not None and pool.capacity_bytes > gpu.vram_bytes:
+                    raise Problem(Reason.CHANGED, "Placement exceeds observed VRAM", pool.name)
+                if constraints:
+                    constraints += (
+                        compatibility.Check(
+                            pool.name,
+                            gpu.gfx == self.inputs.bundle.architecture,
+                            f"Device {gpu.gfx}, runtime {self.inputs.bundle.architecture}",
+                            "Choose a matching runtime or device",
+                        ),
+                    )
+        exact = replace(
+            request,
+            model=self.model,
+            runtime=self.release,
+            settings=config.effective,
+            hardware=self.target.hardware,
+        )
         return Assessment(
             self.target,
             config,
-            compatibility.assess(checks(config.effective)),
+            compatibility.assess(constraints),
             capacity.estimate(exact),
             selected,
         )
@@ -88,6 +140,10 @@ class Assessment:
             or canonical(dict(target.settings)) != canonical(dict(self.configuration.effective))
         ):
             raise Problem(Reason.CHANGED, "Assessment does not match preparation")
+        if self.selection.hardware:
+            if identity.get("hardware", self.selection.hardware) != self.selection.hardware:
+                raise Problem(Reason.CHANGED, "Selected hardware changed")
+            identity["hardware"] = self.selection.hardware
         estimate = Estimate(
             tuple(
                 Allocation(
@@ -109,6 +165,7 @@ class Assessment:
         )
         return replace(
             target,
+            identity=tuple(identity.items()),
             estimate=estimate,
             compatibility=self.compatibility.outcome,
             blockers=target.blockers + self.compatibility.blockers + self.estimate.blockers,

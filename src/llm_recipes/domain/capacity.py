@@ -63,6 +63,7 @@ class Demand:
     model: str = ""
     runtime: str = ""
     settings: Options = ()
+    hardware: str = ""
 
     def calibration_key(self, device: str) -> str:
         """Bind a local measurement to the full selection and the measured device."""
@@ -72,6 +73,7 @@ class Demand:
                 self.model,
                 self.runtime,
                 device,
+                self.hardware,
                 self.settings,
                 self.context,
                 self.slots,

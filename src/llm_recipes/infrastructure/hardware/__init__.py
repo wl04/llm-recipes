@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from functools import partial, wraps
 from pathlib import Path
 
+from llm_recipes.application.contracts import GPU as GPU
 from llm_recipes.application.diagnostics import Check
 from llm_recipes.domain.contracts import Problem, Reason, digest
 
@@ -50,22 +51,6 @@ def _node(path: Path) -> Node:
     if not os.access(path, os.R_OK | os.W_OK):
         raise PermissionError
     return Node(f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}", info.st_gid)
-
-
-@dataclass(frozen=True, slots=True)
-class GPU:
-    host: str
-    pci: str
-    device: str
-    unique_id: int
-    gfx: str
-    vram_bytes: int
-    render: str
-    groups: tuple[int, ...]
-
-    @property
-    def claim(self) -> str:
-        return f"gpu:{self.host}:{self.pci}"
 
 
 @_probe

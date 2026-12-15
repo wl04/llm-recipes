@@ -21,6 +21,7 @@ class Target:
     model: str
     runtime: str
     devices: tuple[str, ...]
+    hardware: str = ""
 
     def __post_init__(self) -> None:
         if not self.model or not self.runtime or not self.devices or not all(self.devices):

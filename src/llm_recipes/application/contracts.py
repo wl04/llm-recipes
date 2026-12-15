@@ -117,6 +117,22 @@ class Job:
 
 
 @dataclass(frozen=True, slots=True)
+class GPU:
+    host: str
+    pci: str
+    device: str
+    unique_id: int
+    gfx: str
+    vram_bytes: int
+    render: str
+    groups: tuple[int, ...]
+
+    @property
+    def claim(self) -> str:
+        return f"gpu:{self.host}:{self.pci}"
+
+
+@dataclass(frozen=True, slots=True)
 class Setting:
     key: str
     label: str

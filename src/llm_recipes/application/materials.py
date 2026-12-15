@@ -6,9 +6,10 @@ from typing import Protocol
 from uuid import UUID, uuid5
 
 from llm_recipes.application.catalog import Kind, Resource
-from llm_recipes.application.contracts import Request, Row
+from llm_recipes.application.contracts import GPU, Request, Row
 from llm_recipes.application.models import Variant
 from llm_recipes.application.models.registration import Models, publish_missing
+from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.domain.json_input import document
@@ -35,6 +36,9 @@ class Bundles(Protocol):
 class Materials:
     models: Models
     bundles: Bundles
+
+    def inputs(self, variant: str, release: str, devices: tuple[GPU, ...]) -> Inputs:
+        return Inputs(self.variant(variant), self.release(release), devices)
 
     def variant(self, key: str) -> Variant:
         return self.models.variant(key)

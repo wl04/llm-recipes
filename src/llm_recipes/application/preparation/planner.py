@@ -139,6 +139,11 @@ def _review(
         if request.offline and "network" in step.access:
             blockers.append(f"Offline: missing {step.target}")
     budget = costs(needs)
+    if target.estimate and steps:
+        native = target.estimate.peak_disk
+        peak = None if native is None or budget.peak is None else max(native, budget.peak)
+        baseline = sum(item.partial for item in needs)
+        budget = replace(budget, peak=peak, additional=None if peak is None else peak - baseline)
     estimate = replace(target.estimate, peak_disk=budget.peak) if target.estimate else None
     facts: Options = (
         ("request", canonical(dict(request.options))),
@@ -261,7 +266,7 @@ class Planner:
                     raise Problem(Reason.CHANGED, "Reuse not approved", step.target)
                 work.require(found)
                 return found.receipt()
-            result = self.provider.execute(work, intent)
+            result = self.provider.execute(work=work, intent=intent)
         try:
             work.require(result)
             if self.provider.inspect(work) != result:
