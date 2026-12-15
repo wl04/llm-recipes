@@ -64,5 +64,5 @@ class Provider(Protocol):
         ...
 
     def recover(self, work: Work, intent: str) -> Output:
-        """Verify the original operation and writer termination without repeating it."""
+        """Verify the original intent and writer exit. FAILED confirms no outstanding effect."""
         ...

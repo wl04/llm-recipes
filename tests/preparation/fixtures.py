@@ -48,7 +48,7 @@ class Engine:
             Step(
                 "build-image",
                 "image",
-                (("bundle", self.release),),
+                (("bundle", release.proof), ("release", self.release), ("daemon", "cpu-fixture")),
                 ("bundle",),
                 size=100,
                 access=("docker",),
@@ -58,7 +58,12 @@ class Engine:
             reason="Missing image",
             remedy="Build locally",
         )
-        identity = (("daemon", "cpu-fixture"), ("release", self.release))
+        identity = (
+            ("daemon", "cpu-fixture"),
+            ("release", self.release),
+            ("release_id", "release"),
+            ("bundle", release.proof),
+        )
         if request.operation == "runtimes.build":
             return Target((image, release), identity, claims=("image:cpu-fixture:" + self.release,))
         needs = [release, image, Need("shard", "main", State.VERIFIED, proof=digest(self.source))]
@@ -129,6 +134,7 @@ class Engine:
                     ("model", self.source),
                     ("release", self.release),
                     ("device", self.gpu),
+                    ("daemon", "cpu-fixture"),
                     ("port", 5191 if profile == "two" else 5190),
                     ("settings", canonical(dict(assessment.configuration.effective))),
                 ),
@@ -144,7 +150,7 @@ class Engine:
                 *identity,
                 ("model", self.source),
                 ("revision", self.revision),
-                ("endpoint", self.endpoint),
+                ("endpoint", "localhost:5191" if request.target == "two" else self.endpoint),
                 ("device", self.gpu),
             ),
             settings=assessment.configuration.effective,

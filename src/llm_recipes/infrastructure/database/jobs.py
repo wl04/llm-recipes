@@ -435,6 +435,13 @@ class Jobs:
                 return previous, False
             review.require(_store(db), review.digest)
             parent, attempt = _lineage(db, review)
+            for claim in review.claims:
+                if claim.startswith("port:"):
+                    port = claim.removeprefix("port:")
+                    if not re.fullmatch(r"[1-9][0-9]{0,4}", port) or int(port) > 65535:
+                        raise Problem(Reason.INVALID, "Expected a canonical host port")
+                    if db.execute("SELECT 1 FROM endpoints WHERE port=?", (int(port),)).fetchone():
+                        raise Problem(Reason.CONFLICT, "Managed endpoint already reserved", claim)
             active = db.execute(
                 "SELECT r.job FROM receipts r LEFT JOIN jobs j ON j.id=r.job "
                 "WHERE r.disposition NOT IN ('succeeded','cancelled','failed') "

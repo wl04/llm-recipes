@@ -13,32 +13,74 @@ _BUILD = frozenset({"pull-base", "build-image"})
 _PREPARE = _BUILD | {"download", "pull-image", "convert", "verify"}
 
 
-def _verification(step: Step, target: Target) -> str:
+def _verification(step: Step, profile: str, assessed: Target) -> None:
     fields = dict(step.inputs)
-    profile, revision, port = fields.get("profile"), fields.get("revision"), fields.get("port")
-    settings = fields.get("settings")
+    identity = dict(assessed.identity)
+    port = fields.get("port")
+    revision = fields.get("revision")
     if (
-        not isinstance(profile, str)
-        or not profile.strip()
+        fields.get("profile") != profile
         or fields.get("lifecycle") != "temporary"
         or step.allow_reuse
         or type(revision) is not int
         or revision <= 0
+        or type(identity.get("revision")) is not int
         or type(port) is not int
         or not 1 <= port <= 65535
-        or not isinstance(settings, str)
-        or not isinstance(fields.get("model"), str)
-        or not fields.get("model")
-        or not fields.get("release")
-        or fields.get("release") != dict(target.identity).get("release")
-        or "docker" not in step.access
+        or identity.get("endpoint") not in (f"localhost:{port}", f"127.0.0.1:{port}")
+        or not {"docker", "gpu"}.issubset(step.access)
+        or fields.get("settings") != canonical(dict(assessed.settings))
+        or any(
+            not fields.get(k) or fields[k] != identity.get(k)
+            for k in ("model", "release", "revision", "device", "daemon")
+        )
+        or assessed.compatibility in ("unknown", "unsupported")
+        or assessed.blockers
+        or not assessed.estimate
+        or assessed.estimate.fit not in ("fits", "warning")
     ):
-        raise Problem(Reason.INVALID, "Expected an exact temporary verification target")
-    document(settings.encode())
-    return profile
+        raise Problem(Reason.CHANGED, "Verification does not match assessed profile", profile)
 
 
-def _validate(request: Request, target: Target, needs: tuple[Need, ...]) -> None:
+def _build(step: Step, request: Request, target: Target) -> None:
+    identity, fields = dict(target.identity), dict(step.inputs)
+    bundles = [n for n in target.needs if n.role == "bundle" and n.state == State.VERIFIED]
+    if (
+        len(bundles) != 1
+        or bundles[0].key not in step.requires
+        or identity.get("bundle") != bundles[0].proof
+        or not isinstance(identity.get("daemon"), str)
+        or not identity["daemon"]
+        or fields.get("daemon") != identity["daemon"]
+        or fields.get("bundle") != bundles[0].proof
+        or ("release" in identity and fields.get("release") != identity["release"])
+        or (
+            request.operation == "runtimes.build"
+            and (not identity.get("release") or identity.get("release_id") != request.target)
+        )
+    ):
+        raise Problem(Reason.INVALID, "Expected a pinned build closure and daemon", step.target)
+
+
+def _require_inputs(step: Step, assessed: Target, needs: tuple[Need, ...]) -> None:
+    selected = {n.key: n for n in ordered(assessed.needs) if n.state != State.DISABLED}
+    used = set(step.requires)
+    for need in reversed(needs):
+        if need.key not in used:
+            continue
+        if need.key not in selected or canonical(asdict(need)) != canonical(
+            asdict(selected[need.key])
+        ):
+            raise Problem(Reason.CHANGED, "Unexpected verification input", need.key)
+        if need.producer:
+            used.update(need.producer.requires)
+    if used != selected.keys():
+        raise Problem(Reason.CHANGED, "Incomplete verification inputs", step.target)
+
+
+def _validate(
+    request: Request, target: Target, needs: tuple[Need, ...], provider: Provider
+) -> None:
     expected = verification_targets(request)
     allowed = _BUILD if request.operation == "runtimes.build" else _PREPARE
     tests = []
@@ -64,10 +106,25 @@ def _validate(request: Request, target: Target, needs: tuple[Need, ...]) -> None
             or ("gpu" in step.access and step.kind not in ("verify", "convert"))
         ):
             raise Problem(Reason.INVALID, "Inconsistent preparation access", step.target)
+        if step.kind == "build-image":
+            _build(step, request, target)
         if step.kind == "verify":
             if len(images) != 1 or not images.issubset(step.requires):
                 raise Problem(Reason.INVALID, "Verification requires one shared runtime image")
-            tests.append(_verification(step, target))
+            profile = dict(step.inputs).get("profile")
+            if not isinstance(profile, str) or profile not in expected or profile in tests:
+                raise Problem(Reason.CHANGED, "Verification targets changed")
+            assessed = provider.resolve(Request("prepare", profile, offline=request.offline))
+            if profile == request.target:
+                _verification(step, profile, target)
+            elif any(
+                dict(assessed.identity).get(k) != dict(target.identity).get(k)
+                for k in ("daemon", "release", "bundle")
+            ):
+                raise Problem(Reason.CHANGED, "Requested test uses a different runtime", profile)
+            _verification(step, profile, assessed)
+            _require_inputs(step, assessed, needs)
+            tests.append(profile)
     if tuple(sorted(tests)) != expected:
         raise Problem(Reason.CHANGED, "Verification targets changed")
 
@@ -219,7 +276,7 @@ class Planner:
         verification_targets(request)
         target = self.provider.resolve(request)
         needs = ordered(target.needs)
-        _validate(request, target, needs)
+        _validate(request, target, needs, self.provider)
         planned = {s.target: s for s in approved.steps} if approved else {}
         completed = _completed(job)
         observed: dict[str, Output] = {}
@@ -260,12 +317,17 @@ class Planner:
         if recover:
             result = self.provider.recover(work, intent)
         else:
-            found = self.provider.inspect(work) if step.kind != "verify" else None
-            if found is not None:
-                if not step.allow_reuse:
-                    raise Problem(Reason.CHANGED, "Reuse not approved", step.target)
-                work.require(found)
-                return found.receipt()
+            try:
+                found = self.provider.inspect(work) if step.kind != "verify" else None
+                if found is not None:
+                    if not step.allow_reuse:
+                        raise Problem(Reason.CHANGED, "Reuse not approved", step.target)
+                    work.require(found)
+                    return found.receipt()
+            except Problem as exc:
+                if exc.reason == Reason.UNCERTAIN:
+                    raise
+                raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
             result = self.provider.execute(work=work, intent=intent)
         try:
             work.require(result)

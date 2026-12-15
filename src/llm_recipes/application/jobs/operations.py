@@ -5,7 +5,14 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Snapshot
-from llm_recipes.application.jobs import Admission, Journal, Submissions, Worker, unpublished_bundle
+from llm_recipes.application.jobs import (
+    Admission,
+    Journal,
+    Submissions,
+    Worker,
+    no_effect,
+    unpublished_bundle,
+)
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.application.preparation.planner import Planner, original
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
@@ -117,21 +124,29 @@ class Controls:
         job = self.inspect_job(job_id)
 
         def probe(step: Step, intent: str) -> Progress | None:
-            if step.kind == "materialize-bundle" and job.cancel_requested:
-                proof = unpublished_bundle(step, intent)
+            if job.cancel_requested and (
+                step.kind == "materialize-bundle" or job.review.operation in INTENTS
+            ):
+                proof = (
+                    no_effect(step, intent)
+                    if job.review.operation in INTENTS
+                    else unpublished_bundle(step, intent)
+                )
                 for approved, progress in zip(job.review.steps, job.progress, strict=True):
                     if (
                         approved == step
                         and progress.state == "uncertain"
                         and progress.outputs == proof
                     ):
-                        return Progress("cancelled", "Bundle not published", outputs=proof)
+                        return Progress("cancelled", "No outstanding effect", outputs=proof)
             try:
                 if job.review.operation in INTENTS:
                     evidence = self._planner().perform(job, step, intent, recover=True)
                 else:
                     evidence = self.recover_effect(step, intent)
             except Problem as exc:
+                if job.review.operation in INTENTS and exc.reason == Reason.FAILED:
+                    return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 if (
                     job.review.operation in ("models.acquire", "models.add")
                     and exc.reason == Reason.MISSING

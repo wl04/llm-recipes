@@ -8,6 +8,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
+from llm_recipes.application.preparation import INTENTS
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 
 
@@ -84,6 +85,10 @@ def unpublished_bundle(step: Step, intent: str) -> Options:
     return (("not_published", step.target), ("operation", intent))
 
 
+def no_effect(step: Step, intent: str) -> Options:
+    return (("no_outstanding_effect", step.target), ("operation", intent))
+
+
 @dataclass(frozen=True)
 class Worker:
     journal: Journal
@@ -134,6 +139,8 @@ class Worker:
                 proof: Options = ()
                 if state == "failed" and step.kind == "materialize-bundle":
                     proof = unpublished_bundle(step, intent)
+                elif state == "failed" and approved.operation in INTENTS:
+                    proof = no_effect(step, intent)
                 progress = Progress(state, exc.detail, outputs=proof)
             except Exception:  # noqa: BLE001 - no untrusted exception text in durable state
                 progress = Progress("uncertain", "Execution interrupted; inspect effect")

@@ -97,6 +97,8 @@ class Endpoints:
         ):
             raise Problem(Reason.INVALID, "Invalid endpoint or service digest")
         with self.store.transaction() as db:
+            if db.execute("SELECT 1 FROM claims WHERE key=?", (f"port:{port}",)).fetchone():
+                raise Problem(Reason.CONFLICT, "Endpoint claimed by an active job")
             db.execute(
                 "INSERT INTO endpoints(port,service) VALUES (?,?) ON CONFLICT DO NOTHING",
                 (port, service),
