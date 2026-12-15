@@ -28,7 +28,7 @@ def host(tmp_path: Path) -> LinuxHost:
         f"{PCI}/mem_info_vram_total": "17179869184",
         f"{PCI}/mem_info_vram_used": "536870912",
         f"{PCI}/gpu_busy_percent": "42",
-        "sys/class/misc/kfd/dev": "235:0",
+        "sys/class/kfd/kfd/dev": "235:0",
         KFD: "drm_render_minor 130\ngfx_target_version 120001\nunique_id 123",
     }
     for name, content in files.items():

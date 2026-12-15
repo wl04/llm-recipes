@@ -23,7 +23,7 @@ def host(tmp_path: Path) -> LinuxHost:
     put(tmp_path / PCI / "class", "0x030000")
     put(tmp_path / PCI / "device", "0x7550")
     put(tmp_path / PCI / "drm/renderD130/dev", "226:130")
-    put(tmp_path / "sys/class/misc/kfd/dev", "235:0")
+    put(tmp_path / "sys/class/kfd/kfd/dev", "235:0")
     put(tmp_path / PCI / "mem_info_vram_total", "17179869184")
     put(tmp_path / KFD, "drm_render_minor 130\ngfx_target_version 120001\nunique_id 123\n")
     (tmp_path / PCI / "driver").symlink_to("../../drivers/amdgpu")
@@ -42,6 +42,33 @@ def test_gpus_resolves_host_identity_and_capabilities_when_render_index_sparse(
     assert gpu.groups == (44, 109)
     assert gpu.render == "/dev/dri/renderD130"
     assert "ab" * 16 not in repr(gpu)
+
+
+def test_gpus_rejects_substituted_kfd_despite_matching_misc_device(host: LinuxHost) -> None:
+    put(host.root / "sys/class/kfd/kfd/dev", "240:0")
+    put(host.root / "sys/class/misc/kfd/dev", "235:0")
+
+    with pytest.raises(Problem) as error:
+        host.gpus()
+
+    assert error.value.reason == Reason.CHANGED
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"), [(FileNotFoundError, Reason.MISSING), (PermissionError, Reason.DENIED)]
+)
+def test_gpus_reports_kfd_access_failure_when_device_unavailable(
+    host: LinuxHost, failure: type[OSError], reason: Reason
+) -> None:
+    def node(path: Path) -> Node:
+        if path == host.root / "dev/kfd":
+            raise failure
+        return host.node(path)
+
+    with pytest.raises(Problem) as error:
+        LinuxHost(host.root, node).gpus()
+
+    assert error.value.reason == reason
 
 
 def test_gpus_changes_identity_when_hardware_replaced_at_same_address(

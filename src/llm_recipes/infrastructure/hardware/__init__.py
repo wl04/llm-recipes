@@ -131,7 +131,7 @@ class LinuxHost:
     @_probe
     def _kfd(self) -> Node:
         node = self.node(self.root / "dev/kfd")
-        if node.number != _text(self.root / "sys/class/misc/kfd/dev"):
+        if node.number != _text(self.root / "sys/class/kfd/kfd/dev"):
             raise Problem(Reason.CHANGED, "KFD identity changed")
         return node
 
