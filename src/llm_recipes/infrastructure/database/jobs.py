@@ -266,6 +266,30 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
     )
 
 
+def _lineage(db: sqlite3.Connection, review: Review) -> tuple[str | None, int]:
+    facts = dict(review.facts)
+    if "retry_job" not in facts and "retry_revision" not in facts:
+        return None, 1
+    key, revision = facts.get("retry_job"), facts.get("retry_revision")
+    if not isinstance(key, str) or type(revision) is not int:
+        raise Problem(Reason.INVALID, "Invalid retry lineage")
+    parent = _load(db, key)
+    failed = tuple(
+        asdict(step)
+        for step, progress in zip(parent.review.steps, parent.progress, strict=True)
+        if progress.state == "failed"
+    )
+    if (
+        parent.state != JobState.FAILED
+        or parent.revision != revision
+        or parent.review.operation != review.operation
+        or parent.review.target != review.target
+        or canonical(failed) != canonical(tuple(asdict(step) for step in review.steps))
+    ):
+        raise Problem(Reason.CHANGED, "Retry must match the confirmed failed steps", key)
+    return key, parent.attempt + 1
+
+
 def _owned(db: sqlite3.Connection, job_id: str, owner: str) -> Job:
     job = _load(db, job_id)
     row = db.execute("SELECT owner FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -410,6 +434,7 @@ class Jobs:
                     raise Problem(Reason.CONFLICT, "Submission already used for another approval")
                 return previous, False
             review.require(_store(db), review.digest)
+            parent, attempt = _lineage(db, review)
             active = db.execute(
                 "SELECT r.job FROM receipts r LEFT JOIN jobs j ON j.id=r.job "
                 "WHERE r.disposition NOT IN ('succeeded','cancelled','failed') "
@@ -429,8 +454,8 @@ class Jobs:
                 (submission_id, review.digest, job_id, admitted, JobState.QUEUED),
             )
             db.execute(
-                "INSERT INTO jobs(id,review,state) VALUES (?,?,?)",
-                (job_id, encoded, JobState.QUEUED),
+                "INSERT INTO jobs(id,review,state,parent,attempt) VALUES (?,?,?,?,?)",
+                (job_id, encoded, JobState.QUEUED, parent, attempt),
             )
             db.executemany(
                 "INSERT INTO steps(job,position) VALUES (?,?)",
@@ -605,5 +630,9 @@ class Jobs:
             job = _load(db, job_id)
             if not job.state.terminal or job.revision != revision:
                 raise Problem(Reason.BLOCKED, "Cannot clear active or changed job")
+            if db.execute(
+                "SELECT 1 FROM jobs WHERE parent=? AND ended IS NULL", (job_id,)
+            ).fetchone():
+                raise Problem(Reason.BLOCKED, "An active retry needs the original job", job_id)
             db.execute("UPDATE receipts SET cleared=1 WHERE job=?", (job_id,))
             db.execute("DELETE FROM jobs WHERE id=?", (job_id,))

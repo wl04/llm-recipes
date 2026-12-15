@@ -219,7 +219,7 @@ def test_plan_rejects_cached_result_from_unrelated_producer() -> None:
 def test_prepare_retains_claim_if_worker_cannot_verify_returned_output(tmp_path: Path) -> None:
     class WrongOutput(Engine):
         def execute(self, work: Work, intent: str) -> Output:
-            result = super().execute(work, intent)
+            result = super().execute(work=work, intent=intent)
             return replace(result, proof=digest("not observed"))
 
     engine = WrongOutput()
@@ -230,3 +230,42 @@ def test_prepare_retains_claim_if_worker_cannot_verify_returned_output(tmp_path:
 
     assert result.state == JobState.UNCERTAIN
     assert len(engine.attempts) == 1
+
+
+def test_retry_preserves_parent_until_dependent_attempt_finishes(tmp_path: Path) -> None:
+    engine = Engine(fail="image")
+    app = start(tmp_path, engine)
+    receipt = admit(app)
+    first = app.run_worker(receipt.job_id, 1)
+    ops = app.operations(spawn=lambda *_: None)
+    second = ops.approve(ops.retry_failed(first.id, first.revision), "second")
+    assert isinstance(second, Receipt)
+
+    with pytest.raises(Problem) as error:
+        app.jobs.clear(first.id, first.revision)
+
+    assert error.value.reason == Reason.BLOCKED
+    failed = app.run_worker(second.job_id, 1)
+    assert failed.state == JobState.FAILED
+    assert failed.attempt == 2
+    app.jobs.clear(first.id, first.revision)
+    engine.fail = ""
+    third = ops.approve(ops.retry_failed(failed.id, failed.revision), "third")
+    assert isinstance(third, Receipt)
+    final = app.run_worker(third.job_id, 1)
+    assert final.state == JobState.SUCCEEDED
+    assert final.attempt == 3
+
+
+def test_submit_refuses_retry_when_parent_cleared_between_review_and_transaction(
+    tmp_path: Path,
+) -> None:
+    app = start(tmp_path, Engine(fail="image"))
+    first = app.run_worker(admit(app).job_id, 1)
+    review = app.operations().retry_failed(first.id, first.revision)
+    app.jobs.clear(first.id, first.revision)
+
+    with pytest.raises(Problem):
+        app.jobs.submit(review, "orphaned")
+
+    assert not app.jobs.inspect_submission("orphaned")
