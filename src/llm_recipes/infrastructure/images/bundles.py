@@ -208,13 +208,22 @@ class LocalBundles:
                 raise Problem(
                     Reason.CONFLICT, "Bundle publication busy", expected, "Retry"
                 ) from exc
-            if not _exists(root, expected):
-                with _stage(root) as (name, fd):
-                    self._read(source, expected, sealed=False, output=fd)
-                    if _exists(root, expected) or not os.path.samestat(
-                        os.stat(name, dir_fd=root, follow_symlinks=False), os.fstat(fd)
-                    ):
-                        raise Problem(Reason.CONFLICT, "Bundle publication changed")
-                    os.rename(name, expected, src_dir_fd=root, dst_dir_fd=root)
+            if _exists(root, expected):
+                return self.verify(expected)
+            with _stage(root) as (name, fd):
+                self._read(source, expected, sealed=False, output=fd)
+                if _exists(root, expected) or not os.path.samestat(
+                    os.stat(name, dir_fd=root, follow_symlinks=False), os.fstat(fd)
+                ):
+                    raise Problem(Reason.CONFLICT, "Bundle publication changed")
+                os.rename(name, expected, src_dir_fd=root, dst_dir_fd=root)
+                try:
                     os.fsync(root)
-            return self.verify(expected)
+                    return self.verify(expected)
+                except (OSError, Problem) as exc:
+                    raise Problem(
+                        Reason.UNCERTAIN,
+                        "Cannot confirm bundle publication",
+                        expected,
+                        "Verify the published bundle and reconcile",
+                    ) from exc
