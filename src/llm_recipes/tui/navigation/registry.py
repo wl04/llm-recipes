@@ -7,7 +7,7 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-FORMS = ("versions", "bundle")
+FORMS = ("versions", "bundle", "artifacts", "discover", "editor")
 INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *FORMS)
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
@@ -268,6 +268,21 @@ def _form(
 
 
 WORKSPACE_ACTIONS = (
+    _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, primary=True),
+    _entry("edit", "Edit…", "u", "editor", Workspace.PROFILES, row=True),
+    _entry("add", "Add existing model…", "l", "discover", Workspace.PROFILES, Workspace.MODELS),
+    _entry("acquire", "Download…", "w", "discover", Workspace.MODELS),
+    _entry("variants", "Variants…", "f", "artifacts", Workspace.MODELS, row=True),
+    _form("editor", "add", "Add model…", "ctrl+l", "discover"),
+    _form("editor", "install", "Install runtime…", "ctrl+t", "bundle"),
+    _form("discover", "scan", "Inspect", "ctrl+s", primary=True),
+    _form("discover", "reference", "Reference external files…", "ctrl+e", "review"),
+    _form("discover", "copy", "Copy into managed storage…", "ctrl+y", "review"),
+    _form("discover", "download", "Review download…", "ctrl+d", "review"),
+    _form("artifacts", "select", "Choose variant…", "v", "picker", primary=True),
+    _form("artifacts", "new", "New profile…", "n", "editor"),
+    _form("artifacts", "check", "Verify files", "f"),
+    _form("artifacts", "repair", "Review repair…", "e", "discover"),
     _entry("versions", "Versions…", "v", "versions", Workspace.RUNTIMES, row=True),
     _entry("install", "Install runtime…", "t", "bundle", Workspace.PROFILES, Workspace.RUNTIMES),
     _form("bundle", "register", "Review bundle…", "ctrl+s", "review", primary=True),
@@ -501,7 +516,7 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
         for source in _sources(item)
     ]
     # Choose and View job replace the picker and review respectively.
-    origins = {source for source, _, view in routes if view == "picker"}
+    origins = {source for source, key, view in routes if view == "picker" and key == "shell.build"}
     review_origins = origins | {
         src for src, _, dst in routes if dst == "review" and src != "picker"
     }

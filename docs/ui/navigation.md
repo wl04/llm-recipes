@@ -8,11 +8,14 @@ covers the active view with the resize guard. The table expands all return paths
 ```mermaid
 flowchart LR
     v_shell["Active workspace"]
+    v_artifacts["Artifacts"]
     v_bundle["Bundle"]
     v_cancel["Cancel"]
     v_connect["Connect"]
     v_details["Details"]
     v_diagnostics["Diagnostics"]
+    v_discover["Discover"]
+    v_editor["Editor"]
     v_endpoints["Endpoints"]
     v_filter["Filter"]
     v_guard["Guard"]
@@ -30,12 +33,26 @@ flowchart LR
     v_review["Review"]
     v_runtimes["Runtimes"]
     v_versions["Versions"]
+    v_artifacts -->|"? Help"| v_help
+    v_artifacts -->|"More…"| v_more
+    v_artifacts -->|"New profile…"| v_editor
+    v_artifacts -->|"Review repair…"| v_discover
+    v_artifacts -->|"Choose variant…"| v_picker
     v_bundle -->|"? Help"| v_help
     v_bundle -->|"More…"| v_more
     v_bundle -->|"Review bundle…"| v_review
     v_connect -->|"? Help"| v_help
     v_connect -->|"Configure Pi…"| v_review
     v_diagnostics -->|"? Help"| v_help
+    v_discover -->|"Copy into managed storage…"| v_review
+    v_discover -->|"Review download…"| v_review
+    v_discover -->|"? Help"| v_help
+    v_discover -->|"More…"| v_more
+    v_discover -->|"Reference external files…"| v_review
+    v_editor -->|"Add model…"| v_discover
+    v_editor -->|"? Help"| v_help
+    v_editor -->|"Install runtime…"| v_bundle
+    v_editor -->|"More…"| v_more
     v_endpoints -->|"? Help"| v_help
     v_endpoints -->|"Rebind…"| v_picker
     v_endpoints -->|"Reconcile…"| v_review
@@ -49,10 +66,13 @@ flowchart LR
     v_picker -->|"Choose"| v_review
     v_review -->|"? Help"| v_help
     v_review -->|"View job"| v_job
+    v_models -->|"Download…"| v_discover
+    v_shell -->|"Add existing model…"| v_discover
     v_runtimes -->|"Build only…"| v_picker
     v_instances -->|"Connect…"| v_connect
     v_shell -->|"Details"| v_details
     v_shell -->|"Diagnostics"| v_diagnostics
+    v_profiles -->|"Edit…"| v_editor
     v_instances -->|"Manage endpoints…"| v_endpoints
     v_shell -->|"Filter…"| v_filter
     v_shell -->|"? Help"| v_help
@@ -64,11 +84,13 @@ flowchart LR
     v_instances -->|"Logs"| v_logs
     v_shell -->|"Models"| v_models
     v_shell -->|"More…"| v_more
+    v_profiles -->|"New profile…"| v_editor
     v_profiles -->|"Prepare…"| v_review
     v_shell -->|"Profiles"| v_profiles
     v_shell -->|"Quit…"| v_quit
     v_shell -->|"Runtimes"| v_runtimes
     v_instances -->|"Stop…"| v_review
+    v_models -->|"Variants…"| v_artifacts
     v_runtimes -->|"Versions…"| v_versions
     v_versions -->|"Build only…"| v_review
     v_versions -->|"Build and verify…"| v_review
@@ -82,6 +104,14 @@ flowchart LR
 
 | Source | Action | Destination |
 | --- | --- | --- |
+| artifacts | artifacts.back | models |
+| artifacts | artifacts.help | help |
+| artifacts | artifacts.more | more |
+| artifacts | artifacts.new | editor |
+| artifacts | artifacts.repair | discover |
+| artifacts | artifacts.select | picker |
+| artifacts | resize | guard |
+| bundle | bundle.back | editor |
 | bundle | bundle.back | profiles |
 | bundle | bundle.back | runtimes |
 | bundle | bundle.help | help |
@@ -108,6 +138,23 @@ flowchart LR
 | diagnostics | diagnostics.back | runtimes |
 | diagnostics | diagnostics.help | help |
 | diagnostics | resize | guard |
+| discover | discover.back | artifacts |
+| discover | discover.back | editor |
+| discover | discover.back | models |
+| discover | discover.back | profiles |
+| discover | discover.copy | review |
+| discover | discover.download | review |
+| discover | discover.help | help |
+| discover | discover.more | more |
+| discover | discover.reference | review |
+| discover | resize | guard |
+| editor | editor.add | discover |
+| editor | editor.back | artifacts |
+| editor | editor.back | profiles |
+| editor | editor.help | help |
+| editor | editor.install | bundle |
+| editor | editor.more | more |
+| editor | resize | guard |
 | endpoints | endpoints.back | instances |
 | endpoints | endpoints.help | help |
 | endpoints | endpoints.rebind | picker |
@@ -126,11 +173,14 @@ flowchart LR
 | filter | filter.back | runtimes |
 | filter | resize | guard |
 | guard | guard.quit | quit |
+| guard | restore | artifacts |
 | guard | restore | bundle |
 | guard | restore | cancel |
 | guard | restore | connect |
 | guard | restore | details |
 | guard | restore | diagnostics |
+| guard | restore | discover |
+| guard | restore | editor |
 | guard | restore | endpoints |
 | guard | restore | filter |
 | guard | restore | help |
@@ -147,9 +197,12 @@ flowchart LR
 | guard | restore | review |
 | guard | restore | runtimes |
 | guard | restore | versions |
+| help | help.back | artifacts |
 | help | help.back | bundle |
 | help | help.back | connect |
 | help | help.back | diagnostics |
+| help | help.back | discover |
+| help | help.back | editor |
 | help | help.back | endpoints |
 | help | help.back | instances |
 | help | help.back | job |
@@ -180,6 +233,7 @@ flowchart LR
 | instances | shell.stop | review |
 | job | job.back | bundle |
 | job | job.back | connect |
+| job | job.back | discover |
 | job | job.back | endpoints |
 | job | job.back | instances |
 | job | job.back | job |
@@ -209,6 +263,8 @@ flowchart LR
 | logs | logs.help | help |
 | logs | resize | guard |
 | models | resize | guard |
+| models | shell.acquire | discover |
+| models | shell.add | discover |
 | models | shell.details | details |
 | models | shell.diagnostics | diagnostics |
 | models | shell.filter | filter |
@@ -220,7 +276,11 @@ flowchart LR
 | models | shell.profiles | profiles |
 | models | shell.quit | quit |
 | models | shell.runtimes | runtimes |
+| models | shell.variants | artifacts |
+| more | more.back | artifacts |
 | more | more.back | bundle |
+| more | more.back | discover |
+| more | more.back | editor |
 | more | more.back | instances |
 | more | more.back | jobs |
 | more | more.back | models |
@@ -228,14 +288,17 @@ flowchart LR
 | more | more.back | runtimes |
 | more | more.back | versions |
 | more | resize | guard |
+| picker | picker.back | artifacts |
 | picker | picker.back | endpoints |
 | picker | picker.back | runtimes |
 | picker | picker.back | versions |
 | picker | picker.choose | review |
 | picker | resize | guard |
 | profiles | resize | guard |
+| profiles | shell.add | discover |
 | profiles | shell.details | details |
 | profiles | shell.diagnostics | diagnostics |
+| profiles | shell.edit | editor |
 | profiles | shell.filter | filter |
 | profiles | shell.help | help |
 | profiles | shell.install | bundle |
@@ -243,6 +306,7 @@ flowchart LR
 | profiles | shell.jobs | jobs |
 | profiles | shell.models | models |
 | profiles | shell.more | more |
+| profiles | shell.new | editor |
 | profiles | shell.prepare | review |
 | profiles | shell.profiles | profiles |
 | profiles | shell.quit | quit |
@@ -260,6 +324,7 @@ flowchart LR
 | review | resize | guard |
 | review | review.back | bundle |
 | review | review.back | connect |
+| review | review.back | discover |
 | review | review.back | endpoints |
 | review | review.back | instances |
 | review | review.back | job |

@@ -4,6 +4,15 @@
 
 | ID | Label | Owner | Context | Keys | Placement | Target | Return | Recovery |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| artifacts.authenticate | Authenticate and inspect | artifacts | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| artifacts.back | Back | artifacts | dialog | escape | back | back | origin | Restore focus |
+| artifacts.check | Verify files | artifacts | form | f | secondary | check | stay | Check selection |
+| artifacts.help | ? Help | artifacts | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| artifacts.more | More… | artifacts | dialog | ctrl+o | more | more | origin | Back |
+| artifacts.new | New profile… | artifacts | form | n | secondary | editor | origin | Check selection |
+| artifacts.refresh | Refresh | artifacts | dialog | r | help | refresh | stay | Retry refresh |
+| artifacts.repair | Review repair… | artifacts | form | e | secondary | discover | origin | Check selection |
+| artifacts.select | Choose variant… | artifacts | form | v | primary | picker | origin | Check selection |
 | bundle.authenticate | Authenticate and inspect | bundle | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | bundle.back | Back | bundle | dialog | escape | back | back | origin | Restore focus |
 | bundle.help | ? Help | bundle | dialog | question_mark,ctrl+p | hint | help | origin | Back |
@@ -22,6 +31,22 @@
 | diagnostics.back | Back | diagnostics | dialog | escape | back | back | origin | Restore focus |
 | diagnostics.help | ? Help | diagnostics | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | diagnostics.refresh | Refresh | diagnostics | dialog | r | help | refresh | stay | Retry refresh |
+| discover.authenticate | Authenticate and inspect | discover | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| discover.back | Back | discover | dialog | escape | back | back | origin | Restore focus |
+| discover.copy | Copy into managed storage… | discover | form | ctrl+y | secondary | review | origin | Check selection |
+| discover.download | Review download… | discover | form | ctrl+d | secondary | review | origin | Check selection |
+| discover.help | ? Help | discover | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| discover.more | More… | discover | dialog | ctrl+o | more | more | origin | Back |
+| discover.reference | Reference external files… | discover | form | ctrl+e | secondary | review | origin | Check selection |
+| discover.refresh | Refresh | discover | dialog | r | help | refresh | stay | Retry refresh |
+| discover.scan | Inspect | discover | form | ctrl+s | primary | scan | stay | Check selection |
+| editor.add | Add model… | editor | form | ctrl+l | secondary | discover | origin | Check selection |
+| editor.authenticate | Authenticate and inspect | editor | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| editor.back | Back | editor | dialog | escape | back | back | origin | Restore focus |
+| editor.help | ? Help | editor | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| editor.install | Install runtime… | editor | form | ctrl+t | secondary | bundle | origin | Check selection |
+| editor.more | More… | editor | dialog | ctrl+o | more | more | origin | Back |
+| editor.refresh | Refresh | editor | dialog | r | help | refresh | stay | Retry refresh |
 | endpoints.authenticate | Authenticate and inspect | endpoints | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | endpoints.back | Back | endpoints | dialog | escape | back | back | origin | Restore focus |
 | endpoints.help | ? Help | endpoints | dialog | question_mark,ctrl+p | hint | help | origin | Back |
@@ -80,11 +105,14 @@
 | review.stop | Stop instance | review | review state | — | primary | stop | stay | Check submission |
 | review.verify | Verify inference | review | review state | — | primary | verify | stay | Check submission |
 | review.verify_image | Verify image | review | review state | — | primary | verify_image | stay | Check submission |
+| shell.acquire | Download… | shell | collection | w | secondary | discover | origin | Refresh inventory |
+| shell.add | Add existing model… | shell | collection | l | secondary | discover | origin | Refresh inventory |
 | shell.authenticate | Authenticate and inspect | shell | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | shell.build | Build only… | shell | buildable runtime | b | primary | picker | origin | Refresh runtimes |
 | shell.connect | Connect… | shell | instance | c | secondary | connect | origin | Refresh instances |
 | shell.details | Details | shell | row | enter | primary | details | origin | Back |
 | shell.diagnostics | Diagnostics | shell | workspace | d | secondary | diagnostics | origin | Back |
+| shell.edit | Edit… | shell | selection | u | secondary | editor | origin | Refresh inventory |
 | shell.endpoints | Manage endpoints… | shell | instance inventory | e | secondary | endpoints | origin | Refresh instances |
 | shell.filter | Filter… | shell | workspace | / | secondary | filter | origin | Back |
 | shell.help | ? Help | shell | workspace | question_mark,ctrl+p | hint | help | origin | Back |
@@ -96,12 +124,14 @@
 | shell.logs | Logs | shell | instance | enter | primary | logs | origin | Refresh instances |
 | shell.models | Models | shell | workspace | alt+2 | tab | models | retain selection | Choose tab |
 | shell.more | More… | shell | workspace | m | more | more | origin | Back |
+| shell.new | New profile… | shell | collection | n | primary | editor | origin | Refresh inventory |
 | shell.prepare | Prepare… | shell | preparable profile | p | primary | review | origin | Refresh profiles |
 | shell.profiles | Profiles | shell | workspace | alt+1 | tab | profiles | retain selection | Choose tab |
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |
 | shell.refresh | Refresh | shell | workspace | r | help | refresh | stay | Retry refresh |
 | shell.runtimes | Runtimes | shell | workspace | alt+3 | tab | runtimes | retain selection | Choose tab |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
+| shell.variants | Variants… | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
 | shell.versions | Versions… | shell | selection | v | secondary | versions | origin | Refresh inventory |
 | versions.authenticate | Authenticate and inspect | versions | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | versions.back | Back | versions | dialog | escape | back | back | origin | Restore focus |
