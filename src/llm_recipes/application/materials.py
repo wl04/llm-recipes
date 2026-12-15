@@ -60,18 +60,26 @@ class Materials:
             raise Problem(Reason.INVALID, "Expected a runtime family")
         return tuple(r for r in self.models.catalog.consumers(key) if r.kind == Kind.RELEASE)
 
-    def inventory(self, kind: Kind) -> tuple[Row, ...]:
+    def inventory(self, kind: Kind, *, build: bool = False) -> tuple[Row, ...]:
         """Read registered metadata only. Verify selected inputs separately at use."""
         rows = []
         for item in self.models.catalog.list(kind):
+            releases: tuple[tuple[str, str], ...] = ()
             if kind == Kind.MODEL:
                 summary, details = self._model_details(item)
             elif kind == Kind.RUNTIME:
-                summary, details = self._runtime_details(item)
+                family = self.family(item.id)
+                releases = tuple((entry.id, entry.label) for entry in family)
+                summary, details = self._runtime_details(family)
             else:
                 raise Problem(Reason.INVALID, "Expected model or runtime inventory")
             revision = digest((item.fingerprint, details))
-            rows.append(Row(item.id, revision, item.label, "Registered", summary, details))
+            actions = ("runtimes.build",) if build and releases else ()
+            rows.append(
+                Row(
+                    item.id, revision, item.label, "Registered", summary, details, actions, releases
+                )
+            )
         return tuple(rows)
 
     def _model_details(self, item: Resource) -> tuple[str, Options]:
@@ -94,8 +102,7 @@ class Materials:
             *((v.id, v.label) for v in variants),
         )
 
-    def _runtime_details(self, item: Resource) -> tuple[str, Options]:
-        releases = self.family(item.id)
+    def _runtime_details(self, releases: tuple[Resource, ...]) -> tuple[str, Options]:
         consumers = {r for release in releases for r in self.models.catalog.consumers(release.id)}
         installations = sum(r.kind == Kind.INSTALLATION for r in consumers)
         profiles = sum(r.kind == Kind.PROFILE for r in consumers)

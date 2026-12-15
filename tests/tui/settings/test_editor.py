@@ -135,3 +135,29 @@ def test_apply_returns_typed_choice_when_labels_match() -> None:
             assert results == [(("mode", "1"),)]
 
     asyncio.run(run())
+
+
+def test_apply_keeps_explicit_correction_after_disabling_prerequisite() -> None:
+    from llm_recipes.domain.settings import resolve
+
+    async def run() -> None:
+        fields = (VISION, PROJECTOR)
+        draft: Options = (("vision", True), ("projector", "old"))
+        results: list[Options | None] = []
+
+        def validate(options: Options) -> None:
+            resolve(fields, options)
+
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(SettingsEditor(fields, draft, validate), results.append)
+            await pilot.pause()
+            await pilot.click(Input)
+            await pilot.press("end", "backspace", "backspace", "backspace")
+            await pilot.click(Checkbox)
+            assert "Model path" not in rendered(app)
+            await pilot.press("ctrl+enter")
+
+            assert results == [(("vision", False), ("projector", ""))]
+
+    asyncio.run(run())

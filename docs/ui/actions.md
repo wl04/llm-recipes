@@ -25,12 +25,15 @@
 | job.retry_failed | Review failed… | job | eligible job | f | secondary | review | origin | Inspect job |
 | job.steps | Steps | job | eligible job | s | primary | steps | stay | Back |
 | more.back | Back | more | dialog | escape | back | back | origin | Restore focus |
+| picker.back | Back | picker | dialog | escape | back | back | origin | Restore focus |
+| picker.choose | Choose | picker | runtime release | enter | primary | review | origin | Refresh runtimes |
 | quit.back | Back | quit | dialog | escape | back | back | origin | Restore focus |
 | quit.confirm | Quit | quit | dialog | — | primary | exit | exit | Reopen launcher |
 | reconcile.back | Back | reconcile | dialog | escape | back | back | origin | Restore focus |
 | reconcile.confirm | Reconcile | reconcile | dialog | — | secondary | reconcile | origin | Inspect job |
 | review.authenticate | Authenticate and inspect | review | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | review.back | Back | review | dialog | escape | back | back | origin | Restore focus |
+| review.build | Approve build only | review | review state | — | primary | build | stay | Check submission |
 | review.changes | View changes | review | review state | v | secondary | changes | stay | Back |
 | review.check | Check submission | review | review state | k | primary | check | stay | Check submission |
 | review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
@@ -40,6 +43,7 @@
 | review.refresh | Refresh | review | dialog | r | help | refresh | stay | Retry refresh |
 | review.retry | Retry failed steps | review | review state | — | primary | retry | stay | Check submission |
 | shell.authenticate | Authenticate and inspect | shell | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| shell.build | Build only… | shell | buildable runtime | b | primary | picker | origin | Refresh runtimes |
 | shell.details | Details | shell | row | enter | primary | details | origin | Back |
 | shell.diagnostics | Diagnostics | shell | workspace | d | secondary | diagnostics | origin | Back |
 | shell.filter | Filter… | shell | workspace | / | secondary | filter | origin | Back |

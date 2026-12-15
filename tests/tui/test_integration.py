@@ -319,3 +319,57 @@ def test_prepare_requires_changed_review_when_feature_is_disabled_before_approva
     assert dict(job.review.facts)["transfer_bytes"] == 0
     assert [step.kind for step in job.review.steps] == ["build-image", "convert"]
     assert not engine.attempts
+
+
+def test_build_reviews_only_the_chosen_release_without_a_profile(tmp_path: Path) -> None:
+    engine = Engine()
+    backend = start(tmp_path, engine)
+    store = backend.store.identity()
+    family = Resource("family", Kind.RUNTIME, "CPU fixture", "{}")
+    inputs = (("runtime", family.id),)
+    Catalog(backend.store, store).publish(
+        (
+            family,
+            Resource("another", Kind.RELEASE, "Alternative", "{}", inputs),
+            Resource("release", Kind.RELEASE, "Selected", "{}", inputs),
+        )
+    )
+    scheduled: list[str] = []
+    ops = backend.operations(spawn=lambda key, _: scheduled.append(key))
+    preview = ops.preview(Request("runtimes.build", "release"), backend.observe(Workspace.RUNTIMES))
+
+    async def build() -> None:
+        ui = LauncherApp(backend, operations=ops)
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await ui.workers.wait_for_complete()
+            await pilot.press("alt+3")
+            await ui.workers.wait_for_complete()
+            await pilot.press("b")
+            assert "Choose runtime release" in rendered(ui)
+            await pilot.press("down", "enter")
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+            screen = ui.screen
+            assert isinstance(screen, ReviewScreen)
+            assert screen.submission is not None
+            assert screen.submission.review == preview
+            assert "Approve build only" in rendered(ui)
+            assert "Approve preparation" not in rendered(ui)
+            assert ui.focused is screen.query_one("#review-back")
+            assert not scheduled
+            await pilot.click("#review-build", times=2)
+            await ui.workers.wait_for_complete()
+            await pilot.press("escape")
+            await ui.workers.wait_for_complete()
+            assert ui.table.scope == Workspace.RUNTIMES
+            assert ui.table.selected is not None
+            assert ui.table.selected.key == family.id
+
+    asyncio.run(build())
+
+    (key,) = scheduled
+    assert backend.run_worker(key, 1).state == JobState.SUCCEEDED
+    assert [work.step.kind for work in engine.attempts] == ["build-image"]
+    assert ("runtimes", "shell.build", "picker") in edges()
+    assert ("picker", "picker.choose", "review") in edges()
+    assert ("review", "review.back", "runtimes") in edges()

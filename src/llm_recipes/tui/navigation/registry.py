@@ -10,7 +10,7 @@ ROOTS = tuple(scope.value for scope in Workspace)
 INSPECTIONS = ("diagnostics", "job", "review")
 DECISIONS = ("cancel", "reconcile")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
-DIALOGS = (*SHELL_DIALOGS, *DECISIONS)
+DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
 VIEWS = (*ROOTS, *DIALOGS, "guard")
 
 
@@ -34,6 +34,7 @@ class Context:
     interactive: bool = False
     job_actions: tuple[str, ...] = ()
     prepare: bool = False
+    build: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,8 @@ class Action:
             return False
         if self.context == "preparable profile" and not current.prepare:
             return False
+        if self.context == "buildable runtime" and not current.build:
+            return False
         if self.command == "authenticate" and not current.interactive:
             return False
         if (
@@ -68,7 +71,9 @@ class Action:
     def reason(self, current: Context) -> str:
         if current.blocked and self.placement != Placement.BACK:
             return "Resize to continue"
-        return current.row_reason if self.context in ("row", "preparable profile") else ""
+        if self.context in ("row", "preparable profile", "buildable runtime"):
+            return current.row_reason
+        return ""
 
 
 def _tab(scope: Workspace, number: int) -> Action:
@@ -154,7 +159,9 @@ def _review(command: str, label: str, binding: str = "") -> Action:
         Placement.SECONDARY if command in ("expand", "changes") else Placement.PRIMARY,
         "review state",
         command=command,
-        recovery="Check submission" if command in ("prepare", "retry", "check") else "Back",
+        recovery=(
+            "Check submission" if command in ("prepare", "build", "retry", "check") else "Back"
+        ),
     )
 
 
@@ -170,6 +177,28 @@ ACTIONS = (
         destination="review",
         returns="origin",
         recovery="Refresh profiles",
+    ),
+    Action(
+        "shell.build",
+        "shell",
+        "Build only…",
+        "b",
+        Placement.PRIMARY,
+        "buildable runtime",
+        destination="picker",
+        returns="origin",
+        recovery="Refresh runtimes",
+    ),
+    Action(
+        "picker.choose",
+        "picker",
+        "Choose",
+        "enter",
+        Placement.PRIMARY,
+        "runtime release",
+        destination="review",
+        returns="origin",
+        recovery="Refresh runtimes",
     ),
     _open("details", "Details", "enter", Placement.PRIMARY),
     _open("job", "Open job", "enter", Placement.PRIMARY),
@@ -206,6 +235,7 @@ ACTIONS = (
     _open("reconcile", "Reconcile…", "e", Placement.SECONDARY, "job"),
     _open("cancel", "Cancel job…", "c", Placement.SECONDARY, "job"),
     _review("prepare", "Approve preparation"),
+    _review("build", "Approve build only"),
     _review("retry", "Retry failed steps"),
     _review("check", "Check submission", "k"),
     _open("job", "View job", "j", Placement.PRIMARY, "review"),
@@ -290,6 +320,8 @@ def _sources(item: Action) -> tuple[str, ...]:
         return (Workspace.JOBS,)
     if item.id == "shell.prepare":
         return (Workspace.PROFILES,)
+    if item.id == "shell.build":
+        return (Workspace.RUNTIMES,)
     return ROOTS if item.owner == "shell" else (item.owner,)
 
 
@@ -308,8 +340,14 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
                 if view != item.owner:
                     continue
                 if view == "job" and origin == "review":
-                    # View job replaces the receipt. Back restores the initiating view.
-                    result.extend((view, item.id, src) for src, _, dst in routes if dst == origin)
+                    # View job and release selection replace their source screens.
+                    result.extend(
+                        (view, item.id, Workspace.RUNTIMES if src == "picker" else src)
+                        for src, _, dst in routes
+                        if dst == origin
+                    )
+                elif view == "review" and origin == "picker":
+                    result.append((view, item.id, Workspace.RUNTIMES))
                 else:
                     result.append((view, item.id, origin))
     for view in (*ROOTS, *DIALOGS):
@@ -323,6 +361,10 @@ def _destination(item: Action) -> Action:
         return _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
     if owner == "guard":
         return lookup("guard.quit")
+    if owner == "shell" and item.destination == "picker":
+        return lookup("shell.build")
+    if owner == "picker" and item.destination == "review":
+        return lookup("picker.choose")
     if item.destination == "review" and owner in ("shell", "job"):
         return lookup("shell.prepare" if owner == "shell" else "job.retry_failed")
     allowed = {
@@ -352,7 +394,14 @@ def _validate_route(item: Action) -> None:
         expected = _refresh(owner)
     elif item.command == "authenticate" and owner in ("shell", *INSPECTIONS):
         expected = _authenticate(owner)
-    elif owner == "review" and item.command in ("prepare", "retry", "check", "expand", "changes"):
+    elif owner == "review" and item.command in (
+        "prepare",
+        "build",
+        "retry",
+        "check",
+        "expand",
+        "changes",
+    ):
         expected = lookup(f"review.{item.command}")
     else:
         commands = {

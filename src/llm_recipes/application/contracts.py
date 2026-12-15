@@ -24,6 +24,7 @@ class Row:
     summary: str = ""
     details: Options = ()
     actions: tuple[str, ...] = ()
+    releases: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

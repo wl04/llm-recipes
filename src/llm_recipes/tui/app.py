@@ -1,7 +1,7 @@
 """Textual launcher shell for immutable workspace observations."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.resources import files
 from typing import ClassVar
 
@@ -12,10 +12,18 @@ from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent, TabPane
 
-from llm_recipes.application.contracts import Observations, Operations, Request, Snapshot, Workspace
+from llm_recipes.application.contracts import (
+    Observations,
+    Operations,
+    Request,
+    Row,
+    Snapshot,
+    Workspace,
+)
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.components.inventory import InventoryTable, Target, details
+from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.components.summary import summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
 from llm_recipes.tui.navigation.dialogs import (
@@ -116,19 +124,21 @@ class LauncherApp(App[None], inherit_bindings=False):
         table = self.table
         snapshot = table.snapshot
         row = table.selected
+        actions = (
+            row.actions
+            if self.commands
+            and snapshot
+            and snapshot.scope == table.scope
+            and snapshot.fresh
+            and row
+            else ()
+        )
         return Context(
             "shell",
             table.reason,
             job_rows=table.scope == Workspace.JOBS and self.commands is not None,
-            prepare=(
-                table.scope == Workspace.PROFILES
-                and self.commands is not None
-                and snapshot is not None
-                and snapshot.scope == table.scope
-                and snapshot.fresh
-                and row is not None
-                and "prepare" in row.actions
-            ),
+            prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
+            build=table.scope == Workspace.RUNTIMES and "runtimes.build" in actions,
             interactive=(
                 not table.loading
                 and self.reads.authenticate is not None
@@ -272,6 +282,10 @@ class LauncherApp(App[None], inherit_bindings=False):
             dialog = Diagnostics(self.reads, self.observations, table)
         elif item.destination == "job" and self.commands and table.target and table.snapshot:
             dialog = JobDetail(self.reads, self.commands, table.target, table.snapshot.offline)
+        elif item.destination == "picker":
+            if self.context.build and table.snapshot and table.selected and self.commands:
+                self.choose_build(origin, table.snapshot, table.selected, self.commands)
+            return
         elif item.destination == "review":
             snapshot, target, commands = table.snapshot, table.target, self.commands
             if not snapshot or not target or not commands or not self.context.prepare:
@@ -298,6 +312,40 @@ class LauncherApp(App[None], inherit_bindings=False):
             dialog = Dialog(item.destination, text=text)
         self.push_screen(dialog, lambda result: self.restore(origin, result))
 
+    def choose_build(
+        self, origin: Origin, snapshot: Snapshot, family: Row, commands: JobCommands
+    ) -> None:
+        rows = tuple(
+            Row(key, family.revision, label, "Registered", family.label)
+            for key, label in family.releases
+        )
+        picker = ResourcePicker(replace(snapshot, rows=rows))
+
+        def chosen(target: Target | None) -> None:
+            if (
+                not target
+                or self.table.target != origin.target
+                or not self.context.build
+                or self.table.snapshot != snapshot
+                or target.store != snapshot.store
+                or target.revision != family.revision
+                or target.key not in dict(family.releases)
+            ):
+                self.restore(origin, None)
+                return
+            request = Request("runtimes.build", target.key)
+            review = ReviewScreen(
+                self.reads,
+                commands,
+                target,
+                snapshot.offline,
+                lambda: commands.operations.preview(request, snapshot),
+                operation=request.operation,
+            )
+            self.push_screen(review, lambda result: self.restore(origin, result))
+
+        self.push_screen(picker, chosen)
+
     def restore(self, origin: Origin, result: Result | None) -> None:
         table = self.table
         if table.scope != origin.source or self.context.owner != "shell":
@@ -313,7 +361,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         table.scroll_to(y=origin.scroll, animate=False)
         if result and result.action.owner == "shell":
             if (
-                result.action.context not in ("row", "preparable profile")
+                result.action.context not in ("row", "preparable profile", "buildable runtime")
                 or origin.target == table.target
             ):
                 self.action_invoke(result.action.id)

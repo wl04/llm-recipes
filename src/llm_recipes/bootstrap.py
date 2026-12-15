@@ -190,7 +190,9 @@ class Launcher:
                 for job in self.jobs.recent()
             )
         if scope in (Workspace.MODELS, Workspace.RUNTIMES):
-            return self.materials(store).inventory(Kind(scope.value.removesuffix("s")))
+            return self.materials(store).inventory(
+                Kind(scope.value.removesuffix("s")), build=self.preparation is not None
+            )
         if scope == Workspace.INSTANCES:
             self.docker.inventory(self.docker.access())
         return tuple(

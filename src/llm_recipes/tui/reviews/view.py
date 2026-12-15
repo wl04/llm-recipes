@@ -33,14 +33,18 @@ class ReviewScreen(Inspection[Review]):
         preview: Callable[[], Review],
         *,
         retry: Job | None = None,
+        operation: str = "prepare",
     ) -> None:
         super().__init__("review", reads, offline, preview, self.show_review)
         self.commands = commands
         self.retry = retry
-        self.intent: Intent = (target.store, "retry" if retry else "prepare", target.key)
+        if operation not in ("prepare", "runtimes.build"):
+            raise Problem(Reason.INVALID, "Unsupported review intent")
+        self.action = "retry" if retry else "build" if operation == "runtimes.build" else "prepare"
+        self.intent: Intent = (target.store, "retry" if retry else operation, target.key)
         self.scope = (
             target.store,
-            retry.review.operation if retry else "prepare",
+            retry.review.operation if retry else operation,
             retry.review.target if retry else target.key,
         )
         self.submission = commands.unanswered.get(self.intent)
@@ -54,7 +58,11 @@ class ReviewScreen(Inspection[Review]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            title = "Review failed steps" if self.retry else "Review preparation"
+            title = {
+                "build": "Review build only",
+                "prepare": "Review preparation",
+                "retry": "Review failed steps",
+            }[self.action]
             yield Static(title, classes="title")
             yield self.viewport
             yield self.bar
@@ -108,12 +116,11 @@ class ReviewScreen(Inspection[Review]):
         except Problem as error:
             self.present(text, plain(error.detail), "warning", actions=("expand",))
             return
-        action = "retry" if self.retry else "prepare"
         self.present(
             text,
             "Review changed / decide again" if self.changes else "No work submitted",
             "warning" if self.changes else "normal",
-            actions=(action, "expand"),
+            actions=(self.action, "expand"),
         )
 
     def dispatch(self, item: Action) -> None:
@@ -133,7 +140,7 @@ class ReviewScreen(Inspection[Review]):
             self.set_focus(self.viewport)
             self.changes_seen = True
             self.show_review(attempt.review)
-        elif item.command in ("prepare", "retry"):
+        elif item.command == self.action:
             self.approve(attempt)
         elif item.command == "check" and not attempt.sending:
             self.present(f"Submission: {attempt.id}", "Checking submission…")

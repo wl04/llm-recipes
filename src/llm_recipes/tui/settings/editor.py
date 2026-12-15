@@ -99,8 +99,9 @@ class SettingsEditor(ModalScreen[Options]):
         values = self.draft.copy()
         try:
             for key, field in self.fields.items():
-                if field.display:
-                    values[key] = field.value()
+                value = field.value()
+                if field.display or not same(value, field.initial):
+                    values[key] = value
             options = tuple(values.items())
             self.validate_draft(options)
         except Problem as error:

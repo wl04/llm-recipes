@@ -19,6 +19,7 @@ flowchart LR
     v_jobs["Jobs"]
     v_models["Models"]
     v_more["More"]
+    v_picker["Picker"]
     v_profiles["Profiles"]
     v_quit["Quit"]
     v_reconcile["Reconcile"]
@@ -30,8 +31,10 @@ flowchart LR
     v_job -->|"? Help"| v_help
     v_job -->|"Reconcile…"| v_reconcile
     v_job -->|"Review failed…"| v_review
+    v_picker -->|"Choose"| v_review
     v_review -->|"? Help"| v_help
     v_review -->|"View job"| v_job
+    v_runtimes -->|"Build only…"| v_picker
     v_shell -->|"Details"| v_details
     v_shell -->|"Diagnostics"| v_diagnostics
     v_shell -->|"Filter…"| v_filter
@@ -88,6 +91,7 @@ flowchart LR
 | guard | restore | jobs |
 | guard | restore | models |
 | guard | restore | more |
+| guard | restore | picker |
 | guard | restore | profiles |
 | guard | restore | quit |
 | guard | restore | reconcile |
@@ -117,6 +121,7 @@ flowchart LR
 | job | job.back | job |
 | job | job.back | jobs |
 | job | job.back | profiles |
+| job | job.back | runtimes |
 | job | job.cancel | cancel |
 | job | job.help | help |
 | job | job.reconcile | reconcile |
@@ -153,6 +158,9 @@ flowchart LR
 | more | more.back | profiles |
 | more | more.back | runtimes |
 | more | resize | guard |
+| picker | picker.back | runtimes |
+| picker | picker.choose | review |
+| picker | resize | guard |
 | profiles | resize | guard |
 | profiles | shell.details | details |
 | profiles | shell.diagnostics | diagnostics |
@@ -179,9 +187,11 @@ flowchart LR
 | review | resize | guard |
 | review | review.back | job |
 | review | review.back | profiles |
+| review | review.back | runtimes |
 | review | review.help | help |
 | review | review.job | job |
 | runtimes | resize | guard |
+| runtimes | shell.build | picker |
 | runtimes | shell.details | details |
 | runtimes | shell.diagnostics | diagnostics |
 | runtimes | shell.filter | filter |
