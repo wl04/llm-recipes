@@ -14,11 +14,11 @@ The following contracts govern the implementation lanes. Commands appear in help
 | --- | --- |
 | Storage and inspection | `init`, `doctor [--profile ID]`, `tui` |
 | Models | `models list`, `models add PATH`, `models acquire MANIFEST.json` |
-| Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256` |
+| Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes build RELEASE` |
 | Profiles | `profiles create NAME --model ID --runtime ID`, `profiles export ID --output FILE`, `profiles import FILE` |
-| Lifecycle | `prepare PROFILE`, `start PROFILE [--dry-run]`, `instances logs ID`, `instances stop ID` |
+| Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances logs ID`, `instances stop ID` |
 | Evidence | `verify INSTANCE`, `benchmark INSTANCE [--preset NAME]` |
-| Jobs | `jobs list`, `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID`, `jobs reconcile ID`, `jobs retry ID` |
+| Jobs | `jobs list`, `jobs show ID`, `jobs submission KEY`, `jobs cancel ID --revision N`, `jobs resume ID`, `jobs reconcile ID`, `jobs retry ID [--revision N]` |
 
 IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused default, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.
 
@@ -37,6 +37,16 @@ Do not include secrets in paths or URLs. Redirects, credentials, query strings a
 Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. External registration rejects marked downloads, including incomplete transfers and aliases. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
 
 `runtimes install BUNDLE --digest SHA256` accepts a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
+
+## Preparation and retry
+
+`prepare PROFILE` previews the prerequisites of one exact profile revision. `--verify PROFILE` adds one temporary verification target. Repeat the option for additional targets on the same image. Preparation alone does not start a server or run tests. `runtimes build RELEASE` is a separate build-only request with its own approval. These operations require a registered engine provider; the launcher refuses unsupported targets rather than choosing another engine.
+
+Compare transfer bytes, peak disk, additional space beyond existing partials, and the per-device memory estimate. An unknown value is not zero. A predicted overrun is a warning; missing critical evidence blocks approval. Review each step's inputs, access and reuse policy. A verified cache hit can make a new review a no-op. No-op and blocked reviews cannot be submitted.
+
+In **Profiles**, select a preparable row and press `p`. Use **Resources & details** to inspect the plan. **Approve preparation** submits exactly that review. If material facts change, use **View changes** and make a new decision. **Check submission** looks up an unanswered submission without creating work. Keep the displayed submission ID for lookup if you leave the application. **History cleared** confirms earlier admission and disposition even though the detail is gone.
+
+Use `jobs retry ID --revision N` or **Jobs → Review failed…** for a confirmed failure. Review the recalculated costs and submit separately. Retry does not run the remaining unstarted steps. If a failed producer or a required input changed, review the full operation instead. The launcher retains the parent detail while an admitted retry needs it.
 
 ## Recover an interrupted submission
 
