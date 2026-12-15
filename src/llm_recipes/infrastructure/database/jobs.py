@@ -579,10 +579,12 @@ class Jobs:
             raise Problem(Reason.UNCERTAIN, "Contradictory installation stage evidence")
         return proof
 
-    def record_staging(self, intent: str, sha256: str, device: int, inode: int) -> None:
+    def record_staging(
+        self, intent: str, sha256: str, device: int, inode: int, *, copy: bool = False
+    ) -> None:
         """Bind a verified staging inode before publication, not ownership of the destination."""
         evidence: Options = (("sha256", sha256), ("device", device), ("inode", inode))
-        self._bind(intent, "download", sha256, evidence)
+        self._bind(intent, "copy" if copy else "download", sha256, evidence)
 
     def record_registration(self, intent: str, step: Step, key: str, fingerprint: str) -> None:
         if step.kind not in ("register-cache", "register-external"):

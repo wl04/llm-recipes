@@ -8,6 +8,7 @@ from uuid import UUID, uuid5
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import GPU, Request, Row
 from llm_recipes.application.models import Variant
+from llm_recipes.application.models.local import read_selection
 from llm_recipes.application.models.registration import Models, publish_missing
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.runtimes.bundles import Bundle
@@ -116,9 +117,18 @@ class Materials:
 
     def plan(self, request: Request) -> Review:
         source = Path(request.target)
-        if request.operation in ("models.add", "models.acquire") and not request.options:
+        if request.operation in ("models.add", "models.copy", "models.acquire"):
+            keys: tuple[str, ...] = ()
+            if request.options:
+                if len(request.options) != 1 or request.options[0][0] != "variants":
+                    raise Problem(Reason.INVALID, "Expected only selected model variants")
+                keys = read_selection(request.options[0][1])
             return self.models.preview(
-                source, request.offline, acquire=request.operation == "models.acquire"
+                source,
+                request.offline,
+                acquire=request.operation == "models.acquire",
+                selected=keys,
+                copy=request.operation == "models.copy",
             )
         if request.operation == "runtimes.install":
             expected = dict(request.options).get("digest")

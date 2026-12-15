@@ -162,16 +162,22 @@ class Launcher:
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
 
-        def publish(file: PinnedFile, intent: str, recover: bool) -> tuple[ModelFile, bool]:
-            if not recover:
-                blobs.acquire(
-                    file,
-                    offline=self.offline,
-                    cancelled=lambda: self.jobs.inspect_job(job_id).cancel_requested,
-                    staging=lambda dev, ino: self.jobs.record_staging(
-                        intent, file.sha256, dev, ino
-                    ),
+        def publish(
+            file: PinnedFile | ModelFile, intent: str, recover: bool
+        ) -> tuple[ModelFile, bool]:
+            def cancelled() -> bool:
+                return self.jobs.inspect_job(job_id).cancel_requested
+
+            def stage(device: int, inode: int) -> None:
+                self.jobs.record_staging(
+                    intent, file.sha256, device, inode, copy=isinstance(file, ModelFile)
                 )
+
+            if not recover:
+                if isinstance(file, ModelFile):
+                    blobs.copy(file, cancelled=cancelled, staging=stage)
+                else:
+                    blobs.acquire(file, offline=self.offline, cancelled=cancelled, staging=stage)
             expected = self.jobs.staging(intent, file.sha256)
             verified = blobs.inspect(file, expected, reconcile=recover)
             return verified, expected == (verified.device, verified.inode)
@@ -186,6 +192,7 @@ class Launcher:
             publish,
             self.jobs.record_registration,
             self.jobs.registration,
+            copy_blob=publish,
         )
 
         def authorize() -> None:

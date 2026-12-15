@@ -114,7 +114,7 @@ def parser() -> Parser:
             endpoint.add_argument("--profile", required=True)
             endpoint.add_argument("--profile-revision", required=True)
         _approval(endpoint)
-    for group, actions in (("models", ("add", "acquire")), ("runtimes", ("install",))):
+    for group, actions in (("models", ("add", "copy", "acquire")), ("runtimes", ("install",))):
         resources = commands.add_parser(group).add_subparsers(dest="action", required=True)
         resources.add_parser("list")
         for action in actions:
@@ -122,7 +122,15 @@ def parser() -> Parser:
             operation.add_argument("path", type=Path)
             if group == "runtimes":
                 operation.add_argument("--digest", required=True, help="Trusted manifest SHA-256")
+            elif action != "acquire":
+                operation.add_argument(
+                    "--variant", action="append", default=[], metavar="FINGERPRINT"
+                )
             _approval(operation)
+        if group == "models":
+            resources.add_parser("scan", help="Inspect only the specified source").add_argument(
+                "path", type=Path
+            )
         if group == "runtimes":
             build = resources.add_parser("build", help="Build an exact release without GPU tests")
             build.add_argument("id", metavar="RELEASE")
@@ -282,6 +290,25 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             return workspace.preview(selection, ops, app.observe(Workspace.RUNTIMES))
 
         return _reviewed(options, ops, provision)
+    if options.command == "models" and options.action == "scan":
+        from llm_recipes.application.models.registration import selection_key
+
+        scan = app.materials(app.store.identity()).models.inspect(options.path.absolute())
+        return {
+            "source": scan.source,
+            "duplicate_bytes": scan.duplicate_bytes,
+            "blockers": scan.blockers,
+            "variants": [
+                {
+                    "key": selection_key(v),
+                    "format": v.format,
+                    "architecture": v.architecture,
+                    "quantization": v.quantization,
+                    "files": [asdict(f) for f in v.files],
+                }
+                for v in scan.variants
+            ],
+        }
     if options.command in ("models", "runtimes", "prepare"):
         if options.command == "prepare":
             scope = Workspace.PROFILES
@@ -297,7 +324,13 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
                 request = Request(
                     f"{scope}.{options.action}",
                     str(options.path.absolute()),
-                    (("digest", options.digest),) if scope == Workspace.RUNTIMES else (),
+                    (("digest", options.digest),)
+                    if scope == Workspace.RUNTIMES
+                    else (
+                        (("variants", canonical(sorted(options.variant))),)
+                        if getattr(options, "variant", ())
+                        else ()
+                    ),
                     options.offline,
                 )
         ops = app.operations()

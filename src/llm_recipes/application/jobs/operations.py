@@ -62,7 +62,9 @@ class Controls:
             raise Problem(Reason.BLOCKED, "Operation requires upstream access")
         if review.operation in INTENTS:
             return replace(original(review), offline=self.offline or review.offline)
-        if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS):
+        if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS) or (
+            review.operation in ("models.add", "models.copy") and "request" in dict(review.facts)
+        ):
             raw = dict(review.facts).get("request")
             if not isinstance(raw, str):
                 raise Problem(Reason.INVALID, "Missing requested options")
@@ -190,9 +192,9 @@ class Controls:
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 if (
-                    job.review.operation in ("models.acquire", "models.add")
+                    job.review.operation in ("models.acquire", "models.add", "models.copy")
                     and exc.reason == Reason.MISSING
-                    and step.kind in ("download", "register-external", "register-cache")
+                    and step.kind in ("download", "copy", "register-external", "register-cache")
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 return None
@@ -211,7 +213,10 @@ class Controls:
     def run(self, job_id: str, revision: int) -> Job:
         def revalidate(approved: Review) -> Review:
             job = self.inspect_job(job_id)
-            if job.state == JobState.QUEUED or approved.operation != "models.acquire":
+            if job.state == JobState.QUEUED or approved.operation not in (
+                "models.acquire",
+                "models.copy",
+            ):
                 return self._revalidate(approved, job)
             remaining = tuple(
                 step
