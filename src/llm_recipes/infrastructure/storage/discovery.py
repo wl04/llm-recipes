@@ -131,6 +131,8 @@ def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, obj
             if "per_layer_token_embd.weight" in part.header.tensors:
                 metadata["strata.ple_shard"] = part.header.shard
             for key, value in part.header.metadata:
+                if key.startswith("strata.dense.") and architecture != "qwen4exp":
+                    continue
                 if key in metadata and metadata[key] != value:
                     raise invalid()
                 metadata[key] = value
@@ -226,7 +228,13 @@ def _assemble(
         split.sort(key=lambda x: x.header.shard)
         first = split[0].header
         if any(
-            x.header.count != first.count or x.header.architecture != first.architecture
+            x.header.count != first.count
+            or (x.header.architecture is not None and x.header.architecture != first.architecture)
+            or (
+                x.header.architecture is None
+                and first.architecture is not None
+                and "split.tensors.count" not in dict(x.header.metadata)
+            )
             for x in split
         ) or len({x.header.shard for x in split}) != len(split):
             raise invalid()

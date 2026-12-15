@@ -154,7 +154,7 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
     if reader.uint(4) != 3:
         raise Problem(Reason.UNSUPPORTED, "Expected a GGUF v3 header")
     count, pairs = reader.uint(8), reader.uint(8)
-    if not 0 < count <= MAX_TENSORS or pairs > 4096:
+    if count > MAX_TENSORS or pairs > 4096:
         raise invalid()
     metadata: dict[str, Scalar] = {}
     for _ in range(pairs):
@@ -166,12 +166,15 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
     shard = metadata.get("split.no", 0)
     total = metadata.get("split.count", 1)
     alignment = metadata.get("general.alignment", 32)
+    declared = metadata.get("split.tensors.count")
     if (
         (arch is not None and (not isinstance(arch, str) or not arch or not arch.isprintable()))
         or type(shard) is not int
         or type(total) is not int
         or not 0 <= shard < total <= 4096
         or (total > 1 and "split.no" not in metadata)
+        or ("split.tensors.count" in metadata and (type(declared) is not int or declared < 1))
+        or (not count and (shard != 0 or total == 1 or not arch or not declared))
         or type(alignment) is not int
         or alignment not in (16, 32, 64, 128, 256, 4096)
     ):
@@ -203,10 +206,13 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         ranges.append((offset, offset + length))
         if re.fullmatch(r"blk\.[0-9]+\.ffn_(gate|up|down)_exps\.weight", name):
             experts[name] = (dtype, offset, length)
-        elif arch == "qwen4exp":
+        elif arch == "qwen4exp" or (shard > 0 and arch is None):
             dense[f"strata.dense.{name}"] = ":".join(map(str, (dtype, *shape)))
     data_start = stream.tell() + (-stream.tell() % alignment)
-    _layout(ranges, size - data_start, alignment)
+    if count:
+        _layout(ranges, size - data_start, alignment)
+    elif size != data_start:
+        raise invalid()
     keys = (
         ".context_length",
         ".block_count",
@@ -218,7 +224,9 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         "tokenizer.ggml.model",
         "split.tensors.count",
     )
-    selected = {k: v for k, v in metadata.items() if k.endswith(keys)}
+    selected = {
+        k: v for k, v in metadata.items() if not k.startswith("strata.") and k.endswith(keys)
+    }
     selected.update(dense)
     for name, (dtype, offset, length) in experts.items():
         selected[f"strata.expert.{name}"] = f"{shard}:{dtype}:{data_start + offset}:{length}"

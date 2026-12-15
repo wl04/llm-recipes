@@ -8,7 +8,7 @@ import pytest
 from llm_recipes.application.models import ModelFile, Variant
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.storage.discovery import inspect_local
-from tests.models.fixtures import gguf, safetensors
+from tests.models.fixtures import gguf, safetensors, split_gguf
 
 
 def test_scan_exposes_exact_physical_dense_layout_for_native_pack(tmp_path: Path) -> None:
@@ -115,6 +115,41 @@ def test_scan_verifies_explicit_tensor_directory_before_adapter_validation(tmp_p
     (tmp_path / "mtp.layer.bin").write_bytes(b"abc")
     with pytest.raises(Problem):
         inspect_local(tmp_path, mtp=validate)
+
+
+@pytest.mark.parametrize("metadata_only", [False, True])
+def test_scan_resolves_architecture_from_first_gguf_shard_only(
+    tmp_path: Path,
+    metadata_only: bool,
+) -> None:
+    for i in range(2):
+        (tmp_path / f"model-{i + 1:05}-of-00002.gguf").write_bytes(
+            split_gguf(i, metadata_only=metadata_only)
+        )
+
+    (variant,) = inspect_local(tmp_path).variants
+
+    assert variant.architecture == "qwen4exp"
+    assert variant.quantization == ("F16",)
+    assert len(variant.tensors) == (1 if metadata_only else 2)
+    assert dict(variant.metadata)["strata.dense.blk.1.attn_q.weight"] == "1:4"
+
+
+@pytest.mark.parametrize("fault", ["missing-last-tensor", "extra-first-bytes", "second-empty"])
+def test_scan_rejects_invalid_split_gguf_extents(tmp_path: Path, fault: str) -> None:
+    first = split_gguf(0, metadata_only=True)
+    last = split_gguf(1, metadata_only=True, total=2 if fault == "missing-last-tensor" else 1)
+    if fault == "extra-first-bytes":
+        first += b"unlisted"
+    elif fault == "second-empty":
+        last = last[:8] + bytes(8) + last[16:]
+    (tmp_path / "first.gguf").write_bytes(first)
+    (tmp_path / "last.gguf").write_bytes(last)
+
+    with pytest.raises(Problem) as error:
+        inspect_local(tmp_path)
+
+    assert error.value.reason == Reason.INVALID
 
 
 def test_scan_identifies_ple_by_shard_metadata_not_sort_order(tmp_path: Path) -> None:
