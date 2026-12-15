@@ -19,7 +19,7 @@ _PINS = {
     "versions.lock.json": "2e6275768d29e1635b71bb49ae13a12d649d89f81d0a87f45d0b38df0be9fa9e",
     "build-requirements.lock": "fa930e4e948f12e9ae08d1f5a3fdf59f0aad3512339c6eecffc25b91f50c7f7a",
     "requirements.lock": "543f28e21d1e745c8e9c1cb3234c8569fd6e454728500fdfb18e05e751f63aac",
-    "Dockerfile": "41d96ebd351b68d5cbff5da05b60441ed6e53c4db12bc512b145ab081170011d",
+    "Dockerfile": "d09a812b903de93b7b344973e480520d643f7166ecb95e2877b578f86679f1e7",
 }
 _ROLES = {
     "Dockerfile": "build",

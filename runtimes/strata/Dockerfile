@@ -21,12 +21,12 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
 
 COPY versions.lock.json requirements.lock build-requirements.lock fetch_sources.py check_hip.cpp /opt/build/
 RUN python3 -m venv /opt/venv \
-    && python3 -c 'import sys; assert sys.version_info[:2] == (3, 12)' \
-    && python3 -m pip --isolated install --disable-pip-version-check --require-hashes \
+    && /opt/venv/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3, 12)' \
+    && /opt/venv/bin/python3 -m pip --isolated install --disable-pip-version-check --require-hashes \
        --no-deps --only-binary=:all: --index-url https://pypi.org/simple \
        -r /opt/build/requirements.lock -r /opt/build/build-requirements.lock \
-    && python3 -m pip check \
-    && python3 /opt/build/fetch_sources.py
+    && /opt/venv/bin/python3 -m pip check \
+    && /opt/venv/bin/python3 /opt/build/fetch_sources.py
 
 RUN set -eu; \
     printf '%s\n' /opt/rocm/lib /opt/rocm/lib64 > /etc/ld.so.conf.d/strata-rocm.conf; \
@@ -50,7 +50,7 @@ RUN cmake -S /opt/src/llama_cpp -B /opt/build/quantize -G Ninja \
 RUN mkdir -p /opt/strata/bin \
     && cp /opt/build/engine/strata /opt/build/vision/bin/strata-vision /opt/strata/bin/ \
     && hipcc --offload-arch=gfx1201 /opt/build/check_hip.cpp -o /opt/strata/bin/check_hip \
-    && python3 -c 'import serve.server' \
+    && /opt/venv/bin/python3 -c 'import serve.server' \
     && /opt/strata/bin/strata --version \
     && /opt/strata/bin/strata-vision --version
 
