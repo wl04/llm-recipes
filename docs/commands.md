@@ -34,6 +34,8 @@ For `models acquire MANIFEST.json`, supply an independently verified set of publ
 
 Do not include secrets in paths or URLs. Redirects, credentials, query strings and unpinned repository downloads are unsupported. `--offline` blocks missing transfers but permits verified local reuse. The launcher does not treat equal content as proof of ownership. If publication stops between filesystem and database writes, inspect the Job and use **Reconcile**. A confirmed intermediate result does not authorize the remaining steps. Cancel blocked work and review a new operation to reuse verified bytes.
 
+Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
+
 `runtimes install BUNDLE --digest SHA256` accepts a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
 
 ## Recover an interrupted submission

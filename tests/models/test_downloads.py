@@ -1,5 +1,6 @@
 import hashlib
 import io
+import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -204,15 +205,21 @@ def test_manifest_refuses_untrusted_or_ambiguous_files(fault: str) -> None:
 
 
 def test_recover_rechecks_exact_hardlink_pair_after_interrupted_publication(
-    blobs: Blobs, transfer: Transfer, tmp_path: Path
+    blobs: Blobs, transfer: Transfer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     directory = tmp_path / "blobs"
-    directory.mkdir(mode=0o700)
     stage = directory / (SHA + ".part")
-    stage.write_bytes(PAYLOAD)
-    stage.chmod(0o600)
     published = directory / SHA
-    published.hardlink_to(stage)
+
+    def interrupt(*args: object, **kwargs: object) -> None:
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", interrupt)
+        with pytest.raises(Problem) as error:
+            blobs.acquire(FILE)
+    assert error.value.reason == Reason.UNCERTAIN
+    assert published.samefile(stage)
     with pytest.raises(Problem):
         blobs.available(FILE)
 
@@ -220,7 +227,7 @@ def test_recover_rechecks_exact_hardlink_pair_after_interrupted_publication(
 
     assert not stage.exists()
     assert blobs.available(FILE)
-    assert not transfer.offsets
+    assert transfer.offsets == [0]
 
 
 def test_recover_never_deletes_an_external_link_or_corrupt_publication(

@@ -1,5 +1,6 @@
 """Resumable content-addressed staging and no-replace publication on one filesystem."""
 
+import errno
 import fcntl
 import hashlib
 import os
@@ -12,11 +13,12 @@ from typing import BinaryIO
 
 from llm_recipes.application.models import ModelFile
 from llm_recipes.application.models.sources import PinnedFile
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.infrastructure.downloads import Response
 
 type Fetch = Callable[[PinnedFile, int], AbstractContextManager[Response]]
 _FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
+_STAGE = "user.llm-recipes.stage"
 
 
 def _regular(fd: int, path: Path) -> os.stat_result:
@@ -65,6 +67,19 @@ class Blobs:
                 or info.st_dev != self.root.stat().st_dev
             ):
                 raise Problem(Reason.CHANGED, "Artifact directory changed")
+
+    def _marker(self, file: PinnedFile, info: os.stat_result) -> bytes:
+        return canonical((self.store, file.sha256, file.size, info.st_dev, info.st_ino)).encode()
+
+    def _require_marker(self, fd: int, file: PinnedFile, info: os.stat_result) -> None:
+        try:
+            marker = os.getxattr(fd, _STAGE)
+        except OSError as exc:
+            if exc.errno != errno.ENODATA:
+                raise
+            raise Problem(Reason.CHANGED, "No staging receipt; inspect storage", file.name) from exc
+        if marker != self._marker(file, info):
+            raise Problem(Reason.CHANGED, "Staging receipt does not match file", file.name)
 
     def available(self, file: PinnedFile) -> bool:
         path = self.directory / file.sha256
@@ -151,6 +166,9 @@ class Blobs:
                 if info.st_nlink == 2:
                     self.recover(file, expected)
                     info = path.lstat()
+            if expected == (info.st_dev, info.st_ino):
+                with os.fdopen(os.open(path, _FLAGS | os.O_RDONLY), "rb") as published:
+                    self._require_marker(published.fileno(), file, info)
             if not self.available(file) or path.lstat().st_ctime_ns != info.st_ctime_ns:
                 raise Problem(Reason.CHANGED, "Publication changed during inspection")
             return ModelFile(
@@ -180,6 +198,7 @@ class Blobs:
                     or hashlib.file_digest(stream, "sha256").hexdigest() != file.sha256
                 ):
                     raise Problem(Reason.CHANGED, "Unproven published content")
+                self._require_marker(fd, file, before)
                 self._check(directory)
                 try:
                     for name in (partial, file.sha256):
@@ -203,9 +222,21 @@ class Blobs:
     ) -> None:
         partial = file.sha256 + ".part"
         path = self.directory / partial
-        fd = os.open(partial, os.O_RDWR | os.O_CREAT | _FLAGS, 0o600, dir_fd=directory)
+        try:
+            fd = os.open(
+                partial, os.O_RDWR | os.O_CREAT | os.O_EXCL | _FLAGS, 0o600, dir_fd=directory
+            )
+            created = True
+        except FileExistsError:
+            fd = os.open(partial, os.O_RDWR | _FLAGS, dir_fd=directory)
+            created = False
         with os.fdopen(fd, "r+b") as stream:
-            _regular(fd, path)
+            info = _regular(fd, path)
+            if created:
+                os.setxattr(fd, _STAGE, self._marker(file, info), os.XATTR_CREATE)
+                os.fsync(fd)
+                os.fsync(directory)
+            self._require_marker(fd, file, info)
             self._transfer(stream, file, cancelled)
             stream.flush()
             stream.seek(0)
@@ -216,6 +247,7 @@ class Blobs:
             ):
                 self._check(directory)
                 _regular(fd, path)
+                self._require_marker(fd, file, before)
                 stream.truncate(0)
                 raise Problem(Reason.FAILED, "Artifact checksum mismatch", file.name)
             os.fsync(fd)
@@ -223,6 +255,7 @@ class Blobs:
             if staging:
                 staging(before.st_dev, before.st_ino)
                 self._check(directory)
+            self._require_marker(fd, file, before)
             if _regular(fd, path).st_ctime_ns != before.st_ctime_ns or cancelled():
                 raise Problem(Reason.UNCERTAIN, "Staging interrupted", file.name)
             try:
