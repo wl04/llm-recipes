@@ -63,6 +63,7 @@ class Planner(Jobs):
                 Step("convert", "output", requires=("download",), allow_reuse=True),
             ),
             facts=(
+                ("identity", canonical({"revision": 2})),
                 ("compatibility", "preparation_required"),
                 ("peak_disk", None),
                 ("transfer_bytes", 512),

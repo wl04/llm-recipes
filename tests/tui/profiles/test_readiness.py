@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from llm_recipes.application.contracts import JobState, Request, Workspace
+from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.observations.reads import active_inventory
 from tests.instances.external import External
 from tests.instances.test_prepare import selected
@@ -15,12 +16,17 @@ from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import rendered
 
 
+@pytest.mark.parametrize("operations_only", [True, False])
 @pytest.mark.parametrize("changed_before_open", [True, False])
 def test_prepare_refuses_a_different_saved_revision_from_the_selected_profile(
-    tmp_path: Path, changed_before_open: bool
+    tmp_path: Path, changed_before_open: bool, operations_only: bool
 ) -> None:
     backend, profile = selected(tmp_path, External())
-    app = ui(backend)
+    app = (
+        LauncherApp(backend, operations=backend.operations(spawn=lambda *_: None))
+        if operations_only
+        else ui(backend)
+    )
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:

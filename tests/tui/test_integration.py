@@ -299,7 +299,6 @@ def test_prepare_requires_changed_review_when_feature_is_disabled_before_approva
             await pilot.press("p")
             await ui.workers.wait_for_complete()
             engine.vision = False
-            engine.revision += 1
             await pilot.click("#review-prepare", times=2)
             await ui.workers.wait_for_complete()
             await pilot.pause()

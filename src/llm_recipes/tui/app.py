@@ -384,9 +384,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                 target,
                 snapshot.offline,
                 lambda: commands.operations.preview(request, snapshot),
-                guard=(
-                    (lambda review: guard_preparation(target, review)) if self.resources else None
-                ),
+                guard=lambda review: guard_preparation(target, review),
             )
         elif item.destination == "more":
             choices = tuple(option(a, self.context) for a in self.bar.layout_result.overflow)
