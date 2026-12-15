@@ -68,6 +68,11 @@ def _artifact(materials: Materials, subject: str, key: str | None) -> Check:
     return Check(subject, inspect_variant, canonical(sorted(hashes)))
 
 
+def _bundle_digest(materials: Materials, key: str) -> str:
+    release = materials.models.catalog.get(key)
+    return check_sha256(document(release.payload.encode()).get("sha256"))
+
+
 def _installation(preparation: Preparation, profile: Profile, bundle: Bundle) -> Check:
     images = preparation.native.images
     draft = profile.draft
@@ -147,8 +152,7 @@ def _profile(serving: Serving, clients: Clients, profile: Profile) -> tuple[Chec
     ]
     expected = ""
     try:
-        release = materials.models.catalog.get(draft.release)
-        expected = check_sha256(document(release.payload.encode()).get("sha256"))
+        expected = _bundle_digest(materials, draft.release)
         bundle = materials.release(draft.release)
         adapter = preparation.adapter(bundle)
     except Problem as error:
@@ -175,6 +179,49 @@ def _mount(saved: Mount) -> Check:
     return Check(f"mount:{saved.target}", observe, f"{saved.device}:{saved.inode}")
 
 
+def _conversion(preparation: Preparation, subject: str, key: str) -> Check:
+    try:
+        expected = preparation.profiles.catalog.get(key).fingerprint
+    except Problem as error:
+        return _failure(subject, error)
+
+    def observe() -> str:
+        record, _ = preparation.native.verify(key)
+        return record.fingerprint
+
+    return Check(subject, observe, expected)
+
+
+def _mounted_content(
+    preparation: Preparation, target: str, mounts: tuple[Mount, ...]
+) -> tuple[Check, ...]:
+    materials = preparation.native.images.materials
+    try:
+        snapshot = preparation.profiles.catalog.get(target)
+        if snapshot.kind != Kind.INSTANCE:
+            raise Problem(Reason.CHANGED, "Serving snapshot changed")
+    except Problem as error:
+        return (_failure("content", error),)
+
+    refs = dict(snapshot.inputs)
+    checks = [_artifact(materials, "model", refs.get("model"))]
+    # Native draft files bind under /draft/; converted drafts bind the directory at /draft.
+    if any(mount.target.startswith("/draft/") for mount in mounts):
+        checks.append(_artifact(materials, "asset:draft", refs.get("draft")))
+    checks.extend(
+        _conversion(preparation, role, key)
+        for role, key in snapshot.inputs
+        if role.startswith("conversion:")
+    )
+    try:
+        release = refs.get("release", "")
+        expected = _bundle_digest(materials, release)
+        checks.append(Check("bundle", lambda: materials.release(release).sha256, expected))
+    except Problem as error:
+        checks.append(_failure("bundle", error))
+    return tuple(checks)
+
+
 def _instance(serving: Serving, clients: Clients, target: str) -> tuple[Check, ...]:
     endpoint = clients.bindings.find(target)
     identity = endpoint.identity
@@ -196,6 +243,7 @@ def _instance(serving: Serving, clients: Clients, target: str) -> tuple[Check, .
         ),
         Check("image", lambda: docker.image(creation.engine, launch.image), launch.image),
         *(_mount(mount) for mount in launch.mounts),
+        *_mounted_content(serving.preparation, target, launch.mounts),
         *((_gpu(serving.preparation, launch.gpu),) if launch.gpu else ()),
         Check(
             "served_id",

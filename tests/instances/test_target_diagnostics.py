@@ -5,18 +5,22 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.application.contracts import GPU, Finding
+from llm_recipes.application.catalog import Kind
+from llm_recipes.application.contracts import GPU, Finding, JobState, Request
 from llm_recipes.application.diagnostics import Doctor
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.diagnostics import target_checks
 from llm_recipes.infrastructure.processes import Result
+from tests.adapters.tabbyapi.fixture import write_model
 from tests.instances.external import DEVICE, IMAGE, External, Hardware
 from tests.instances.test_clients import bound
 from tests.instances.test_lifecycle import prepared, start
 from tests.instances.test_prepare import selected
 from tests.instances.test_projector import PIN, setup_projector
+from tests.instances.test_providers import configured
+from tests.instances.test_runtime import approve, preview
 
 
 @pytest.fixture(autouse=True)
@@ -150,6 +154,76 @@ def test_diagnose_reports_missing_exact_image_when_installation_record_remains(
 
     assert findings["installation"].reason == Reason.MISSING
     assert findings["installation"].expected == IMAGE
+
+
+@pytest.mark.parametrize(
+    ("subject", "mount", "child"),
+    [
+        ("model", "/model/model.gguf", ""),
+        ("conversion:pack", "/model/pack", "dense.bin"),
+        ("bundle", "/runtime", "Dockerfile"),
+    ],
+)
+def test_diagnose_reports_instance_content_drift_when_mount_identity_is_unchanged(
+    tmp_path: Path, subject: str, mount: str, child: str
+) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    instance = start(app, profile)
+    app.profiles().edit(profile.id, 1, replace(profile.draft, served_id="new-id"))
+    source = run.processes[instance.container].mounts[mount] / child
+    before = source.stat()
+    content = source.read_bytes()
+    source.chmod(0o600)
+    source.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+    source.chmod(before.st_mode)
+    assert os.path.samestat(before, source.stat())
+    effects = run.effects.copy()
+    files = {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")}
+
+    findings = diagnose(app, "instance", instance.key)
+
+    assert findings[f"mount:{mount}"].reason is None
+    assert findings[subject].reason == Reason.CHANGED
+    assert findings[subject].expected
+    for other in {"model", "conversion:pack", "bundle"} - {subject}:
+        assert findings[other].reason is None
+        assert findings[other].expected == findings[other].observed != ""
+    assert findings["served_id"].expected == findings["served_id"].observed == "local-api"
+    assert run.effects == effects
+    assert {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")} == files
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_diagnose_checks_only_mounted_draft_when_profile_no_longer_references_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    run = External()
+    app, profile, _ = configured(tmp_path, "tabbyapi", run, monkeypatch)
+    source = write_model(tmp_path / "draft", split=True)
+    job = approve(app, preview(app, Request("models.add", str(source))), "draft")
+    assert app.run_worker(job, 1).state == JobState.SUCCEEDED
+    variants = app.materials(app.store.identity()).models.catalog.list(Kind.VARIANT)
+    (draft,) = (variant for variant in variants if variant.id != profile.draft.model)
+    selection = replace(
+        profile.draft, assets=(("draft", draft.id),), settings=(("draft", enabled),)
+    )
+    app.profiles().edit(profile.id, 1, selection)
+    job = approve(app, preview(app, Request("prepare", profile.id)), "prepare")
+    assert app.run_worker(job, 1).state == JobState.SUCCEEDED
+    instance = start(app, profile)
+    app.profiles().edit(profile.id, 2, profile.draft)
+    config = source / "config.json"
+    config.write_bytes(config.read_bytes() + b" ")
+
+    findings = diagnose(app, "instance", instance.key)
+
+    if enabled:
+        assert findings["mount:/draft/config.json"].reason is None
+        assert findings["asset:draft"].reason == Reason.CHANGED
+    else:
+        assert "asset:draft" not in findings
+    assert findings["model"].reason is None
 
 
 def test_diagnose_uses_instance_snapshot_when_profile_edited_and_mount_missing(
