@@ -23,6 +23,9 @@ from llm_recipes.domain.json_input import document
 
 from . import Store
 from .handoff import LIFECYCLE, check_claims, reserve_stop, transfer
+from .removal import check_admission, clear_history
+
+HISTORY_LIMIT = 512
 
 
 def _decode(text: str, store: str, digest: str) -> Review:
@@ -119,6 +122,15 @@ def _state(
     db.execute("UPDATE receipts SET disposition=? WHERE job=?", (state, job_id))
     if state.terminal:
         db.execute("DELETE FROM claims WHERE job=?", (job_id,))
+        expired = db.execute(
+            "SELECT id FROM jobs WHERE ended IS NOT NULL AND id<>? AND id NOT IN "
+            "(SELECT parent FROM jobs WHERE parent IS NOT NULL AND ended IS NULL) "
+            "ORDER BY ended DESC,id LIMIT -1 OFFSET ?",
+            (job_id, HISTORY_LIMIT - 1),
+        ).fetchall()
+        for (key,) in expired:
+            _load(db, key)
+            clear_history(db, key)
 
 
 def _validate_progress(step: Progress) -> None:
@@ -344,7 +356,7 @@ class Jobs:
                     (proof := probe(step, token)) is not None and proof.state == "cancelled"
                     for step, token in effects
                 )
-                with self.store.transaction() as db:
+                with self.store.transaction(journal=True) as db:
                     if (
                         _load(db, job_id) != job
                         or _live_effects(db, job_id) != effects
@@ -359,7 +371,7 @@ class Jobs:
                     raise Problem(Reason.UNCERTAIN, "Ambiguous execution journal")
                 position, token = intents[0]
                 evidence = probe(job.review.steps[position], token)
-            with self.store.transaction() as db:
+            with self.store.transaction(journal=True) as db:
                 if _load(db, job_id).revision != revision:
                     raise Problem(Reason.CHANGED, "Job changed during inspection")
                 state = JobState.BLOCKED
@@ -442,7 +454,7 @@ class Jobs:
         """Only the admission winner may request the initial worker."""
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", submission_id):
             raise Problem(Reason.INVALID, "Invalid submission key")
-        with self.store.transaction() as db:
+        with self.store.transaction(journal=True) as db:
             previous = _receipt(db, submission_id)
             if previous:
                 if previous.digest != review.digest:
@@ -450,6 +462,7 @@ class Jobs:
                 return previous, False
             review.require(_store(db), review.digest)
             parent, attempt = _lineage(db, review)
+            check_admission(db, review)
             check_claims(db, review)
             active = db.execute(
                 "SELECT r.job FROM receipts r LEFT JOIN jobs j ON j.id=r.job "
@@ -486,7 +499,7 @@ class Jobs:
             return receipt, True
 
     def claim(self, job_id: str, revision: int, owner: str, digest: str) -> bool:
-        with self.store.transaction() as db:
+        with self.store.transaction(journal=True) as db:
             job = _load(db, job_id)
             if job.state != JobState.QUEUED or job.revision != revision:
                 return False
@@ -499,7 +512,7 @@ class Jobs:
             return True
 
     def begin(self, job_id: str, owner: str, position: int) -> str | None:
-        with self.store.transaction() as db:
+        with self.store.transaction(journal=True) as db:
             job = _owned(db, job_id, owner)
             if (
                 not 0 <= position < len(job.progress)
@@ -607,7 +620,7 @@ class Jobs:
         allow_cancelling: bool = False,
     ) -> None:
         validate_options(evidence)
-        with self.store.transaction() as db:
+        with self.store.transaction(journal=True) as db:
             row = db.execute(
                 "SELECT job,position,outputs FROM steps WHERE intent=? AND state='running'",
                 (intent,),
@@ -655,7 +668,7 @@ class Jobs:
 
     def finish(self, job_id: str, owner: str, intent: str, progress: Progress) -> Job:
         _validate_progress(progress)
-        with self.store.transaction() as db:
+        with self.store.transaction(journal=True) as db:
             job = _owned(db, job_id, owner)
             if progress.state not in ("succeeded", "failed", "uncertain", "cancelled"):
                 raise Problem(Reason.INVALID, "Unsupported step outcome")
@@ -701,7 +714,7 @@ class Jobs:
             return _load(db, job_id)
 
     def block(self, job_id: str, owner: str, position: int, detail: str) -> Job:
-        with self.store.transaction() as db:
+        with self.store.transaction(journal=True) as db:
             job = _owned(db, job_id, owner)
             if any(step.state == "running" for step in job.progress):
                 raise Problem(Reason.UNCERTAIN, "Cannot block an active effect")
@@ -712,7 +725,7 @@ class Jobs:
             return _load(db, job_id)
 
     def cancel(self, job_id: str, revision: int) -> Job:
-        with self.store.transaction() as db:
+        with self.store.transaction(journal=True) as db:
             job = _load(db, job_id)
             if job.revision != revision or "cancel" not in job.actions:
                 raise Problem(Reason.CHANGED, "Cancellation not available")
@@ -729,9 +742,4 @@ class Jobs:
             job = _load(db, job_id)
             if not job.state.terminal or job.revision != revision:
                 raise Problem(Reason.BLOCKED, "Cannot clear active or changed job")
-            if db.execute(
-                "SELECT 1 FROM jobs WHERE parent=? AND ended IS NULL", (job_id,)
-            ).fetchone():
-                raise Problem(Reason.BLOCKED, "An active retry needs the original job", job_id)
-            db.execute("UPDATE receipts SET cleared=1 WHERE job=?", (job_id,))
-            db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+            clear_history(db, job_id)

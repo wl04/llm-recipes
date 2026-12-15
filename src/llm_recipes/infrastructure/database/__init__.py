@@ -17,6 +17,7 @@ from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.paths import Roots
 
+from .reservations import require_available
 from .schema import initialize_schema, validate_schema
 
 
@@ -233,13 +234,15 @@ class Store:
                 yield db
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self, *, journal: bool = False) -> Iterator[sqlite3.Connection]:
         with self._guard(False):
             store = self._registered()
             with self._connect(write=True) as db:
                 validate_schema(db, store)
                 with _atomic(db):
                     validate_schema(db, store)
+                    if not journal:
+                        require_available(db)
                     yield db
                     if self._registered() != store:
                         raise Problem(Reason.CHANGED, "Authority changed during operation")
