@@ -91,7 +91,9 @@ class Benchmark(Inspection[tuple[Row, ...]]):
         if not self.active:
             return
         self.instances = None
-        self.target.disabled = True
+        # Keep the focused selector mounted across Help. No selection is actionable
+        # until show_candidates checks it against the fresh instance list.
+        self.target.disabled = not self.target.has_focus
         self.present("Checking ready, idle instances…", "Checking selection")
         super().reload(manual=manual)
 

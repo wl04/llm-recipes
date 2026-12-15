@@ -38,11 +38,14 @@ async def select_service(app: LauncherApp, pilot: Pilot[None], pointer: bool) ->
         await pilot.press("tab", "tab", "enter", "home", "down", "enter")
     await settle(pilot)
     assert "Review benchmark…" in rendered(app)
+    target = app.screen.query_one("#benchmark-target")
+    assert app.focused is target
     await pilot.press("?", "ctrl+s", "alt+4")
     assert app.screen.id == "help"
     await pilot.press("escape")
     await settle(pilot)
     assert app.screen.id == "benchmark"
+    assert app.focused is target
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
