@@ -8,9 +8,11 @@ from llm_recipes.application.benchmarking import INSTALL
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import InstanceKey, Job, Progress
+from llm_recipes.application.removal import CLEANUP
 from llm_recipes.domain.contracts import Problem, Reason, Review, canonical, digest
 from llm_recipes.domain.json_input import document
 
+from . import removal
 from .catalog import Catalog, _load
 from .endpoints import Endpoint, _detach, _endpoint, _idle
 
@@ -137,6 +139,8 @@ def check_claims(db: sqlite3.Connection, review: Review) -> None:
 
 
 def transfer(db: sqlite3.Connection, job: Job, intent: str, progress: Progress) -> Progress:
+    if job.review.operation == CLEANUP and progress.state == "succeeded":
+        return removal.retire(db, job, intent, progress)
     if job.review.operation == INSTALL and progress.state == "succeeded":
         fingerprint = dict(progress.outputs).get("installation")
         if (

@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
+from llm_recipes.application.removal import CLEANUP
 from llm_recipes.domain.contracts import (
     Options,
     Problem,
@@ -263,7 +264,7 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
         actions = ("reconcile",)
     elif state == JobState.BLOCKED:
         actions = ("cancel",)
-    elif state == JobState.FAILED:
+    elif state == JobState.FAILED and review.operation != CLEANUP:
         actions = ("retry_failed",)
     return Job(
         job_id,
@@ -432,6 +433,11 @@ class Jobs:
     def inspect_job(self, job_id: str) -> Job:
         with self.store.read() as db:
             return _load(db, job_id)
+
+    def history(self) -> tuple[Job, ...]:
+        with self.store.read() as db:
+            rows = db.execute("SELECT id FROM jobs WHERE ended IS NOT NULL ORDER BY ended DESC,id")
+            return tuple(_load(db, key) for (key,) in rows)
 
     def recent(self) -> tuple[Job, ...]:
         with self.store.read() as db:

@@ -33,6 +33,7 @@ from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.application.profiles import Profiles
 from llm_recipes.application.profiles.inventory import inventory as profile_inventory
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
+from llm_recipes.application.removal import CLEANUP
 from llm_recipes.application.runtimes.adapters import Adapter
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
@@ -71,6 +72,7 @@ from llm_recipes.infrastructure.profile_files import (
     welcome,
     write_profile,
 )
+from llm_recipes.infrastructure.removal import Cleanup
 from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
@@ -306,6 +308,9 @@ class Launcher:
             lambda key, revision: self.operations().reconcile(key, revision),
         )
 
+    def cleanup(self) -> Cleanup:
+        return Cleanup(Catalog(self.store, self.store.identity()), self.jobs)
+
     def operations(
         self, *, spawn: Callable[[str, int], None] | None = None, job_id: str = ""
     ) -> Controls:
@@ -319,6 +324,8 @@ class Launcher:
         instances = self.instances()
 
         def plan(request: Request) -> Review:
+            if request.operation == CLEANUP:
+                return self.cleanup().plan(request)
             if request.operation == INSTALL:
                 require_installation_state(self.store.roots.state)
                 return self.tool().plan(request)
@@ -331,6 +338,8 @@ class Launcher:
             return materials.plan(request)
 
         def perform(step: Step, intent: str, *, recover: bool) -> Options:
+            if step.kind == CLEANUP:
+                return self.cleanup().perform(step, intent, recover=recover)
             if step.kind == INSTALL:
                 tool = self.tool(job_id)
                 with installation_runner(self.store.roots.state, tool.run) as bound:

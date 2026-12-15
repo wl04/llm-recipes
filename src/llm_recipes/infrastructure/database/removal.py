@@ -3,13 +3,16 @@
 import sqlite3
 
 from llm_recipes.application.catalog import Kind, Resource
+from llm_recipes.application.contracts import Job, Progress
 from llm_recipes.application.removal import (
     CLEANUP,
+    FORGET,
     HISTORY,
     MAX_ITEMS,
     MODES,
     RESERVATION,
     category,
+    removed,
 )
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 
@@ -114,3 +117,26 @@ def clear_history(db: sqlite3.Connection, key: str) -> None:
         raise Problem(Reason.UNCERTAIN, "Cannot verify terminal receipt", key)
     if db.execute("DELETE FROM jobs WHERE id=? AND ended IS NOT NULL", (key,)).rowcount != 1:
         raise Problem(Reason.CHANGED, "Cannot clear active or missing job", key)
+
+
+def retire(db: sqlite3.Connection, job: Job, intent: str, outcome: Progress) -> Progress:
+    row = db.execute(
+        "SELECT position FROM steps WHERE job=? AND intent=? AND state IN ('running','uncertain')",
+        (job.id, intent),
+    ).fetchone()
+    if not row:
+        raise Problem(Reason.CHANGED, "No matching removal in progress")
+    step = job.review.steps[row[0]]
+    mode = job.review.target
+    if outcome.outputs != removed(step, intent):
+        return Progress("uncertain", "Missing exact removal evidence")
+    if mode not in (HISTORY, FORGET):
+        return Progress("uncertain", "Physical removal not verified")
+    if job.cancel_requested:
+        return Progress("cancelled", "No record removed")
+    require_item(db, mode, step)
+    if mode == HISTORY:
+        clear_history(db, step.target)
+    else:
+        db.execute("DELETE FROM resources WHERE id=?", (step.target,))
+    return outcome

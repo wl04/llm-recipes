@@ -20,6 +20,9 @@ from llm_recipes.application.jobs import (
 )
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.application.preparation.planner import Planner, original
+from llm_recipes.application.removal import CLEANUP
+from llm_recipes.application.removal import request as cleanup_request
+from llm_recipes.application.removal import review as cleanup_review
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 from llm_recipes.domain.json_input import document
 
@@ -62,7 +65,7 @@ class Controls:
             raise Problem(Reason.BLOCKED, "Operation requires upstream access")
         if review.operation in INTENTS:
             return replace(original(review), offline=self.offline or review.offline)
-        if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS) or (
+        if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS, CLEANUP) or (
             review.operation in ("models.add", "models.copy") and "request" in dict(review.facts)
         ):
             raw = dict(review.facts).get("request")
@@ -187,7 +190,7 @@ class Controls:
                     evidence = self.recover_effect(step, intent)
             except Problem as exc:
                 if (
-                    job.review.operation in (*INTENTS, *OPERATIONS, *CLIENTS, *BENCHMARKS)
+                    job.review.operation in (*INTENTS, *OPERATIONS, *CLIENTS, *BENCHMARKS, CLEANUP)
                     and exc.reason == Reason.FAILED
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
@@ -203,6 +206,7 @@ class Controls:
                 STOP,
                 *CLIENTS,
                 INSTALL,
+                CLEANUP,
             )
             if cancelled:
                 return Progress("cancelled", outputs=evidence)
@@ -216,6 +220,7 @@ class Controls:
             if job.state == JobState.QUEUED or approved.operation not in (
                 "models.acquire",
                 "models.copy",
+                CLEANUP,
             ):
                 return self._revalidate(approved, job)
             remaining = tuple(
@@ -223,6 +228,12 @@ class Controls:
                 for step, progress in zip(approved.steps, job.progress, strict=True)
                 if progress.state != "succeeded"
             )
+            if approved.operation == CLEANUP:
+                value = cleanup_request(approved.target, tuple(step.target for step in remaining))
+                value = replace(value, offline=approved.offline)
+                expected = cleanup_review(self.store, value, remaining)
+                fresh = self.plan(value)
+                return approved if fresh.digest == expected.digest else fresh
             fresh = self._revalidate(approved)
             if fresh.digest == replace(approved, steps=remaining).digest:
                 return approved

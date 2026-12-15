@@ -8,6 +8,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Never
 
+from llm_recipes.application import removal
 from llm_recipes.cli import profiles
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canonical
 
@@ -165,6 +166,13 @@ def parser() -> Parser:
             )
         if action == "retry":
             _approval(job)
+    cleanup = commands.add_parser("cleanup", help="Review managed resources or terminal history")
+    management = cleanup.add_subparsers(dest="action", required=True)
+    management.add_parser("list").add_argument("category", choices=removal.MODES)
+    for mode in removal.MODES:
+        remove = management.add_parser(mode, allow_abbrev=False)
+        remove.add_argument("keys", metavar="ID", nargs="+")
+        _approval(remove)
     return root
 
 
@@ -200,6 +208,12 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         scope = "profile" if options.profile else "host"
         findings = app.diagnose(scope, options.profile or "")
         return {"findings": [asdict(item) for item in findings]}
+    if options.command == "cleanup":
+        if options.action == "list":
+            return {"rows": [asdict(row) for row in app.cleanup().list(options.category)]}
+        ops = app.operations()
+        request = removal.request(options.action, tuple(options.keys))
+        return _reviewed(options, ops, lambda: ops.preview(request, app.observe(Workspace.JOBS)))
     if options.command == "profiles":
         return profiles.run(app, options)
     if options.command == "instances":
