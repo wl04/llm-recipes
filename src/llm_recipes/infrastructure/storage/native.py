@@ -11,7 +11,7 @@ from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.models.registration import publish_missing
 from llm_recipes.application.runtimes.adapters import Select
 from llm_recipes.application.runtimes.bundles import check_sha256
-from llm_recipes.domain.contracts import Problem, Reason, canonical, digest
+from llm_recipes.domain.contracts import Options, Problem, Reason, Scalar, canonical, digest
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Output, Work
 from llm_recipes.infrastructure.database.jobs import Jobs
@@ -20,6 +20,28 @@ from llm_recipes.infrastructure.docker.receipt import restore_launch
 from llm_recipes.infrastructure.images.managed import ManagedImages
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _settings(fields: dict[str, Scalar], *, gpu: bool) -> Options:
+    if not gpu:
+        if "compat_bf16" not in fields or "conversion_settings" in fields:
+            raise Problem(Reason.INVALID, "Invalid CPU conversion settings")
+        compat = fields["compat_bf16"]
+        if compat is None:
+            return ()
+        if not isinstance(compat, bool):
+            raise Problem(Reason.INVALID, "Invalid BF16 conversion setting")
+        return (("compat_bf16", compat),)
+    raw = fields.get("conversion_settings")
+    if not isinstance(raw, str) or "compat_bf16" in fields:
+        raise Problem(Reason.INVALID, "Invalid GPU conversion settings")
+    params = document(raw.encode())
+    settings = tuple(
+        (key, value) for key, value in params.items() if isinstance(value, str | int | float | None)
+    )
+    if len(settings) != len(params):
+        raise Problem(Reason.INVALID, "Invalid conversion settings")
+    return settings
 
 
 def _inventory(root: Path, role: str, *, seal: bool) -> str:
@@ -190,19 +212,18 @@ class Native:
                 gpu = selected[0]
             if convert is None:
                 raise Problem(Reason.UNSUPPORTED, "Runtime does not support conversion")
-            params = document(str(fields["conversion_settings"]).encode())
-            settings = tuple(
-                (key, value)
-                for key, value in params.items()
-                if isinstance(value, str | int | float | None)
-            )
-            if len(settings) != len(params):
-                raise Problem(Reason.INVALID, "Invalid conversion settings")
+            settings = _settings(fields, gpu=gpu is not None)
             conversion, validate = convert(bundle, variant, role, settings)
+            # The CPU recipe key binds fixed settings; only BF16 is configurable.
+            settings_match = (
+                canonical(dict(conversion.settings)) == fields["conversion_settings"]
+                if gpu is not None
+                else dict(conversion.settings).get("compat_bf16") is fields["compat_bf16"]
+            )
             if (
                 check_sha256(conversion.key) != fields["conversion"]
                 or canonical(conversion.argv) != fields["argv"]
-                or canonical(dict(conversion.settings)) != fields["conversion_settings"]
+                or not settings_match
                 or canonical(conversion.outputs) != fields["outputs"]
                 or conversion.files != variant.files
             ):

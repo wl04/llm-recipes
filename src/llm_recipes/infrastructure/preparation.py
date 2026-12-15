@@ -81,9 +81,8 @@ class Preparation:
             if conversion.files != variant.files:
                 raise Problem(Reason.CHANGED, "Conversion inputs differ from selection")
             gpu = role in adapter.gpu_conversions
-            slot = digest(
-                ("conversion", installation, source, conversion.key, draft.device if gpu else None)
-            )
+            recipe = ("conversion", installation, source, conversion.key)
+            slot = digest((*recipe, draft.device) if gpu else recipe)
             step = Step(
                 "convert",
                 slot,
@@ -93,7 +92,9 @@ class Preparation:
                     ("release_id", draft.release),
                     ("role", role),
                     ("conversion", conversion.key),
-                    ("conversion_settings", canonical(dict(conversion.settings))),
+                    ("conversion_settings", canonical(dict(conversion.settings)))
+                    if gpu
+                    else ("compat_bf16", dict(conversion.settings).get("compat_bf16")),
                     ("argv", canonical(conversion.argv)),
                     ("outputs", canonical(conversion.outputs)),
                     ("inputs", canonical([f.name for f in conversion.files])),
