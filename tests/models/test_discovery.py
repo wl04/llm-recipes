@@ -11,6 +11,32 @@ from llm_recipes.infrastructure.storage.discovery import inspect_local
 from tests.models.fixtures import gguf, safetensors
 
 
+def test_scan_uses_measured_shard_extents_instead_of_claimed_expert_offsets(tmp_path: Path) -> None:
+    name = "blk.3.ffn_gate_exps.weight"
+    key = f"strata.expert.{name}"
+    raw = gguf("qwen4exp", tensor=name, dtype=1)
+    extra = b""
+    for field, value in (
+        (key, 999),
+        ("qwen4exp.expert_count", 2),
+        ("qwen4exp.nextn_predict_layers", 1),
+    ):
+        extra += struct.pack("<Q", len(field)) + field.encode() + struct.pack("<II", 4, value)
+    # Align the inserted fields to preserve the source header's data boundary.
+    pad = b"pad" + b"x" * (-(len(extra) + 19) % 32)
+    extra += struct.pack("<Q", len(pad)) + pad + struct.pack("<II", 4, 0)
+    model = raw[:16] + struct.pack("<Q", 8) + extra + raw[24:]
+    path = tmp_path / "shard.gguf"
+    path.write_bytes(model)
+
+    (variant,) = inspect_local(path).variants
+
+    facts = dict(variant.metadata)
+    assert facts[key] == f"0:1:{len(model) - 8}:8"
+    assert facts["qwen4exp.expert_count"] == 2
+    assert facts["qwen4exp.nextn_predict_layers"] == 1
+
+
 def test_scan_finds_verified_variants_without_inferring_format_from_name(tmp_path: Path) -> None:
     raw = gguf("tiny", tensor="query")
     (tmp_path / "Q8.txt").write_bytes(raw)

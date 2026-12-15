@@ -1,6 +1,7 @@
 """Bounded GGUF v3 and safetensors header inspection. Never map or deserialize weights."""
 
 import math
+import re
 import struct
 from dataclasses import dataclass
 from typing import BinaryIO
@@ -177,6 +178,7 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         raise invalid()
     names, types = set(), set()
     ranges: list[tuple[int, int]] = []
+    experts: dict[str, tuple[int, int, int]] = {}
     for _ in range(count):
         name, rank = reader.text(), reader.uint(4)
         if (
@@ -196,18 +198,27 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         if not all(shape) or shape[0] % block:
             raise invalid()
         types.add(label)
-        ranges.append((offset, offset + math.prod(shape) // block * width))
-    _layout(ranges, size - stream.tell() - (-stream.tell() % alignment), alignment)
+        length = math.prod(shape) // block * width
+        ranges.append((offset, offset + length))
+        if re.fullmatch(r"blk\.[0-9]+\.ffn_(gate|up|down)_exps\.weight", name):
+            experts[name] = (dtype, offset, length)
+    data_start = stream.tell() + (-stream.tell() % alignment)
+    _layout(ranges, size - data_start, alignment)
     keys = (
         ".context_length",
         ".block_count",
+        ".expert_count",
+        ".nextn_predict_layers",
         ".embedding_length",
         ".attention.head_count",
         ".attention.head_count_kv",
         "tokenizer.ggml.model",
         "split.tensors.count",
     )
-    facts = tuple(sorted((k, v) for k, v in metadata.items() if k.endswith(keys)))
+    selected = {k: v for k, v in metadata.items() if k.endswith(keys)}
+    for name, (dtype, offset, length) in experts.items():
+        selected[f"strata.expert.{name}"] = f"{shard}:{dtype}:{data_start + offset}:{length}"
+    facts = tuple(sorted(selected.items()))
     return Header("gguf", tuple(sorted(names)), tuple(sorted(types)), arch, shard, total, facts)
 
 
