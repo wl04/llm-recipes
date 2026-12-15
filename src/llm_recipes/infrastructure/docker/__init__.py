@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from llm_recipes.application.diagnostics import Check
+from llm_recipes.application.runtimes.bundles import check_reference, check_sha256
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.docker.policy import LABEL, Launch, Mount, Route
 from llm_recipes.infrastructure.docker.policy import Engine as Engine
@@ -139,6 +140,87 @@ class Docker:
         if reference.startswith("sha256:") and reference != identity:
             raise Problem(Reason.CHANGED, "Docker image changed", reference)
         return identity
+
+    def base(self, engine: Engine, reference: str) -> str:
+        check_reference(reference)
+        line = self._query(
+            engine,
+            "image",
+            "inspect",
+            "--format",
+            "{{.Id}} {{.Os}}/{{.Architecture}}",
+            reference,
+            resource=reference,
+        )
+        if not re.fullmatch("sha256:[a-f0-9]{64} linux/amd64", line):
+            raise Problem(Reason.CHANGED, "Base identity or platform mismatch")
+        return line.split()[0]
+
+    def pull_base(self, engine: Engine, reference: str) -> str:
+        check_reference(reference)
+        self._require(engine)
+        try:
+            self._query(engine, "image", "pull", "--quiet", "--platform=linux/amd64", reference)
+            result = self.base(engine, reference)
+        except Problem as exc:
+            raise Problem(Reason.UNCERTAIN, "Inspect pinned base before continuing") from exc
+        return result
+
+    def built(self, engine: Engine, bundle: str, operation: str) -> str:
+        check_sha256(bundle)
+        if not re.fullmatch("[a-f0-9]{32}", operation):
+            raise Problem(Reason.INVALID, "Invalid build intent")
+        identity = self._query(
+            engine,
+            "image",
+            "ls",
+            "--quiet",
+            "--no-trunc",
+            "--filter",
+            f"label={LABEL}={operation}",
+        )
+        if not re.fullmatch("sha256:[a-f0-9]{64}", identity):
+            raise Problem(Reason.UNCERTAIN, "No unique build result")
+        template = (
+            '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "llm-recipes.bundle"}} '
+            '{{index .Config.Labels "llm-recipes.operation"}}'
+        )
+        evidence = self._query(engine, "image", "inspect", "--format", template, identity)
+        if evidence != f"{identity} linux/amd64 {bundle} {operation}":
+            raise Problem(Reason.CHANGED, "Runtime build identity changed")
+        return identity
+
+    def build(
+        self, engine: Engine, root: Path, bundle: str, operation: str, *, network: bool
+    ) -> str:
+        check_sha256(bundle)
+        if (
+            not re.fullmatch("[a-f0-9]{32}", operation)
+            or type(network) is not bool
+            or root == Path("/")
+            or root.resolve() != root
+        ):
+            raise Problem(Reason.INVALID, "Invalid build scope")
+        self._require(engine)
+        try:
+            image = self._query(
+                engine,
+                "build",
+                "--quiet",
+                "--pull=false",
+                "--platform=linux/amd64",
+                "--network=default" if network else "--network=none",
+                "--label",
+                f"{LABEL}={operation}",
+                "--label",
+                f"llm-recipes.bundle={bundle}",
+                str(root),
+            )
+            if self.built(engine, bundle, operation) != image:
+                raise Problem(Reason.CHANGED, "Build result changed")
+        except Problem as exc:
+            raise Problem(Reason.UNCERTAIN, "Inspect the labeled build result") from exc
+        return image
 
     def inspect(self, engine: Engine, identity: str, launch: Launch | None = None) -> Container:
         if not re.fullmatch("[0-9a-f]{64}", identity):
