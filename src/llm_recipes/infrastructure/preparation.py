@@ -38,7 +38,15 @@ class Preparation:
     verifier: Verifier
 
     def select(self, key: str) -> Selected:
-        profile = self.profiles.get(key)
+        return self._select(self.profiles.get(key))
+
+    def project(self, profile: Profile, release: str) -> Target:
+        if release != profile.draft.release:
+            draft = replace(profile.draft, release=release, installation=None)
+            profile = self.profiles.preview(draft, profile)
+        return self._select(profile).target
+
+    def _select(self, profile: Profile) -> Selected:
         draft = profile.draft
         images = self.native.images
         materials = images.materials

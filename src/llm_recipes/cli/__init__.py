@@ -127,6 +127,22 @@ def parser() -> Parser:
             build = resources.add_parser("build", help="Build an exact release without GPU tests")
             build.add_argument("id", metavar="RELEASE")
             _approval(build)
+            resources.add_parser("versions").add_argument("id", metavar="FAMILY")
+            resources.add_parser("compare").add_argument("id", metavar="RELEASE")
+            provision = resources.add_parser(
+                "provision", help="Review acquisition and optional tests"
+            )
+            provision.add_argument("id", metavar="RELEASE")
+            provision.add_argument(
+                "--strategy", choices=("automatic", "build", "prebuilt"), default="automatic"
+            )
+            provision.add_argument("--verify", metavar="PROFILE", action="append", default=[])
+            _approval(provision)
+            verify = resources.add_parser("verify", help="Verify an existing immutable image only")
+            verify.add_argument("id", metavar="RELEASE")
+            verify.add_argument("--installation", required=True)
+            verify.add_argument("--profile", action="append", required=True)
+            _approval(verify)
     jobs = commands.add_parser("jobs", help="Inspect or cancel admitted work")
     operations = jobs.add_subparsers(dest="action", required=True)
     operations.add_parser("list", help="List recent operations")
@@ -240,6 +256,32 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
         request = Request(operation, options.id, fields, options.offline)
         ops = app.operations()
         return _reviewed(options, ops, lambda: ops.preview(request, app.observe(Workspace.JOBS)))
+    if options.command == "runtimes" and options.action in (
+        "versions",
+        "compare",
+        "provision",
+        "verify",
+    ):
+        from llm_recipes.application.runtimes.acquisition import Strategy
+
+        workspace = app.runtimes()
+        if options.action == "versions":
+            return asdict(workspace.family(options.id))
+        if options.action == "compare":
+            compared = workspace.compare(workspace.release(options.id))
+            return {"profiles": [asdict(row) for row in compared]}
+        ops = app.operations()
+
+        def provision() -> Review:
+            selection = workspace.select(
+                options.id,
+                Strategy(getattr(options, "strategy", "automatic")),
+                tuple(options.profile if options.action == "verify" else options.verify),
+                getattr(options, "installation", None),
+            )
+            return workspace.preview(selection, ops, app.observe(Workspace.RUNTIMES))
+
+        return _reviewed(options, ops, provision)
     if options.command in ("models", "runtimes", "prepare"):
         if options.command == "prepare":
             scope = Workspace.PROFILES

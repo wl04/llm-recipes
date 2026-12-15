@@ -173,6 +173,15 @@ class Profiles:
             raise Problem(Reason.UNAVAILABLE, "Select one observed device", draft.device)
         return Profile(key, revision, draft, effective, matches[0])
 
+    def preview(self, draft: Draft, previous: Profile | None = None) -> Profile:
+        """Resolve a draft without saving it or authorizing any work."""
+        if previous is None:
+            return self._resolve("draft", 1, draft)
+        profile = self._resolve(previous.id, previous.revision + 1, draft)
+        if draft.device == previous.draft.device and profile.hardware != previous.hardware:
+            raise Problem(Reason.CHANGED, "Selected device was replaced", draft.device)
+        return profile
+
     def create(self, draft: Draft) -> Profile:
         profile = self._resolve(str(uuid4()), 1, draft)
         self.catalog.save_profile(profile.record())
@@ -180,9 +189,7 @@ class Profiles:
 
     def edit(self, key: str, revision: int, draft: Draft) -> Profile:
         previous = self._current(key, revision)
-        profile = self._resolve(key, revision + 1, draft)
-        if draft.device == previous.draft.device and profile.hardware != previous.hardware:
-            raise Problem(Reason.CHANGED, "Selected device was replaced", draft.device)
+        profile = self.preview(draft, previous)
         self.catalog.save_profile(profile.record(), previous.record())
         return profile
 

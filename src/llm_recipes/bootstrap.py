@@ -33,6 +33,7 @@ from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.application.profiles import Profiles
 from llm_recipes.application.runtimes.adapters import Adapter
 from llm_recipes.application.runtimes.bundles import Bundle
+from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.application.verification import Verifier
 from llm_recipes.benchmarks.betterbench import BetterBench
 from llm_recipes.benchmarks.installation import Tool
@@ -214,6 +215,17 @@ class Launcher:
         )
         native = Native(images, self.jobs, _adapter)
         return Preparation(self.profiles(), self.host, native, _adapter, self.verifier)
+
+    def runtimes(self) -> RuntimeWorkspace:
+        materials = self.materials(self.store.identity())
+        runtime = self.runtime(materials)
+        images = runtime.native.images
+        return RuntimeWorkspace(
+            materials,
+            runtime.profiles,
+            runtime.project,
+            lambda key: images.installation(key, images.docker.access())[1],
+        )
 
     def _worker_command(self) -> tuple[str, ...]:
         if self.store.authority != host_authority():
