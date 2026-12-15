@@ -99,6 +99,8 @@ A managed reservation survives Stop. Inspect `endpoints list` for the current re
 
 `benchmark providers` lists presets, not installed tools. Verification and serving do not need BetterBench. Use an independently audited build of the [exact pinned wheel pair](plans/launcher-dependency-evidence.md) in a physical directory. Use ordinary user-owned files with no links or group/other write access. Use CPython 3.14 on Linux x86-64 and `/usr/bin/uv` 0.11.20. Preview `llm-recipes --offline benchmark install /absolute/wheels`, check the digests and interpreter, then approve that installation Job separately. Installation does not run a workload. Do not install these wheels into the launcher environment.
 
+The installer probes a private stage, then publishes it without replacing an existing directory. This requires Linux `renameat2(RENAME_NOREPLACE)` support. After an interruption, leave `.betterbench-*.stage` and `.betterbench-*.intent` in the data directory. Reconcile the Job before another attempt. An installer process can still own the state lock after worker exit. Do not move the evidence to clear a reservation.
+
 Choose **one** target, then preview and approve the workload with its own submission ID:
 
 ```sh
@@ -107,11 +109,11 @@ llm-recipes benchmark run PROFILE --instance INSTANCE
 llm-recipes benchmark run PROFILE --temporary --preset full
 ```
 
-A borrowed instance stays running. Stop, rebind and release are blocked during its lease. `--temporary` includes an explicit GPU launch and teardown, not preparation. Review access, exact model, context, private output, telemetry and load. A temporary launch does not create a persistent instance. The launcher checks streaming with usage before dispatch. It does not accept a free-form endpoint. Cancel via Jobs. If exit or teardown is uncertain, restore access and reconcile the Job. Do not repeat the load to recover evidence.
+A borrowed instance stays running. Verify, another benchmark, Stop, rebind and release are blocked during its lease. `--temporary` includes an explicit GPU launch and teardown, not preparation. Review access, exact model, context, private output, telemetry and load. A temporary launch does not create a persistent instance. The launcher checks streaming with usage before dispatch. It does not accept a free-form endpoint. Cancel via Jobs. If exit or teardown is uncertain, restore access and reconcile the Job. Do not repeat the load to recover evidence.
 
 BetterBench defaults to **quick**: decode only, eight categories, one warmup and five measured passes each. **full** requests three warmups and 20 passes each, prefill at 2000, 8000, 16000, 32000 and 64000 tokens (two warmups and eight measured passes per depth), and 48 requests at each concurrency of 1, 2, 4 and 8. Depths require 272 additional tokens of headroom. Skipped or missing measurements leave incomplete evidence. Estimated throughput is not measured usage. No benchmark result proves readiness.
 
-`reports list` shows catalog entries. `reports show REPORT` verifies the files before returning the normalized result. Use `reports export REPORT --output /private/new-directory` to copy sensitive native evidence, not to open HTML. Export never overwrites a directory. An interrupted export may leave a partial directory. Host-wide telemetry is optional and is not per-process usage. Storage allows 32 attempt directories including incomplete attempts. Each allows up to 16 MiB each of JSON and optional HTML, 8 MiB of telemetry, a 128 KiB summary and a 1 KiB execution record. Clearing a Job does not remove its report.
+`reports list` shows catalog entries. `reports show REPORT` verifies the files before returning the normalized result. `identity.measurement_started_unix_ns` records the start of the measurement attempt in nanoseconds since the Unix epoch. Use `reports export REPORT --output /private/new-directory` to copy sensitive native evidence, not to open HTML. Export never overwrites a directory. An interrupted export may leave a partial directory. Host-wide telemetry is optional and is not per-process usage. Storage allows 32 attempt directories including incomplete attempts. Each allows up to 16 MiB each of JSON and optional HTML, 8 MiB of telemetry, a 128 KiB summary and a 1 KiB execution record. Clearing a Job does not remove its report.
 
 ## Recover an interrupted submission
 
