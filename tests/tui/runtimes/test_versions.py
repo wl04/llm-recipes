@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from textual.widgets import OptionList
 from llm_recipes.application.contracts import Workspace
 from llm_recipes.application.runtimes.workspace import Family, RuntimeWorkspace
 from llm_recipes.bootstrap import Launcher, launcher
+from llm_recipes.infrastructure.processes import Result
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.workspaces.runtimes import Versions
 from tests.instances.external import External, Hardware
@@ -24,7 +25,11 @@ from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, render
 async def versions(
     backend: Launcher, size: tuple[int, int] = (80, 24), theme: str = "textual-dark"
 ) -> AsyncIterator[tuple[LauncherApp, Pilot[None]]]:
-    app = LauncherApp(backend, operations=backend.operations(spawn=lambda *_: None))
+    app = LauncherApp(
+        backend,
+        authenticate=backend.authenticate,
+        operations=backend.operations(spawn=lambda *_: None),
+    )
     app.theme = theme
     snapshot = backend.observe(Workspace.RUNTIMES)
     assert app.commands
@@ -146,6 +151,62 @@ def test_build_reviews_packaged_release_from_a_fresh_runtime_list(
     asyncio.run(run_ui())
     assert not run.effects
     assert not backend.store.roots.data.joinpath("bundles").exists()
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True])
+def test_build_review_requires_explicit_authentication_when_sudo_rs_needs_a_grant(
+    tmp_path: Path, size: tuple[int, int], pointer: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class SudoRs(External):
+        challenges = 0
+
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if argv[0] == "/usr/bin/docker":
+                return Result(1, err="permission denied")
+            if argv == ("/usr/bin/sudo", "-V"):
+                assert not foreground
+                return Result(0, "sudo-rs 0.2.14-1ubuntu4.2\n")
+            if argv == ("/usr/bin/sudo", "-v"):
+                assert foreground
+                self.challenges += 1
+                return Result(0)
+            if argv[:4] == ("/usr/bin/sudo", "-n", "-N", "--"):
+                return Result(1, err="invalid option provided\nusage: sudo -h | -K | -k | -V\n")
+            assert not foreground
+            assert argv[:3] == ("/usr/bin/sudo", "-n", "--")
+            if not self.challenges:
+                return Result(1, err="sudo: interactive authentication is required\n")
+            return super().__call__(argv[3:])
+
+    run = SudoRs(base=True)
+    backend = launcher(None, False, authority=tmp_path / "authority", run=run)
+    backend.store.initialize()
+
+    async def run_ui() -> None:
+        async with versions(backend, size) as (app, pilot):
+            monkeypatch.setattr(app, "suspend", nullcontext)
+            await pilot.press("v", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.press("b")
+            await app.workers.wait_for_complete()
+
+            assert "Authenticate and inspect" in rendered(app)
+            assert run.challenges == 0
+            assert "Approve build only" not in rendered(app)
+
+            if pointer:
+                assert await pilot.click("#review-authenticate")
+            else:
+                await pilot.press("a")
+            await app.workers.wait_for_complete()
+
+            assert run.challenges == 1
+            assert "Approve build only" in rendered(app)
+
+    asyncio.run(run_ui())
+    assert not backend.jobs.recent()
+    assert not run.effects
 
 
 @pytest.mark.layout

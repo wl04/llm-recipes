@@ -21,6 +21,8 @@ class Registry:
 
     def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
         assert not foreground
+        if argv == ("/usr/bin/sudo", "-V"):
+            return Result(0, "Sudo version 1.9.17p2\n")
         args = argv[9:]
         self.commands.append(args)
         if args[0] == "info":

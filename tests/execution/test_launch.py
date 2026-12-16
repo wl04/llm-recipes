@@ -315,6 +315,8 @@ class Daemon:
 
     def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
         assert not foreground
+        if argv == ("/usr/bin/sudo", "-V"):
+            return Result(0, "Sudo version 1.9.17p2\n")
         assert argv[:9] == (
             "/usr/bin/sudo",
             "-n",

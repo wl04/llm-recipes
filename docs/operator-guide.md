@@ -75,7 +75,9 @@ Select a profile or instance and open **Ctrl+P → Diagnostics**. For a profile,
 
 Keep the submission ID and review digest. If admission is unclear, **Check submission** before trying again. Resume an eligible queued Job only after inspecting it. Reconcile uncertain effects against their original resources; never replay them to find out whether they ran. A failed-step retry does not complete steps that never started. See [recovery commands](commands.md#recover-an-interrupted-submission).
 
-Use [Manage](commands.md#cleanup-and-retention) for exact, reviewed cleanup. Export evidence first. Closing the UI does not undo admission, cancel a running Job or stop a service. Docker access can require a separate foreground challenge; do not put a password in a command, file, log or report.
+Use [Manage](commands.md#cleanup-and-retention) for exact, reviewed cleanup. Export evidence first. Closing the UI does not undo admission, cancel a running Job or stop a service.
+
+If a Docker-backed inspection requires authentication, select **Authenticate and inspect** (`a`). Enter your password only at the system `sudo` prompt. The launcher retries the inspection without approving work. With `sudo-rs`, noninteractive Docker commands can renew the active sudo timestamp.
 
 ## Upgrade, rollback and uninstall
 
