@@ -12,7 +12,7 @@ from llm_recipes.infrastructure.images.bundles import LocalBundles
 SOURCE = Path(__file__).resolve().parents[3] / "runtimes/radiance"
 BASE = (
     "docker.io/stilldeadcode/radiance@sha256:"
-    "e89e74c1905f7ec25c75a37af7921d4cc0859ee003ac391edb5cb974c5e6df13"
+    "50b818f14d8e54b01948386863575f2a17ca12cd9d0cc19d6ed13c1cdc3f5a85"
 )
 
 
@@ -30,7 +30,7 @@ def test_build_resolves_pinned_closure_without_model_or_checkout(tmp_path: Path)
     plan = build(installed)
 
     assert installed.family == "radiance"
-    assert installed.release == "v2.9.0"
+    assert installed.release == "v2.10.1"
     assert installed.architecture == "gfx1201"
     assert installed.bases == (BASE,)
     assert plan.network == ()
@@ -43,6 +43,7 @@ def test_build_resolves_pinned_closure_without_model_or_checkout(tmp_path: Path)
     lock = json.loads((installed.source / "versions.lock.json").read_text())
     assert lock["base_image"] == BASE
     assert lock["sources"]["radiance"]["version"] == installed.release
+    assert lock["sources"]["radiance"]["commit"] == "fb0b4a3cfdf4f810592f1bdb3d02dd1f10fa8949"
     assert store.path(bundle.sha256, "start").stat().st_mode & 0o111
 
 
@@ -93,6 +94,7 @@ def test_build_refuses_changed_identity_or_incomplete_inventory(tmp_path: Path) 
         replace(release, platform="linux/arm64"),
         replace(release, architecture="gfx1100"),
         replace(release, release="v2.9.1"),
+        replace(release, release="v2.9.0"),
         replace(release, bases=()),
         replace(release, features=()),
         replace(release, files=tuple(rest)),

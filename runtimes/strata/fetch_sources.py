@@ -8,7 +8,7 @@ from contextlib import closing
 from http.client import HTTPSConnection
 from pathlib import Path
 
-LOCK_SHA256 = "2e6275768d29e1635b71bb49ae13a12d649d89f81d0a87f45d0b38df0be9fa9e"
+LOCK_SHA256 = "06af7b1f7d97815caa60c808332d5b1d848a5fa15cbcc00a9cade2f2329c4415"
 
 
 def extract_verified(archive: Path, destination: Path, expected: str) -> None:
@@ -50,7 +50,7 @@ def main() -> None:
         spec = sources[name]
         fetch(spec["repository"], spec["revision"], spec["sha256"], root / directory)
 
-    # v0.2.28 passes this literal to fprintf; '% s' consumes a missing argument.
+    # Escape the literal percent sign passed to fprintf.
     program = root / "strata-source/engine/src/program/generate.cpp"
     text = program.read_bytes()
     literal = b"Decode about 3% slower with the model mostly cached"

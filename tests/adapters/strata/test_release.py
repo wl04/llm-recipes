@@ -29,10 +29,13 @@ def test_stage_resolves_sealed_release_without_original_source(
 
     assert recipe.recipe == "Dockerfile"
     assert installed.family == "strata"
-    assert installed.release == "v0.2.28"
+    assert installed.release == "v0.2.33"
     assert installed.architecture == "gfx1201"
     assert (installed.source / recipe.recipe).read_text().startswith(f"FROM {installed.bases[0]}\n")
-    assert any("codeload.github.com/Niko1221/Strata/" in url for url in recipe.network)
+    assert (
+        "https://codeload.github.com/Niko1221/Strata/tar.gz/4f07a6b1821ddb9f367ed113d68341d7761b1ceb"
+        in recipe.network
+    )
     assert not any("huggingface" in url for url in recipe.network)
     for name in ("start", "convert"):
         assert bundles.path(release.sha256, name).stat().st_mode & 0o111
@@ -77,6 +80,7 @@ def test_build_refuses_incomplete_or_incompatible_inventory(tmp_path: Path) -> N
     for invalid in (
         replace(release, files=missing),
         replace(release, features=()),
+        replace(release, release="v0.2.28"),
         replace(release, bases=()),
         replace(release, architecture="gfx9999"),
     ):

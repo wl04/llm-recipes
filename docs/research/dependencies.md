@@ -42,9 +42,16 @@ A metadata-only first GGUF shard may end after its complete header or at the nex
 
 ## Strata
 
-The host does not import container tools. The separate `linux/amd64`, `gfx1201` bundle uses the v0.2.28 source lock and two hash-pinned Python dependency locks. Stage only audited inputs from the matching runtime directory. For this release the staged `manifest.json` SHA-256 is `319a84e41f84adb9a32ab1320a1c5d6efcec9622b674ff6b87e6de802fb787a5`. Compare a separately trusted digest before approving materialization. Ubuntu package repositories and the Python package index remain network inputs during a build. The bundle is not evidence of an installed image or a byte-reproducible OS environment.
+The host does not import container tools. The `linux/amd64`, `gfx1201` bundles use a source lock and two hash-pinned Python dependency locks. Stage only audited inputs from a matching runtime directory. Compare the separately trusted `manifest.json` digest before approving materialization.
 
-The [pinned GGUF writer](https://github.com/ggml-org/llama.cpp/blob/3cf03257f219afbe7334045ff7c6a06ac68c627d/gguf-py/gguf/gguf_writer.py) and [Strata converter](https://github.com/Niko1221/Strata/blob/e654c31512de7dce66cd767c210ffb28d8e26fb9/terminal/tools/iq_pack.py) provide interface evidence. Synthetic tests check split metadata, tensor geometry, expert spans, dense index rows, pool allocation and shard offsets. They cannot establish numerical equivalence, real model fit, GPU execution or upstream build success. Python 3.12 helper tests use simulated package and converter commands; they neither install the container dependencies nor fetch sources.
+| Strata release | Manifest SHA-256 | Source pin |
+| --- | --- | --- |
+| v0.2.33 | `fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768` | [Strata](https://github.com/Niko1221/Strata/tree/4f07a6b1821ddb9f367ed113d68341d7761b1ceb) |
+| v0.2.28 | `319a84e41f84adb9a32ab1320a1c5d6efcec9622b674ff6b87e6de802fb787a5` | [Strata](https://github.com/Niko1221/Strata/tree/e654c31512de7dce66cd767c210ffb28d8e26fb9) |
+
+Ubuntu package repositories and the Python package index remain network inputs during a build. The bundle is not evidence of an installed image or a byte-reproducible OS environment.
+
+The [pinned GGUF writer](https://github.com/ggml-org/llama.cpp/blob/3cf03257f219afbe7334045ff7c6a06ac68c627d/gguf-py/gguf/gguf_writer.py) and [Strata converter](https://github.com/Niko1221/Strata/blob/4f07a6b1821ddb9f367ed113d68341d7761b1ceb/terminal/tools/iq_pack.py) provide interface evidence. Synthetic tests check split metadata, tensor geometry, expert spans, dense index rows, pool allocation and shard offsets. They cannot establish numerical equivalence, real model fit, GPU execution or upstream build success. Python 3.12 helper tests use simulated package and converter commands; they neither install the container dependencies nor fetch sources.
 
 ## TabbyAPI and Radiance
 
@@ -52,8 +59,12 @@ The verified staged `manifest.json` SHA-256 values for `linux/amd64`, `gfx1201` 
 
 | Adapter | SHA-256 | Upstream evidence |
 | --- | --- | --- |
-| TabbyAPI v1.6.7 | `c2c67225eee563acf8fd9faa262cfe9f4342d6224f2f37ee203a95aa9a77798a` | [TabbyAPI](https://github.com/theroyallab/tabbyAPI/tree/8f92fac5d9307bf1e09668c3715b32ff46ad0333), [ExLlamaV3](https://github.com/turboderp-org/exllamav3/tree/8c593e4e5c88da76a4aaf8f1b1838bb7c1fce4e0), ROCm 10.2.0, PyTorch 2.15.0, Python 3.12 |
+| TabbyAPI / ExLlamaV3 v1.7.4 | `a1cfdf59e516fa8b4d9e1310e6988949853183f349f545c547517b857ea1a604` | [TabbyAPI](https://github.com/theroyallab/tabbyAPI/tree/8f92fac5d9307bf1e09668c3715b32ff46ad0333), [ExLlamaV3](https://github.com/turboderp-org/exllamav3/tree/813d9d3f13379770e260b9178a465fcb75ddf6fc), ROCm 10.2.0, PyTorch 2.15.0, Python 3.12 |
+| TabbyAPI / ExLlamaV3 v1.6.7 | `c2c67225eee563acf8fd9faa262cfe9f4342d6224f2f37ee203a95aa9a77798a` | [TabbyAPI](https://github.com/theroyallab/tabbyAPI/tree/8f92fac5d9307bf1e09668c3715b32ff46ad0333), [ExLlamaV3](https://github.com/turboderp-org/exllamav3/tree/8c593e4e5c88da76a4aaf8f1b1838bb7c1fce4e0), ROCm 10.2.0, PyTorch 2.15.0, Python 3.12 |
+| Radiance v2.10.1 | `071f9821485d201a7ec6fd553a846e8ee12322af3d3d198efcac2698963bfeff` | [Radiance](https://codeberg.org/StillDeadcode/radiance/src/commit/fb0b4a3cfdf4f810592f1bdb3d02dd1f10fa8949), ROCm 10.1, `docker.io/stilldeadcode/radiance@sha256:50b818f14d8e54b01948386863575f2a17ca12cd9d0cc19d6ed13c1cdc3f5a85` |
 | Radiance v2.9.0 | `87963e2ce7dcef504d2fdbeb59883fdb08877bb4a3a0e097e2a8b5fbd65b4fc7` | [Radiance](https://codeberg.org/StillDeadcode/radiance/src/tag/v2.9.0), ROCm 10.1, `docker.io/stilldeadcode/radiance@sha256:e89e74c1905f7ec25c75a37af7921d4cc0859ee003ac391edb5cb974c5e6df13` |
+
+The TabbyAPI bundle version tracks ExLlamaV3. TabbyAPI uses a separately pinned commit because it does not publish stable release tags. The checked-in sources stage Strata v0.2.33, TabbyAPI / ExLlamaV3 v1.7.4 and Radiance v2.10.1. Staging and simulated provisioning evidence do not qualify these images on a physical workstation.
 
 TabbyAPI uses pinned source archives and a separate container dependency lock. EXL3 compatibility requires physical projections, dimensions, quantization evidence and tokenizer files. Synthetic tests use small tensors, not real weights. The [Radiance model pin](https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/tree/d9d4be884da6da7b7b80cdc77fd3de6c38202bee) is `qwen4-35b-a3b-iq4r-v4-df2.rad`, 43,512,446,976 bytes, SHA-256 `22a77600f3848e6697bef8ca68754bc30a5f8e51a539c4a38ae07a61c35d2c43`. The card's streamed layers and projected resident weights are inputs to estimates, not a GPU measurement. Installed CPU fixtures substitute a small test pin in the test process only.
 

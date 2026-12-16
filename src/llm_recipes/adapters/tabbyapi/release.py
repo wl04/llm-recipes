@@ -1,12 +1,10 @@
-"""Closed TabbyAPI v1.6.7 and ExLlamaV3 ROCm build and helper inventory."""
+"""Reviewed TabbyAPI and ExLlamaV3 build and helper inventories."""
 
-import hashlib
-import os
-import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from llm_recipes.application.runtimes.bundles import MANIFEST, Bundle, Input, parse_manifest
+from llm_recipes.adapters._sealed import reviewed_manifest, stage_reviewed
+from llm_recipes.application.runtimes.bundles import Bundle, Input
 from llm_recipes.domain.contracts import Problem, Reason, canonical
 
 _FILES = (
@@ -68,77 +66,81 @@ _FILES = (
     ),
 )
 _PLATFORM = "linux/amd64"
-_MANIFEST = canonical(
-    {
-        "schema": 1,
-        "interface": 1,
-        "family": "tabbyapi",
-        "release": "v1.6.7",
-        "architecture": "gfx1201",
-        "platform": _PLATFORM,
-        "features": ("exllamav3", "exl3", "draft"),
-        "compatibility": "tabbyapi-exllamav3-gfx1201-v1",
-        "bases": [
-            "rocm/pytorch@sha256:fe66c7b7b2d746d028471685eab44b399c8a31b89a66bf5ca6c6473cd5432fb1"
-        ],
-        "files": [asdict(item) for item in _FILES],
-    }
-).encode()
+_REVISIONS = {
+    "v1.7.4": "813d9d3f13379770e260b9178a465fcb75ddf6fc",
+    "v1.6.7": "8c593e4e5c88da76a4aaf8f1b1838bb7c1fce4e0",
+}
+
+
+def _manifest(version: str, *changes: Input) -> bytes:
+    by_path = {item.path: item for item in changes}
+    return canonical(
+        {
+            "schema": 1,
+            "interface": 1,
+            "family": "tabbyapi",
+            "release": version,
+            "architecture": "gfx1201",
+            "platform": _PLATFORM,
+            "features": ("exllamav3", "exl3", "draft"),
+            "compatibility": "tabbyapi-exllamav3-gfx1201-v1",
+            "bases": [
+                "rocm/pytorch@sha256:fe66c7b7b2d746d028471685eab44b399c8a31b89a66bf5ca6c6473cd5432fb1"
+            ],
+            "files": [asdict(by_path.get(item.path, item)) for item in _FILES],
+        }
+    ).encode()
+
+
+_MANIFESTS = {
+    "v1.7.4": _manifest(
+        "v1.7.4",
+        Input(
+            "Dockerfile",
+            "build",
+            0o644,
+            1034,
+            "aa30e7daa17cdabf65ec6687303cf717beb98635049645e3375a0fba96acd309",
+        ),
+        Input(
+            "versions.lock.json",
+            "lock",
+            0o644,
+            775,
+            "ea623d769837fd308719cffee9b48121859d33bd12e1daacc7b3e3f211074f78",
+        ),
+    ),
+    "v1.6.7": _manifest("v1.6.7"),
+}
+
+
+def _network(revision: str) -> tuple[str, ...]:
+    return (
+        "https://pypi.org/simple",
+        "https://files.pythonhosted.org",
+        "https://codeload.github.com/theroyallab/tabbyAPI/tar.gz/8f92fac5d9307bf1e09668c3715b32ff46ad0333",
+        f"https://codeload.github.com/turboderp-org/exllamav3/tar.gz/{revision}",
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class Build:
     recipe: str = "Dockerfile"
-    network: tuple[str, ...] = (
-        "https://pypi.org/simple",
-        "https://files.pythonhosted.org",
-        "https://codeload.github.com/theroyallab/tabbyAPI/tar.gz/8f92fac5d9307bf1e09668c3715b32ff46ad0333",
-        "https://codeload.github.com/turboderp-org/exllamav3/tar.gz/8c593e4e5c88da76a4aaf8f1b1838bb7c1fce4e0",
-    )
+    network: tuple[str, ...] = _network(_REVISIONS["v1.6.7"])
     size: int | None = None
     scratch: int | None = None
 
 
-def _release(source: Path) -> Bundle:
-    return parse_manifest(source, _MANIFEST, hashlib.sha256(_MANIFEST).hexdigest(), _PLATFORM)
-
-
 def build(bundle: Bundle) -> Build:
-    """Only accept the exact release snapshot verified by the shared materializer."""
-    if bundle != _release(bundle.source):
-        raise Problem(Reason.UNSUPPORTED, "Expected the pinned TabbyAPI v1.6.7 gfx1201 bundle")
-    return Build()
-
-
-def _read(source: Path, item: Input) -> bytes:
-    fd = os.open(source / item.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise Problem(Reason.INVALID, "Expected a regular TabbyAPI input", item.path)
-        raw = stream.read(item.size + 1)
-    if len(raw) != item.size or hashlib.sha256(raw).hexdigest() != item.sha256:
-        raise Problem(Reason.CHANGED, "Unexpected TabbyAPI release input", item.path)
-    return raw
+    """Only accept an exact release snapshot verified by the shared materializer."""
+    manifest = _MANIFESTS.get(bundle.release)
+    if manifest is None or bundle != reviewed_manifest(bundle.source, manifest, _PLATFORM):
+        raise Problem(Reason.UNSUPPORTED, "Expected a reviewed TabbyAPI gfx1201 bundle")
+    return Build(network=_network(_REVISIONS[bundle.release]))
 
 
 def stage(source: Path, target: Path) -> Bundle:
     """Stage a separately distributable interface-1 bundle in an empty private folder."""
-    source, target = source.absolute(), target.absolute()
-    try:
-        if source.resolve(strict=True) != source or target.resolve(strict=True) != target:
-            raise Problem(Reason.INVALID, "Stage TabbyAPI using physical directories")
-        if any(target.iterdir()):
-            raise Problem(Reason.CONFLICT, "Expected an empty TabbyAPI staging directory")
-        bundle = _release(target)
-        contents = {item.path: (_read(source, item), item.mode) for item in _FILES}
-        contents[MANIFEST] = (_MANIFEST, 0o644)
-        for name, (raw, mode) in contents.items():
-            with (target / name).open("xb") as stream:
-                stream.write(raw)
-                os.fchmod(stream.fileno(), mode)
-    except FileNotFoundError as exc:
-        raise Problem(Reason.MISSING, "Missing TabbyAPI staging directory or input") from exc
-    except OSError as exc:
-        raise Problem(Reason.UNAVAILABLE, "Cannot stage TabbyAPI release inputs") from exc
-    return bundle
+    return stage_reviewed(
+        source, target, name="TabbyAPI", platform=_PLATFORM, manifests=_MANIFESTS.values()
+    )

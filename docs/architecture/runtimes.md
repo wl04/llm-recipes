@@ -24,9 +24,9 @@ The supported bundles target Linux x86-64 and one `gfx1201` GPU. Compare [manife
 
 | Adapter | Required evidence and limits |
 | --- | --- |
-| Strata v0.2.28 | Supported GGUF v3 metadata, complete shards and tensor layout. Verify packing, expert spans and derived outputs. Gate vision, projector conversion and MTP on exact compatible inputs. Text-only operation needs no projector. Keep the container helper closure compatible with Python 3.12. |
-| TabbyAPI v1.6.7 with ExLlamaV3 | TabbyAPI serves; ExLlamaV3 supplies inference. Check dense Qwen3 or Llama text layouts, safetensors spans, EXL3 quantization evidence and tokenizer. Bind any draft to tokenizer and vocabulary. Distinguish native artifacts from reviewed GPU conversion. No vision. |
-| Radiance v2.9.0 | Pinned RAD size and SHA-256, not filename recognition. One text slot, i8 KV cache, no draft or vision. Streamed-layer and resident-weight estimates are projections. No latest resolver. |
+| Strata v0.2.33 and v0.2.28 | Supported GGUF v3 metadata, complete shards and tensor layout. Verify packing, expert spans and derived outputs. Gate vision, projector conversion and MTP on exact compatible inputs. Text-only operation needs no projector. Keep the container helper closure compatible with Python 3.12. |
+| TabbyAPI with ExLlamaV3 v1.7.4 and v1.6.7 | TabbyAPI serves; ExLlamaV3 supplies inference. Check dense Qwen3 or Llama text layouts, safetensors spans, EXL3 quantization evidence and tokenizer. Bind any draft to tokenizer and vocabulary. Distinguish native artifacts from reviewed GPU conversion. No vision. |
+| Radiance v2.10.1 and v2.9.0 | Pinned RAD size and SHA-256, not filename recognition. One text slot, i8 KV cache, no draft or vision. Streamed-layer and resident-weight estimates are projections. No latest resolver. |
 
 Use [registration and acquisition](../commands.md#local-registration-and-acquisition) for accepted settings, pins and staging. [Paiton on RDNA4](../research/paiton-rdna4.md) is an unqualified research candidate, not a supported option.
 

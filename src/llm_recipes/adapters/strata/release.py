@@ -1,4 +1,4 @@
-"""Strata v0.2.28 release policy and explicit interface-1 staging."""
+"""Reviewed Strata build inputs and interface-1 staging."""
 
 import hashlib
 import os
@@ -16,7 +16,6 @@ _FEATURES = ("gguf", "cpu-vision", "mtp")
 _PLATFORM = "linux/amd64"
 _COMPATIBILITY = "strata-hip-gfx1201-v1"
 _PINS = {
-    "versions.lock.json": "2e6275768d29e1635b71bb49ae13a12d649d89f81d0a87f45d0b38df0be9fa9e",
     "build-requirements.lock": "fa930e4e948f12e9ae08d1f5a3fdf59f0aad3512339c6eecffc25b91f50c7f7a",
     "requirements.lock": "543f28e21d1e745c8e9c1cb3234c8569fd6e454728500fdfb18e05e751f63aac",
     "Dockerfile": "d09a812b903de93b7b344973e480520d643f7166ecb95e2877b578f86679f1e7",
@@ -35,18 +34,43 @@ _ROLES = {
 
 
 @dataclass(frozen=True, slots=True)
-class Build:
-    """Build inputs exclude the separately reviewed registry base and model acquisition."""
+class _ReleasePins:
+    lock: str
+    fetcher: str
+    source_revision: str
 
-    recipe: str = "Dockerfile"
-    network: tuple[str, ...] = (
+
+_RELEASES = {
+    "v0.2.28": _ReleasePins(
+        "2e6275768d29e1635b71bb49ae13a12d649d89f81d0a87f45d0b38df0be9fa9e",
+        "6cd6d5a654300b8e6086fd56175ec63d72d56252264aec2916a375a75f6ad6ac",
+        "e654c31512de7dce66cd767c210ffb28d8e26fb9",
+    ),
+    "v0.2.33": _ReleasePins(
+        "06af7b1f7d97815caa60c808332d5b1d848a5fa15cbcc00a9cade2f2329c4415",
+        "69f578a86329ffcbde37c43d2db94d4621006581e72b2d3c1411d428eba4bf4f",
+        "4f07a6b1821ddb9f367ed113d68341d7761b1ceb",
+    ),
+}
+
+
+def _network(revision: str) -> tuple[str, ...]:
+    return (
         "https://archive.ubuntu.com/ubuntu noble,noble-updates main,universe",
         "https://security.ubuntu.com/ubuntu noble-security main,universe",
         "https://pypi.org/simple",
         "https://files.pythonhosted.org",
-        "https://codeload.github.com/Niko1221/Strata/tar.gz/e654c31512de7dce66cd767c210ffb28d8e26fb9",
+        f"https://codeload.github.com/Niko1221/Strata/tar.gz/{revision}",
         "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/3cf03257f219afbe7334045ff7c6a06ac68c627d",
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Build:
+    """Build inputs exclude the separately reviewed registry base and model acquisition."""
+
+    recipe: str = "Dockerfile"
+    network: tuple[str, ...] = _network(_RELEASES["v0.2.28"].source_revision)
     size: int | None = None
     scratch: int | None = None
 
@@ -57,9 +81,10 @@ def _mode(name: str) -> int:
 
 def build(bundle: Bundle) -> Build:
     """Check a materializer-verified snapshot before planning or executing any step."""
+    release = _RELEASES.get(bundle.release)
     if (
-        bundle.family != "strata"
-        or bundle.release != "v0.2.28"
+        release is None
+        or bundle.family != "strata"
         or bundle.architecture != "gfx1201"
         or bundle.platform != _PLATFORM
         or bundle.features != _FEATURES
@@ -68,15 +93,16 @@ def build(bundle: Bundle) -> Build:
         or len(bundle.files) != len(_ROLES)
         or {item.path: item.role for item in bundle.files} != _ROLES
     ):
-        raise Problem(Reason.UNSUPPORTED, "Expected the complete Strata v0.2.28 gfx1201 bundle")
+        raise Problem(Reason.UNSUPPORTED, "Expected a reviewed Strata gfx1201 bundle")
+    pins = {**_PINS, "versions.lock.json": release.lock, "fetch_sources.py": release.fetcher}
     for item in bundle.files:
         if (
             item.mode != _mode(item.path)
             or not 0 < item.size <= 1 << 20
-            or item.sha256 != _PINS.get(item.path, item.sha256)
+            or item.sha256 != pins.get(item.path, item.sha256)
         ):
             raise Problem(Reason.CHANGED, "Unexpected Strata release input", item.path)
-    return Build()
+    return Build(network=_network(release.source_revision))
 
 
 def _read(path: Path) -> bytes:
@@ -94,22 +120,26 @@ def _stage(source: Path, target: Path) -> Bundle:
     if any(target.iterdir()):
         raise Problem(Reason.CONFLICT, "Expected an empty Strata staging directory")
     contents = {name: _read(source / name) for name in _ROLES}
-    files = [
-        Input(name, _ROLES[name], _mode(name), len(raw), hashlib.sha256(raw).hexdigest())
+    files = {
+        name: Input(name, _ROLES[name], _mode(name), len(raw), hashlib.sha256(raw).hexdigest())
         for name, raw in contents.items()
-    ]
+    }
+    lock = files["versions.lock.json"].sha256
+    version = next((version for version, pins in _RELEASES.items() if pins.lock == lock), None)
+    if version is None:
+        raise Problem(Reason.CHANGED, "Unrecognized Strata source lock", "versions.lock.json")
     manifest = canonical(
         {
             "schema": 1,
             "interface": 1,
             "family": "strata",
-            "release": "v0.2.28",
+            "release": version,
             "platform": _PLATFORM,
             "architecture": "gfx1201",
             "features": _FEATURES,
             "compatibility": _COMPATIBILITY,
             "bases": [_BASE],
-            "files": [asdict(item) for item in files],
+            "files": [asdict(item) for item in files.values()],
         }
     ).encode()
     bundle = parse_manifest(target, manifest, hashlib.sha256(manifest).hexdigest(), _PLATFORM)
