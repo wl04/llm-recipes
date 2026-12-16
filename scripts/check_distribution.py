@@ -17,6 +17,7 @@ from llm_recipes.adapters import radiance, strata, tabbyapi
 from llm_recipes.infrastructure.releases import distribution
 
 ROOT = Path(__file__).resolve().parents[1]
+CACHE_NAMES = frozenset({".mypy_cache", ".pytest_cache", ".ruff_cache", "__pycache__"})
 
 
 def _require_assertions() -> None:
@@ -24,15 +25,28 @@ def _require_assertions() -> None:
         raise SystemExit("Distribution gate requires assertions")
 
 
+def _is_development_cache(name: str) -> bool:
+    return name in CACHE_NAMES or name.endswith((".pyc", ".pyo"))
+
+
+def _package_files(source: Path) -> dict[str, Path]:
+    files: dict[str, Path] = {}
+    for directory, subdirs, names in (source / "llm_recipes").walk():
+        subdirs[:] = [name for name in subdirs if not _is_development_cache(name)]
+        for name in names:
+            if _is_development_cache(name):
+                continue
+            path = directory / name
+            if path.is_file():
+                files[path.relative_to(source).as_posix()] = path
+    return files
+
+
 def _inventory(kit: Path, expected_version: str) -> Path:
     prefix = f"llm_recipes-{expected_version}"
     wheel = kit / f"{prefix}-py3-none-any.whl"
     source = kit / f"{prefix}.tar.gz"
-    expected = {
-        path.relative_to(ROOT / "src").as_posix(): path
-        for path in (ROOT / "src/llm_recipes").rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
-    }
+    expected = _package_files(ROOT / "src")
     info = f"{prefix}.dist-info"
     metadata = {f"{info}/{name}" for name in ("METADATA", "WHEEL", "entry_points.txt", "RECORD")}
     payload = {**expected, f"{info}/licenses/LICENSE": ROOT / "LICENSE"}

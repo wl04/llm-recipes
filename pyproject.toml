@@ -2,6 +2,9 @@
 requires = ["uv_build==0.11.20"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+source-exclude = [".mypy_cache", ".pytest_cache", ".ruff_cache"]
+
 [project]
 name = "llm-recipes"
 version = "0.2.0.dev0"
