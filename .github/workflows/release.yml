@@ -1,0 +1,125 @@
+name: Launcher candidate
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Package version from main, without v'
+        required: true
+        type: string
+      draft:
+        description: 'Attest and request approval to create a public tag and an unpublished draft'
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: launcher-release
+  cancel-in-progress: false
+
+env:
+  LAUNCHER_VERSION: ${{ inputs.version }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      checksums: ${{ steps.build.outputs.checksums }}
+    steps:
+      - name: Require fresh owner dispatch from protected main
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY_ID" = 1444388212
+          test "$GITHUB_ACTOR_ID" = 30796494
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.11'
+      - name: Install the locked build environment
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/builder"
+          "$RUNNER_TEMP/builder/bin/python" -m pip install --only-binary=:all: uv==0.11.20
+          echo "$RUNNER_TEMP/builder/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/builder/bin/uv" sync --locked --no-dev --python "$(command -v python)"
+      - name: Check main, build once and validate the exact kit
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST_DRAFT: ${{ inputs.draft }}
+        run: .venv/bin/python -m scripts.release_workflow prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.draft
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 30
+
+  attest:
+    needs: prepare
+    if: inputs.draft && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
+      - name: Verify the build handoff before signing
+        env:
+          APPROVED_CHECKSUMS: ${{ needs.prepare.outputs.checksums }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate"
+          [[ "$APPROVED_CHECKSUMS" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  SHA256SUMS\n' "$APPROVED_CHECKSUMS" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
+          test "$(find . -mindepth 1 | wc -l)" = 5
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/candidate/*
+          create-storage-record: false
+
+  draft:
+    needs: [prepare, attest]
+    if: inputs.draft && github.run_attempt == '1'
+    environment: launcher-draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.11'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
+      - name: Verify approval, protection, source and bytes, then create the tag and draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_CHECKSUMS: ${{ needs.prepare.outputs.checksums }}
+        run: python -m scripts.release_workflow draft
