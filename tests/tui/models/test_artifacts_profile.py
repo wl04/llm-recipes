@@ -1,11 +1,13 @@
 import asyncio
 from pathlib import Path
+from threading import Event
 
 import pytest
 from textual.widgets import Input
 
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState, Request
+from llm_recipes.application.models.workspace import Registration
 from llm_recipes.bootstrap import launcher
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.workspaces.models import Artifacts
@@ -14,11 +16,12 @@ from tests.instances.external import External, Hardware
 from tests.instances.test_runtime import approve, install, preview
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import select, ui
+from tests.tui.waits import wait_until
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 30)])
 def test_artifacts_refreshes_selected_variant_consumers_after_profile_save(
-    tmp_path: Path, size: tuple[int, int]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
 ) -> None:
     run = External()
     backend = launcher(
@@ -69,13 +72,35 @@ def test_artifacts_refreshes_selected_variant_consumers_after_profile_save(
             app.screen.query_one("#profile-name", Input).value = "My profile"
             await select(pilot, "f3")
             await select(pilot, "f4")
-            await pilot.press("ctrl+s")
-            await settle(pilot)
 
-            (profile,) = backend.profiles().catalog.list(Kind.PROFILE)
-            assert backend.profiles().get(profile.id).draft.model == target.key
+            refresh_started, resume_refresh = Event(), Event()
+            query = artifacts.query_result
+
+            def delayed_registration() -> Registration:
+                registration = query()
+                refresh_started.set()
+                assert resume_refresh.wait(5), "Artifacts refresh was not released"
+                return registration
+
+            monkeypatch.setattr(artifacts, "query_result", delayed_registration)
+            try:
+                await pilot.press("ctrl+s")
+                assert await asyncio.to_thread(refresh_started.wait, 5), (
+                    "Post-save Artifacts refresh did not start"
+                )
+                (profile,) = backend.profiles().catalog.list(Kind.PROFILE)
+                assert backend.profiles().get(profile.id).draft.model == target.key
+                assert app.screen.id == "artifacts"
+                assert "Profiles: none" in str(artifacts.body.content)
+            finally:
+                resume_refresh.set()
+
+            await wait_until(
+                pilot,
+                lambda: "Profiles: My profile (model)" in str(artifacts.body.content),
+                "the saved profile in the selected variant's consumers",
+            )
             assert artifacts.selected == target
-            assert "Profiles: My profile (model)" in str(artifacts.body.content)
             assert app.screen is artifacts
             assert app.focused is focus
             await pilot.press("escape")

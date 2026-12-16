@@ -14,6 +14,7 @@ from tests.instances.test_projector_pins import manifest
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import check_bar
+from tests.tui.waits import wait_for_profile
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 30)])
@@ -50,7 +51,9 @@ def test_projector_selects_pin_and_reviews_same_combined_plan_as_cli(
             assert app.screen.id == "editor"
             await pilot.press("ctrl+s")
             await settle(pilot)
-            assert backend.profiles().get(profile.id).draft.assets == (("projector", key),)
+            saved = backend.profiles().get(profile.id)
+            assert saved.draft.assets == (("projector", key),)
+            await wait_for_profile(pilot, app, saved.id, saved.revision)
             assert not models.catalog.list(Kind.ARTIFACT)[-1].ownership
             review = call(tmp_path, "prepare", profile.id)
             await pilot.press("p")

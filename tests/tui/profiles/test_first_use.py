@@ -28,6 +28,7 @@ from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import activate, settle
 from tests.tui.profiles.test_editor import select, ui
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.waits import wait_for_profile
 
 
 async def capture(app: LauncherApp, pilot: Pilot[None], directory: Path | None, stage: str) -> None:
@@ -200,10 +201,11 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             assert len(jobs) == 2
             assert not backend.profiles().catalog.list(Kind.PROFILE)
             await activate(pilot, pointer, "#editor-save", "ctrl+s")
-            assert len(app.screen_stack) == 1
+            (record,) = backend.profiles().catalog.list(Kind.PROFILE)
+            profile = backend.profiles().get(record.id)
+            await wait_for_profile(pilot, app, profile.id, profile.revision)
             assert app.table.selected
             assert app.table.selected.label == "local"
-            profile = backend.profiles().get(app.table.selected.key)
             assert profile.draft.model == model
             assert profile.draft.release == release
             assert profile.draft.device == DEVICE.claim

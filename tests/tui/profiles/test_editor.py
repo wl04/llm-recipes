@@ -14,6 +14,7 @@ from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
 from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_for_profile
 
 
 def ui(backend: Launcher) -> LauncherApp:
@@ -101,17 +102,18 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             assert context.value == "2048"
             assert await pilot.click("#editor-save")
             await settle(pilot)
-            assert len(app.screen_stack) == 1
+            (record,) = backend.profiles().catalog.list(Kind.PROFILE)
+            await wait_for_profile(pilot, app, record.id, record.revision)
             assert app.table.selected
             assert app.table.selected.label == "A profile"
 
+            saved = backend.profiles().get(record.id)
+            assert saved.draft.model == original.draft.model
+            assert saved.draft.release == original.draft.release
+            assert saved.draft.device == DEVICE.claim
+            assert dict(saved.effective)["context"] == 2048
+
     asyncio.run(exercise())
-    (record,) = backend.profiles().catalog.list(Kind.PROFILE)
-    saved = backend.profiles().get(record.id)
-    assert saved.draft.model == original.draft.model
-    assert saved.draft.release == original.draft.release
-    assert saved.draft.device == DEVICE.claim
-    assert dict(saved.effective)["context"] == 2048
     assert backend.jobs.recent() == jobs
     assert not run.effects
 
