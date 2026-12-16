@@ -25,9 +25,9 @@ With [uv](https://docs.astral.sh/uv/) and Git installed, run this from any direc
 uv tool install --python 3.14 git+https://github.com/wl04/llm-recipes.git
 ```
 
-uv installs `llm-recipes` from `main` in an isolated environment it manages. You don't need to clone the repository or activate a virtual environment. If uv reports that its tools directory is not on `PATH`, run `uv tool update-shell` and reopen your terminal.
+uv installs `llm-recipes` from the development branch `main` in an isolated environment it manages. You don't need to clone the repository or activate a virtual environment. If uv reports that its tools directory is not on `PATH`, run `uv tool update-shell` and reopen your terminal.
 
-Check `llm-recipes --version` before first use. If an older `llm-recipes` command is already installed, resolve the conflict rather than using `--force`. For a verified offline installation with rollback, follow the [operator guide](docs/operator-guide.md#install-from-audited-sources) instead.
+To pin a published version, see [Choose a launcher version](docs/releases.md#choose-a-launcher-version). Check `llm-recipes --version` before first use. If an older `llm-recipes` command is already installed, resolve the conflict rather than using `--force`. For a verified offline installation with rollback, follow the [operator guide](docs/operator-guide.md#install-from-audited-sources) instead.
 
 ![Profiles dashboard with synthetic data](docs/ui/screens/dashboard.svg)
 
