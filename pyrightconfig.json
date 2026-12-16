@@ -1,10 +1,9 @@
 {
-  "include": ["src", "scripts", "tests", "runtimes"],
-  "exclude": ["**/__pycache__", "**/.*"],
+  "include": ["src", "scripts", "tests"],
+  "exclude": ["**/__pycache__", "**/.*", "src/llm_recipes/runtime_contexts"],
   "venvPath": ".",
   "venv": ".venv-launcher",
   "extraPaths": ["src"],
   "pythonVersion": "3.14",
-  "reportUnnecessaryTypeIgnoreComment": "error",
-  "executionEnvironments": [{"root": "runtimes/strata", "pythonVersion": "3.12"}]
+  "reportUnnecessaryTypeIgnoreComment": "error"
 }

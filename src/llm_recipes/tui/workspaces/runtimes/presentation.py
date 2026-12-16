@@ -26,8 +26,8 @@ def row(release: Release) -> Row:
         release.id,
         runtime.bundle,
         runtime.release,
-        f"Recorded images: {len(release.installations)}",
-        f"Profiles: {len(release.profiles)} / {runtime.platform} / {runtime.architecture}",
+        release.state,
+        f"Images recorded: {len(release.installations)} / Profiles: {len(release.profiles)}",
     )
 
 
@@ -37,7 +37,7 @@ def overview(family: Family) -> str:
             "Pinned only / no latest resolver.\n"
             "Radiance: local Qwen4-35B-A3B IQ4R v4 RAD, text only, no draft."
         )
-    return "Stable suggestions unavailable. Only registered bundles are listed."
+    return "Packaged and registered releases only. No latest resolver."
 
 
 def identity(release: Release) -> str:
@@ -45,7 +45,7 @@ def identity(release: Release) -> str:
     label = plain(
         f"{runtime.family} / {runtime.release} / {runtime.platform} / {runtime.architecture}"
     )
-    return f"{label}\nBundle SHA-256:\n{runtime.bundle}"
+    return f"{label} / {release.state}\nBundle SHA-256:\n{runtime.bundle}"
 
 
 def consumer(profile: Consumer) -> str:

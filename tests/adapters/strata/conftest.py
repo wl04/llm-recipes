@@ -14,7 +14,9 @@ from .fixture import gguf
 def inputs(tmp_path: Path) -> Inputs:
     target = tmp_path / "runtime"
     target.mkdir()
-    bundle = stage(Path(__file__).resolve().parents[3] / "runtimes/strata", target)
+    bundle = stage(
+        Path(__file__).resolve().parents[3] / "src/llm_recipes/runtime_contexts/strata", target
+    )
     model = tmp_path / "tiny.gguf"
     model.write_bytes(gguf())
     (variant,) = inspect_local(model).variants

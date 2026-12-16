@@ -15,7 +15,9 @@ from .fixture import create_model
 def unpinned(tmp_path: Path) -> Inputs:
     target = tmp_path / "runtime"
     target.mkdir()
-    bundle = stage(Path(__file__).resolve().parents[3] / "runtimes/radiance", target)
+    bundle = stage(
+        Path(__file__).resolve().parents[3] / "src/llm_recipes/runtime_contexts/radiance", target
+    )
     model = create_model(tmp_path / "tiny.rad")
     info = model.stat()
     digest = hashlib.sha256(model.read_bytes()).hexdigest()

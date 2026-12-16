@@ -54,6 +54,20 @@ def summary(review: Review, retry: bool) -> str:
                 "Start does not verify inference. Check API readiness in Instances.",
             )
         )
+    elif review.operation == "runtimes.build":
+        identity = _unpack("identity", facts.get("identity"))
+        if isinstance(identity, dict) and isinstance(mode := identity.get("build_mode"), str):
+            lines.append(plain(mode))
+            resources = _unpack("resources", facts.get("resources"))
+            if isinstance(resources, list):
+                lines.extend(
+                    plain(f"Pinned base: {resource['key']}")
+                    for resource in resources
+                    if isinstance(resource, dict)
+                    and resource.get("role") == "base"
+                    and isinstance(resource.get("key"), str)
+                )
+            lines.append(plain(f"Bundle SHA-256: {identity.get('bundle')}"))
     elif review.operation == "cleanup":
         lines.append(
             plain(

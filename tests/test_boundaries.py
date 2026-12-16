@@ -12,6 +12,8 @@ PACKAGE = ROOT / "src/llm_recipes"
 def test_dependencies_preserve_domain_and_application_boundaries() -> None:
     for source in PACKAGE.rglob("*.py"):
         layer = source.relative_to(PACKAGE).parts[0]
+        if layer == "runtime_contexts":
+            continue
         for node in ast.walk(ast.parse(source.read_text())):
             if isinstance(node, ast.ImportFrom):
                 names = [f"{node.module or ''}.{alias.name}" for alias in node.names]
@@ -21,7 +23,7 @@ def test_dependencies_preserve_domain_and_application_boundaries() -> None:
                 continue
             for name in names:
                 parts = name.split(".")
-                assert "scripts" not in parts, source
+                assert not {"scripts", "runtime_contexts"}.intersection(parts), source
                 if layer in {"domain", "application"}:
                     assert not {
                         "infrastructure",

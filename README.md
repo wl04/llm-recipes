@@ -33,14 +33,16 @@ To pin a published version, see [Choose a launcher version](docs/releases.md#cho
 
 ## First run
 
-The launcher and runtime bundles are separate. The supported bundles target Linux x86-64 and AMD `gfx1201`: Strata, TabbyAPI with ExLlamaV3, and a pinned Radiance release. See [runtime and tool evidence](docs/research/dependencies.md#strata) for exact pins and test limits.
+The launcher includes verified starter build inputs for Strata, TabbyAPI with ExLlamaV3, and Radiance on Linux x86-64 with AMD `gfx1201`. The package does not include Docker images or model weights. See [runtime and tool evidence](docs/research/dependencies.md#strata) for exact pins and test limits.
 
 1. Run `llm-recipes tui`. On first launch, check the [storage location](docs/ui/screens/storage.svg) and available space. Accept the proposed directory or enter a new, empty absolute path. Select **Initialize** (`Ctrl+S`) to save it and open **Profiles**. `Esc` cancels without creating a store.
-2. In **Profiles**, press `n`. Use `Ctrl+L` to register a local model and `Ctrl+T` to install a trusted bundle. You can also manage them in **Models** and **Runtimes**.
-3. Choose the variant, release and device. Save with `Ctrl+S`. Review preparation with `p` and follow the work in **Jobs**. Check the exact launch with `g`.
+2. Open **Runtimes**. Select a runtime, open **Versions** (`v`), choose the exact release (`v`), then select **Build only** (`b`). Review the bundle, pinned base, transfers and build mode. Approve the build and follow it in **Jobs**. No model, profile or manual import is needed.
+3. Add a model in **Models**, then create a profile (`n` in **Profiles**). Choose the variant, registered release and device. Save with `Ctrl+S`. Review preparation with `p`. Check the exact launch with `g`.
 4. In **Instances**, inspect logs, connect, verify inference or stop the service. You can [connect Pi to the running model](docs/clients/pi.md#connect-pi-to-a-local-model) with a separate approval. Monitor needs no benchmark tool. BetterBench is a separate, optional installation.
 
 For noninteractive setup, run `llm-recipes init` for the configured location or `llm-recipes init --data /mnt/ai/llm-recipes` to save a custom directory. Check `llm-recipes paths` before and after setup. Initialization does not move an existing store. See [storage and recovery](docs/operator-guide.md#choose-storage-before-initialization).
+
+For a CLI build, use `llm-recipes runtimes list` to find an exact release ID and `llm-recipes runtimes build RELEASE --dry-run` to preview it. See [runtime commands](docs/commands.md#local-registration-and-acquisition) for exact approval and manual bundle import.
 
 ## Development
 

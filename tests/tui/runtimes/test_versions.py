@@ -111,6 +111,43 @@ def test_build_reviews_exact_bundle_without_models(
     assert not run.effects
 
 
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True])
+def test_build_reviews_packaged_release_from_a_fresh_runtime_list(
+    tmp_path: Path, size: tuple[int, int], pointer: bool
+) -> None:
+    run = External(base=True)
+    backend = launcher(None, False, authority=tmp_path / "authority", run=run)
+    backend.store.initialize()
+
+    async def run_ui() -> None:
+        async with versions(backend, size) as (app, pilot):
+            assert "v2.9.0 / Available" in rendered(app)
+            if pointer:
+                assert await pilot.click("#versions-select")
+                assert await pilot.click("#picker-choose")
+            else:
+                await pilot.press("v", "enter")
+            await app.workers.wait_for_complete()
+            assert "No profiles" in rendered(app)
+            if pointer:
+                assert await pilot.click("#versions-build")
+            else:
+                await pilot.press("b")
+            await app.workers.wait_for_complete()
+            assert "Approve build only" in rendered(app)
+            text = rendered(app)
+            assert "Wrap the pinned Radiance base image" in text
+            assert "docker.io/stilldeadcode/radiance@sha256:" in text
+            await pilot.press("shift+tab", "end")
+            assert "register-packaged-bundle" in rendered(app)
+            assert "build-image" in rendered(app)
+
+    asyncio.run(run_ui())
+    assert not run.effects
+    assert not backend.store.roots.data.joinpath("bundles").exists()
+
+
 @pytest.mark.layout
 @pytest.mark.parametrize("size", BREAKPOINTS)
 def test_versions_show_exact_bundle_and_scrollable_build_effects_at_breakpoints(

@@ -319,7 +319,7 @@ asyncio.run(check())
             run(python, "-I", "-c", isolated, "init", "--json")
         staged = home / "release"
         staged.mkdir(mode=0o700)
-        release = stage(ROOT / "runtimes" / family, staged)
+        release = stage(ROOT / "src/llm_recipes/runtime_contexts" / family, staged)
         run(python, "-I", driver, "queue", ROOT, family, release.sha256)
         subprocess.run([*install, "--no-deps", "--reinstall", wheel], cwd=work, check=True)
         run(python, "-I", driver, "resume", ROOT, family)
@@ -330,9 +330,16 @@ asyncio.run(check())
     run(python, "-I", "-c", isolated, "init", "--json")
     staged = home / "release"
     staged.mkdir(mode=0o700)
-    release = strata.stage(ROOT / "runtimes/strata", staged)
+    release = strata.stage(ROOT / "src/llm_recipes/runtime_contexts/strata", staged)
     run(python, "-I", driver, "shared", ROOT, release.sha256)
     print("Model-free build, shared image, protected cleanup and receipt recovery passed.")
+    for family in ("radiance", "strata", "tabbyapi"):
+        home = work / f"starter-{family}"
+        home.mkdir(mode=0o700)
+        clean["HOME"] = str(home)
+        run(python, "-I", "-c", isolated, "init", "--json")
+        run(python, "-I", driver, "starter", ROOT, family)
+        print(f"Installed {family} starter: exact approval, integrity and offline reuse passed.")
     print("Isolated wheel and sdist inventories, resources and command parity passed.")
 
 

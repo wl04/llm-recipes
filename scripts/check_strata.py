@@ -38,7 +38,7 @@ def check_install(source: Path, work: Path) -> None:
 def check(work: Path) -> None:
     if not __debug__ or not sys.flags.isolated or sys.version_info[:2] != (3, 12):
         raise SystemExit("Run with isolated Python 3.12 and assertions enabled")
-    source = Path(__file__).resolve().parents[1] / "runtimes/strata"
+    source = Path(__file__).resolve().parents[1] / "src/llm_recipes/runtime_contexts/strata"
     check_install(source, work.resolve(strict=True))
     fetch = runpy.run_path(str(source / "fetch_sources.py"))
     commands = runpy.run_path(str(source / "commands.py"))

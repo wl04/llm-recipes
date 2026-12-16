@@ -23,7 +23,9 @@ def approve(app: Launcher, review: Review, key: str) -> str:
 
 def install(app: Launcher, path: Path) -> str:
     path.mkdir()
-    bundle = strata.stage(Path(__file__).resolve().parents[2] / "runtimes/strata", path)
+    bundle = strata.stage(
+        Path(__file__).resolve().parents[2] / "src/llm_recipes/runtime_contexts/strata", path
+    )
     request = Request("runtimes.install", str(path), (("digest", bundle.sha256),))
     key = approve(app, preview(app, request), "install")
     installed = app.run_worker(key, 1)
