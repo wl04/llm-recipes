@@ -150,6 +150,24 @@ def parser() -> Parser:
                 )
             _approval(operation)
         if group == "models":
+            local = resources.add_parser("import", help="Review and import local GGUF files")
+            local.add_argument("paths", type=Path, metavar="PATH", nargs="+")
+            transfer = local.add_mutually_exclusive_group()
+            for mode, help_text in (
+                ("copy", "Copy files and keep the originals"),
+                ("symlink", "Create symbolic links to the source files"),
+                ("hard-link", "Create hard links to the source files"),
+            ):
+                transfer.add_argument(
+                    f"--{mode}", dest="mode", action="store_const", const=mode, help=help_text
+                )
+            local.set_defaults(mode="move")
+            local.description = (
+                "Move files into managed storage by default. Review before approval."
+            )
+            local.add_argument("--variant", default="", metavar="FINGERPRINT")
+            local.add_argument("--display-name", default="", metavar="NAME")
+            _approval(local)
             resources.add_parser(
                 "pin-projector", help="Save one public GGUF pin without downloading"
             ).add_argument("path", type=Path, metavar="MANIFEST")
@@ -369,6 +387,10 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             return workspace.preview(selection, ops, app.observe(Workspace.RUNTIMES))
 
         return _reviewed(options, ops, provision)
+    if options.command == "models" and options.action == "import":
+        from llm_recipes.cli import model_import
+
+        return model_import.run(app, options)
     if options.command == "models" and options.action == "pin-projector":
         models = app.materials(app.store.identity()).models
         return {"id": models.pin_projector(options.path.absolute())}

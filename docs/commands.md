@@ -12,10 +12,12 @@ Exit status: 0 success, 2 invalid input, 3 blocked or unavailable, 4 uncertain e
 
 Reviewed Jobs default to preview. To submit, repeat the same arguments with `--approve DIGEST --submission-id ID`. A lost response requires lookup by that ID, not a fresh submission. `--dry-run` never submits. Profile edits, projector pin registration, exports, store initialization and launcher management are direct commands, not Job previews.
 
+`models import` can also present and approve the same plan in one interactive invocation. Non-interactive import requires an explicit approval digest and submission ID to change files.
+
 | Intent | Syntax |
 | --- | --- |
 | Storage and inspection | `init [--data PATH]`, `doctor [--profile ID]`, `tui` |
-| Models | `models list`, `models scan PATH`, `models add PATH [--variant FINGERPRINT]`, `models copy PATH [--variant FINGERPRINT]`, `models acquire MANIFEST.json`, `models pin-projector MANIFEST.json` |
+| Models | `models list`, `models import PATH [PATH ...] [--dry-run]`, `models scan PATH`, `models add PATH [--variant FINGERPRINT]`, `models copy PATH [--variant FINGERPRINT]`, `models acquire MANIFEST.json`, `models pin-projector MANIFEST.json` |
 | Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes versions FAMILY`, `runtimes compare RELEASE`, `runtimes build RELEASE`, `runtimes provision RELEASE`, `runtimes verify RELEASE --installation ID --profile PROFILE` |
 | Profiles | `profiles list`, `profiles devices`, `profiles show ID`, `profiles create`, `profiles edit ID --revision N`, `profiles duplicate ID --revision N --name NAME`, `profiles remove ID --revision N`, `profiles export ID --output FILE`, `profiles import FILE` |
 | Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances list`, `logs INSTANCE [--limit N]`, `connect INSTANCE`, `stop INSTANCE` |
@@ -33,6 +35,20 @@ IDs are stable resource keys, never display names. A new review is required for 
 `doctor --profile ID --json` adds checks for the saved selection to the host report. Inspect each finding's `reason`, `expected`, `observed`, `fresh` and `remedy` fields. A successful command means the report is available, not that every check passed. Missing resources, denied access, changed identities and port conflicts require different actions. Diagnosis neither prepares resources nor repairs them.
 
 ## Local registration and acquisition
+
+Use `models import PATH [PATH ...] --dry-run` to plan a local GGUF import. Supply one folder or one complete set of GGUF files. A folder scan does not recurse, follow symbolic links or read tensor payloads. If it lists several complete variants, select one with `--variant FINGERPRINT`. The plan lists the file mappings under the data directory’s `models/` library. The import never overwrites a destination.
+
+- **Move** (default) renames each selected file on the same filesystem. The source names disappear. Use `--copy` or `--symlink` if the source and destination are on different filesystems.
+- `--copy` keeps the originals and checks source identity during the copy. Follow shard and byte progress in the terminal or in **Jobs**.
+- `--symlink` requires the source paths to remain accessible. `--hard-link` requires the same filesystem and creates another name for the same inode. Neither creates an independent backup.
+
+Copy and Hard link require access to `/proc/self/fd`. Copy also requires the library filesystem to support Linux anonymous temporary files (`O_TMPFILE`). Unsupported operations fail without switching transfer modes.
+
+A local import records file identity and change times, not a checksum for the weights. Existing checksum-pinned models and downloads still use full verification. Removing a catalog entry does not delete imported files.
+
+The terminal prints the Job ID when the import is admitted. Interrupting the progress display does not cancel the Job. If execution was interrupted, use `jobs show ID` to inspect the source, destination and step receipts. `jobs reconcile ID` confirms the interrupted effect without moving the remaining files. When reconciliation confirms the outcome and the remaining files are unchanged, use `jobs resume ID` to continue the same import. If a step remains uncertain, preserve its source, destination and any reported quarantine path. Do not rerun the command against a partially moved folder.
+
+If a Move stops before it records its quarantine receipt, or a transfer changes file metadata before it records its publication receipt, reconciliation may leave the Job uncertain. A matching filename, size or inode does not prove that the approved file is unchanged.
 
 Use `models scan PATH` on the selected local file or directory. Check the formats, architectures, quantization, missing shards and duplicate bytes. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
 
@@ -94,7 +110,7 @@ llm-recipes profiles create --name Local --model "$VARIANT" --release "$RELEASE"
 
 For Strata vision, use `--assets '{"projector":"VARIANT_ID"}'` with a registered variant or replace `VARIANT_ID` with the exact ID from `models pin-projector`. Include `"vision":true` in `--settings`. Portable export includes the required size and hash, not the URL or local pin. Import matches registered variants and never selects a download source. `--installation ID` pins an existing installation. `profiles edit` accepts the same fields. Omit a field to keep it. Each supplied JSON object replaces that entire mapping. Specify `--installation ''` to clear a pin. Use the current revision for edits, duplication and removal. These commands change references only. They do not prepare resources or change a running instance.
 
-The CLI exports to a new file only. Import checks portable requirements and returns a draft or blockers without saving, downloading or starting anything. Inspect the matched local IDs and use `profiles create` to save a new profile.
+The CLI exports to a new file only. Portable export requires checksum-pinned model files; a local GGUF import without a checksum can still be used in a local profile. Import checks portable requirements and returns a draft or blockers without saving, downloading or starting anything. Inspect the matched local IDs and use `profiles create` to save a new profile.
 
 ### Profiles in the terminal
 

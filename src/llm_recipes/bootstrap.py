@@ -29,6 +29,7 @@ from llm_recipes.application.instances import OPERATIONS, Instances
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.materials import Materials
 from llm_recipes.application.models import ModelFile, Variant
+from llm_recipes.application.models.importing import Imports, Stamp
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation import Provider
@@ -44,6 +45,7 @@ from llm_recipes.application.verification import Verifier
 from llm_recipes.benchmarks.betterbench import BetterBench
 from llm_recipes.benchmarks.installation import Tool
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, digest
+from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.benchmarking import Benchmarks, Process
 from llm_recipes.infrastructure.clients.managed import Clients
 from llm_recipes.infrastructure.clients.pi import PiFile
@@ -89,6 +91,7 @@ from llm_recipes.infrastructure.storage.discovery import (
     inspect_local,
     manifest,
 )
+from llm_recipes.infrastructure.storage.import_library import ImportLibrary
 from llm_recipes.infrastructure.storage.native import Native
 from llm_recipes.infrastructure.telemetry import Monitor
 
@@ -216,9 +219,37 @@ class Launcher:
             verified = blobs.inspect(file, expected, reconcile=recover)
             return verified, expected == (verified.device, verified.inode)
 
+        def authorize() -> None:
+            if self.store.identity() != store:
+                raise Problem(Reason.CHANGED, "Registered data root changed")
+
+        catalog = Catalog(self.store, store)
+
+        def registered(path: Path, identity: Stamp) -> bool:
+            for artifact in catalog.list(Kind.ARTIFACT):
+                payload = document(artifact.payload.encode())
+                if (
+                    payload.get("path") == str(path)
+                    or (payload.get("device"), payload.get("inode")) == identity[:2]
+                ):
+                    return True
+            return False
+
+        current_job = partial(self.jobs.inspect_job, job_id)
+        library = ImportLibrary(
+            self.store.roots.data / "models",
+            authorize,
+            self.jobs.import_job,
+            self.jobs.record_import_stage,
+            self.jobs.record_import_capture,
+            self.jobs.record_import_publication,
+            self.jobs.import_evidence,
+            self.jobs.report_import,
+            registered,
+        )
         models = Models(
             store,
-            Catalog(self.store, store),
+            catalog,
             partial(inspect_local, mtp=strata.mtp_variant),
             manifest,
             blobs.available,
@@ -229,16 +260,23 @@ class Launcher:
             partial_size=blobs.partial_size,
             copy_blob=publish,
             discover=partial(discover_local, mtp=strata.mtp_variant),
+            discover_import=library.discover,
+            read_import=library.observed,
         )
 
-        def authorize() -> None:
-            if self.store.identity() != store:
-                raise Problem(Reason.CHANGED, "Registered data root changed")
+        imports = Imports(
+            store,
+            library.root,
+            library,
+            current_job,
+            models.register_import,
+            models.recover_registration,
+        )
 
         bundles = LocalBundles(
             self.store.roots.data / "bundles", "linux/amd64", authorize=authorize, store=store
         )
-        return Materials(models, bundles, STARTERS, PackagedBundles(bundles))
+        return Materials(models, bundles, STARTERS, PackagedBundles(bundles), imports)
 
     def profiles(self) -> Profiles:
         store = self.store.identity()
@@ -410,6 +448,9 @@ class Launcher:
             partial(perform, recover=False),
             partial(perform, recover=True),
             Planner(identity, self.preparation or self.runtime(materials)),
+            verify_import=(
+                materials.imports.library.verify_remaining if materials.imports else None
+            ),
         )
 
     def authenticate(self) -> None:

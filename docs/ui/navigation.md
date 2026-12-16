@@ -23,6 +23,7 @@ flowchart LR
     v_filter["Filter"]
     v_guard["Guard"]
     v_help["Help"]
+    v_import_gguf["Import_Gguf"]
     v_instances["Instances"]
     v_job["Job"]
     v_jobs["Jobs"]
@@ -83,6 +84,8 @@ flowchart LR
     v_export -->|"? Help"| v_help
     v_export -->|"More…"| v_more
     v_guard -->|"Quit…"| v_quit
+    v_import_gguf -->|"? Help"| v_help
+    v_import_gguf -->|"More…"| v_more
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"? Help"| v_help
     v_job -->|"View instance"| v_logs
@@ -122,6 +125,7 @@ flowchart LR
     v_shell -->|"Filter…"| v_filter
     v_shell -->|"? Help"| v_help
     v_profiles -->|"Import profile…"| v_portable
+    v_models -->|"Import GGUF"| v_import_gguf
     v_shell -->|"Install runtime…"| v_bundle
     v_instances -->|"Details"| v_details
     v_shell -->|"Instances"| v_instances
@@ -267,6 +271,7 @@ flowchart LR
 | guard | restore | export |
 | guard | restore | filter |
 | guard | restore | help |
+| guard | restore | import_gguf |
 | guard | restore | instances |
 | guard | restore | job |
 | guard | restore | jobs |
@@ -297,6 +302,7 @@ flowchart LR
 | help | help.back | editor |
 | help | help.back | endpoints |
 | help | help.back | export |
+| help | help.back | import_gguf |
 | help | help.back | instances |
 | help | help.back | job |
 | help | help.back | jobs |
@@ -314,6 +320,10 @@ flowchart LR
 | help | help.back | storage |
 | help | help.back | versions |
 | help | resize | guard |
+| import_gguf | import_gguf.back | models |
+| import_gguf | import_gguf.help | help |
+| import_gguf | import_gguf.more | more |
+| import_gguf | resize | guard |
 | instances | resize | guard |
 | instances | shell.benchmark | benchmark |
 | instances | shell.connect | connect |
@@ -384,6 +394,7 @@ flowchart LR
 | models | shell.diagnostics | diagnostics |
 | models | shell.filter | filter |
 | models | shell.help | help |
+| models | shell.import_gguf | import_gguf |
 | models | shell.instances | instances |
 | models | shell.jobs | jobs |
 | models | shell.models | models |
@@ -404,6 +415,7 @@ flowchart LR
 | more | more.back | duplicate |
 | more | more.back | editor |
 | more | more.back | export |
+| more | more.back | import_gguf |
 | more | more.back | instances |
 | more | more.back | jobs |
 | more | more.back | manage |

@@ -1,0 +1,475 @@
+import asyncio
+import shlex
+from dataclasses import replace
+from pathlib import Path
+from threading import Event
+
+import pytest
+from textual.pilot import Pilot
+from textual.widgets import Input, OptionList, Select
+
+from llm_recipes.application.contracts import JobState, Receipt, Workspace
+from llm_recipes.application.jobs.operations import Controls
+from llm_recipes.application.models.importing import TRANSFER
+from llm_recipes.bootstrap import Launcher, launcher
+from llm_recipes.domain.contracts import Options, Review, Step
+from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.components.bar import ActionButton
+from tests.models.fixtures import gguf, split_gguf
+from tests.tui.instances.test_managed import settle
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+
+
+def setup_import(tmp_path: Path) -> tuple[Launcher, LauncherApp]:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    return backend, LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        profiles=backend.editor(),
+        runtimes=backend.runtimes(),
+    )
+
+
+async def wait_for_text(pilot: Pilot[None], text: str) -> None:
+    async with asyncio.timeout(5):
+        while text not in rendered(pilot.app):
+            await pilot.pause(0.05)
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize(
+    ("mode", "button", "pointer"),
+    [
+        ("move", "Move", True),
+        ("copy", "Copy", False),
+        ("symlink", "Symlink", True),
+        ("hard-link", "Hard link", False),
+    ],
+)
+def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
+    tmp_path: Path, size: tuple[int, int], mode: str, button: str, pointer: bool
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "incoming files"
+    source.mkdir()
+    path = source / "tiny.gguf"
+    path.write_bytes(gguf("tiny", metadata=(("general.name", "Tiny Import Model"),)))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            assert "Import GGUF" in check_bar(ui)
+            if pointer:
+                assert await pilot.click("#shell-import_gguf")
+            else:
+                await pilot.press("alt+i")
+            screen = ui.screen
+            field = screen.query_one(Input)
+            assert field.has_focus
+
+            field.value = shlex.quote(str(path))
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert field.has_focus
+            await pilot.press("enter")
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert ui.screen is screen
+            assert not backend.jobs.recent()
+            assert path.exists()
+            text = rendered(ui)
+            for expected in (
+                "Tiny Import Model",
+                "1 shard",
+                "Destination:",
+                "Register model: Tiny Import Model",
+                "→",
+                "tiny.gguf",
+                "Move removes",
+                f"Copy: {path.stat().st_size} B",
+                "Symlink",
+                "Hard link",
+            ):
+                assert expected in text
+
+            target = screen.query_one(f"#import_gguf-{mode.replace('-', '_')}", ActionButton)
+            assert target.item.label == button
+            assert target.region.height == 1
+            assert target.region.right <= size[0]
+            if pointer:
+                assert await pilot.click(target)
+            else:
+                for _ in range(10):
+                    if target.has_focus:
+                        break
+                    await pilot.press("tab")
+                assert target.has_focus
+                await pilot.press("enter")
+            await wait_for_text(pilot, "Queued")
+            assert ui.screen is screen
+            (job,) = backend.jobs.recent()
+            assert dict(job.review.facts)["mode"] == mode
+            assert "Jobs" in rendered(ui)
+
+            operations = backend.operations(job_id=job.id)
+            if mode == "copy":
+                proceed = Event()
+
+                def perform(step: Step, intent: str) -> Options:
+                    if step.kind == TRANSFER:
+                        backend.jobs.report_import(intent, step, 7)
+                        assert proceed.wait(5), "Pilot did not observe copy progress"
+                    return operations.perform(step, intent)
+
+                worker = replace(operations, perform=perform)
+                running = asyncio.create_task(asyncio.to_thread(worker.run, job.id, job.revision))
+                try:
+                    await wait_for_text(pilot, f"running 7 / {path.stat().st_size}")
+                finally:
+                    proceed.set()
+                    finished = await running
+            else:
+                finished = await asyncio.to_thread(operations.run, job.id, job.revision)
+            assert finished.state == JobState.SUCCEEDED
+            await wait_for_text(pilot, "Succeeded")
+            assert ui.screen is screen
+            assert len(backend.jobs.recent()) == 1
+            assert path.exists() is (mode != "move")
+            await pilot.press("escape", "alt+5")
+            await settle(pilot)
+            assert ui.table.scope is Workspace.JOBS
+            assert ui.table.selected
+            assert ui.table.selected.key == job.id
+            if mode == "copy":
+                await pilot.press("alt+2")
+                await settle(pilot)
+                await pilot.press("f")
+                await settle(pilot)
+                assert "SHA-256: Not computed" in rendered(ui)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_import_gguf_disables_confirmation_when_the_paths_no_longer_match_review(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    path = tmp_path / "tiny.gguf"
+    path.write_bytes(gguf("tiny"))
+    missing = tmp_path / "missing.gguf"
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            assert await pilot.click("#shell-import_gguf")
+            field = ui.screen.query_one(Input)
+            field.value = str(path)
+            await wait_for_text(pilot, "Choose a transfer mode")
+
+            field.value = shlex.join([str(path), str(missing)])
+            await pilot.press("enter")
+            await pilot.click("#import_gguf-copy")
+            await wait_for_text(pilot, "Model source missing")
+
+            assert not backend.jobs.recent()
+            assert "Choose a transfer mode" not in rendered(ui)
+            assert path.exists()
+            assert field.has_focus
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "models"
+    source.mkdir()
+    (source / "a.gguf").write_bytes(gguf("a", metadata=(("general.name", "First choice"),)))
+    (source / "b.gguf").write_bytes(gguf("b", metadata=(("general.name", "Second choice"),)))
+    (source / "a[bold].gguf").write_bytes(gguf("markup"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            field = screen.query_one(Input)
+            choice = screen.query_one(Select)
+            field.value = str(source)
+            await wait_for_text(pilot, "3 complete GGUF variants")
+            assert screen.query_one("#import_gguf-move", ActionButton).disabled
+
+            await pilot.press("tab")
+            assert choice.has_focus
+            await pilot.press("enter")
+            assert "a[bold].gguf" in rendered(ui)
+            await pilot.press("end", "enter")
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert "Second choice" in rendered(ui)
+            await pilot.press("ctrl+p")
+            assert ui.screen.id == "help"
+            await pilot.press("escape")
+            await pilot.resize_terminal(79, 24)
+            assert ui.screen.id == "guard"
+            await pilot.press("enter")
+            await pilot.resize_terminal(*size)
+            await wait_for_text(pilot, "Choose a transfer mode")
+
+            assert ui.screen is screen
+            assert field.value == str(source)
+            assert choice.has_focus
+            assert "Second choice" in rendered(ui)
+            assert not backend.jobs.recent()
+            assert await pilot.click("#import_gguf-copy")
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+            assert dict(job.review.facts)["model"] == "Second choice"
+
+    asyncio.run(exercise())
+
+
+def test_import_gguf_refuses_approval_when_a_reviewed_explicit_shard_changes(
+    tmp_path: Path,
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "two split files"
+    source.mkdir()
+    first = source / "tiny-00001-of-00002.gguf"
+    second = source / "tiny-00002-of-00002.gguf"
+    first.write_bytes(split_gguf(0))
+    second.write_bytes(split_gguf(1))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=PRINCIPAL[0]) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = shlex.join((str(first), str(second)))
+            await wait_for_text(pilot, "Choose a transfer mode")
+            text = rendered(ui)
+            assert "2 shards" in text
+            assert "tiny-00001-of-00002.gguf" in text
+            assert "tiny-00002-of-00002.gguf" in text
+            second.write_bytes(gguf("not a shard"))
+
+            assert await pilot.click("#import_gguf-move")
+            await wait_for_text(pilot, "Not admitted")
+
+            assert ui.screen is screen
+            assert not backend.jobs.recent()
+            assert first.exists()
+            assert second.exists()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_import_gguf_recovers_a_lost_receipt_without_submitting_again(
+    tmp_path: Path, size: tuple[int, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    path = tmp_path / "tiny.gguf"
+    path.write_bytes(gguf("tiny"))
+    approve = Controls.approve
+    submissions: list[str] = []
+
+    def lose_receipt(controls: Controls, review: Review, submission_id: str) -> Receipt | Review:
+        submissions.append(submission_id)
+        approve(controls, review, submission_id)
+        raise OSError("Simulated lost response")
+
+    monkeypatch.setattr(Controls, "approve", lose_receipt)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            ui.screen.query_one(Input).value = str(path)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert await pilot.click("#import_gguf-move")
+            await wait_for_text(pilot, "Submission unknown")
+            assert len(submissions) == 1
+            (job,) = backend.jobs.recent()
+            await pilot.press("escape")
+            await settle(pilot)
+
+            await pilot.press("alt+i")
+            assert ui.screen.query_one(Input).disabled
+            assert ui.screen.query_one("#import_gguf-move", ActionButton).disabled
+            assert await pilot.click("#import_gguf-check")
+            await wait_for_text(pilot, "Queued")
+
+            assert job.id in rendered(ui)
+            assert len(submissions) == 1
+            assert tuple(item.id for item in backend.jobs.recent()) == (job.id,)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("overlay", "shortcut"), [("help", "ctrl+p"), ("more", "ctrl+o")])
+def test_import_gguf_does_not_approve_move_from_an_overlay(
+    tmp_path: Path, overlay: str, shortcut: str
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    path = tmp_path / "tiny.gguf"
+    path.write_bytes(gguf("tiny"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=PRINCIPAL[1]) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = str(path)
+            await wait_for_text(pilot, "Choose a transfer mode")
+
+            await pilot.press(shortcut)
+            assert ui.screen.id == overlay
+            options = ui.screen.query_one(OptionList)
+            options.highlighted = options.get_option_index("import_gguf.move")
+            assert "Move" in rendered(ui)
+            await pilot.press("enter")
+            await settle(pilot)
+
+            assert ui.screen is screen
+            assert not backend.jobs.recent()
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert path.exists()
+
+    asyncio.run(exercise())
+
+
+def test_import_gguf_presents_the_original_job_when_reopened_during_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    path = tmp_path / "tiny.gguf"
+    path.write_bytes(gguf("tiny"))
+    approve = Controls.approve
+    proceed = Event()
+    submissions: list[str] = []
+
+    def approve_later(controls: Controls, review: Review, submission_id: str) -> Receipt | Review:
+        submissions.append(submission_id)
+        assert proceed.wait(5), "Pilot did not reopen the form"
+        return approve(controls, review, submission_id)
+
+    monkeypatch.setattr(Controls, "approve", approve_later)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=PRINCIPAL[0]) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            original = ui.screen
+            original.query_one(Input).value = str(path)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert await pilot.click("#import_gguf-move")
+            await wait_for_text(pilot, "Submitting")
+
+            try:
+                await pilot.press("escape")
+                await wait_for_text(pilot, "Import GGUF")
+                await pilot.press("alt+i")
+                assert ui.screen is not original
+                assert ui.screen.query_one(Input).disabled
+                assert ui.screen.query_one("#import_gguf-move", ActionButton).disabled
+            finally:
+                proceed.set()
+            await wait_for_text(pilot, "Queued")
+
+            (job,) = backend.jobs.recent()
+            assert job.id in rendered(ui)
+            assert len(submissions) == 1
+
+    asyncio.run(exercise())
+
+
+def test_import_gguf_shows_the_original_disposition_when_finished_job_history_is_cleared(
+    tmp_path: Path,
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    path = tmp_path / "tiny.gguf"
+    path.write_bytes(gguf("tiny"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=PRINCIPAL[0]) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = str(path)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert await pilot.click("#import_gguf-copy")
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+
+            await pilot.press("ctrl+p")
+            assert ui.screen.id == "help"
+            operations = backend.operations(job_id=job.id)
+            finished = await asyncio.to_thread(operations.run, job.id, job.revision)
+            assert finished.state == JobState.SUCCEEDED
+            backend.jobs.clear(finished.id, finished.revision)
+            await pilot.press("escape")
+            await wait_for_text(pilot, "History cleared")
+
+            assert ui.screen is screen
+            text = rendered(ui)
+            assert job.id in text
+            assert "succeeded" in text
+            assert "Open Jobs" not in text
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
+def test_import_gguf_admits_a_new_job_after_cleared_cancellation(tmp_path: Path) -> None:
+    backend, ui = setup_import(tmp_path)
+    path = tmp_path / "tiny.gguf"
+    path.write_bytes(gguf("tiny"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=PRINCIPAL[0]) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            ui.screen.query_one(Input).value = str(path)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert await pilot.click("#import_gguf-copy")
+            await wait_for_text(pilot, "Queued")
+            (original,) = backend.jobs.recent()
+            cancelled = backend.jobs.cancel(original.id, original.revision)
+            await wait_for_text(pilot, "Cancelled")
+            backend.jobs.clear(cancelled.id, cancelled.revision)
+
+            await pilot.press("r")
+            await wait_for_text(pilot, "History cleared")
+            await pilot.press("escape")
+            await pilot.press("alt+i")
+            ui.screen.query_one(Input).value = str(path)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            assert await pilot.click("#import_gguf-copy")
+            await wait_for_text(pilot, "Queued")
+
+            (fresh,) = backend.jobs.recent()
+            assert fresh.id != original.id
+            assert fresh.review.digest == original.review.digest
+            assert path.is_file()
+
+    asyncio.run(exercise())

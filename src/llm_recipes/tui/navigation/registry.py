@@ -12,6 +12,7 @@ FORMS = (
     "bundle",
     "artifacts",
     "discover",
+    "import_gguf",
     "editor",
     "portable",
     "export",
@@ -114,6 +115,8 @@ class Action:
     def reason(self, current: Context) -> str:
         if current.blocked and self.placement != Placement.BACK:
             return "Resize to continue"
+        if self.context == "import mode" and self.command not in current.actions:
+            return "No current transfer preview"
         if self.requires_row and current.row_reason:
             return current.row_reason
         if (
@@ -290,6 +293,19 @@ def _form(
     )
 
 
+def _import_mode(key: str, label: str) -> Action:
+    return Action(
+        f"import_gguf.{key.replace('-', '_')}",
+        "import_gguf",
+        label,
+        "",
+        Placement.PRIMARY,
+        "import mode",
+        command=key,
+        recovery="Inspect GGUF paths",
+    )
+
+
 WORKSPACE_ACTIONS = (
     _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, primary=True),
     _entry("edit", "Edit…", "u", "editor", Workspace.PROFILES, row=True),
@@ -306,6 +322,7 @@ WORKSPACE_ACTIONS = (
     _form("portable", "open", "Open draft", "ctrl+s", "editor", primary=True),
     _form("duplicate", "confirm", "Duplicate", "ctrl+s", primary=True),
     _form("remove", "confirm", "Remove profile", "ctrl+s", primary=True),
+    _entry("import_gguf", "Import GGUF", "alt+i", "import_gguf", Workspace.MODELS, primary=True),
     _entry("add", "Add existing model…", "l", "discover", Workspace.PROFILES, Workspace.MODELS),
     _entry("acquire", "Download…", "w", "discover", Workspace.MODELS),
     _entry("variants", "Variants…", "f", "artifacts", Workspace.MODELS, row=True),
@@ -325,6 +342,16 @@ WORKSPACE_ACTIONS = (
     _form("editor", "reset", "Reset options…", "f10"),
     _form("editor", "add", "Add model…", "ctrl+l", "discover"),
     _form("editor", "install", "Install runtime…", "ctrl+t", "bundle"),
+    *(
+        _import_mode(key, label)
+        for key, label in (
+            ("move", "Move"),
+            ("copy", "Copy"),
+            ("symlink", "Symlink"),
+            ("hard-link", "Hard link"),
+        )
+    ),
+    _form("import_gguf", "check", "Check submission", "ctrl+k"),
     _form("discover", "scan", "Inspect", "ctrl+s", primary=True),
     _form("discover", "reference", "Register in place…", "ctrl+e", "review"),
     _form("discover", "copy", "Copy into managed storage…", "ctrl+y", "review"),
@@ -707,7 +734,7 @@ def _validate_route(item: Action) -> None:
         raise ValueError(f"Invalid owner: {item.id}")
     if bool(item.command) == bool(item.destination):
         raise ValueError(f"Expected one command or destination: {item.id}")
-    if item.context in ("collection", "selection", "form"):
+    if item.context in ("collection", "selection", "form", "import mode"):
         if item not in WORKSPACE_ACTIONS:
             raise ValueError(f"Invalid workspace action: {item.id}")
         return

@@ -66,7 +66,7 @@ def _runtime(record: Resource) -> dict[str, str]:
     }
 
 
-def _files(catalog: Resources, variant: Resource) -> list[dict[str, object]]:
+def _files(catalog: Resources, variant: Resource) -> list[dict[str, object]] | None:
     if variant.kind == Kind.PROJECTOR_PIN:
         pin = projector_pin(variant)
         return [{"sha256": pin.sha256, "size": pin.size}]
@@ -76,6 +76,8 @@ def _files(catalog: Resources, variant: Resource) -> list[dict[str, object]]:
         if record.kind != Kind.ARTIFACT:
             raise Problem(Reason.INVALID, "Invalid model artifact")
         raw = document(record.payload.encode())
+        if raw.get("sha256") == "":
+            return None
         files.append(
             {
                 "sha256": check_sha256(raw.get("sha256")),
@@ -96,6 +98,8 @@ def export_profile(profiles: Profiles, key: str, revision: int | None = None) ->
         for role, reference in draft.references
         if role == "model" or role in ASSET_ROLES
     }
+    if any(files is None for files in assets.values()):
+        raise Problem(Reason.UNSUPPORTED, "Portable profiles require checksum-pinned model files")
     if not all(assets.values()):
         raise Problem(Reason.MISSING, "Cannot export incomplete model references")
     raw = canonical(
@@ -182,7 +186,8 @@ def import_profile(profiles: Profiles, content: bytes) -> Imported:
         blockers.append("Profile name in use")
     variants: dict[str, list[str]] = {}
     for record in catalog.list(Kind.VARIANT):
-        variants.setdefault(canonical(_files(catalog, record)), []).append(record.id)
+        if files := _files(catalog, record):
+            variants.setdefault(canonical(files), []).append(record.id)
     local = {}
     for role, pins in portable.assets:
         matches = variants.get(pins, [])

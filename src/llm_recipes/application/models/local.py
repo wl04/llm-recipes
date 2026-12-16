@@ -57,7 +57,7 @@ def select(scan: Scan, keys: tuple[str, ...]) -> Scan:
     return Scan(scan.source, variants, sum(f.size for f in files) - sum(unique.values()))
 
 
-def validate_local(file: ModelFile) -> None:
+def validate_local(file: ModelFile, *, require_hash: bool = True) -> None:
     if (
         not file.name.strip()
         or file.name in (".", "..")
@@ -67,7 +67,7 @@ def validate_local(file: ModelFile) -> None:
         or not Path(file.path).is_absolute()
         or ".." in Path(file.path).parts
         or file.ownership != "external"
-        or not re.fullmatch("[0-9a-f]{64}", file.sha256)
+        or ((file.sha256 or require_hash) and not re.fullmatch("[0-9a-f]{64}", file.sha256))
         or not 0 <= file.size < 2**63
         or file.device < 0
         or file.inode <= 0
@@ -76,7 +76,7 @@ def validate_local(file: ModelFile) -> None:
         raise Problem(Reason.INVALID, "Invalid local model file")
 
 
-def local_file(value: object) -> ModelFile:
+def local_file(value: object, *, require_hash: bool = True) -> ModelFile:
     row = fields(
         value,
         {"name", "path", "size", "sha256", "device", "inode", "ownership", "changed_ns"},
@@ -96,7 +96,7 @@ def local_file(value: object) -> ModelFile:
     ):
         raise Problem(Reason.INVALID, "Invalid local model file fields")
     file = ModelFile(name, path, sha, size, device, inode, owner, changed)
-    validate_local(file)
+    validate_local(file, require_hash=require_hash)
     return file
 
 

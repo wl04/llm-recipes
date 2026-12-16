@@ -7,6 +7,7 @@ from typing import Protocol
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import GPU, Request, Row
 from llm_recipes.application.models import Variant
+from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER, Imports
 from llm_recipes.application.models.local import read_selection
 from llm_recipes.application.models.naming import registered_variant_name
 from llm_recipes.application.models.registration import Models, publish_missing
@@ -52,6 +53,7 @@ class Materials:
     bundles: Bundles
     starters: tuple[Starter, ...] = ()
     packaged: Packaged | None = None
+    imports: Imports | None = None
 
     def inputs(self, variant: str, release: str, devices: tuple[GPU, ...]) -> Inputs:
         return Inputs(self.variant(variant), self.release(release), devices)
@@ -172,6 +174,8 @@ class Materials:
         )
 
     def plan(self, request: Request) -> Review:
+        if request.operation == IMPORT and self.imports is not None:
+            return self.imports.plan(request)
         source = Path(request.target)
         if request.operation in ("models.add", "models.copy", "models.acquire"):
             validate_options(request.options)
@@ -239,9 +243,13 @@ class Materials:
                     raise
                 raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
             return self._record_bundle(bundle, intent, ownership)
+        if step.kind in (TRANSFER, REGISTER) and self.imports is not None:
+            return self.imports.execute(step, intent)
         return self.models.perform(step, intent)
 
     def recover(self, step: Step, intent: str) -> Options:
         if step.kind == "materialize-bundle":
             return self._release(self.bundles.verify(step.target), intent)
+        if step.kind in (TRANSFER, REGISTER) and self.imports is not None:
+            return self.imports.execute(step, intent, recover=True)
         return self.models.perform(step, intent, recover=True)

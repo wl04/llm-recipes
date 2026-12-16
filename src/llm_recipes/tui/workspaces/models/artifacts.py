@@ -57,7 +57,7 @@ def _details(variant: RegisteredVariant) -> list[str]:
             (
                 f"{file.name} / {file.ownership} / {file.size} B",
                 file.path,
-                f"SHA-256: {file.sha256}",
+                f"SHA-256: {file.sha256 or 'Not computed'}",
             )
         )
     return lines
