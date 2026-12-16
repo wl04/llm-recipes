@@ -302,24 +302,31 @@ class LocalBundles:
     def verify(self, expected: str) -> Bundle:
         return self._read(self._root / check_sha256(expected), expected, _Layout.SEALED)
 
-    def is_unpublished(self, expected: str) -> bool:
-        """Prove absence for a reconciler that owns the digest claim and worker lock."""
+    def recover_publication(self, expected: str) -> Bundle | None:
+        """Confirm a durable publication or its absence under the digest claim and worker lock."""
         check_sha256(expected)
-        with _directory(self._root.parent) as parent:
+        with _directory(self._root.parent) as parent, ExitStack() as stack:
             self._check(parent)
             try:
                 root = os.open(self._root.name, _DIRECTORY, dir_fd=parent)
             except FileNotFoundError:
                 self._check(parent)
-                return True
+                return None
+            stack.callback(os.close, root)
+            self._check(parent, root)
+            _lock_publication(root, expected)
             try:
+                published = os.open(expected, _DIRECTORY, dir_fd=root)
+            except FileNotFoundError:
                 self._check(parent, root)
-                _lock_publication(root, expected)
-                absent = not _exists(root, expected)
-                self._check(parent, root)
-                return absent
-            finally:
-                os.close(root)
+                return None
+            stack.callback(os.close, published)
+            bundle = self.verify(expected)
+            # A visible rename may precede the original publisher's directory sync.
+            os.fsync(root)
+            self._check(parent, root)
+            _require_same(root, expected, published)
+            return bundle
 
     def ownership(self, bundle: Bundle) -> str | None:
         """Fingerprint a sealed tree for comparison with its publication receipt."""

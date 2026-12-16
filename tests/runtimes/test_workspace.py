@@ -1,3 +1,5 @@
+import errno
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -127,6 +129,44 @@ def test_reconcile_settles_packaged_registration_from_publication_evidence(
     if publication == "before":
         assert not app.store.roots.data.joinpath("bundles").exists()
         assert approve(app, review, "fresh-approval") != job
+
+
+def test_reconcile_retries_bundle_directory_sync_before_recording_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = launcher(None, False, authority=tmp_path / "authority", run=External())
+    store = app.store.initialize()
+    materials = app.materials(store)
+    ops = app.operations()
+    (release,) = workspace(app).family(next(iter(materials.runtime_families()))).releases
+    review = ops.preview(Request("runtimes.build", release.id), app.observe(Workspace.RUNTIMES))
+    job = approve(app, review, "starter")
+    assert app.jobs.claim(job, 1, "interrupted", review.digest)
+    assert app.jobs.begin(job, "interrupted", 0)
+    assert materials.packaged is not None
+    root = app.store.roots.data / "bundles"
+    published = root / release.runtime.bundle
+    sync = os.fsync
+
+    def fail_publication_sync(fd: int) -> None:
+        if published.exists() and os.path.samestat(os.fstat(fd), root.stat()):
+            raise OSError(errno.EIO, "Bundle directory sync failed")
+        sync(fd)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fsync", fail_publication_sync)
+        with pytest.raises(Problem) as publication:
+            materials.packaged.publish(release.runtime.family, release.runtime.bundle)
+        assert publication.value.reason == Reason.UNCERTAIN
+        assert published.is_dir()
+        pending = ops.reconcile(job, app.jobs.inspect_job(job).revision)
+
+    assert pending.state == JobState.UNCERTAIN
+    assert not app.profiles().catalog.list(Kind.RELEASE)
+
+    reconciled = ops.reconcile(job, pending.revision)
+    assert reconciled.state == JobState.BLOCKED
+    assert materials.release(release.id).source == published
 
 
 def test_preview_uses_native_pinned_build_without_any_models(tmp_path: Path) -> None:
