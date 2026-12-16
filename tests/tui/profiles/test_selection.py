@@ -18,6 +18,7 @@ from tests.instances.test_prepare import selected
 from tests.instances.test_providers import release
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import select, ui
+from tests.tui.waits import wait_for_profile
 
 
 def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
@@ -163,11 +164,7 @@ def test_save_refuses_replaced_gpu_with_same_claim_after_selection(
             finally:
                 resume_refresh.set()
 
-            expected = saved.id, str(saved.revision)
-            async with asyncio.timeout(5):
-                while (row := app.table.selected) is None or (row.key, row.revision) != expected:
-                    await pilot.pause()
-
+            await wait_for_profile(pilot, app, saved.id, saved.revision)
             assert saved.hardware == replacement
 
     asyncio.run(exercise())
