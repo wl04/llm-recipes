@@ -43,6 +43,8 @@ If a release is broken, stop promotion, warn users on the release page and link 
 
 ## Prepare and publish
 
+Use the [manual release workflow](release-workflow.md) to build, verify and attest a candidate, then create the tag and draft after approval. Publication is separate.
+
 1. **Prepare a PR.** Branch from `main` using the [issue workflow](project-instructions.md#issue-driven-development). Update the package version, regenerate affected locks with the pinned tools and prepare release notes. Do not maintain a permanent release branch. Require the up-to-date PR's `checks` aggregate and independent review.
 2. **Freeze the candidate.** After merge, record the full commit SHA on `main` and its successful `checks` run. Build from a clean checkout of that SHA, not a moving branch. Use the [kit builder](../scripts/build_release.py) with locked inputs. Retain the wheel, source distribution, offline kit, SHA-256 checksums and provenance attestations or signatures that users can verify independently. Keep verification sidecars outside the flat kit. Exclude model weights, runtime images and benchmark datasets.
 3. **Obtain candidate sign-off.** Complete the evidence below. Present the commit, proposed tag, exact artifact digests, manifest digest, verification instructions and known limits to the maintainer and record their sign-off. Stop on conflicting tags, incomplete evidence or any mismatch. Changes to the source or artifacts invalidate sign-off; repeat affected checks and the integrated gate.
