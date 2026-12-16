@@ -15,9 +15,8 @@ from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.models import Discover
 from tests.models.fixtures import gguf
-from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import settle
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
 
 def setup_models(tmp_path: Path) -> tuple[Launcher, Models, LauncherApp]:
@@ -35,17 +34,22 @@ def discovery(
     return Discover(ui.reads, ui.commands, models, backend.observe(Workspace.MODELS), remote=remote)
 
 
-@pytest.mark.parametrize("size", SIZES)
+def _discovery_root(tmp_path: Path) -> Path:
+    root = tmp_path / "models"
+    root.mkdir()
+    for name in ("a", "b"):
+        (root / f"{name}.gguf").write_bytes(gguf(name))
+    return root
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize("pointer", [False, True])
 def test_discover_reviews_only_checked_variants_after_navigation_and_return(
     tmp_path: Path, size: tuple[int, int], pointer: bool
 ) -> None:
     backend, models, ui = setup_models(tmp_path)
     ui.theme = "textual-light" if pointer else "textual-dark"
-    root = tmp_path / "models"
-    root.mkdir()
-    for name in ("a", "b"):
-        (root / f"{name}.gguf").write_bytes(gguf(name))
+    root = _discovery_root(tmp_path)
     first, second = models.inspect(root).variants
     calls = []
 
@@ -86,8 +90,7 @@ def test_discover_reviews_only_checked_variants_after_navigation_and_return(
             await pilot.press("escape")
             await settle(pilot)
             assert choices.selected == [selection_key(second)]
-            assert "1 selected" in rendered(ui)
-            check_bar(ui)
+            assert "1 selected" in check_bar(ui)
             if pointer:
                 assert await pilot.click("#discover-reference")
             else:
@@ -111,6 +114,43 @@ def test_discover_reviews_only_checked_variants_after_navigation_and_return(
             assert not choices.selected
             assert ui.screen is dialog
             assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", BREAKPOINTS)
+def test_discover_shows_variants_and_reference_review_at_breakpoints(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    ui.theme = "textual-light"
+    root = _discovery_root(tmp_path)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            dialog = discovery(backend, models, ui)
+            await ui.push_screen(dialog)
+            field = dialog.query_one(Input)
+            field.value = str(root)
+            await settle(pilot)
+            assert field.has_focus
+            check_bar(ui)
+            assert await pilot.click("#discover-scan")
+            await settle(pilot)
+            choices = dialog.query_one(SelectionList)
+            assert choices.has_focus
+            text = rendered(ui)
+            assert "a.gguf" in text
+            assert "b.gguf" in text
+            assert await pilot.click(choices, offset=(1, 1))
+            assert "1 selected" in check_bar(ui)
+            assert await pilot.click("#discover-reference")
+            await settle(pilot)
+            assert isinstance(ui.screen, ReviewScreen)
+            assert "b.gguf" in check_bar(ui)
+            assert ui.screen.query_one("#review-reference").display
 
     asyncio.run(exercise())
 

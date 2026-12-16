@@ -5,32 +5,35 @@ import pytest
 from textual.widgets import Input
 
 from llm_recipes.application.catalog import Kind, Resource
-from llm_recipes.application.contracts import JobState, Request, Workspace
+from llm_recipes.application.contracts import JobState, Request, Snapshot, Workspace
+from llm_recipes.bootstrap import Launcher
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import Dialog
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
 from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf
-from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import settle
 from tests.tui.models.test_discover import setup_models
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
 
-@pytest.mark.parametrize("size", SIZES)
+def _registered_variants(backend: Launcher, root: Path) -> Snapshot:
+    root.mkdir()
+    for name in ("one", "two"):
+        (root / name).write_bytes(gguf(name))
+    job = approve(backend, preview(backend, Request("models.add", str(root))), "add")
+    assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
+    return backend.observe(Workspace.MODELS)
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize("pointer", [False, True])
 def test_artifacts_returns_to_exact_chosen_variant_after_new_profile(
     tmp_path: Path, size: tuple[int, int], pointer: bool
 ) -> None:
     backend, models, ui = setup_models(tmp_path)
     ui.theme = "textual-light" if pointer else "textual-dark"
-    root = tmp_path / "local"
-    root.mkdir()
-    for name in ("one", "two"):
-        (root / name).write_bytes(gguf(name))
-    job = approve(backend, preview(backend, Request("models.add", str(root))), "add")
-    assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
-    snapshot = backend.observe(Workspace.MODELS)
+    snapshot = _registered_variants(backend, tmp_path / "local")
     (row,) = snapshot.rows
     created: list[str] = []
 
@@ -45,8 +48,7 @@ def test_artifacts_returns_to_exact_chosen_variant_after_new_profile(
             dialog = Artifacts(ui.reads, ui.commands, models, snapshot, row, editor)
             await ui.push_screen(dialog)
             await settle(pilot)
-            check_bar(ui)
-            assert "2 variants" in rendered(ui)
+            assert "2 variants" in check_bar(ui)
             await pilot.press("n")
             assert not created
             if pointer:
@@ -66,8 +68,7 @@ def test_artifacts_returns_to_exact_chosen_variant_after_new_profile(
                 await pilot.press("enter")
             await settle(pilot)
             assert target.key in str(dialog.body.content)
-            assert "F32" in rendered(ui)
-            check_bar(ui)
+            assert "F32" in check_bar(ui)
             if pointer:
                 assert await pilot.click("#artifacts-new")
             else:
@@ -79,6 +80,50 @@ def test_artifacts_returns_to_exact_chosen_variant_after_new_profile(
             assert ui.screen is dialog
             assert target.key in str(dialog.body.content)
             assert not models.catalog.list(Kind.PROFILE)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", BREAKPOINTS)
+def test_artifacts_shows_variant_picker_and_selected_files_at_breakpoints(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    snapshot = _registered_variants(backend, tmp_path / "local")
+    (row,) = snapshot.rows
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            assert ui.commands
+            dialog = Artifacts(
+                ui.reads,
+                ui.commands,
+                models,
+                snapshot,
+                row,
+                lambda key: Dialog("details", text=key),
+            )
+            await ui.push_screen(dialog)
+            await settle(pilot)
+            assert "2 variants" in check_bar(ui)
+            assert await pilot.click("#artifacts-select")
+            await settle(pilot)
+            picker = ui.screen
+            assert isinstance(picker, ResourcePicker)
+            assert picker.choices.has_focus
+            text = rendered(ui)
+            assert "one / Registered" in text
+            assert "two / Registered" in text
+            assert await pilot.click("#picker-choose")
+            await settle(pilot)
+            assert ui.screen is dialog
+            text = check_bar(ui)
+            assert "Selected:" in text
+            assert "F32" in text
+            assert "Files and shards: 1" in text
+            assert dialog.query_one("#artifacts-new").display
 
     asyncio.run(exercise())
 

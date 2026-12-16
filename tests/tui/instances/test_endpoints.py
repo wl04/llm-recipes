@@ -9,7 +9,7 @@ from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
 from tests.tui.instances.services import Services
 from tests.tui.reviews.test_review import Planner
-from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
 BINDING = Row(
     "endpoint-key",
@@ -53,7 +53,7 @@ def plan(operation: str) -> Review:
     )
 
 
-@pytest.mark.parametrize("size", [*PRINCIPAL, (110, 28), (100, 26), (160, 45)])
+@pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
 def test_release_reviews_reserved_service_and_returns_from_job_when_no_instances(
     size: tuple[int, int],
 ) -> None:
@@ -63,18 +63,17 @@ def test_release_reviews_reserved_service_and_returns_from_job_when_no_instances
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test(size=size) as pilot:
             await pilot.press("alt+4")
-            assert "No instances" in rendered(app)
-            check_bar(app)
+            assert "No instances" in check_bar(app)
             await pilot.click("#shell-endpoints")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
-            assert "Pi / coding" in rendered(app)
-            assert "a" * 64 in rendered(app)
-            check_bar(app)
+            screen = check_bar(app)
+            assert "Pi / coding" in screen
+            assert "a" * 64 in screen
             await pilot.click("#endpoints-release")
             assert app.focused is app.screen.query_one("#review-back")
-            assert "Update Pi binding" in rendered(app)
+            assert "Update Pi binding" in check_bar(app)
             assert planner.previews == [
                 (
                     Request("endpoints.release", BINDING.key, (("revision", "rev-A"),)),
@@ -82,7 +81,6 @@ def test_release_reviews_reserved_service_and_returns_from_job_when_no_instances
                 )
             ]
             assert not planner.approvals
-            check_bar(app)
             await pilot.click("#review-release")
             await app.workers.wait_for_complete()
             await pilot.press("j")

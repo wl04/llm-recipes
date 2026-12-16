@@ -51,6 +51,7 @@ def test_prepare_refuses_a_different_saved_revision_from_the_selected_profile(
     assert not any(j.review.operation == "prepare" for j in backend.jobs.recent())
 
 
+@pytest.mark.integration
 def test_profile_refresh_tracks_active_preparation_only_for_this_revision(tmp_path: Path) -> None:
     backend, profile = selected(tmp_path, External())
     job = approve(backend, preview(backend, Request("prepare", profile.id)), "prepare")
@@ -97,6 +98,7 @@ def test_prepare_completion_restores_start_without_a_second_admission(tmp_path: 
     assert len([j for j in backend.jobs.recent() if j.review.operation == "prepare"]) == 1
 
 
+@pytest.mark.integration
 def test_profile_requires_full_preparation_after_successful_image_only_retry(
     tmp_path: Path,
 ) -> None:

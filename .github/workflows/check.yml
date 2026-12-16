@@ -9,7 +9,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  checks:
+  lanes:
+    name: ${{ matrix.lane }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ["fast", "integration", "tui-services", "tui-resources", "tui-controls", "layout", "distribution"]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -26,5 +31,18 @@ jobs:
           python -m venv "$RUNNER_TEMP/builder"
           "$RUNNER_TEMP/builder/bin/python" -m pip install --only-binary=:all: uv==0.11.20
           echo "$RUNNER_TEMP/builder/bin" >> "$GITHUB_PATH"
-      - name: Validate source and installed distribution
-        run: bash scripts/check.sh
+      - name: Run CPU checks
+        env:
+          LANE: ${{ matrix.lane }}
+        run: bash scripts/check.sh "$LANE"
+
+  checks:
+    needs: lanes
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all lanes
+        env:
+          RESULT: ${{ needs.lanes.result }}
+        run: test "$RESULT" = success

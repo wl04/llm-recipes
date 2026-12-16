@@ -194,6 +194,7 @@ def test_shell_reviews_exact_history_scope_without_removing_records(tmp_path: Pa
     assert backend.jobs.history() == before
 
 
+@pytest.mark.integration
 def test_export_rejects_another_fingerprint_even_for_a_valid_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

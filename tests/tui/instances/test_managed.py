@@ -10,7 +10,7 @@ from textual.pilot import Pilot
 from textual.widgets import Static
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import Job, JobState, Workspace
+from llm_recipes.application.contracts import InstanceKey, Job, JobState, Workspace
 from llm_recipes.application.instances.examples import examples
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.infrastructure.processes import Result
@@ -18,8 +18,7 @@ from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External
 from tests.instances.test_cli import call
 from tests.instances.test_lifecycle import prepared, start
-from tests.tui.instances.test_lifecycle import SIZES
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
 
 def interface(backend: Launcher) -> LauncherApp:
@@ -64,15 +63,56 @@ def check_examples(body: Static) -> None:
     assert "local-api" in python
 
 
-@pytest.mark.parametrize("size", SIZES)
+def launch_then_edit_profile(tmp_path: Path, run: External) -> tuple[Launcher, InstanceKey, str]:
+    backend, profile = prepared(tmp_path, run)
+    instance = start(backend, profile)
+    backend.profiles().edit(profile.id, 1, replace(profile.draft, served_id="new-id"))
+    return backend, instance, profile.id
+
+
+def check_logs(ui: LauncherApp, profile_id: str) -> None:
+    assert ui.screen.id == "logs"
+    screen = check_bar(ui)
+    assert "loading" in screen
+    assert "ready" in screen
+    assert "127.0.0.1:5190" in screen
+    assert f"Launch: {profile_id} r1" in screen
+    assert "Following" in screen
+
+
+async def check_connection(ui: LauncherApp, pilot: Pilot[None]) -> None:
+    assert ui.screen.id == "connect"
+    screen = rendered(ui)
+    assert "http://127.0.0.1:5190/v1" in screen
+    assert "API model ID: local-api" in screen
+    assert "new-id" not in screen
+    assert "Context: 8192 / Output limit: unknown" in screen
+    assert "streaming: configured" in screen
+    assert "curl -q" in screen
+    check_examples(ui.screen.query_one("#connection-values", Static))
+    await pilot.press("end")
+    await pilot.pause()
+    assert "api.request('POST'" in check_bar(ui)
+
+
+def check_stop_review(ui: LauncherApp, instance: InstanceKey) -> None:
+    assert ui.screen.id == "review"
+    assert ui.focused is ui.screen.query_one("#review-back")
+    screen = check_bar(ui)
+    assert instance.container in screen
+    assert instance.endpoint in screen
+    assert instance.daemon in screen
+    assert "Stop instance" in screen
+    assert "No work submitted" in screen
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize("pointer", [False, True])
 def test_instances_preserve_launch_through_logs_connect_and_reviewed_stop_after_profile_edit(
     tmp_path: Path, size: tuple[int, int], pointer: bool
 ) -> None:
     run = External()
-    backend, profile = prepared(tmp_path, run)
-    instance = start(backend, profile)
-    backend.profiles().edit(profile.id, 1, replace(profile.draft, served_id="new-id"))
+    backend, instance, profile_id = launch_then_edit_profile(tmp_path, run)
     (launch,) = backend.observe(Workspace.INSTANCES).rows
     assert launch.key == instance.key
     ui = interface(backend)
@@ -89,14 +129,7 @@ def test_instances_preserve_launch_through_logs_connect_and_reviewed_stop_after_
             check_bar(ui)
 
             await activate(pilot, pointer, "#shell-logs", "enter")
-            assert ui.screen.id == "logs"
-            screen = rendered(ui)
-            assert "loading" in screen
-            assert "ready" in screen
-            assert "127.0.0.1:5190" in screen
-            assert f"Launch: {profile.id} r1" in screen
-            assert "Following" in screen
-            check_bar(ui)
+            check_logs(ui, profile_id)
             await activate(pilot, pointer, "#logs-pause", "p")
             assert "Paused" in rendered(ui)
             await activate(pilot, pointer, "#logs-follow", "f")
@@ -108,32 +141,12 @@ def test_instances_preserve_launch_through_logs_connect_and_reviewed_stop_after_
             assert run.processes[instance.container].status == "running"
 
             await activate(pilot, pointer, "#shell-connect", "c")
-            assert ui.screen.id == "connect"
-            screen = rendered(ui)
-            assert "http://127.0.0.1:5190/v1" in screen
-            assert "API model ID: local-api" in screen
-            assert "new-id" not in screen
-            assert "Context: 8192 / Output limit: unknown" in screen
-            assert "streaming: configured" in screen
-            assert "curl -q" in screen
-            check_examples(ui.screen.query_one("#connection-values", Static))
-            await pilot.press("end")
-            await pilot.pause()
-            assert "api.request('POST'" in rendered(ui)
-            check_bar(ui)
+            await check_connection(ui, pilot)
             await activate(pilot, pointer, "#connect-back", "escape")
             assert ui.table.selected == launch
 
             await activate(pilot, pointer, "#shell-stop", "s")
-            assert ui.screen.id == "review"
-            assert ui.focused is ui.screen.query_one("#review-back")
-            screen = rendered(ui)
-            assert instance.container in screen
-            assert instance.endpoint in screen
-            assert instance.daemon in screen
-            assert "Stop instance" in screen
-            assert "No work submitted" in screen
-            check_bar(ui)
+            check_stop_review(ui, instance)
             assert not stops(backend)
             await activate(pilot, pointer, "#review-stop", "tab", "enter")
             (job,) = stops(backend)
@@ -153,10 +166,43 @@ def test_instances_preserve_launch_through_logs_connect_and_reviewed_stop_after_
             assert ui.table.snapshot.fresh
             assert not ui.table.snapshot.problem
             assert not ui.table.snapshot.rows
-            assert "No instances" in rendered(ui)
-            assert "Select a row" not in rendered(ui)
+            screen = rendered(ui)
+            assert "No instances" in screen
+            assert "Select a row" not in screen
 
     asyncio.run(exercise())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", BREAKPOINTS)
+def test_instances_show_launch_details_and_safe_stop_review_at_breakpoints(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    run = External()
+    backend, instance, profile_id = launch_then_edit_profile(tmp_path, run)
+    ui = interface(backend)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await pilot.press("alt+4")
+            await settle(pilot)
+            launch = ui.table.selected
+            assert launch is not None
+            assert launch.key == instance.key
+            check_bar(ui)
+            await activate(pilot, False, "#shell-logs", "enter")
+            check_logs(ui, profile_id)
+            await activate(pilot, False, "#logs-back", "escape")
+            assert ui.table.selected == launch
+            assert ui.focused is ui.table or ui.focused is ui.query_one("#shell-logs")
+            await activate(pilot, False, "#shell-connect", "c")
+            await check_connection(ui, pilot)
+            await activate(pilot, False, "#shell-stop", "escape", "s")
+            check_stop_review(ui, instance)
+            assert not stops(backend)
+
+    asyncio.run(exercise())
+    assert "stop" not in run.effects
 
 
 def test_logs_refresh_paused_launch_only_on_explicit_request_after_resize(tmp_path: Path) -> None:
@@ -183,17 +229,20 @@ def test_logs_refresh_paused_launch_only_on_explicit_request_after_resize(tmp_pa
             assert ui.screen.id == "guard"
             await pilot.resize_terminal(80, 24)
             await settle(pilot)
-            assert "Paused" in rendered(ui)
-            assert "Ready" in rendered(ui)
+            screen = rendered(ui)
+            assert "Paused" in screen
+            assert "Ready" in screen
             await pilot.press("r")
             await settle(pilot)
-            assert "Exited" in rendered(ui)
-            assert "Paused" in rendered(ui)
+            screen = rendered(ui)
+            assert "Exited" in screen
+            assert "Paused" in screen
             assert "stop" not in run.effects
 
     asyncio.run(exercise())
 
 
+@pytest.mark.layout
 def test_stop_blocks_covered_confirmation_when_terminal_shrinks(tmp_path: Path) -> None:
     run = External()
     backend, profile = prepared(tmp_path, run)
@@ -230,6 +279,7 @@ def test_stop_blocks_covered_confirmation_when_terminal_shrinks(tmp_path: Path) 
     asyncio.run(exercise())
 
 
+@pytest.mark.integration
 def test_examples_omit_commands_when_loopback_url_or_model_id_is_unsafe(tmp_path: Path) -> None:
     backend, profile = prepared(tmp_path, External())
     instance = start(backend, profile)

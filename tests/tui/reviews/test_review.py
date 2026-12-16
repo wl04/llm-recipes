@@ -21,7 +21,7 @@ from llm_recipes.domain.contracts import Problem, Reason, Review, Step, canonica
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
 from tests.tui.jobs.test_detail import Jobs
-from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
 
 class Planner(Jobs):
@@ -119,7 +119,8 @@ class Planner(Jobs):
         return super().inspect_job(job_id)
 
 
-@pytest.mark.parametrize("size", [*PRINCIPAL, (110, 28), (100, 26), (160, 45)])
+@pytest.mark.layout
+@pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
 def test_prepare_shows_exact_material_without_approval_at_supported_sizes(
     size: tuple[int, int],
 ) -> None:
@@ -137,8 +138,7 @@ def test_prepare_shows_exact_material_without_approval_at_supported_sizes(
 
             assert planner.previews == [(Request("prepare", "p2"), planner.current)]
             assert app.screen.id == "review"
-            check_bar(app)
-            screen = rendered(app)
+            screen = check_bar(app)
             for label in (
                 "p2",
                 "[bold]visible",
@@ -217,8 +217,9 @@ def test_approve_requires_new_decision_when_revalidation_changes_material() -> N
             await app.workers.wait_for_complete()
             await pilot.pause()
 
-            assert "Review changed" in rendered(app)
-            assert "Approve preparation" not in rendered(app)
+            screen = rendered(app)
+            assert "Review changed" in screen
+            assert "Approve preparation" not in screen
             await pilot.click(offset=point)
             assert len(planner.approvals) == 1
             assert not planner.receipt

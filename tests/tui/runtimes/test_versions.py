@@ -17,7 +17,7 @@ from tests.instances.external import External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import install
 from tests.runtimes.test_workspace import release_row, workspace
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
 
 @asynccontextmanager
@@ -37,18 +37,42 @@ async def versions(
         yield app, pilot
 
 
-@pytest.mark.parametrize("size", [(80, 24), (100, 26), (110, 28), (120, 30), (160, 45)])
-@pytest.mark.parametrize("theme", ["textual-dark", "textual-light"])
-def test_build_reviews_exact_bundle_without_models(
-    tmp_path: Path, size: tuple[int, int], theme: str
-) -> None:
-    run = External()
+def runtime_without_models(tmp_path: Path, run: External) -> Launcher:
     backend = launcher(
         None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run
     )
     backend.store.initialize()
     install(backend, tmp_path / "source")
+    return backend
+
+
+def check_selected_version(app: LauncherApp, bundle: str) -> None:
+    text = check_bar(app)
+    assert bundle in text
+    assert "No profiles" in text
+
+
+async def check_build_review(app: LauncherApp, pilot: Pilot[None], bundle: str) -> None:
+    assert app.focused is app.screen.query_one("#review-back")
+    text = check_bar(app)
+    assert "Approve build only" in text
+    assert bundle in text
+    await pilot.press("shift+tab", "end")
+    effects = rendered(app)
+    assert "pull-base" in effects
+    assert "build-image" in effects
+    assert "Transfer: unknown" in effects
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True])
+def test_build_reviews_exact_bundle_without_models(
+    tmp_path: Path, size: tuple[int, int], pointer: bool
+) -> None:
+    run = External()
+    backend = runtime_without_models(tmp_path, run)
     release = release_row(workspace(backend))
+    theme = "textual-light" if pointer else "textual-dark"
 
     async def run_ui() -> None:
         async with versions(backend, size, theme) as (app, pilot):
@@ -56,28 +80,57 @@ def test_build_reviews_exact_bundle_without_models(
             await pilot.press("i", "b", "g", "y")
             assert app.screen.id == "versions"
             assert "Choose version" in rendered(app)
-            assert await pilot.click("#versions-select")
-            await pilot.press("escape")
+            if pointer:
+                assert await pilot.click("#versions-select")
+                assert await pilot.click("#picker-back")
+            else:
+                await pilot.press("v", "escape")
             assert "Build only…" not in rendered(app)
-            await pilot.press("v", "enter", "r")
-            check_bar(app)
-            assert release.runtime.bundle in rendered(app)
-            assert "No profiles" in rendered(app)
-            assert await pilot.click("#versions-build")
+            if pointer:
+                assert await pilot.click("#versions-select")
+                assert await pilot.click("#picker-choose")
+            else:
+                await pilot.press("v", "enter")
+            await pilot.press("r")
+            check_selected_version(app, release.runtime.bundle)
+            if pointer:
+                assert await pilot.click("#versions-build")
+            else:
+                await pilot.press("b")
             await pilot.pause()
-            check_bar(app)
-            text = rendered(app)
-            assert "Approve build only" in text
-            assert release.runtime.bundle in text
-            await pilot.press("shift+tab", "end")
-            effects = rendered(app)
-            assert "pull-base" in effects
-            assert "build-image" in effects
-            assert "Transfer: unknown" in effects
+            await check_build_review(app, pilot, release.runtime.bundle)
             await pilot.press("escape", "?", "escape")
             assert release.runtime.bundle in rendered(app)
-            await pilot.press("escape")
+            if pointer:
+                assert await pilot.click("#versions-back")
+            else:
+                await pilot.press("escape")
             assert len(app.screen_stack) == 1
+
+    asyncio.run(run_ui())
+    assert not run.effects
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", BREAKPOINTS)
+def test_versions_show_exact_bundle_and_scrollable_build_effects_at_breakpoints(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    run = External()
+    backend = runtime_without_models(tmp_path, run)
+    release = release_row(workspace(backend))
+
+    async def run_ui() -> None:
+        async with versions(backend, size, "textual-light") as (app, pilot):
+            check_bar(app)
+            assert "Choose version" in rendered(app)
+            await pilot.press("v")
+            assert app.focused is app.screen.query_one(OptionList)
+            assert release.runtime.release in rendered(app)
+            await pilot.press("enter")
+            check_selected_version(app, release.runtime.bundle)
+            await pilot.press("b")
+            await check_build_review(app, pilot, release.runtime.bundle)
 
     asyncio.run(run_ui())
     assert not run.effects
