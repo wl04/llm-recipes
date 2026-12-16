@@ -3,9 +3,10 @@
 import math
 import re
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import BinaryIO
 
+from llm_recipes.application.models.naming import Reported, reported_text
 from llm_recipes.domain.contracts import Options, Problem, Reason, Scalar
 from llm_recipes.domain.json_input import document, fields
 
@@ -53,6 +54,7 @@ class Header:
     shard: int = 0
     count: int = 1
     metadata: Options = ()
+    reported: Reported = field(default_factory=Reported)
 
 
 def invalid() -> Problem:
@@ -242,7 +244,13 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
         span = (shard, dtype, data_start + offset, length, *shape)
         selected[f"strata.expert.{name}"] = ":".join(map(str, span))
     facts = tuple(sorted(selected.items()))
-    return Header("gguf", tuple(sorted(names)), tuple(sorted(types)), arch, shard, total, facts)
+    reported = Reported(
+        reported_text(metadata.get("general.name")),
+        reported_text(metadata.get("general.quantized_by")),
+    )
+    return Header(
+        "gguf", tuple(sorted(names)), tuple(sorted(types)), arch, shard, total, facts, reported
+    )
 
 
 def inspect_header(stream: BinaryIO, size: int) -> Header | None:

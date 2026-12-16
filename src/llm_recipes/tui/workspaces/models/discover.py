@@ -7,12 +7,14 @@ from pathlib import Path
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input, SelectionList, Static
 
 from llm_recipes.application.contracts import Request, Snapshot
 from llm_recipes.application.models import Scan, Variant
 from llm_recipes.application.models.local import observed, selection_key
+from llm_recipes.application.models.naming import CandidateName, reported_text
+from llm_recipes.application.models.naming import Discovery as LocalDiscovery
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.domain.contracts import Problem, Reason
@@ -28,19 +30,22 @@ from llm_recipes.tui.workspaces.models.selection import Selection, inventory
 
 @dataclass(frozen=True)
 class Candidates:
-    scan: Scan
+    local: LocalDiscovery
     keys: tuple[str, ...]
 
 
 type Discovery = Candidates | tuple[PinnedFile, ...]
 
 
-def _label(variant: Variant) -> Text:
-    quantization = ", ".join(variant.quantization) or "unknown quantization"
+def _label(variant: Variant, name: CandidateName) -> Text:
+    details = name.variant.name
+    if name.variant.preparer:
+        details += f" / Reported preparer: {name.variant.preparer}"
+    size = sum(file.size for file in variant.files)
     return Text(
         plain(
-            f"{variant.files[0].name} / {variant.format} / {variant.architecture or 'unknown'} / "
-            f"{quantization} / {sum(file.size for file in variant.files)} B"
+            f"{variant.files[0].name} / {details} / {variant.format} / "
+            f"{variant.architecture or 'unknown'} / {size} B"
         )
     )
 
@@ -50,13 +55,14 @@ def _inspect(models: Models, path: Path, remote: bool) -> Discovery:
         raise Problem(Reason.INVALID, "Enter an absolute local path")
     if remote:
         return models.manifest(path)
-    scan = models.inspect(path)
+    local = models.discover(path)
+    scan = local.scan
     if scan.source != str(path):
         raise Problem(Reason.CHANGED, "Source changed. Inspect again.")
     keys = tuple(selection_key(v) for v in scan.variants)
     if len(keys) != len(set(keys)):
         raise Problem(Reason.INVALID, "Ambiguous variants. Select a narrower source.")
-    return Candidates(scan, keys)
+    return Candidates(local, keys)
 
 
 class Discover(Inspection[Discovery]):
@@ -68,6 +74,9 @@ class Discover(Inspection[Discovery]):
     }
     Discover SelectionList { height: 1fr; background: $surface; }
     Discover SelectionList:focus > .option-list--option-highlighted { text-style: bold reverse; }
+    Discover #model-naming { height: 3; }
+    Discover #model-naming Static { width: 14; height: 3; content-align: left middle; }
+    Discover #model-display-name { width: 1fr; }
     Discover VerticalScroll { height: 2fr; }
     """
 
@@ -86,9 +95,13 @@ class Discover(Inspection[Discovery]):
         super().__init__("discover", reads, snapshot.offline, self.query_source(), self.show_source)
         self.commands = commands
         self.snapshot = snapshot
-        self.path = Input(placeholder="Absolute path")
+        self.path = Input(placeholder="Absolute path", id="discovery-path")
         self.variants = SelectionList[str](compact=True)
         self.variants.display = False
+        self.name_field = Input(placeholder="Display name", id="model-display-name")
+        self.naming = Horizontal(Static("Display name"), self.name_field, id="model-naming")
+        self.naming.display = False
+        self.suggestion = ""
         self.discovery: Discovery | None = None
         self.changed = False
         self.viewport = VerticalScroll(self.body)
@@ -103,23 +116,36 @@ class Discover(Inspection[Discovery]):
             )
             yield self.path
             yield self.variants
+            yield self.naming
             yield self.viewport
             yield self.bar
 
-    def on_input_changed(self) -> None:
-        if self.active and self.path.value != self.source:
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if not self.active:
+            return
+        if event.input is self.path and self.path.value != self.source:
             self.reads.stop()
             self.source = ""
             self.reset_source()
             self.instructions()
+        elif (
+            event.input is self.name_field
+            and self.naming.display
+            and "scan" in self.context.actions
+        ):
+            self.show_selection()
 
     def on_input_submitted(self) -> None:
-        self.dispatch(lookup("discover.scan"))
+        if self.path.has_focus:
+            self.dispatch(lookup("discover.scan"))
 
     def reset_source(self) -> None:
         self.discovery = None
         self.variants.clear_options()
         self.variants.display = False
+        self.naming.display = False
+        self.name_field.value = ""
+        self.suggestion = ""
         self.changed = False
         self.viewport.scroll_to(y=0, animate=False)
 
@@ -129,7 +155,7 @@ class Discover(Inspection[Discovery]):
             "Public HTTPS only. No credentials or gated sources. Inspection never downloads.\n"
             "Runtime and GPU fit may be unknown until acquisition."
             if self.remote
-            else "Reference external files: read-only, no copy. Keep the source available.\n"
+            else "Register in place: read-only, no copy. Keep the source available.\n"
             "Copy into managed storage: needs space for files not already cached.\n"
             "Neither option takes ownership of your originals."
         )
@@ -191,8 +217,10 @@ class Discover(Inspection[Discovery]):
             cursor = old[index] if index is not None else None
             self.variants.clear_options()
             self.variants.add_options(
-                (_label(v), key, key in selected)
-                for key, v in zip(keys, result.scan.variants, strict=True)
+                (_label(v, name), key, key in selected)
+                for key, v, name in zip(
+                    keys, result.local.scan.variants, result.local.names, strict=True
+                )
             )
             self.variants.display = bool(keys)
             if keys:
@@ -209,8 +237,13 @@ class Discover(Inspection[Discovery]):
         result = self.discovery
         if not isinstance(result, Candidates):
             return
-        scan = result.scan
+        scan = result.local.scan
         selected = set(self.variants.selected)
+        self.naming.display = bool(result.keys)
+        if self.name_field.value == self.suggestion:
+            indices = tuple(i for i, key in enumerate(result.keys) if key in selected)
+            self.suggestion = result.local.display_name(indices)
+            self.name_field.value = self.suggestion
         count = len(scan.variants)
         lines = [f"{count} complete variants / {scan.duplicate_bytes} B duplicate data"]
         lines.extend(f"Excluded: {plain(reason)}" for reason in scan.blockers)
@@ -224,7 +257,10 @@ class Discover(Inspection[Discovery]):
             total = sum(file.size for file in files)
             unit = "file" if len(files) == 1 else "files"
             lines.append(f"Selected: {len(files)} {unit} / {total} B / copy needs up to {total} B")
-            actions += ("reference", "copy")
+            if reported_text(self.name_field.value):
+                actions += ("reference", "copy")
+            else:
+                lines.append("Enter a valid display name before reviewing registration.")
         else:
             files = ()
         lines.extend(
@@ -275,10 +311,14 @@ class Discover(Inspection[Discovery]):
         if not result or self.source != self.path.value:
             return
         if isinstance(result, Candidates):
-            if not self.variants.selected:
+            name = reported_text(self.name_field.value)
+            if not self.variants.selected or name is None:
                 return
             selection = Selection.local(
-                result.scan, self.variants.selected, copy=item.id == "discover.copy"
+                result.local.scan,
+                self.variants.selected,
+                copy=item.id == "discover.copy",
+                name=name,
             )
         else:
             if item.id == "discover.pin":

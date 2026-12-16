@@ -7,6 +7,7 @@ from textual.widgets import Input
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import JobState, Request, Snapshot, Workspace
 from llm_recipes.bootstrap import Launcher
+from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import Dialog
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
@@ -24,6 +25,50 @@ def _registered_variants(backend: Launcher, root: Path) -> Snapshot:
     job = approve(backend, preview(backend, Request("models.add", str(root))), "add")
     assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
     return backend.observe(Workspace.MODELS)
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_rename_updates_selected_model_without_available_source(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, models, _ = setup_models(tmp_path)
+    ui = LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        profiles=backend.editor(),
+        runtimes=backend.runtimes(),
+    )
+    root = tmp_path / "local"
+    (row,) = _registered_variants(backend, root).rows
+    root.rename(tmp_path / "disconnected")
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            assert ui.table.selected
+            assert ui.table.selected.key == row.key
+            await pilot.press("ctrl+u")
+            await settle(pilot)
+            assert "Rename model" in rendered(ui)
+            field = ui.screen.query_one(Input)
+            assert field.has_focus
+            assert field.value == "local"
+            field.value = "Lab rename"
+            await settle(pilot)
+            if size[0] == 80:
+                assert await pilot.click("#rename-confirm")
+            else:
+                await pilot.press("ctrl+s")
+            await settle(pilot)
+            assert "Lab rename" in rendered(ui)
+            assert ui.table.selected
+            assert ui.table.selected.key == row.key
+
+    asyncio.run(exercise())
+    assert models.catalog.get(row.key).label == "Lab rename"
+    assert len(backend.jobs.recent()) == 1
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)

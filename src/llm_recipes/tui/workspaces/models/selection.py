@@ -26,11 +26,15 @@ class Selection:
     proof: str = ""
 
     @classmethod
-    def local(cls, scan: Scan, keys: list[str], *, copy: bool) -> Selection:
+    def local(
+        cls, scan: Scan, keys: list[str], *, copy: bool, name: str | None = None
+    ) -> Selection:
         if not keys:
             raise Problem(Reason.INVALID, "Check at least one variant")
         chosen = select(scan, tuple(keys))
         options: Options = (("variants", canonical(sorted(keys))),)
+        if name is not None:
+            options += (("display_name", name),)
         request = Request("models.copy" if copy else "models.add", scan.source, options)
         return cls(request, observed(chosen), digest(asdict(chosen)))
 
@@ -44,7 +48,9 @@ class Selection:
                 f"Managed storage: up to {total} B of payload. Only listed transfers need space.\n"
                 "Reuse preserves ownership. No source changes or overwrites."
             )
-        return f"{effect}\n{inventory(self.files)}"
+        name = dict(self.request.options).get("display_name")
+        heading = f"Display name: {plain(name)}\n" if name else ""
+        return f"{heading}{effect}\n{inventory(self.files)}"
 
     def guard(self, review: Review) -> None:
         operation = self.request.operation

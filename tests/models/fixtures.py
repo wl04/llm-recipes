@@ -18,9 +18,10 @@ def gguf(
     dtype: int = 0,
     elements: int = 4,
     payload: int | None = None,
+    metadata: tuple[tuple[str, str], ...] = (),
 ) -> bytes:
     header = (
-        struct.pack("<4sIQQ", b"GGUF", 3, 1, 4)
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 4 + len(metadata))
         + _text("general.architecture")
         + struct.pack("<I", 8)
         + _text(architecture)
@@ -31,6 +32,7 @@ def gguf(
         + struct.pack("<IH", 2, shard)
         + _text("split.count")
         + struct.pack("<IH", 2, count)
+        + b"".join(_text(key) + struct.pack("<I", 8) + _text(value) for key, value in metadata)
         + _text(tensor)
         + struct.pack("<IQIQ", 1, elements, dtype, 0)
     )

@@ -37,6 +37,7 @@ flowchart LR
     v_quit["Quit"]
     v_reconcile["Reconcile"]
     v_remove["Remove"]
+    v_rename["Rename"]
     v_results["Results"]
     v_review["Review"]
     v_runtimes["Runtimes"]
@@ -61,7 +62,7 @@ flowchart LR
     v_discover -->|"Review download…"| v_review
     v_discover -->|"? Help"| v_help
     v_discover -->|"More…"| v_more
-    v_discover -->|"Reference external files…"| v_review
+    v_discover -->|"Register in place…"| v_review
     v_duplicate -->|"? Help"| v_help
     v_duplicate -->|"More…"| v_more
     v_editor -->|"Add model…"| v_discover
@@ -100,6 +101,8 @@ flowchart LR
     v_portable -->|"Open draft"| v_editor
     v_remove -->|"? Help"| v_help
     v_remove -->|"More…"| v_more
+    v_rename -->|"? Help"| v_help
+    v_rename -->|"More…"| v_more
     v_results -->|"? Help"| v_help
     v_results -->|"More…"| v_more
     v_results -->|"Choose report…"| v_picker
@@ -135,6 +138,7 @@ flowchart LR
     v_shell -->|"Profiles"| v_profiles
     v_shell -->|"Quit…"| v_quit
     v_profiles -->|"Remove profile…"| v_remove
+    v_models -->|"Rename…"| v_rename
     v_jobs -->|"Results…"| v_results
     v_shell -->|"Runtimes"| v_runtimes
     v_profiles -->|"Start…"| v_review
@@ -277,6 +281,7 @@ flowchart LR
 | guard | restore | quit |
 | guard | restore | reconcile |
 | guard | restore | remove |
+| guard | restore | rename |
 | guard | restore | results |
 | guard | restore | review |
 | guard | restore | runtimes |
@@ -302,6 +307,7 @@ flowchart LR
 | help | help.back | portable |
 | help | help.back | profiles |
 | help | help.back | remove |
+| help | help.back | rename |
 | help | help.back | results |
 | help | help.back | review |
 | help | help.back | runtimes |
@@ -384,6 +390,7 @@ flowchart LR
 | models | shell.more | more |
 | models | shell.profiles | profiles |
 | models | shell.quit | quit |
+| models | shell.rename | rename |
 | models | shell.runtimes | runtimes |
 | models | shell.variants | artifacts |
 | monitor | monitor.back | instances |
@@ -405,6 +412,7 @@ flowchart LR
 | more | more.back | portable |
 | more | more.back | profiles |
 | more | more.back | remove |
+| more | more.back | rename |
 | more | more.back | results |
 | more | more.back | runtimes |
 | more | more.back | versions |
@@ -461,6 +469,10 @@ flowchart LR
 | remove | remove.help | help |
 | remove | remove.more | more |
 | remove | resize | guard |
+| rename | rename.back | models |
+| rename | rename.help | help |
+| rename | rename.more | more |
+| rename | resize | guard |
 | results | resize | guard |
 | results | results.back | job |
 | results | results.back | jobs |

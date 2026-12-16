@@ -46,7 +46,7 @@
 | discover.help | ? Help | discover | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | discover.more | More… | discover | dialog | ctrl+o | more | more | origin | Back |
 | discover.pin | Save projector pin | discover | form | ctrl+k | secondary | pin | stay | Check selection |
-| discover.reference | Reference external files… | discover | form | ctrl+e | secondary | review | origin | Check selection |
+| discover.reference | Register in place… | discover | form | ctrl+e | secondary | review | origin | Check selection |
 | discover.refresh | Refresh | discover | dialog | r | help | refresh | stay | Retry refresh |
 | discover.scan | Inspect | discover | form | ctrl+s | primary | scan | stay | Check selection |
 | duplicate.authenticate | Authenticate and inspect | duplicate | interactive-required | a | secondary | authenticate | stay | Retry inspection |
@@ -140,6 +140,12 @@
 | remove.help | ? Help | remove | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | remove.more | More… | remove | dialog | ctrl+o | more | more | origin | Back |
 | remove.refresh | Refresh | remove | dialog | r | help | refresh | stay | Retry refresh |
+| rename.authenticate | Authenticate and inspect | rename | interactive-required | a | secondary | authenticate | stay | Retry inspection |
+| rename.back | Back | rename | dialog | escape | back | back | origin | Restore focus |
+| rename.confirm | Rename | rename | form | ctrl+s | primary | confirm | stay | Check selection |
+| rename.help | ? Help | rename | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| rename.more | More… | rename | dialog | ctrl+o | more | more | origin | Back |
+| rename.refresh | Refresh | rename | dialog | r | help | refresh | stay | Retry refresh |
 | results.authenticate | Authenticate and inspect | results | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | results.back | Back | results | dialog | escape | back | back | origin | Restore focus |
 | results.export | Export report | results | form | ctrl+s | primary | export | stay | Check selection |
@@ -206,6 +212,7 @@
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |
 | shell.refresh | Refresh | shell | workspace | r | help | refresh | stay | Retry refresh |
 | shell.remove | Remove profile… | shell | selection | delete | secondary | remove | origin | Refresh inventory |
+| shell.rename | Rename… | shell | selection | ctrl+u | secondary | rename | origin | Refresh inventory |
 | shell.results | Results… | shell | collection | ctrl+t | secondary | results | origin | Refresh inventory |
 | shell.runtimes | Runtimes | shell | workspace | alt+3 | tab | runtimes | retain selection | Choose tab |
 | shell.start | Start… | shell | selection | g | primary | review | origin | Refresh inventory |

@@ -244,9 +244,9 @@ def test_reconcile_confirms_download_when_cancelled_between_publication_and_fini
     assert transfer.offsets == [0]
 
 
-@pytest.mark.parametrize("acquire", [False, True])
-def test_reconcile_confirms_committed_registration_after_input_deletion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, acquire: bool
+@pytest.mark.parametrize(("acquire", "name"), [(False, None), (False, "Before"), (True, None)])
+def test_reconcile_confirms_committed_registration_after_rename_and_source_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, acquire: bool, name: str | None
 ) -> None:
     transfer = Transfer()
     path, pin = source_for(tmp_path, transfer)
@@ -259,8 +259,9 @@ def test_reconcile_confirms_committed_registration_after_input_deletion(
     else:
         selected = tmp_path / "model"
         selected.write_bytes(transfer.body)
+        options = (("display_name", name),) if name is not None else ()
         review = app.operations().preview(
-            Request("models.add", str(selected)), app.observe(Workspace.MODELS)
+            Request("models.add", str(selected), options), app.observe(Workspace.MODELS)
         )
         receipt = app.jobs.admit(review, "register")
     publish = Catalog.publish
@@ -275,6 +276,9 @@ def test_reconcile_confirms_committed_registration_after_input_deletion(
         uncertain = app.run_worker(receipt.job_id, 1)
     assert uncertain.state == JobState.UNCERTAIN
     (model,) = catalog.list(Kind.MODEL)
+    if name is None:
+        assert dict(uncertain.progress[-1].outputs)["proof"] == model.fingerprint
+    app.materials(catalog.identity).models.rename(model.id, "After", expected=model.fingerprint)
     selected.unlink()
     path.unlink()
     reopened = launcher(None, True, authority=authority)
@@ -283,6 +287,7 @@ def test_reconcile_confirms_committed_registration_after_input_deletion(
 
     assert final.state == JobState.SUCCEEDED
     assert dict(final.progress[-1].outputs)["model"] == model.id
+    assert catalog.get(model.id).label == "After"
     assert reopened.diagnose("model", model.id)[0].reason == Reason.MISSING
 
 

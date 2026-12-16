@@ -1,8 +1,9 @@
 """Prepare exact model inputs and register only a complete, verified set."""
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Protocol
 from uuid import UUID, uuid5
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
@@ -20,10 +21,15 @@ from llm_recipes.application.models.local import (
 from llm_recipes.application.models.local import (
     selection_key as selection_key,
 )
+from llm_recipes.application.models.naming import Discovery, VariantName
+from llm_recipes.application.models.naming import display_name as validate_display_name
 from llm_recipes.application.models.pins import projector_record
 from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.domain.json_input import document
+
+_NAME_CONFLICT = "Model already registered under a different display name. Use Rename in Models."
+type VariantFiles = tuple[tuple[str, str], ...]
 
 
 def _key(store: str, *values: str) -> str:
@@ -39,19 +45,35 @@ def _artifact(store: str, file: ModelFile, intent: str | None = None) -> Resourc
     return Resource(key, Kind.ARTIFACT, Path(file.path).name, canonical(payload), ownership=receipt)
 
 
-def _records(store: str, scan: Scan, pins: str | None, catalog: Resources) -> tuple[Resource, ...]:
+def _variant_files(variant: Variant) -> VariantFiles:
+    return tuple(sorted((file.name, file.sha256) for file in variant.files))
+
+
+def _existing(catalog: Resources, key: str) -> Resource | None:
+    try:
+        return catalog.get(key)
+    except Problem as error:
+        if error.reason != Reason.MISSING:
+            raise
+    return None
+
+
+def _records(
+    store: str,
+    scan: Scan,
+    pins: str | None,
+    catalog: Resources,
+    name: str | None,
+    names: dict[VariantFiles, VariantName],
+) -> tuple[Resource, ...]:
     artifacts: dict[str, Resource] = {}
     variants = []
+    presentation: dict[str, VariantName] = {}
     for variant in scan.variants:
         inputs = []
         for file in variant.files:
             artifact = _artifact(store, file)
-            try:
-                saved = catalog.get(artifact.id)
-            except Problem as error:
-                if error.reason != Reason.MISSING:
-                    raise
-            else:
+            if (saved := _existing(catalog, artifact.id)) is not None:
                 if saved.kind != Kind.ARTIFACT or saved.payload != artifact.payload:
                     raise Problem(Reason.CHANGED, "Artifact identity changed")
                 artifact = saved
@@ -60,34 +82,67 @@ def _records(store: str, scan: Scan, pins: str | None, catalog: Resources) -> tu
         material = asdict(variant)
         material.pop("files")
         key = _key(store, "variant", selection_key(variant))
+        if name is not None:
+            description = names.get(_variant_files(variant))
+            if description is None:
+                raise Problem(Reason.CHANGED, "Could not match a registered variant to its source")
+            presentation[key] = description
         variants.append(
             Resource(
                 key, Kind.VARIANT, variant.files[0].name, canonical(material), tuple(sorted(inputs))
             )
         )
     proof = digest(asdict(scan))
+    payload = {"source": scan.source, "proof": proof, "pins": pins}
     model = Resource(
         _key(store, "model", proof, pins or ""),
         Kind.MODEL,
-        Path(scan.source).name,
-        canonical({"source": scan.source, "proof": proof, "pins": pins}),
+        name if name is not None else Path(scan.source).name,
+        canonical(
+            {**payload, "presentation": {k: asdict(v) for k, v in presentation.items()}}
+            if presentation
+            else payload
+        ),
         tuple(sorted(("variant", variant.id) for variant in variants)),
     )
+    if (saved := _existing(catalog, model.id)) is not None:
+        if (
+            saved.kind != Kind.MODEL
+            or saved.inputs != model.inputs
+            or saved.ownership != model.ownership
+        ):
+            raise Problem(Reason.CHANGED, "Model identity changed", model.id)
+        saved_payload = document(saved.payload.encode())
+        saved_payload.pop("presentation", None)
+        if saved_payload != payload:
+            raise Problem(Reason.CHANGED, "Model source changed", model.id)
+        if name is not None and saved.label != name:
+            raise Problem(Reason.CONFLICT, _NAME_CONFLICT, model.id)
+        model = saved
     return (*artifacts.values(), *variants, model)
 
 
-def publish_missing(catalog: Resources, records: tuple[Resource, ...]) -> None:
+def _registration_proof(model: Resource) -> str:
+    # Registration receipts bind the immutable graph, not subsequent catalog renames.
+    source = Path(str(document(model.payload.encode())["source"]))
+    return replace(model, label=source.name, revision=1).fingerprint
+
+
+def publish_missing(
+    catalog: Resources, records: tuple[Resource, ...], *, model_name: str | None = None
+) -> None:
     additions = []
     for record in records:
-        try:
-            saved = catalog.get(record.id)
-        except Problem as exc:
-            if exc.reason != Reason.MISSING:
-                raise
+        saved = _existing(catalog, record.id)
+        if saved is None:
             additions.append(record)
-        else:
-            if saved != record:
-                raise Problem(Reason.CHANGED, "Resource identity changed", record.id)
+        elif saved.kind == record.kind == Kind.MODEL:
+            if model_name is not None and saved.label != model_name:
+                raise Problem(Reason.CONFLICT, _NAME_CONFLICT, record.id)
+            if replace(saved, label=record.label, revision=record.revision) != record:
+                raise Problem(Reason.CHANGED, "Model identity changed", record.id)
+        elif saved != record:
+            raise Problem(Reason.CHANGED, "Resource identity changed", record.id)
     if additions:
         catalog.publish(tuple(additions))
 
@@ -123,10 +178,14 @@ def _copy_step(file: ModelFile) -> Step:
     )
 
 
+class ModelCatalog(Resources, Protocol):
+    def rename_model(self, key: str, name: str, *, expected: str) -> None: ...
+
+
 @dataclass(frozen=True)
 class Models:
     store: str
-    catalog: Resources
+    catalog: ModelCatalog
     inspect: Callable[[Path], Scan]
     manifest: Callable[[Path], tuple[PinnedFile, ...]]
     available: Callable[[PinnedFile | ModelFile], bool]
@@ -135,6 +194,7 @@ class Models:
     record_registration: Callable[[str, Step, str, str], None]
     registration: Callable[[str], tuple[str, str]]
     partial_size: Callable[[PinnedFile], int]
+    discover: Callable[[Path], Discovery]
     copy_blob: Callable[[ModelFile, str, bool], tuple[ModelFile, bool]] | None = None
 
     def pin_projector(self, source: Path, *, expected: tuple[PinnedFile, ...] | None = None) -> str:
@@ -154,10 +214,16 @@ class Models:
         acquire: bool,
         selected: tuple[str, ...] = (),
         copy: bool = False,
+        display_name: str | None = None,
     ) -> Review:
         keys = selection(selected)
-        if type(copy) is not bool or type(acquire) is not bool or (acquire and (keys or copy)):
-            raise Problem(Reason.INVALID, "Selection and copy require a local source")
+        if (
+            type(copy) is not bool
+            or type(acquire) is not bool
+            or (acquire and (keys or copy or display_name is not None))
+        ):
+            raise Problem(Reason.INVALID, "Selection, copy and display name require a local source")
+        name = validate_display_name(display_name) if display_name is not None else None
         if acquire:
             files = self.manifest(source)
             missing = [f for f in files if not self.available(f)]
@@ -213,9 +279,15 @@ class Models:
                 ),
             ),
         )
+        request: Options = (("variants", canonical(keys)),) if keys else ()
         warnings: tuple[str, ...] = ()
+        if name is not None:
+            inputs += (("display_name", name),)
+            request += (("display_name", name),)
+            facts += (("display_name", name),)
+        if request:
+            facts += (("request", canonical(dict(request))),)
         if keys:
-            facts += (("request", canonical({"variants": canonical(keys)})),)
             excluded = len(discovery.variants) - len(scan.variants)
             warnings = discovery.blockers
             if excluded:
@@ -242,6 +314,12 @@ class Models:
                     access=("read-only",),
                 ),
             )
+        if name is not None and not blockers and len(steps) == 1:
+            final_scan = self.acquired(source, local) if copy else scan
+            key = _key(self.store, "model", digest(asdict(final_scan)), _pins(steps[-1]) or "")
+            saved = _existing(self.catalog, key)
+            if saved is not None and saved.kind == Kind.MODEL and saved.label != name:
+                blockers = (_NAME_CONFLICT,)
         return Review(
             self.store,
             "models.copy" if copy else "models.add",
@@ -254,26 +332,46 @@ class Models:
             warnings,
         )
 
-    def scan(self, step: Step) -> Scan:
+    def _registration_scan(
+        self, step: Step, name: str | None
+    ) -> tuple[Scan, dict[VariantFiles, VariantName]]:
         source = Path(step.target)
         inputs = dict(step.inputs)
         if step.kind == "register-external" or "proof" in inputs:
             keys = read_selection(inputs["variants"]) if "variants" in inputs else ()
-            scan = select(self.inspect(source), keys)
-            if scan.blockers or _local_inputs(scan, keys) != step.inputs:
+            if name is not None:
+                discovery = self.discover(source)
+                scan = select(discovery.scan, keys)
+                names = {
+                    _variant_files(variant): entry.variant
+                    for variant, entry in zip(discovery.scan.variants, discovery.names, strict=True)
+                }
+            else:
+                scan = select(self.inspect(source), keys)
+                names = {}
+            expected = _local_inputs(scan, keys)
+            if name is not None:
+                expected += (("display_name", name),)
+            if scan.blockers or expected != step.inputs:
                 raise Problem(Reason.CHANGED, "Local source changed")
             if step.kind == "register-external":
-                return scan
+                return scan, names
             local = observed(scan)
             if copy_blockers(local) or not all(self.available(f) for f in local):
                 raise Problem(Reason.CHANGED, "Managed copy missing or ambiguous")
-            return self.acquired(source, local)
+            return self.acquired(source, local), names
         files = self.manifest(source)
-        if canonical([asdict(f) for f in files]) != inputs["files"] or not all(
-            self.available(f) for f in files
+        if (
+            name is not None
+            or canonical([asdict(f) for f in files]) != inputs["files"]
+            or not all(self.available(f) for f in files)
         ):
             raise Problem(Reason.CHANGED, "Acquired files or source manifest changed")
-        return self.acquired(source, files)
+        return self.acquired(source, files), {}
+
+    def rename(self, key: str, name: str, *, expected: str) -> None:
+        """Rename a catalog model without accessing its model files."""
+        self.catalog.rename_model(key, validate_display_name(name), expected=expected)
 
     def inspect_model(self, key: str) -> tuple[str, Scan]:
         record = self.catalog.get(key)
@@ -361,14 +459,18 @@ class Models:
         if recover:
             key, proof = self.registration(intent)
             model = self.catalog.get(key)
-            if model.kind != Kind.MODEL or model.fingerprint != proof:
+            if model.kind != Kind.MODEL or _registration_proof(model) != proof:
                 raise Problem(Reason.CHANGED, "Model registration changed")
         else:
             try:
-                records = _records(self.store, self.scan(step), _pins(step), self.catalog)
+                raw_name = dict(step.inputs).get("display_name")
+                name = validate_display_name(raw_name) if raw_name is not None else None
+                scan, names = self._registration_scan(step, name)
+                records = _records(self.store, scan, _pins(step), self.catalog, name, names)
             except Problem as exc:
                 raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
             model = records[-1]
-            self.record_registration(intent, step, model.id, model.fingerprint)
-            publish_missing(self.catalog, records)
-        return (("model", model.id), ("proof", model.fingerprint))
+            proof = _registration_proof(model)
+            self.record_registration(intent, step, model.id, proof)
+            publish_missing(self.catalog, records, model_name=name)
+        return (("model", model.id), ("proof", proof))

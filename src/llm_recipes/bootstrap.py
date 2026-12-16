@@ -81,7 +81,12 @@ from llm_recipes.infrastructure.removal.physical import Physical
 from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
-from llm_recipes.infrastructure.storage.discovery import inspect_blobs, inspect_local, manifest
+from llm_recipes.infrastructure.storage.discovery import (
+    discover_local,
+    inspect_blobs,
+    inspect_local,
+    manifest,
+)
 from llm_recipes.infrastructure.storage.native import Native
 from llm_recipes.infrastructure.telemetry import Monitor
 
@@ -221,6 +226,7 @@ class Launcher:
             self.jobs.registration,
             partial_size=blobs.partial_size,
             copy_blob=publish,
+            discover=partial(discover_local, mtp=strata.mtp_variant),
         )
 
         def authorize() -> None:

@@ -23,7 +23,7 @@ INTENTS = {
     "prepare": ("prepare", "Review preparation"),
     "runtimes.build": ("build", "Review build only"),
     "runtimes.install": ("register_bundle", "Register trusted runtime bundle"),
-    "models.add": ("reference", "Reference external files"),
+    "models.add": ("reference", "Register in place"),
     "models.copy": ("copy", "Copy into managed storage"),
     "models.acquire": ("download", "Download pinned files"),
     "instances.start": ("start", "Review instance start"),

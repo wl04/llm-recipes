@@ -9,10 +9,20 @@ from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import GPU, Request, Row
 from llm_recipes.application.models import Variant
 from llm_recipes.application.models.local import read_selection
+from llm_recipes.application.models.naming import registered_variant_name
 from llm_recipes.application.models.registration import Models, publish_missing
 from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.application.runtimes.bundles import Bundle
-from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
+from llm_recipes.domain.contracts import (
+    Options,
+    Problem,
+    Reason,
+    Review,
+    Step,
+    canonical,
+    digest,
+    validate_options,
+)
 from llm_recipes.domain.json_input import document
 
 
@@ -76,7 +86,9 @@ class Materials:
                 summary, details = self._runtime_details(family)
             else:
                 raise Problem(Reason.INVALID, "Expected model or runtime inventory")
-            revision = digest((item.fingerprint, details))
+            revision = (
+                item.fingerprint if kind == Kind.MODEL else digest((item.fingerprint, details))
+            )
             actions = ("runtimes.build",) if build and releases else ()
             rows.append(
                 Row(
@@ -97,11 +109,24 @@ class Materials:
             r.id for v in variants for r in catalog.consumers(v.id) if r.kind == Kind.PROFILE
         }
         summary = f"{len(variants)} variants / {total} bytes / {ownership}"
+        payload = document(item.payload.encode())
+        source = payload.get("source")
+        source_details: Options = (("Source", source),) if isinstance(source, str) else ()
+        presentation = payload.get("presentation")
+        names = tuple(registered_variant_name(presentation, v.id, v.label) for v in variants)
+        summaries = tuple(
+            f"{name.name} / Reported preparer: {name.preparer}" if name.preparer else name.name
+            for name in names
+        )
+        if presentation is not None and len(summaries) == 1:
+            summary = f"{summaries[0]} / {ownership} / {source}"
         return summary, (
             ("variants", len(variants)),
             ("bytes", total),
             ("ownership", ownership),
             ("profiles", len(profiles)),
+            *source_details,
+            *((f"Variant {index}", text) for index, text in enumerate(summaries, 1)),
             *((v.id, v.label) for v in variants),
         )
 
@@ -120,17 +145,21 @@ class Materials:
     def plan(self, request: Request) -> Review:
         source = Path(request.target)
         if request.operation in ("models.add", "models.copy", "models.acquire"):
-            keys: tuple[str, ...] = ()
-            if request.options:
-                if len(request.options) != 1 or request.options[0][0] != "variants":
-                    raise Problem(Reason.INVALID, "Expected only selected model variants")
-                keys = read_selection(request.options[0][1])
+            validate_options(request.options)
+            options = dict(request.options)
+            if options.keys() - {"variants", "display_name"}:
+                raise Problem(Reason.INVALID, "Expected selected model variants and display name")
+            keys = read_selection(options["variants"]) if "variants" in options else ()
+            name = options.get("display_name", "")
+            if not isinstance(name, str):
+                raise Problem(Reason.INVALID, "Expected a display name")
             return self.models.preview(
                 source,
                 request.offline,
                 acquire=request.operation == "models.acquire",
                 selected=keys,
                 copy=request.operation == "models.copy",
+                display_name=name if "display_name" in options else None,
             )
         if request.operation == "runtimes.install":
             expected = dict(request.options).get("digest")
