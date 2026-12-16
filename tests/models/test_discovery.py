@@ -71,10 +71,12 @@ def test_scan_finds_verified_variants_without_inferring_format_from_name(tmp_pat
         (18, "IQ3_XXS", 256, 98),
         (20, "IQ4_NL", 32, 18),
         (21, "IQ3_S", 256, 110),
+        (22, "IQ2_S", 256, 82),
         (23, "IQ4_XS", 256, 136),
+        (42, "Q2_0", 64, 18),
     ],
 )
-def test_scan_checks_exact_importance_quantized_block_size(
+def test_scan_checks_exact_gguf_quantization_block_size(
     tmp_path: Path, code: int, label: str, elements: int, width: int
 ) -> None:
     source = tmp_path / "model.gguf"
@@ -84,10 +86,34 @@ def test_scan_checks_exact_importance_quantized_block_size(
     scanned = inspect_local(source)
 
     assert scanned.variants[0].quantization == (label,)
+
     source.write_bytes(raw[:-1])
     with pytest.raises(Problem) as error:
         inspect_local(source)
     assert error.value.reason == Reason.INVALID
+
+
+@pytest.mark.parametrize(("code", "elements", "width"), [(22, 256, 82), (42, 64, 18)])
+def test_scan_rejects_misaligned_rows_for_supported_quantization(
+    tmp_path: Path, code: int, elements: int, width: int
+) -> None:
+    source = tmp_path / "model.gguf"
+    source.write_bytes(gguf("tiny", dtype=code, elements=elements + 1, payload=width))
+
+    with pytest.raises(Problem) as error:
+        inspect_local(source)
+
+    assert error.value.reason == Reason.INVALID
+
+
+def test_scan_rejects_unknown_gguf_quantization(tmp_path: Path) -> None:
+    source = tmp_path / "model.gguf"
+    source.write_bytes(gguf("tiny", dtype=99))
+
+    with pytest.raises(Problem) as error:
+        inspect_local(source)
+
+    assert error.value.reason == Reason.UNSUPPORTED
 
 
 def test_scan_verifies_explicit_tensor_directory_before_adapter_validation(tmp_path: Path) -> None:
@@ -117,32 +143,50 @@ def test_scan_verifies_explicit_tensor_directory_before_adapter_validation(tmp_p
         inspect_local(tmp_path, mtp=validate)
 
 
-@pytest.mark.parametrize("metadata_only", [False, True])
+@pytest.mark.parametrize(("metadata_only", "padded"), [(False, True), (True, True), (True, False)])
 def test_scan_resolves_architecture_from_first_gguf_shard_only(
-    tmp_path: Path,
-    metadata_only: bool,
+    tmp_path: Path, metadata_only: bool, padded: bool
 ) -> None:
     for i in range(2):
         (tmp_path / f"model-{i + 1:05}-of-00002.gguf").write_bytes(
-            split_gguf(i, metadata_only=metadata_only)
+            split_gguf(i, empty_shard=0 if metadata_only else None, padded=padded)
         )
 
-    (variant,) = inspect_local(tmp_path).variants
+    scan = inspect_local(tmp_path)
 
+    assert not scan.blockers
+    (variant,) = scan.variants
     assert variant.architecture == "qwen4exp"
     assert variant.quantization == ("F16",)
     assert len(variant.tensors) == (1 if metadata_only else 2)
     assert dict(variant.metadata)["strata.dense.blk.1.attn_q.weight"] == "1:4"
 
 
-@pytest.mark.parametrize("fault", ["missing-last-tensor", "extra-first-bytes", "second-empty"])
+def test_scan_reports_missing_shards_for_unpadded_metadata_only_first_shard(tmp_path: Path) -> None:
+    (tmp_path / "model-00001-of-00002.gguf").write_bytes(split_gguf(0, empty_shard=0, padded=False))
+
+    incomplete = inspect_local(tmp_path)
+
+    assert incomplete.variants == ()
+    assert incomplete.blockers == ("Missing GGUF shards: found 1 of 2",)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["wrong-tensor-total", "extra-first-bytes", "second-empty", "truncated-metadata", "zero-total"],
+)
 def test_scan_rejects_invalid_split_gguf_extents(tmp_path: Path, fault: str) -> None:
-    first = split_gguf(0, metadata_only=True)
-    last = split_gguf(1, metadata_only=True, total=2 if fault == "missing-last-tensor" else 1)
+    empty_shard = 1 if fault == "second-empty" else 0
+    first = split_gguf(
+        0, empty_shard=empty_shard, padded=False, total=0 if fault == "zero-total" else None
+    )
+    last = split_gguf(
+        1, empty_shard=empty_shard, padded=False, total=2 if fault == "wrong-tensor-total" else None
+    )
     if fault == "extra-first-bytes":
-        first += b"unlisted"
-    elif fault == "second-empty":
-        last = last[:8] + bytes(8) + last[16:]
+        first += b"\0"  # Partial padding is neither the header end nor the aligned end.
+    elif fault == "truncated-metadata":
+        first = first[:-1]
     (tmp_path / "first.gguf").write_bytes(first)
     (tmp_path / "last.gguf").write_bytes(last)
 
