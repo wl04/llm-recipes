@@ -1,5 +1,6 @@
 """Exercise only the built wheel, with no source directory on the import path."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -7,43 +8,77 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from importlib.metadata import version
 from pathlib import Path
 
 from llm_recipes.adapters import radiance, strata, tabbyapi
+from llm_recipes.infrastructure.releases import distribution
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def inventory(directory: Path) -> Path:
-    (wheel,) = directory.glob("*.whl")
-    (source,) = directory.glob("*.tar.gz")
+def _require_assertions() -> None:
+    if not __debug__:
+        raise SystemExit("Distribution gate requires assertions")
+
+
+def _inventory(kit: Path, expected_version: str) -> Path:
+    prefix = f"llm_recipes-{expected_version}"
+    wheel = kit / f"{prefix}-py3-none-any.whl"
+    source = kit / f"{prefix}.tar.gz"
     expected = {
-        path.relative_to(ROOT / "src").as_posix()
+        path.relative_to(ROOT / "src").as_posix(): path
         for path in (ROOT / "src/llm_recipes").rglob("*")
         if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
     }
+    info = f"{prefix}.dist-info"
+    metadata = {f"{info}/{name}" for name in ("METADATA", "WHEEL", "entry_points.txt", "RECORD")}
+    payload = {**expected, f"{info}/licenses/LICENSE": ROOT / "LICENSE"}
     with zipfile.ZipFile(wheel) as archive:
-        packaged = {
-            name
-            for name in archive.namelist()
-            if ".dist-info/" not in name and not name.endswith("/")
-        }
-        assert packaged == expected, packaged ^ expected
+        packaged = {name for name in archive.namelist() if not name.endswith("/")}
+        expected_files = payload.keys() | metadata
+        assert packaged == expected_files, packaged ^ expected_files
+        for name, path in payload.items():
+            assert archive.read(name) == path.read_bytes(), name
+    sources = {f"src/{name}": path for name, path in expected.items()}
+    sources.update({name: ROOT / name for name in ("README.md", "LICENSE", "pyproject.toml")})
     with tarfile.open(source) as contents:
         files = {
             member.name.split("/", 1)[1] for member in contents.getmembers() if not member.isdir()
         }
-        assert files == {"README.md", "PKG-INFO", "LICENSE", "pyproject.toml"} | {
-            f"src/{name}" for name in expected
-        }, files
+        expected_files = sources.keys() | {"PKG-INFO"}
+        assert files == expected_files, files ^ expected_files
+        for name, path in sources.items():
+            stream = contents.extractfile(f"{prefix}/{name}")
+            assert stream is not None, name
+            with stream:
+                raw = stream.read()
+            assert raw == path.read_bytes(), name
+            if name == "pyproject.toml":
+                project = tomllib.loads(raw.decode())["project"]
+                assert project["version"] == expected_version, "Unexpected sdist pyproject version"
     return wheel
 
 
-def smoke(work: Path) -> None:
+def _locked_inputs(kit: Path) -> None:
+    from scripts import build_release
+
+    requirements = build_release._requirements()
+    assert (kit / "requirements-runtime.txt").read_bytes() == requirements, "Stale requirements"
+    for wheel in build_release._wheels(requirements):
+        raw = (kit / wheel.filename).read_bytes()
+        assert len(raw) == wheel.size, wheel.filename
+        assert hashlib.sha256(raw).hexdigest() == wheel.digest, wheel.filename
+
+
+def smoke(work: Path) -> str:
+    """Build and check work/kit, then return its builder-supplied manifest SHA-256."""
+    _require_assertions()
     subprocess.run(["uv", "build", "--out-dir", work], cwd=ROOT, check=True)
-    wheel = inventory(work)
+    assert len(list(work.glob("*.whl"))) == 1
+    assert len(list(work.glob("*.tar.gz"))) == 1
     kit = work / "kit"
     house = os.getenv("LLM_RECIPES_WHEELHOUSE")
     builder = ROOT / "scripts/build_release.py"
@@ -63,14 +98,32 @@ def smoke(work: Path) -> None:
         check=True,
         timeout=360,
     ).stdout.strip()
+    checks = work / "checks"
+    checks.mkdir(mode=0o700)
+    check_prebuilt(checks, kit, trusted, version("llm-recipes"))
+    return trusted
+
+
+def check_prebuilt(work: Path, kit: Path, trusted: str, expected_version: str) -> None:
+    """Check a private, immutable kit offline in an empty directory outside the checkout."""
+    _require_assertions()
+    work = work.resolve(strict=True)
+    assert not work.is_relative_to(ROOT), "Check directory must be outside the checkout"
+    assert not any(work.iterdir()), "Check directory must be empty"
+    candidate = distribution.inspect(kit, trusted)
+    assert candidate.version == expected_version, "Unexpected release version"
+    wheel = _inventory(kit, expected_version)
+    _locked_inputs(kit)
     env = work / "isolated"
     python = env / "bin/python"
     cli = env / "bin/llm-recipes"
-    subprocess.run(["uv", "venv", "--python", "3.14", env], cwd=work, check=True)
+    offline = ["--offline", "--no-config", "--no-cache", "--no-python-downloads"]
+    subprocess.run(["uv", "venv", *offline, "--python", "3.14", env], cwd=work, check=True)
     install = [
         "uv",
         "pip",
         "install",
+        *offline,
         "--python",
         str(python),
         "--no-index",
@@ -80,16 +133,15 @@ def smoke(work: Path) -> None:
     subprocess.run(
         [
             *install,
-            "--offline",
             "--require-hashes",
             "--only-binary=:all:",
             "-r",
-            ROOT / "requirements-runtime.txt",
+            kit / "requirements-runtime.txt",
         ],
         cwd=work,
         check=True,
     )
-    subprocess.run([*install, "--offline", "--no-deps", wheel], cwd=work, check=True)
+    subprocess.run([*install, "--no-deps", wheel], cwd=work, check=True)
     home = work / "empty"
     home.mkdir(mode=0o700)
     clean = {"PATH": "", "HOME": str(home), "LANG": "C.UTF-8"}
@@ -103,7 +155,7 @@ def smoke(work: Path) -> None:
 
     for args in (("--version",), ("--help",), ("--offline", "--json", "paths")):
         assert run(cli, *args) == run(python, "-I", "-m", "llm_recipes", *args)
-    assert run(cli, "--version").strip() == "llm-recipes " + version("llm-recipes")
+    assert run(cli, "--version").strip() == "llm-recipes " + expected_version
     try:
         paths = json.loads(run(cli, "--json", "paths"))
     except json.JSONDecodeError as exc:
@@ -115,7 +167,9 @@ def smoke(work: Path) -> None:
         "-c",
         "from importlib.resources import files; import llm_recipes as app; "
         "import sys; assert app.__file__.startswith(sys.prefix + '/'); "
+        "from importlib.metadata import version; assert version('llm-recipes') == sys.argv[1]; "
         "print(files(app).joinpath('resources/interface.json').read_text())",
+        expected_version,
     )
     try:
         interface = json.loads(resource)["bundle_interface"]
@@ -253,9 +307,7 @@ asyncio.run(check())
         staged.mkdir(mode=0o700)
         release = stage(ROOT / "runtimes" / family, staged)
         run(python, "-I", driver, "queue", ROOT, family, release.sha256)
-        subprocess.run(
-            [*install, "--offline", "--no-deps", "--reinstall", wheel], cwd=work, check=True
-        )
+        subprocess.run([*install, "--no-deps", "--reinstall", wheel], cwd=work, check=True)
         run(python, "-I", driver, "resume", ROOT, family)
         print(f"Installed {family} CPU workflow, reinstallation, recovery and benchmark passed.")
     home = work / "shared"
@@ -271,7 +323,7 @@ asyncio.run(check())
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        raise SystemExit("Distribution gate requires assertions")
+    if not __package__:
+        sys.path.insert(0, str(ROOT))
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")) as directory:
         smoke(Path(directory))
