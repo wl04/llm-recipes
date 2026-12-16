@@ -4,11 +4,13 @@ import errno
 import fcntl
 import hashlib
 import os
+import re
 import secrets
 import shutil
 import stat
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from enum import Enum, auto
 from pathlib import Path
 from typing import BinaryIO
 
@@ -51,7 +53,7 @@ def _directory(path: Path) -> Iterator[int]:
 
 
 @contextmanager
-def _regular(parent: int, name: str, mode: int) -> Iterator[BinaryIO]:
+def _regular(parent: int, name: str, mode: int | None) -> Iterator[BinaryIO]:
     try:
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError as exc:
@@ -60,21 +62,33 @@ def _regular(parent: int, name: str, mode: int) -> Iterator[BinaryIO]:
         raise Problem(Reason.INVALID, "Expected a regular bundle input")
     with os.fdopen(os.open(name, _READ, dir_fd=parent), "rb") as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        # A wheel installer may hard-link files from its cache. Only copies enter the store.
+        if not stat.S_ISREG(info.st_mode) or (mode is not None and info.st_nlink != 1):
             raise Problem(Reason.INVALID, "Unsafe bundle input type or link")
-        if stat.S_IMODE(info.st_mode) != mode:
+        if mode is not None and stat.S_IMODE(info.st_mode) != mode:
             raise Problem(Reason.CHANGED, "Unexpected bundle input permissions")
         yield stream
 
 
-def _file(parent: int, name: str, item: Input, sealed: bool, output: int | None) -> None:
-    readonly = item.mode & ~0o222
-    with _regular(parent, name, readonly if sealed else item.mode) as stream, ExitStack() as stack:
+class _Layout(Enum):
+    STAGED = auto()
+    SEALED = auto()
+    PACKAGED = auto()
+
+    def mode(self, mode: int) -> int:
+        return mode & ~0o222 if self is _Layout.SEALED else mode
+
+
+def _file(
+    parent: int, name: str, item: Input, layout: _Layout, output: tuple[int, _Layout] | None
+) -> None:
+    mode = None if layout is _Layout.PACKAGED else layout.mode(item.mode)
+    with _regular(parent, name, mode) as stream, ExitStack() as stack:
         if os.fstat(stream.fileno()).st_size != item.size:
             raise Problem(Reason.CHANGED, "Bundle input size mismatch")
         target = None
         if output is not None:
-            fd = os.open(name, _CREATE, 0o600, dir_fd=output)
+            fd = os.open(name, _CREATE, 0o600, dir_fd=output[0])
             target = stack.enter_context(os.fdopen(fd, "wb"))
         digest = hashlib.sha256()
         remaining = item.size
@@ -87,9 +101,9 @@ def _file(parent: int, name: str, item: Input, sealed: bool, output: int | None)
                 target.write(chunk)
         if remaining or digest.hexdigest() != item.sha256:
             raise Problem(Reason.CHANGED, "Bundle input digest mismatch")
-        if target is not None:
+        if target is not None and output is not None:
             target.flush()
-            os.fchmod(target.fileno(), readonly)
+            os.fchmod(target.fileno(), output[1].mode(item.mode))
             os.fsync(target.fileno())
 
 
@@ -123,34 +137,60 @@ def _mkdir(parent: int, name: str, *, exist_ok: bool = False) -> None:
             os.fsync(parent)
 
 
-def _walk(parent: int, tree: _Tree, sealed: bool, output: int | None) -> None:
-    if sealed and stat.S_IMODE(os.fstat(parent).st_mode) != 0o555:
+def _bytecode_cache(parent: int, tree: _Tree) -> None:
+    helpers = {
+        name[:-3] for name, item in tree.items() if name.endswith(".py") and isinstance(item, Input)
+    }
+    if not helpers:
+        raise Problem(Reason.INVALID, "Undeclared bundle input")
+    cache = os.open("__pycache__", _DIRECTORY, dir_fd=parent)
+    try:
+        with os.scandir(cache) as entries:
+            for entry in entries:
+                match = re.fullmatch(r"(.+)\.cpython-[0-9]+(?:\.opt-[12])?\.pyc", entry.name)
+                if (
+                    match is None
+                    or match[1] not in helpers
+                    or not entry.is_file(follow_symlinks=False)
+                ):
+                    raise Problem(Reason.INVALID, "Undeclared bundle input")
+    finally:
+        os.close(cache)
+
+
+def _walk(parent: int, tree: _Tree, layout: _Layout, output: tuple[int, _Layout] | None) -> None:
+    if layout is _Layout.SEALED and stat.S_IMODE(os.fstat(parent).st_mode) != 0o555:
         raise Problem(Reason.CHANGED, "Bundle directory is not sealed")
     missing = set(tree)
     with os.scandir(parent) as entries:
         for entry in entries:
             name = entry.name
+            if name == "__pycache__" and name not in tree and layout is _Layout.PACKAGED:
+                _bytecode_cache(parent, tree)
+                continue
             if name not in missing:
                 raise Problem(Reason.INVALID, "Undeclared bundle input")
             missing.remove(name)
             item = tree[name]
             if isinstance(item, Input):
-                _file(parent, name, item, sealed, output)
+                _file(parent, name, item, layout, output)
                 continue
             with ExitStack() as stack:
                 child = os.open(name, _DIRECTORY, dir_fd=parent)
                 stack.callback(os.close, child)
                 dest = None
                 if output is not None:
-                    _mkdir(output, name)
-                    dest = os.open(name, _DIRECTORY, dir_fd=output)
-                    stack.callback(os.close, dest)
-                _walk(child, item, sealed, dest)
+                    _mkdir(output[0], name)
+                    fd = os.open(name, _DIRECTORY, dir_fd=output[0])
+                    stack.callback(os.close, fd)
+                    dest = fd, output[1]
+                _walk(child, item, layout, dest)
     if missing:
         raise Problem(Reason.MISSING, "Missing declared bundle input")
     if output is not None:
-        os.fchmod(output, 0o555)
-        os.fsync(output)
+        if output[1] is _Layout.SEALED:
+            os.fchmod(output[0], 0o555)
+        os.fsync(output[0])
 
 
 @contextmanager
@@ -229,23 +269,29 @@ class LocalBundles:
                 os.close(root)
 
     def _read(
-        self, source: Path, expected: str, *, sealed: bool, output: int | None = None
+        self,
+        source: Path,
+        expected: str,
+        layout: _Layout,
+        *,
+        output: tuple[int, _Layout] | None = None,
     ) -> Bundle:
         check_sha256(expected)
         with _directory(source) as fd:
-            with _regular(fd, MANIFEST, 0o444 if sealed else 0o644) as stream:
+            mode = None if layout is _Layout.PACKAGED else layout.mode(0o644)
+            with _regular(fd, MANIFEST, mode) as stream:
                 raw = stream.read((1 << 20) + 1)
             bundle = parse_manifest(source, raw, expected, self._platform)
-            _walk(fd, _inventory(bundle), sealed, output)
+            _walk(fd, _inventory(bundle), layout, output)
             return bundle
 
     def inspect(self, source: Path, expected: str) -> Bundle:
         if self._root.is_relative_to(source):
             raise Problem(Reason.INVALID, "Stage bundles outside the managed root")
-        return self._read(source, expected, sealed=False)
+        return self._read(source, expected, _Layout.STAGED)
 
     def verify(self, expected: str) -> Bundle:
-        return self._read(self._root / check_sha256(expected), expected, sealed=True)
+        return self._read(self._root / check_sha256(expected), expected, _Layout.SEALED)
 
     def ownership(self, bundle: Bundle) -> str | None:
         """Fingerprint a sealed tree for comparison with its publication receipt."""
@@ -302,7 +348,7 @@ class LocalBundles:
                 if _exists(root, expected):
                     return self.verify(expected), None
                 name, fd = stack.enter_context(_stage(root))
-                self._read(source, expected, sealed=False, output=fd)
+                self._read(source, expected, _Layout.STAGED, output=(fd, _Layout.SEALED))
                 self._check(parent, root)
                 _require_same(root, name, fd)
                 if _exists(root, expected):

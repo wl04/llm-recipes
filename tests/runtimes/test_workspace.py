@@ -22,7 +22,7 @@ from tests.instances.external import IMAGE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import approve, install, preview
 
-RUNTIMES = Path(__file__).resolve().parents[2] / "runtimes"
+RUNTIMES = Path(__file__).resolve().parents[2] / "src/llm_recipes/runtime_contexts"
 
 
 def workspace(app: Launcher) -> RuntimeWorkspace:

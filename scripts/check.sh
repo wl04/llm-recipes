@@ -28,11 +28,12 @@ trap 'rm -rf -- "$work"' EXIT
 if [[ $lane == all || $lane == fast ]]; then
     uv export --locked --no-dev --no-emit-project --no-header > "$work/runtime.txt"
     cmp requirements-runtime.txt "$work/runtime.txt"
-    ruff check --no-cache src tests scripts runtimes/strata runtimes/tabbyapi
-    ruff format --no-cache --check src tests scripts runtimes/strata runtimes/tabbyapi
+    ruff check --no-cache src tests scripts
+    ruff format --no-cache --check src tests scripts
     typos src tests scripts docs README.md pyproject.toml .github/workflows
     mypy
-    shellcheck scripts/*.sh runtimes/{strata,tabbyapi}/{start,convert} runtimes/radiance/start
+    runtime_contexts=src/llm_recipes/runtime_contexts
+    shellcheck scripts/*.sh "$runtime_contexts"/{strata,tabbyapi}/{start,convert} "$runtime_contexts"/radiance/start
     python scripts/generate_ui_graph.py --check
 fi
 if [[ $lane == all || $lane == integration ]]; then

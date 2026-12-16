@@ -270,7 +270,9 @@ def test_install_reuses_unregistered_bundle_without_claiming_ownership(tmp_path:
     app = application(tmp_path, Boundary())
     source = tmp_path / "published"
     source.mkdir()
-    bundle = strata.stage(Path(__file__).resolve().parents[2] / "runtimes/strata", source)
+    bundle = strata.stage(
+        Path(__file__).resolve().parents[2] / "src/llm_recipes/runtime_contexts/strata", source
+    )
     materials = app.materials(app.store.identity())
     materials.bundles.materialize(source, bundle.sha256)
 

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-SOURCE = Path(__file__).resolve().parents[3] / "runtimes/strata"
+SOURCE = Path(__file__).resolve().parents[3] / "src/llm_recipes/runtime_contexts/strata"
 
 
 @pytest.fixture

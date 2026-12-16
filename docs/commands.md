@@ -60,7 +60,7 @@ If comparison requires foreground Docker access, the CLI returns `interactive-re
 
 `runtimes provision RELEASE [--strategy automatic|build|prebuilt]` reviews an image independently of models. Automatic can reuse a verified local installation or plan a local build. Prebuilt is blocked, not a fallback to Build. Add `--verify PROFILE` once for each temporary verification target. To verify an existing image without rebuilding, use `runtimes verify RELEASE --installation ID --profile PROFILE` and repeat `--profile` as needed. The release, profile revisions and installation must match. These commands do not change a profile's pin.
 
-To stage Strata from an audited source distribution of the runtime, set `STRATA_SOURCE` to its physical directory and use the Python interpreter that has the matching launcher installed:
+To stage Strata from the launcher source distribution, set `STRATA_SOURCE` to the physical path of `src/llm_recipes/runtime_contexts/strata`. Use the Python interpreter that has the matching launcher installed:
 
 ```sh
 bundle=$(mktemp -d)

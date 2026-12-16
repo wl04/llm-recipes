@@ -9,7 +9,7 @@ from llm_recipes.adapters.strata import build, stage
 from llm_recipes.domain.contracts import Problem
 from llm_recipes.infrastructure.images.bundles import LocalBundles
 
-SOURCE = Path(__file__).resolve().parents[3] / "runtimes/strata"
+SOURCE = Path(__file__).resolve().parents[3] / "src/llm_recipes/runtime_contexts/strata"
 
 
 def test_stage_resolves_sealed_release_without_original_source(
