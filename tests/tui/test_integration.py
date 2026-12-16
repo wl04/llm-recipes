@@ -14,7 +14,7 @@ from llm_recipes.application.contracts import JobState, Receipt, Request, Worksp
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.cli import main
-from llm_recipes.domain.contracts import Problem, Reason, Review, Step
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step, canonical
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.tui.app import LauncherApp
@@ -367,13 +367,24 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(tmp_path: Path)
     backend = start(tmp_path, engine)
     store = backend.store.identity()
     family = Resource("family", Kind.RUNTIME, "CPU fixture", "{}")
-    inputs = (("runtime", family.id),)
-    Catalog(backend.store, store).publish(
-        (
-            family,
-            Resource("another", Kind.RELEASE, "Alternative", "{}", inputs),
-            Resource("release", Kind.RELEASE, "Selected", "{}", inputs),
+    inputs = (("family", family.id),)
+
+    def release(key: str, label: str, sha: str) -> Resource:
+        payload = canonical(
+            {
+                "release": label,
+                "sha256": sha * 64,
+                "family": family.label,
+                "platform": "linux/amd64",
+                "architecture": "fixture",
+                "features": [],
+                "compatibility": "fixture",
+            }
         )
+        return Resource(key, Kind.RELEASE, label, payload, inputs)
+
+    Catalog(backend.store, store).publish(
+        (family, release("another", "Alternative", "a"), release("release", "Selected", "b"))
     )
     scheduled: list[str] = []
     ops = backend.operations(spawn=lambda key, _: scheduled.append(key))

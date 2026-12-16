@@ -229,6 +229,15 @@ def _exists(parent: int, name: str) -> bool:
     return True
 
 
+def _lock_publication(root: int, expected: str) -> None:
+    try:
+        fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno not in (errno.EAGAIN, errno.EACCES):
+            raise
+        raise Problem(Reason.CONFLICT, "Bundle publication busy", expected, "Retry") from exc
+
+
 class LocalBundles:
     def __init__(
         self,
@@ -293,6 +302,25 @@ class LocalBundles:
     def verify(self, expected: str) -> Bundle:
         return self._read(self._root / check_sha256(expected), expected, _Layout.SEALED)
 
+    def is_unpublished(self, expected: str) -> bool:
+        """Prove absence for a reconciler that owns the digest claim and worker lock."""
+        check_sha256(expected)
+        with _directory(self._root.parent) as parent:
+            self._check(parent)
+            try:
+                root = os.open(self._root.name, _DIRECTORY, dir_fd=parent)
+            except FileNotFoundError:
+                self._check(parent)
+                return True
+            try:
+                self._check(parent, root)
+                _lock_publication(root, expected)
+                absent = not _exists(root, expected)
+                self._check(parent, root)
+                return absent
+            finally:
+                os.close(root)
+
     def ownership(self, bundle: Bundle) -> str | None:
         """Fingerprint a sealed tree for comparison with its publication receipt."""
         if not self._store:
@@ -337,14 +365,7 @@ class LocalBundles:
             with ExitStack() as stack:
                 parent, root = stack.enter_context(self._managed())
                 # Only cooperating publishers can write here. Never replace an empty directory.
-                try:
-                    fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError as exc:
-                    if exc.errno not in (errno.EAGAIN, errno.EACCES):
-                        raise
-                    raise Problem(
-                        Reason.CONFLICT, "Bundle publication busy", expected, "Retry"
-                    ) from exc
+                _lock_publication(root, expected)
                 if _exists(root, expected):
                     return self.verify(expected), None
                 name, fd = stack.enter_context(_stage(root))

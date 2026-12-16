@@ -333,6 +333,13 @@ asyncio.run(check())
     release = strata.stage(ROOT / "src/llm_recipes/runtime_contexts/strata", staged)
     run(python, "-I", driver, "shared", ROOT, release.sha256)
     print("Model-free build, shared image, protected cleanup and receipt recovery passed.")
+    for family in ("radiance", "strata", "tabbyapi"):
+        home = work / f"starter-{family}"
+        home.mkdir(mode=0o700)
+        clean["HOME"] = str(home)
+        run(python, "-I", "-c", isolated, "init", "--json")
+        run(python, "-I", driver, "starter", ROOT, family)
+        print(f"Installed {family} starter: exact approval, integrity and offline reuse passed.")
     print("Isolated wheel and sdist inventories, resources and command parity passed.")
 
 

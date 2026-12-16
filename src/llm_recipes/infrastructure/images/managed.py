@@ -1,7 +1,7 @@
 """Reviewed Docker build closure and durable installation evidence."""
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from uuid import UUID
 
 from llm_recipes.application.catalog import Kind, Resource
@@ -11,6 +11,11 @@ from llm_recipes.application.models.registration import publish_missing
 from llm_recipes.application.preparation import Target
 from llm_recipes.application.runtimes.adapters import Build
 from llm_recipes.application.runtimes.bundles import Bundle
+from llm_recipes.application.runtimes.starters import (
+    Starter,
+    matches_registration,
+    registration_step,
+)
 from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical, digest
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Need, Output, State, Work
@@ -28,8 +33,28 @@ class ManagedImages:
     def resolve(self, request: Request) -> Target:
         if request.operation != "runtimes.build":
             raise Problem(Reason.UNSUPPORTED, "Expected a runtime build")
-        bundle = self.materials.release(request.target)
-        return self.target(request.target, bundle, self.docker.access())
+        starter = self.materials.starter(request.target)
+        if starter is None:
+            bundle = self.materials.release(request.target)
+            return self.target(request.target, bundle, self.docker.access())
+        registered = self.materials.registered_starter(starter)
+        bundle = registered or self.materials.inspect_starter(starter)
+        target = self.target(request.target, bundle, self.docker.access())
+        content = target.needs[0]
+        registration = registration_step(request.target, bundle)
+        # Inspection projects an already registered bundle to verified evidence. Keep the
+        # same producer in the graph after registration so an admitted Job can continue.
+        return replace(
+            target,
+            needs=(
+                Need(
+                    "bundle", content.key, State.REQUIRED, registration, scratch=registration.size
+                ),
+                *target.needs[1:],
+            ),
+            claims=(*target.claims, content.key),
+            identity=(*target.identity, ("build_mode", starter.build_mode)),
+        )
 
     def target(self, release: str, bundle: Bundle, engine: Engine) -> Target:
         build = self.describe(bundle)
@@ -154,8 +179,31 @@ class ManagedImages:
         image, _ = self._verify(record, engine)
         return record, image
 
+    def _starter(self, work: Work) -> Starter:
+        scope = dict(work.step.inputs)
+        release = scope.get("release_id")
+        starter = self.materials.starter(release) if isinstance(release, str) else None
+        if starter is None or not matches_registration(
+            work.step, starter.release_id(self.materials.models.store), starter.runtime.bundle
+        ):
+            raise Problem(Reason.CHANGED, "Packaged bundle selection changed", work.step.target)
+        return starter
+
+    def _register(self, work: Work, intent: str, *, recover: bool) -> Output:
+        starter = self._starter(work)
+        if recover:
+            self.materials.recover_starter(starter, intent)
+        else:
+            self.materials.register_starter(starter, intent)
+        return Output(work.step.target, starter.runtime.bundle, work.identity)
+
     def inspect(self, work: Work) -> Output | None:
         step = work.step
+        if step.kind == "register-packaged-bundle":
+            starter = self._starter(work)
+            if self.materials.registered_starter(starter) is None:
+                return None
+            return Output(step.target, starter.runtime.bundle, work.identity)
         engine = self._engine(step)
         if step.kind not in ("pull-base", "build-image"):
             raise Problem(Reason.INVALID, "Unexpected image operation")
@@ -234,6 +282,8 @@ class ManagedImages:
 
     def execute(self, work: Work, intent: str) -> Output:
         try:
+            if work.step.kind == "register-packaged-bundle":
+                return self._register(work, intent, recover=False)
             return self._build(work, intent, recover=False)
         except Problem as exc:
             if exc.reason == Reason.UNCERTAIN:
@@ -241,6 +291,8 @@ class ManagedImages:
             raise Problem(Reason.FAILED, exc.detail, exc.resource) from exc
 
     def recover(self, work: Work, intent: str) -> Output:
+        if work.step.kind == "register-packaged-bundle":
+            return self._register(work, intent, recover=True)
         try:
             return self._build(work, intent, recover=True)
         except Problem as exc:

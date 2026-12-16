@@ -3,7 +3,6 @@
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
-from uuid import UUID, uuid5
 
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import GPU, Request, Row
@@ -12,7 +11,9 @@ from llm_recipes.application.models.local import read_selection
 from llm_recipes.application.models.naming import registered_variant_name
 from llm_recipes.application.models.registration import Models, publish_missing
 from llm_recipes.application.preparation.assessment import Inputs
+from llm_recipes.application.runtimes.acquisition import Runtime
 from llm_recipes.application.runtimes.bundles import Bundle
+from llm_recipes.application.runtimes.starters import Packaged, Starter, family_id, release_id
 from llm_recipes.domain.contracts import (
     Options,
     Problem,
@@ -20,7 +21,6 @@ from llm_recipes.domain.contracts import (
     Review,
     Step,
     canonical,
-    digest,
     validate_options,
 )
 from llm_recipes.domain.json_input import document
@@ -40,6 +40,7 @@ def _size(artifact: Resource) -> int:
 class Bundles(Protocol):
     def inspect(self, source: Path, expected: str) -> Bundle: ...
     def verify(self, expected: str) -> Bundle: ...
+    def is_unpublished(self, expected: str) -> bool: ...
     def materialize(self, source: Path, expected: str) -> Bundle: ...
     def publish(self, source: Path, expected: str) -> tuple[Bundle, str | None]: ...
     def ownership(self, bundle: Bundle) -> str | None: ...
@@ -49,6 +50,8 @@ class Bundles(Protocol):
 class Materials:
     models: Models
     bundles: Bundles
+    starters: tuple[Starter, ...] = ()
+    packaged: Packaged | None = None
 
     def inputs(self, variant: str, release: str, devices: tuple[GPU, ...]) -> Inputs:
         return Inputs(self.variant(variant), self.release(release), devices)
@@ -57,7 +60,9 @@ class Materials:
         return self.models.variant(key)
 
     def release(self, key: str) -> Bundle:
-        release = self.models.catalog.get(key)
+        return self._registered_bundle(self.models.catalog.get(key))
+
+    def _registered_bundle(self, release: Resource) -> Bundle:
         if release.kind != Kind.RELEASE:
             raise Problem(Reason.INVALID, "Expected a runtime release")
         expected = document(release.payload.encode()).get("sha256")
@@ -65,36 +70,72 @@ class Materials:
             raise Problem(Reason.INVALID, "Missing bundle identity")
         bundle = self.bundles.verify(expected)
         if _payload(bundle) != release.payload:
-            raise Problem(Reason.CHANGED, "Release metadata changed", key)
+            raise Problem(Reason.CHANGED, "Release metadata changed", release.id)
         return bundle
+
+    def starter(self, key: str) -> Starter | None:
+        return next((s for s in self.starters if s.release_id(self.models.store) == key), None)
+
+    def runtime_families(self) -> dict[str, str]:
+        families = {r.id: r.label for r in self.models.catalog.list(Kind.RUNTIME)}
+        for starter in self.starters:
+            families.setdefault(starter.family_id(self.models.store), starter.runtime.family)
+        return families
+
+    def _starter_bundle(self, starter: Starter, bundle: Bundle) -> Bundle:
+        if Runtime.from_bundle(bundle) != starter.runtime:
+            raise Problem(Reason.CHANGED, "Packaged runtime identity does not match its offer")
+        return bundle
+
+    def registered_starter(self, starter: Starter) -> Bundle | None:
+        try:
+            record = self.models.catalog.get(starter.release_id(self.models.store))
+        except Problem as exc:
+            if exc.reason != Reason.MISSING:
+                raise
+            return None
+        return self._starter_bundle(starter, self._registered_bundle(record))
+
+    def inspect_starter(self, starter: Starter) -> Bundle:
+        if self.packaged is None:
+            raise Problem(Reason.MISSING, "Starter bundle is not available in this launcher")
+        return self._starter_bundle(
+            starter, self.packaged.inspect(starter.runtime.family, starter.runtime.bundle)
+        )
+
+    def register_starter(self, starter: Starter, intent: str) -> None:
+        if self.packaged is None:
+            raise Problem(Reason.FAILED, "Starter bundle is not available in this launcher")
+        try:
+            bundle, ownership = self.packaged.publish(
+                starter.runtime.family, starter.runtime.bundle
+            )
+        except Problem as exc:
+            if exc.reason == Reason.UNCERTAIN:
+                raise
+            raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
+        self._record_bundle(self._starter_bundle(starter, bundle), intent, ownership)
+
+    def recover_starter(self, starter: Starter, intent: str) -> None:
+        if self.registered_starter(starter) is not None:
+            return
+        manifest = starter.runtime.bundle
+        if self.bundles.is_unpublished(manifest):
+            raise Problem(Reason.FAILED, "Packaged bundle was not published", manifest)
+        bundle = self._starter_bundle(starter, self.bundles.verify(manifest))
+        self._record_bundle(bundle, intent, None)
 
     def family(self, key: str) -> tuple[Resource, ...]:
         if self.models.catalog.get(key).kind != Kind.RUNTIME:
             raise Problem(Reason.INVALID, "Expected a runtime family")
         return tuple(r for r in self.models.catalog.consumers(key) if r.kind == Kind.RELEASE)
 
-    def inventory(self, kind: Kind, *, build: bool = False) -> tuple[Row, ...]:
+    def model_inventory(self) -> tuple[Row, ...]:
         """Read registered metadata only. Verify selected inputs separately at use."""
         rows = []
-        for item in self.models.catalog.list(kind):
-            releases: tuple[tuple[str, str], ...] = ()
-            if kind == Kind.MODEL:
-                summary, details = self._model_details(item)
-            elif kind == Kind.RUNTIME:
-                family = self.family(item.id)
-                releases = tuple((entry.id, entry.label) for entry in family)
-                summary, details = self._runtime_details(family)
-            else:
-                raise Problem(Reason.INVALID, "Expected model or runtime inventory")
-            revision = (
-                item.fingerprint if kind == Kind.MODEL else digest((item.fingerprint, details))
-            )
-            actions = ("runtimes.build",) if build and releases else ()
-            rows.append(
-                Row(
-                    item.id, revision, item.label, "Registered", summary, details, actions, releases
-                )
-            )
+        for item in self.models.catalog.list(Kind.MODEL):
+            summary, details = self._model_details(item)
+            rows.append(Row(item.id, item.fingerprint, item.label, "Registered", summary, details))
         return tuple(rows)
 
     def _model_details(self, item: Resource) -> tuple[str, Options]:
@@ -130,18 +171,6 @@ class Materials:
             *((v.id, v.label) for v in variants),
         )
 
-    def _runtime_details(self, releases: tuple[Resource, ...]) -> tuple[str, Options]:
-        consumers = {r for release in releases for r in self.models.catalog.consumers(release.id)}
-        installations = sum(r.kind == Kind.INSTALLATION for r in consumers)
-        profiles = sum(r.kind == Kind.PROFILE for r in consumers)
-        summary = f"{len(releases)} bundles / {installations} installations"
-        return summary, (
-            ("releases", len(releases)),
-            ("installations", installations),
-            ("profiles", profiles),
-            *((r.id, r.label) for r in releases),
-        )
-
     def plan(self, request: Request) -> Review:
         source = Path(request.target)
         if request.operation in ("models.add", "models.copy", "models.acquire"):
@@ -169,12 +198,12 @@ class Materials:
         raise Problem(Reason.UNSUPPORTED, "Unsupported operation or options")
 
     def _release(self, bundle: Bundle, intent: str, ownership: str | None = None) -> Options:
-        family_id = str(uuid5(UUID(self.models.store), "runtime:" + bundle.family))
-        release_id = str(uuid5(UUID(family_id), bundle.sha256))
-        family = Resource(family_id, Kind.RUNTIME, bundle.family, "{}")
+        family_key = family_id(self.models.store, bundle.family)
+        release_key = release_id(family_key, bundle.sha256)
+        family = Resource(family_key, Kind.RUNTIME, bundle.family, "{}")
         if ownership is None:
             try:
-                prior = self.models.catalog.get(release_id)
+                prior = self.models.catalog.get(release_key)
             except Problem as exc:
                 if exc.reason != Reason.MISSING:
                     raise
@@ -182,15 +211,23 @@ class Materials:
                 if prior.ownership:
                     ownership = self.bundles.ownership(bundle)
         release = Resource(
-            release_id,
+            release_key,
             Kind.RELEASE,
             bundle.release,
             _payload(bundle),
-            (("family", family_id),),
+            (("family", family_key),),
             ownership,
         )
         publish_missing(self.models.catalog, (family, release))
-        return (("release", release_id), ("bundle", bundle.sha256), ("operation", intent))
+        return (("release", release_key), ("bundle", bundle.sha256), ("operation", intent))
+
+    def _record_bundle(self, bundle: Bundle, intent: str, ownership: str | None) -> Options:
+        try:
+            return self._release(bundle, intent, ownership)
+        except Problem as exc:
+            raise Problem(
+                Reason.UNCERTAIN, "Verify bundle and catalog registration", bundle.sha256
+            ) from exc
 
     def execute(self, step: Step, intent: str) -> Options:
         if step.kind == "materialize-bundle":
@@ -201,12 +238,7 @@ class Materials:
                 if exc.reason == Reason.UNCERTAIN:
                     raise
                 raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
-            try:
-                return self._release(bundle, intent, ownership)
-            except Problem as exc:
-                raise Problem(
-                    Reason.UNCERTAIN, "Verify bundle and catalog registration", step.target
-                ) from exc
+            return self._record_bundle(bundle, intent, ownership)
         return self.models.perform(step, intent)
 
     def recover(self, step: Step, intent: str) -> Options:

@@ -60,6 +60,8 @@ def test_register_reviews_only_trusted_bundle_before_publication(tmp_path: Path)
     path.mkdir()
     bundle = radiance.stage(RUNTIMES / "radiance", path)
     snapshot = app.observe(Workspace.RUNTIMES)
+    offered = next(row for row in snapshot.rows if row.label == "radiance")
+    assert offered.state == "Available"
 
     with pytest.raises(Problem) as mismatch:
         service.register(path, "0" * 64, app.operations(), snapshot)
@@ -72,6 +74,9 @@ def test_register_reviews_only_trusted_bundle_before_publication(tmp_path: Path)
     assert not service.profiles.catalog.list(Kind.RUNTIME)
     result = app.run_worker(approve(app, review, "bundle"), 1)
     assert result.state == JobState.SUCCEEDED
+    registered = next(row for row in app.observe(Workspace.RUNTIMES).rows if row.key == offered.key)
+    assert registered.state == "Registered"
+    assert registered.releases == offered.releases
     (family,) = service.profiles.catalog.list(Kind.RUNTIME)
     detail = service.family(family.id)
     assert detail.availability == Availability.PINNED_ONLY
@@ -79,6 +84,49 @@ def test_register_reviews_only_trusted_bundle_before_publication(tmp_path: Path)
     assert release.runtime == Runtime.from_bundle(bundle)
     assert not release.installations
     assert not release.profiles
+
+
+@pytest.mark.parametrize(
+    ("publication", "state", "progress"),
+    [
+        ("before", JobState.FAILED, "failed"),
+        ("after", JobState.BLOCKED, "succeeded"),
+        ("corrupt", JobState.UNCERTAIN, "uncertain"),
+    ],
+)
+def test_reconcile_settles_packaged_registration_from_publication_evidence(
+    tmp_path: Path, publication: str, state: JobState, progress: str
+) -> None:
+    run = External()
+    app = launcher(None, False, authority=tmp_path / "authority", run=run)
+    store = app.store.initialize()
+    materials = app.materials(store)
+    ops = app.operations()
+    (release,) = workspace(app).family(next(iter(materials.runtime_families()))).releases
+    review = ops.preview(Request("runtimes.build", release.id), app.observe(Workspace.RUNTIMES))
+    job = approve(app, review, "starter")
+    assert app.jobs.claim(job, 1, "interrupted", review.digest)
+    assert app.jobs.begin(job, "interrupted", 0)
+    if publication != "before":
+        assert materials.packaged is not None
+        bundle, _ = materials.packaged.publish(release.runtime.family, release.runtime.bundle)
+        if publication == "corrupt":
+            bundle.source.joinpath("manifest.json").chmod(0o644)
+    revision = app.jobs.inspect_job(job).revision
+
+    result = ops.reconcile(job, revision)
+
+    assert result.state == state
+    assert result.progress[0].state == progress
+    assert not run.effects
+    assert not app.profiles().catalog.list(Kind.INSTALLATION)
+    if publication == "after":
+        assert materials.release(release.id).sha256 == release.runtime.bundle
+    else:
+        assert not app.profiles().catalog.list(Kind.RELEASE)
+    if publication == "before":
+        assert not app.store.roots.data.joinpath("bundles").exists()
+        assert approve(app, review, "fresh-approval") != job
 
 
 def test_preview_uses_native_pinned_build_without_any_models(tmp_path: Path) -> None:

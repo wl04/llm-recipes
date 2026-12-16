@@ -5,8 +5,10 @@ from contextlib import redirect_stdout
 from dataclasses import asdict, replace
 from io import StringIO
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
-from llm_recipes import cli
+from llm_recipes import bootstrap, cli
 from llm_recipes.application import removal
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import Job, JobState, Request, Workspace
@@ -16,8 +18,124 @@ from llm_recipes.application.runtimes.acquisition import Strategy
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review
+from llm_recipes.infrastructure.processes import Result
 from tests.adapters.strata.fixture import gguf
-from tests.instances.external import DEVICE, IMAGE, External, Hardware
+from tests.instances.external import DEVICE, IMAGE, External, Hardware, RuntimeHost
+
+
+def exercise_starter(home: Path, family: str) -> None:
+    """Build a starter from the installed wheel without models or a staging directory."""
+    authority = home / "test-authority"
+    runner = RuntimeHost()
+    docker_calls: list[tuple[str, ...]] = []
+
+    def run(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        docker_calls.append(argv)
+        return runner(argv, foreground=foreground)
+
+    def installed(data: Path | None, offline: bool, *, authority: Path) -> Launcher:
+        return launcher(data, offline, authority=authority, host=Hardware(home), run=run)
+
+    def invoke(*args: str, status: int = 0) -> dict[str, Any]:
+        out = StringIO()
+        with redirect_stdout(out), patch.object(bootstrap, "launcher", installed):
+            actual = cli.main(["--json", *args], authority=authority)
+        assert actual == status, (args, out.getvalue())
+        return dict(json.loads(out.getvalue())["error" if actual else "result"])
+
+    rows = invoke("runtimes", "list")["rows"]
+    assert {row["label"]: row["releases"][0][1] for row in rows} == {
+        "radiance": "v2.9.0",
+        "strata": "v0.2.28",
+        "tabbyapi": "v1.6.7",
+    }
+    assert {row["state"] for row in rows} == {"Available"}
+    by_family = {row["label"]: row for row in rows}
+    (release,) = invoke("runtimes", "versions", by_family[family]["key"])["releases"]
+    assert not release["registered"]
+    assert not docker_calls
+    target, digest = release["id"], release["runtime"]["bundle"]
+    command: tuple[str, ...] = ("runtimes", "build", target)
+    manifest = Path(cli.__file__).parents[1] / "runtime_contexts" / family / "manifest.json"
+    exact_manifest = manifest.read_bytes()
+
+    uncached = invoke("--offline", *command, "--dry-run")
+    (register, pull, build) = uncached["steps"]
+    assert register["kind"] == "register-packaged-bundle"
+    assert dict(register["inputs"])["sha256"] == digest
+    assert not register["access"]
+    assert pull["kind"] == "pull-base"
+    assert "@sha256:" in pull["target"]
+    assert any(pull["target"] in message for message in uncached["blockers"])
+    assert build["kind"] == "build-image"
+    assert build["requires"] == [register["target"], pull["target"]]
+
+    runner.base = True
+    cached = invoke("--offline", *command, "--dry-run")
+    assert [step["kind"] for step in cached["steps"]] == ["register-packaged-bundle", "build-image"]
+    identity = json.loads(dict(cached["facts"])["identity"])
+    assert identity["bundle"] == digest
+    if family == "radiance":
+        assert not cached["blockers"]
+        assert "Wrap the pinned Radiance base image" in identity["build_mode"]
+        assert dict(cached["facts"])["transfer_bytes"] == 0
+        command = ("--offline", *command)
+        exact = cached
+    else:
+        assert cached["blockers"]
+        assert identity["build_mode"].startswith("Compile pinned ")
+        runner.base = False
+        exact = invoke(*command, "--dry-run")
+        assert exact["steps"] == uncached["steps"]
+    assert not exact["blockers"]
+    wrong = invoke(*command, "--approve", "0" * 64, "--submission-id", "wrong", status=3)
+    assert wrong["reason"] == "changed"
+    assert not invoke("jobs", "list")["jobs"]
+    assert not runner.effects
+
+    receipt = invoke(*command, "--approve", exact["digest"], "--submission-id", "exact")
+    assert receipt["digest"] == exact["digest"]
+    job = receipt["job_id"]
+    app = installed(None, family == "radiance", authority=authority)
+    data = app.store.roots.data
+    before_dispatch = tuple(docker_calls)
+    unavailable = manifest.with_suffix(".unavailable")
+    manifest.rename(unavailable)
+    try:
+        manifest.write_bytes(exact_manifest + b"\n")
+        app.run_worker(job, 1)
+    except Problem as error:
+        if error.reason != Reason.CHANGED:
+            raise
+    else:
+        raise AssertionError("A changed packaged manifest must prevent execution")
+    finally:
+        unavailable.replace(manifest)
+    assert tuple(docker_calls) == before_dispatch
+    assert not (data / "bundles").exists()
+    assert not runner.effects
+
+    finished = app.run_worker(job, 1)
+    assert finished.state == JobState.SUCCEEDED, finished.progress
+    assert runner.effects == (["build"] if family == "radiance" else ["pull", "build"])
+    assert runner.bundle == digest
+    assert (data / "bundles" / digest / "manifest.json").read_bytes() == exact_manifest
+    current = {row["label"]: row for row in invoke("runtimes", "list")["rows"]}
+    assert current[family]["state"] == "Built"
+    assert current[family]["releases"] == [[target, release["runtime"]["release"]]]
+    assert not invoke("models", "list")["rows"]
+    assert not invoke("profiles", "list")["rows"]
+
+    runner.base = False
+    manifest.rename(unavailable)
+    try:
+        reused = invoke("--offline", "runtimes", "build", target)
+        assert not reused["blockers"]
+        assert not reused["steps"]
+        inputs = json.loads(dict(reused["facts"])["inputs"])
+        assert any(pin[0] == IMAGE.removeprefix("sha256:") for pin in inputs.values())
+    finally:
+        unavailable.rename(manifest)
 
 
 def _refuse(ops: Controls, review: Review, key: str, reason: Reason) -> None:

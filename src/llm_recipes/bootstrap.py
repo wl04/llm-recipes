@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 from llm_recipes.adapters import radiance, strata, tabbyapi
+from llm_recipes.adapters.starters import STARTERS
 from llm_recipes.adapters.strata.assessment import supports_projector
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.benchmarking import INSTALL, RUN
@@ -60,6 +61,7 @@ from llm_recipes.infrastructure.downloads import https
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.images.bundles import LocalBundles
 from llm_recipes.infrastructure.images.managed import ManagedImages
+from llm_recipes.infrastructure.images.packaged import PackagedBundles
 from llm_recipes.infrastructure.loopback import Loopback
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.infrastructure.preparation import Preparation
@@ -233,12 +235,10 @@ class Launcher:
             if self.store.identity() != store:
                 raise Problem(Reason.CHANGED, "Registered data root changed")
 
-        return Materials(
-            models,
-            LocalBundles(
-                self.store.roots.data / "bundles", "linux/amd64", authorize=authorize, store=store
-            ),
+        bundles = LocalBundles(
+            self.store.roots.data / "bundles", "linux/amd64", authorize=authorize, store=store
         )
+        return Materials(models, bundles, STARTERS, PackagedBundles(bundles))
 
     def profiles(self) -> Profiles:
         store = self.store.identity()
@@ -274,8 +274,8 @@ class Launcher:
         native = Native(images, self.jobs, _adapter)
         return Preparation(self.profiles(), self.host, native, _adapter, self.verifier)
 
-    def runtimes(self) -> RuntimeWorkspace:
-        materials = self.materials(self.store.identity())
+    def runtimes(self, store: str | None = None) -> RuntimeWorkspace:
+        materials = self.materials(self.store.identity() if store is None else store)
         runtime = self.runtime(materials)
         images = runtime.native.images
         return RuntimeWorkspace(
@@ -534,8 +534,10 @@ class Launcher:
                 )
                 for job in self.jobs.recent()
             )
-        if scope in (Workspace.MODELS, Workspace.RUNTIMES):
-            return self.materials(store).inventory(Kind(scope.value.removesuffix("s")), build=True)
+        if scope == Workspace.MODELS:
+            return self.materials(store).model_inventory()
+        if scope == Workspace.RUNTIMES:
+            return self.runtimes(store).inventory()
         if scope == Workspace.INSTANCES:
             return self.instances().rows()
         if self.preparation is None:

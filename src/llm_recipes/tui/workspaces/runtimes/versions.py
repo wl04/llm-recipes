@@ -74,7 +74,7 @@ class Versions(Inspection[Family]):
         self.catalog = None
         self.blocked_comparison = None
         self.comparison.display = False
-        self.present("Reading registered bundles…", "Checking selection")
+        self.present("Reading runtime releases…", "Checking selection")
         super().reload(manual=manual)
 
     def receive(self, result: Family | Problem) -> None:
@@ -97,7 +97,7 @@ class Versions(Inspection[Family]):
             entry = row(release)
             lines.append(plain(f"{entry.label} / {entry.state} / {entry.summary}"))
         if not family.releases:
-            lines.append("No registered versions. Register a local bundle in Runtimes.")
+            lines.append("No versions. Import a trusted bundle in Runtimes.")
         self.present(
             "\n".join(lines),
             "Choose version to inspect an exact bundle" if family.releases else "No versions",
@@ -119,7 +119,11 @@ class Versions(Inspection[Family]):
                 f"{identity(self.form.release)}\n{overview(self.catalog)}",
                 status,
                 interactive=interactive,
-                actions=("select", "compare", *self.form.selections()),
+                actions=(
+                    "select",
+                    *(("compare",) if self.form.release.registered else ()),
+                    *self.form.selections(),
+                ),
             )
 
     def on_selection_list_selected_changed(self) -> None:

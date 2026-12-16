@@ -422,6 +422,10 @@ if __name__ == "__main__":
             from scripts.installed_cases import exercise as shared_image
 
             shared_image(Path.home(), selected)
+        elif sys.argv[1] == "starter":
+            from scripts.installed_cases import exercise_starter
+
+            exercise_starter(Path.home(), selected)
         elif selected == "radiance":
             from llm_recipes.adapters.radiance import adapter
             from tests.adapters.radiance.fixture import create_model

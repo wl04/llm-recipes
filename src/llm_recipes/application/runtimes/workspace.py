@@ -1,22 +1,23 @@
 """Registered runtime pins, hypothetical switches and scoped native Jobs reviews."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from llm_recipes.application.catalog import Kind, Resource
-from llm_recipes.application.contracts import Operations, Request, Snapshot
+from llm_recipes.application.contracts import Operations, Request, Row, Snapshot
 from llm_recipes.application.materials import Materials
 from llm_recipes.application.preparation import Target
 from llm_recipes.application.preparation.impact import project_update
 from llm_recipes.application.profiles import Profile, Profiles, decode
-from llm_recipes.domain.contracts import Problem, Reason, Review, canonical
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canonical, digest
 from llm_recipes.domain.json_input import decode as decode_json
 from llm_recipes.domain.json_input import document
 
 from . import updates
 from .acquisition import Runtime, Strategy
 from .bundles import check_sha256
+from .starters import matches_registration
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,13 @@ class Release:
     runtime: Runtime
     installations: tuple[Installation, ...]
     profiles: tuple[Consumer, ...]
+    registered: bool = True
+
+    @property
+    def state(self) -> str:
+        if self.installations:
+            return "Built"
+        return "Registered" if self.registered else "Available"
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +178,12 @@ def _guard_steps(selection: Selection, review: Review, daemon: str) -> None:
         elif step.kind == "pull-base" and not selection.installation:
             if fields.get("installation") == runtime and fields.get("daemon") == daemon:
                 continue
+        elif step.kind == "register-packaged-bundle" and not selection.profiles:
+            release = selection.release
+            if not release.registered and matches_registration(
+                step, release.id, release.runtime.bundle
+            ):
+                continue
         elif step.kind == "download" and selection.profiles:
             continue
         elif step.kind == "convert" and selection.profiles:
@@ -209,13 +223,20 @@ class RuntimeWorkspace:
     installation: Callable[[str], str]
 
     def family(self, family_id: str) -> Family:
-        """Read catalog metadata only. Availability describes stable discovery, not local pins."""
+        """Read exact packaged offers and catalog evidence, without probing Docker."""
+        families = self.materials.runtime_families()
+        if family_id not in families:
+            raise Problem(Reason.MISSING, "Runtime family not found", family_id)
+        return self._family(family_id, families[family_id])
+
+    def _family(self, family_id: str, name: str) -> Family:
         catalog = self.materials.models.catalog
-        family = catalog.get(family_id)
         rows = []
-        for record in self.materials.family(family_id):
+        for record in catalog.consumers(family_id):
+            if record.kind != Kind.RELEASE:
+                continue
             runtime = _runtime(record)
-            if runtime.family != family.label or record.inputs != (("family", family_id),):
+            if runtime.family != name or record.inputs != (("family", family_id),):
                 raise Problem(Reason.CHANGED, "Runtime family changed", record.id)
             consumers = catalog.consumers(record.id)
             installations = tuple(
@@ -229,18 +250,62 @@ class RuntimeWorkspace:
                 if item.kind == Kind.PROFILE
             )
             rows.append(Release(record.id, runtime, installations, profiles))
+        registered = {row.id for row in rows}
+        store = self.materials.models.store
+        rows.extend(
+            Release(starter.release_id(store), starter.runtime, (), (), registered=False)
+            for starter in self.materials.starters
+            if starter.family_id(store) == family_id and starter.release_id(store) not in registered
+        )
         availability = (
             updates.Availability.PINNED_ONLY
-            if family.label == "radiance"
+            if name == "radiance"
             else updates.Availability.UNAVAILABLE
         )
-        return Family(family.id, family.label, availability, tuple(rows))
+        return Family(family_id, name, availability, tuple(rows))
+
+    def inventory(self) -> tuple[Row, ...]:
+        rows = []
+        for key, name in self.materials.runtime_families().items():
+            family = self._family(key, name)
+            registered = sum(r.registered for r in family.releases)
+            built = sum(bool(r.installations) for r in family.releases)
+            available = len(family.releases) - registered
+            releases = tuple((r.id, r.runtime.release) for r in family.releases)
+            details: Options = (
+                ("available", available),
+                ("releases", registered),
+                ("installations", sum(len(r.installations) for r in family.releases)),
+                ("profiles", sum(len(r.profiles) for r in family.releases)),
+                *((r.id, f"{r.runtime.release} / {r.state}") for r in family.releases),
+            )
+            rows.append(
+                Row(
+                    key,
+                    digest(asdict(family)),
+                    family.name,
+                    "Built" if built else "Registered" if registered else "Available",
+                    f"{available} available / {registered} registered / {built} built",
+                    details,
+                    ("runtimes.build",) if releases else (),
+                    releases,
+                )
+            )
+        return tuple(rows)
 
     def release(self, key: str) -> Release:
-        record = self.materials.models.catalog.get(key)
-        if record.kind != Kind.RELEASE:
-            raise Problem(Reason.INVALID, "Expected a runtime release")
-        family = self.family(_text(dict(record.inputs).get("family")))
+        try:
+            record = self.materials.models.catalog.get(key)
+        except Problem as exc:
+            starter = self.materials.starter(key)
+            if exc.reason != Reason.MISSING or starter is None:
+                raise
+            family_id = starter.family_id(self.materials.models.store)
+        else:
+            if record.kind != Kind.RELEASE:
+                raise Problem(Reason.INVALID, "Expected a runtime release")
+            family_id = _text(dict(record.inputs).get("family"))
+        family = self.family(family_id)
         for release in family.releases:
             if release.id == key:
                 return release

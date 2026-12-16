@@ -168,7 +168,14 @@ class Work:
             raise Problem(Reason.INVALID, "Invalid engine evidence")
         options["engine"] = canonical(engine)
         producer = replace(step, inputs=tuple(options.items()))
-        return digest(asdict(Work(producer, self.inputs)))
+        inputs = self.inputs
+        if step.kind == "build-image" and inputs:
+            bundle, *bases = inputs
+            if bundle.proof == options.get("bundle") and bundle.key == f"bundle:{bundle.proof}":
+                # The job binds the registration receipt. The image binds the verified bytes,
+                # whether the bundle was packaged or already registered.
+                inputs = (replace(bundle, producer=""), *bases)
+        return digest(asdict(Work(producer, inputs)))
 
     def require(self, result: Output) -> None:
         if result.key != self.step.target or result.producer != self.identity:
