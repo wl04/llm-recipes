@@ -9,7 +9,8 @@ import pytest
 from textual.widgets import Input
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import GPU
+from llm_recipes.application.contracts import GPU, Snapshot, Workspace
+from llm_recipes.bootstrap import Launcher
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from tests.instances.external import DEVICE, External, Hardware
@@ -83,7 +84,17 @@ def test_save_refuses_replaced_gpu_with_same_claim_after_selection(
     backend, profile = selected(tmp_path, External())
     chosen = replace(DEVICE, pci="0000:05:00.0", unique_id=43) if when == "edit" else DEVICE
     observed = chosen
+    delay_refresh, refresh_started, resume_refresh = Event(), Event(), Event()
+    observe = Launcher.observe
+
+    def observe_profiles(launcher: Launcher, scope: Workspace, subject: str = "") -> Snapshot:
+        if scope == Workspace.PROFILES and not subject and delay_refresh.is_set():
+            refresh_started.set()
+            assert resume_refresh.wait(5), "Post-save Profiles observation was not released"
+        return observe(launcher, scope, subject)
+
     monkeypatch.setattr(Hardware, "gpus", lambda _host: (observed,))
+    monkeypatch.setattr(Launcher, "observe", observe_profiles)
     app = ui(backend)
 
     async def exercise() -> None:
@@ -127,11 +138,37 @@ def test_save_refuses_replaced_gpu_with_same_claim_after_selection(
             await pilot.press("end", "enter")
             await settle(pilot)
             assert editor.query_one("#editor-save").display
-            await pilot.press("ctrl+s")
-            await settle(pilot)
-            assert len(app.screen_stack) == 1
-            assert app.table.selected
-            assert backend.profiles().get(app.table.selected.key).hardware == replacement
+            delay_refresh.set()
+            try:
+                await pilot.press("ctrl+s")
+                assert await asyncio.to_thread(refresh_started.wait, 5), (
+                    "Post-save Profiles observation did not start"
+                )
+
+                # The editor closes before the shell replaces the old selection.
+                assert len(app.screen_stack) == 1
+                stale = app.table.selected
+                assert stale is not None
+                assert (stale.key, stale.revision) == (profile.id, str(profile.revision))
+
+                profiles = backend.profiles()
+                saved_id = profile.id
+                if when != "edit":
+                    (saved_id,) = (
+                        record.id
+                        for record in profiles.catalog.list(Kind.PROFILE)
+                        if record.id != profile.id
+                    )
+                saved = profiles.get(saved_id)
+            finally:
+                resume_refresh.set()
+
+            expected = saved.id, str(saved.revision)
+            async with asyncio.timeout(5):
+                while (row := app.table.selected) is None or (row.key, row.revision) != expected:
+                    await pilot.pause()
+
+            assert saved.hardware == replacement
 
     asyncio.run(exercise())
 
