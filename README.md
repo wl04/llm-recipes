@@ -7,6 +7,10 @@
 ╚══════╝╚══════╝╚═╝     ╚═╝    ╚═╝  ╚═╝╚══════╝ ╚═════╝╚═╝╚═╝     ╚══════╝╚══════╝
 ```
 
+[![Launcher CPU gate](https://github.com/wl04/llm-recipes/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/wl04/llm-recipes/actions/workflows/check.yml)
+[![Python 3.14](https://img.shields.io/badge/python-3.14-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 # llm-recipes
 
 Prepare and run compatible local language models on Linux. Save a **Profile** that selects a model variant, runtime release, device and settings. Review **Prepare** to see what needs downloading, building or converting. **Start** is a separate decision. No predefined recipe or Git checkout is needed to use the installed launcher.
@@ -52,3 +56,7 @@ bash scripts/check.sh
 The CPU gate builds and installs a wheel outside the checkout. Set `LLM_RECIPES_WHEELHOUSE` to a directory of locked runtime wheels for offline kit assembly. Otherwise the builder fetches those specific wheels. Docker, hardware, client writes and workload execution are simulated in the tests.
 
 Start with the [architecture](docs/architecture/launcher.md), [runtime contracts](docs/architecture/runtimes.md) and [terminal interaction](docs/architecture/terminal.md). See the [project instructions](docs/project-instructions.md) for checks and [GitHub Issues](https://github.com/wl04/llm-recipes/issues) for open work. The [legacy-final tag](https://github.com/wl04/llm-recipes/tree/legacy-final) preserves the pre-redesign source for reference only.
+
+## License
+
+`llm-recipes` is licensed under the [MIT License](LICENSE). Third-party runtimes, model weights and tools have their own licenses.
