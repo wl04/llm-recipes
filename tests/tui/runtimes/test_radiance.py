@@ -30,7 +30,7 @@ def test_versions_exposes_pinned_capabilities_without_suggesting_latest(tmp_path
             assert "Pinned only" in rendered(app)
             await pilot.press("v", "enter")
             text = rendered(app)
-            assert "v2.9.0" in text
+            assert "v2.10.1" in text
             assert "gfx1201" in text
             assert "Qwen4-35B-A3B" in text
             assert "text only" in text

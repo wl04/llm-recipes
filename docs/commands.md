@@ -48,7 +48,7 @@ Do not include secrets in paths or URLs. Redirects, credentials, query strings a
 
 For Strata vision, `models pin-projector MANIFEST.json` saves one `.gguf` entry in this format and returns its pin ID. In **Models**, press `w`, inspect the manifest, then choose **Save projector pin** (`Ctrl+K`). `Ctrl+D` instead reviews a separate model download. Saving a pin records public metadata only. It does not fetch bytes, create a Job, select a profile or establish compatibility. Keep the ID; the launcher does not need the original manifest to prepare the profile.
 
-Strata v0.2.28 supports the BF16 CLIP projector of **907543008 bytes**, SHA-256 `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0`. Verify the source independently. The launcher checks the complete file and GGUF metadata before conversion. A filename is not evidence of compatibility.
+Strata vision requires the pinned BF16 CLIP projector of **907543008 bytes**, SHA-256 `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0`. Verify the source independently. The launcher checks the complete file and GGUF metadata before conversion. A filename is not evidence of compatibility.
 
 Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. External registration rejects marked downloads, including incomplete transfers and aliases. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
 
@@ -80,8 +80,8 @@ Compare the output with the trusted release digest, not a digest supplied by an 
 
 For TabbyAPI or Radiance, use the corresponding `llm_recipes.adapters.tabbyapi` or `llm_recipes.adapters.radiance` stage function and the matching audited directory. The supported bundles target Linux x86-64 and one `gfx1201` GPU. Review provisioning costs separately from model memory estimates.
 
-- **TabbyAPI v1.6.7** serves a supported dense Qwen3 or Llama text model with verified ExLlamaV3 (EXL3) tensors. Use `context` in multiples of 256 (1024–131072, default 4096, limited by the model) and `cache_bits` of 4, 6 or 8. To enable drafting, select the `draft` asset and set `draft` to true. A native draft shares the tokenizer and vocabulary; an unquantized compatible draft requires a separately visible GPU conversion in Prepare. `draft_bits` accepts 3, 4, 5, 6 or 8 and does not change a native draft. Unsupported layouts, incomplete shards and vision are blocked.
-- **Radiance v2.9.0** accepts only the [pinned RAD artifact](research/dependencies.md#tabbyapi-and-radiance), not any file with a matching name. Text only, one slot, i8 KV cache, no draft or vision. Use a lowercase served ID with digits, hyphen or underscore. `context` is a multiple of 256 from 1024 to 266240 (default). A projection is not a measured fit.
+- **TabbyAPI with ExLlamaV3** serves a supported dense Qwen3 or Llama text model with verified ExLlamaV3 (EXL3) tensors. Use `context` in multiples of 256 (1024–131072, default 4096, limited by the model) and `cache_bits` of 4, 6 or 8. To enable drafting, select the `draft` asset and set `draft` to true. A native draft shares the tokenizer and vocabulary; an unquantized compatible draft requires a separately visible GPU conversion in Prepare. `draft_bits` accepts 3, 4, 5, 6 or 8 and does not change a native draft. Unsupported layouts, incomplete shards and vision are blocked.
+- **Radiance** accepts only the [pinned RAD artifact](research/dependencies.md#tabbyapi-and-radiance), not any file with a matching name. Text only, one slot, i8 KV cache, no draft or vision. Use a lowercase served ID with digits, hyphen or underscore. `context` is a multiple of 256 from 1024 to 266240 (default). A projection is not a measured fit.
 
 ## Local profiles
 

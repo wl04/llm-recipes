@@ -453,9 +453,9 @@ def test_packaged_inspect_refuses_undeclared_file_when_hidden_in_bytecode_cache(
 @pytest.mark.parametrize(
     ("family", "expected"),
     [
-        ("strata", "319a84e41f84adb9a32ab1320a1c5d6efcec9622b674ff6b87e6de802fb787a5"),
-        ("tabbyapi", "c2c67225eee563acf8fd9faa262cfe9f4342d6224f2f37ee203a95aa9a77798a"),
-        ("radiance", "87963e2ce7dcef504d2fdbeb59883fdb08877bb4a3a0e097e2a8b5fbd65b4fc7"),
+        ("strata", "fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768"),
+        ("tabbyapi", "a1cfdf59e516fa8b4d9e1310e6988949853183f349f545c547517b857ea1a604"),
+        ("radiance", "071f9821485d201a7ec6fd553a846e8ee12322af3d3d198efcac2698963bfeff"),
     ],
 )
 def test_packaged_inspect_matches_documented_pin_when_using_package_resources(

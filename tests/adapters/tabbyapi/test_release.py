@@ -17,7 +17,7 @@ def test_stage_binds_locked_image_engine_api_and_helpers_without_model(tmp_path:
     recipe = build(bundle)
 
     assert bundle.family == "tabbyapi"
-    assert bundle.release == "v1.6.7"
+    assert bundle.release == "v1.7.4"
     assert bundle.architecture == "gfx1201"
     assert bundle.platform == "linux/amd64"
     assert bundle.features == ("exllamav3", "exl3", "draft")
@@ -38,6 +38,7 @@ def test_stage_binds_locked_image_engine_api_and_helpers_without_model(tmp_path:
         assert path.stat().st_mode & 0o777 == item.mode
         assert path.stat().st_size == item.size
     lock = json.loads((tmp_path / "versions.lock.json").read_bytes())
+    assert lock["sources"]["exllamav3"]["revision"] == "813d9d3f13379770e260b9178a465fcb75ddf6fc"
     docker = (tmp_path / recipe.recipe).read_text()
     assert bundle.bases == (lock["base_image"],)
     assert docker.startswith(f"FROM {bundle.bases[0]}\n")
@@ -52,6 +53,7 @@ def test_build_refuses_changes_to_any_trusted_input_or_release(tmp_path: Path) -
     bundle = stage(SOURCE, tmp_path)
     invalid = [
         replace(bundle, family="strata"),
+        replace(bundle, release="v1.6.7"),
         replace(bundle, files=bundle.files[1:]),
         replace(bundle, sha256="0" * 64),
         replace(bundle, bases=()),

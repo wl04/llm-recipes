@@ -24,9 +24,9 @@ def test_runtimes_list_offers_exact_starters_without_docker_on_first_run(
     rows = call(tmp_path, "runtimes", "list")["rows"]
 
     assert {row["label"]: row["releases"][0][1] for row in rows} == {
-        "radiance": "v2.9.0",
-        "strata": "v0.2.28",
-        "tabbyapi": "v1.6.7",
+        "radiance": "v2.10.1",
+        "strata": "v0.2.33",
+        "tabbyapi": "v1.7.4",
     }
     assert {row["state"] for row in rows} == {"Available"}
     assert not app.store.roots.data.joinpath("bundles").exists()

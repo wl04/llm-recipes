@@ -122,7 +122,7 @@ def test_build_reviews_packaged_release_from_a_fresh_runtime_list(
 
     async def run_ui() -> None:
         async with versions(backend, size) as (app, pilot):
-            assert "v2.9.0 / Available" in rendered(app)
+            assert "v2.10.1 / Available" in rendered(app)
             if pointer:
                 assert await pilot.click("#versions-select")
                 assert await pilot.click("#picker-choose")

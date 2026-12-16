@@ -6,8 +6,8 @@
   "sources": {
     "exllamav3": {
       "repository": "https://github.com/turboderp-org/exllamav3",
-      "revision": "8c593e4e5c88da76a4aaf8f1b1838bb7c1fce4e0",
-      "archive_sha256": "e8bab145bab68062ce4013da1229656579440e743070e745f7652bb45e2f722f"
+      "revision": "813d9d3f13379770e260b9178a465fcb75ddf6fc",
+      "archive_sha256": "93a5952dff9ad727f7a7092dabf4d7a6a1612e2f771a3b905d3a6450ad8aaa07"
     },
     "tabbyAPI": {
       "repository": "https://github.com/theroyallab/tabbyAPI",
@@ -15,6 +15,5 @@
       "archive_sha256": "045250356389d0f0986594f29345de1de8a7fc24e7e472a0b9d4da05ca7384d7"
     }
   },
-  "base_tag": "rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0",
-  "build_inputs_sha256": "42e54386a408843839bb520c31729b37f583323a0b048f9da5a1df4432bb925a"
+  "base_tag": "rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0"
 }

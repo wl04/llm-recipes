@@ -6,9 +6,9 @@ from llm_recipes.application.runtimes.starters import Starter
 STARTERS = (
     Starter(
         Runtime(
-            "87963e2ce7dcef504d2fdbeb59883fdb08877bb4a3a0e097e2a8b5fbd65b4fc7",
+            "071f9821485d201a7ec6fd553a846e8ee12322af3d3d198efcac2698963bfeff",
             "radiance",
-            "v2.9.0",
+            "v2.10.1",
             "linux/amd64",
             "gfx1201",
             ("rad", "qwen4-35b-a3b-iq4r-v4", "text-only", "no-draft"),
@@ -18,9 +18,9 @@ STARTERS = (
     ),
     Starter(
         Runtime(
-            "319a84e41f84adb9a32ab1320a1c5d6efcec9622b674ff6b87e6de802fb787a5",
+            "fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768",
             "strata",
-            "v0.2.28",
+            "v0.2.33",
             "linux/amd64",
             "gfx1201",
             ("gguf", "cpu-vision", "mtp"),
@@ -30,9 +30,9 @@ STARTERS = (
     ),
     Starter(
         Runtime(
-            "c2c67225eee563acf8fd9faa262cfe9f4342d6224f2f37ee203a95aa9a77798a",
+            "a1cfdf59e516fa8b4d9e1310e6988949853183f349f545c547517b857ea1a604",
             "tabbyapi",
-            "v1.6.7",
+            "v1.7.4",
             "linux/amd64",
             "gfx1201",
             ("exllamav3", "exl3", "draft"),

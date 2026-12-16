@@ -5,8 +5,6 @@ ENV MAX_JOBS=4 \
     PYTHONPATH=/opt/dependencies \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /opt/build
-# llm-recipes exllamav3-tabbyapi locks: container overlay and
-# v1.6.7-rocm10.2.0-torch2.15.0-0558956e92e6 source release.
 COPY versions.lock.json requirements.lock fetch_sources.py check_image.py ./
 RUN python3 check_image.py --base && python3 fetch_sources.py
 RUN python3 -m pip install --no-cache-dir --no-deps --require-hashes \

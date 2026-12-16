@@ -45,9 +45,9 @@ def exercise_starter(home: Path, family: str) -> None:
 
     rows = invoke("runtimes", "list")["rows"]
     assert {row["label"]: row["releases"][0][1] for row in rows} == {
-        "radiance": "v2.9.0",
-        "strata": "v0.2.28",
-        "tabbyapi": "v1.6.7",
+        "radiance": "v2.10.1",
+        "strata": "v0.2.33",
+        "tabbyapi": "v1.7.4",
     }
     assert {row["state"] for row in rows} == {"Available"}
     by_family = {row["label"]: row for row in rows}

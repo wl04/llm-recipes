@@ -5,8 +5,8 @@
   "sources": {
     "strata": {
       "repository": "Niko1221/Strata",
-      "revision": "e654c31512de7dce66cd767c210ffb28d8e26fb9",
-      "sha256": "f657f1a5226c3b25b5be7cb79ef56b4037fdec82c9a733c627ecd334a98ca119"
+      "revision": "4f07a6b1821ddb9f367ed113d68341d7761b1ceb",
+      "sha256": "7fe701ff81c254aa616a9f12262c1633c029bf895a93c17b93ef1d3d76292556"
     },
     "llama_cpp": {
       "repository": "ggml-org/llama.cpp",
@@ -15,6 +15,5 @@
     }
   },
   "layout": "engine-terminal",
-  "engine_options": {},
-  "build_inputs_sha256": "9fc0464bd1831482baf97a85f53c4892807dc7ce636f0fdd843352c0835da741"
+  "engine_options": {}
 }
