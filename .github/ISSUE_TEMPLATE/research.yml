@@ -1,7 +1,6 @@
 name: Research question
 description: Collect evidence for a specific technical or product decision.
 labels: [research]
-projects: ["wl04/1"]
 body:
   - type: markdown
     attributes:

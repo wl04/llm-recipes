@@ -1,7 +1,6 @@
 name: Maintenance task
 description: Scope a dependency, packaging, documentation, tooling or validation task.
 labels: [maintenance]
-projects: ["wl04/1"]
 body:
   - type: markdown
     attributes:

@@ -1,7 +1,6 @@
 name: Feature request
 description: Propose a new capability or change to a launcher workflow.
 labels: [enhancement]
-projects: ["wl04/1"]
 body:
   - type: markdown
     attributes:
