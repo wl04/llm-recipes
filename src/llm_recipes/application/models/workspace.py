@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, replace
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.models import ModelFile
 from llm_recipes.application.models.local import local_file
+from llm_recipes.application.models.naming import registered_variant_name
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Problem, Reason, digest
@@ -14,6 +15,8 @@ from llm_recipes.domain.json_input import document
 @dataclass(frozen=True)
 class RegisteredVariant:
     record: Resource
+    name: str
+    preparer: str | None
     format: str
     architecture: str | None
     quantization: tuple[str, ...]
@@ -40,7 +43,7 @@ def _file(catalog: Resources, name: str, key: str) -> ModelFile:
     return replace(file, ownership="managed") if artifact.ownership else file
 
 
-def _variant(catalog: Resources, key: str) -> RegisteredVariant:
+def _variant(catalog: Resources, key: str, presentation: object) -> RegisteredVariant:
     variant = catalog.get(key)
     payload = document(variant.payload.encode())
     format_name = payload.get("format")
@@ -55,8 +58,11 @@ def _variant(catalog: Resources, key: str) -> RegisteredVariant:
         or not all(isinstance(value, str) for value in quantization)
     ):
         raise Problem(Reason.INVALID, "Incomplete variant registration")
+    description = registered_variant_name(presentation, key, variant.label)
     return RegisteredVariant(
         variant,
+        description.name,
+        description.preparer,
         format_name,
         architecture,
         tuple(quantization),
@@ -80,7 +86,9 @@ def registration(models: Models, key: str, *, verify: bool = False) -> Registrat
     remote: tuple[PinnedFile, ...] = ()
     if pins is not None and not pins.startswith("{"):
         remote = read_manifest(('{"schema":1,"files":' + pins + "}").encode())
-    variants = tuple(_variant(models.catalog, target) for _, target in model.inputs)
+    variants = tuple(
+        _variant(models.catalog, target, payload.get("presentation")) for _, target in model.inputs
+    )
     result = Registration(source, proof, remote, variants)
     if not verify:
         return result

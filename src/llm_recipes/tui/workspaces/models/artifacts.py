@@ -31,7 +31,9 @@ def _row(variant: RegisteredVariant) -> Row:
         f"{variant.format} / {variant.architecture or 'unknown'} / {quantization} / "
         f"{size} B / {ownership}"
     )
-    return Row(record.id, record.fingerprint, record.label, "Registered", summary)
+    if variant.preparer:
+        summary = f"Reported preparer: {variant.preparer} / {summary}"
+    return Row(record.id, record.fingerprint, variant.name, "Registered", summary)
 
 
 def _details(variant: RegisteredVariant) -> list[str]:

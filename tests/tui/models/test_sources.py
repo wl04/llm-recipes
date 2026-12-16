@@ -15,11 +15,13 @@ def test_inspect_counts_shared_files_once_for_explicit_selection(tmp_path: Path)
     backend, models, ui = setup_models(tmp_path)
     source = tmp_path / "weights.safetensors"
     source.write_bytes(safetensors("weight"))
-    scan = models.inspect(source)
-    (variant,) = scan.variants
+    found = models.discover(source)
+    (variant,) = found.scan.variants
     other = replace(variant, architecture="other")
-    shared = replace(scan, variants=(variant, other))
-    observed = replace(models, inspect=lambda _: shared)
+    shared = replace(
+        found, scan=replace(found.scan, variants=(variant, other)), names=found.names * 2
+    )
+    observed = replace(models, discover=lambda _: shared)
 
     async def exercise() -> None:
         async with ui.run_test(size=(80, 24)) as pilot:
@@ -43,9 +45,11 @@ def test_inspect_blocks_ambiguous_selection_without_review(tmp_path: Path) -> No
     backend, models, ui = setup_models(tmp_path)
     source = tmp_path / "local.gguf"
     source.write_bytes(gguf("tiny"))
-    scan = models.inspect(source)
-    repeated = replace(scan, variants=scan.variants * 2)
-    ambiguous = replace(models, inspect=lambda _: repeated)
+    found = models.discover(source)
+    repeated = replace(
+        found, scan=replace(found.scan, variants=found.scan.variants * 2), names=found.names * 2
+    )
+    ambiguous = replace(models, discover=lambda _: repeated)
 
     async def exercise() -> None:
         async with ui.run_test() as pilot:

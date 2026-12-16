@@ -7,7 +7,7 @@ import pytest
 from textual.widgets import Input, SelectionList
 
 from llm_recipes.application.contracts import JobState, Workspace
-from llm_recipes.application.models import Scan
+from llm_recipes.application.models.naming import Discovery
 from llm_recipes.application.models.registration import Models, selection_key
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, canonical
@@ -35,10 +35,15 @@ def discovery(
 
 
 def _discovery_root(tmp_path: Path) -> Path:
-    root = tmp_path / "models"
+    root = tmp_path / "UD-IQ4_XS"
     root.mkdir()
-    for name in ("a", "b"):
-        (root / f"{name}.gguf").write_bytes(gguf(name))
+    (root / "a.gguf").write_bytes(gguf("a"))
+    (root / "b.gguf").write_bytes(
+        gguf(
+            "b",
+            metadata=(("general.name", "Qwen3.8 Flash Next"), ("general.quantized_by", "Unsloth")),
+        )
+    )
     return root
 
 
@@ -53,14 +58,14 @@ def test_discover_reviews_only_checked_variants_after_navigation_and_return(
     first, second = models.inspect(root).variants
     calls = []
 
-    def inspect(path: Path) -> Scan:
+    def observe(path: Path) -> Discovery:
         calls.append(path)
-        return models.inspect(path)
+        return models.discover(path)
 
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            dialog = discovery(backend, replace(models, inspect=inspect), ui)
+            dialog = discovery(backend, replace(models, discover=observe), ui)
             await ui.push_screen(dialog)
             field = dialog.query_one(Input)
             field.value = str(root)
@@ -91,10 +96,21 @@ def test_discover_reviews_only_checked_variants_after_navigation_and_return(
             await settle(pilot)
             assert choices.selected == [selection_key(second)]
             assert "1 selected" in check_bar(ui)
+            name = dialog.query_one("#model-display-name", Input)
+            assert name.value == "Qwen3.8 Flash Next"
+            assert "UD-IQ4_XS" in rendered(ui)
+            assert "Reported preparer: Unsloth" in rendered(ui)
+            if pointer:
+                assert await pilot.click(name)
+            else:
+                name.focus()
+            await pilot.press("home", "shift+end", "l", "a", "b")
+            assert name.value == "lab"
+            await settle(pilot)
             if pointer:
                 assert await pilot.click("#discover-reference")
             else:
-                await pilot.press("ctrl+e")
+                await pilot.press("tab", "ctrl+e")
             await settle(pilot)
             assert isinstance(ui.screen, ReviewScreen)
             check_bar(ui)
@@ -103,6 +119,9 @@ def test_discover_reviews_only_checked_variants_after_navigation_and_return(
             assert review.operation == "models.add"
             assert review.offline
             assert dict(review.steps[-1].inputs)["variants"] == canonical([selection_key(second)])
+            assert dict(review.steps[-1].inputs)["display_name"] == "lab"
+            assert review.target == str(root)
+            assert "lab" in rendered(ui)
             assert selection_key(first) not in str(review)
             assert "b.gguf" in rendered(ui)
             await pilot.press("escape")
@@ -168,9 +187,14 @@ def test_copy_registers_managed_bytes_only_after_approval_offline(tmp_path: Path
             dialog.query_one(Input).value = str(source)
             await pilot.press("enter")
             await settle(pilot)
+            name = dialog.query_one("#model-display-name", Input)
+            assert "Display name" in rendered(ui)
+            assert name.value == "local"
+            name.value = "Lab copy"
             await pilot.press("space", "ctrl+y")
             await settle(pilot)
             assert "Copy into managed storage" in rendered(ui)
+            assert "Lab copy" in rendered(ui)
             assert not backend.jobs.recent()
             assert await pilot.click("#review-copy")
             await settle(pilot)
@@ -180,6 +204,7 @@ def test_copy_registers_managed_bytes_only_after_approval_offline(tmp_path: Path
             assert source.read_bytes() == gguf("tiny")
             (row,) = backend.observe(Workspace.MODELS).rows
             assert dict(row.details)["ownership"] == "managed"
+            assert row.label == "Lab copy"
 
     asyncio.run(exercise())
 

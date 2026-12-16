@@ -15,6 +15,19 @@ from llm_recipes.infrastructure.database.catalog import Catalog
 from tests.models.fixtures import gguf
 
 
+def test_preview_rejects_duplicate_display_names_in_one_request(tmp_path: Path) -> None:
+    source = tmp_path / "weights.gguf"
+    source.write_bytes(gguf("tiny"))
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    app.store.initialize()
+    request = Request("models.add", str(source), (("display_name", "One"), ("display_name", "Two")))
+
+    with pytest.raises(Problem) as caught:
+        app.operations().preview(request, app.observe(Workspace.MODELS))
+
+    assert caught.value.reason == Reason.INVALID
+
+
 def test_preview_detects_replaced_model_without_registration(tmp_path: Path) -> None:
     source = tmp_path / "weights"
     source.write_bytes(gguf("tiny"))

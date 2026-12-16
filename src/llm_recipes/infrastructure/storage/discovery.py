@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from llm_recipes.application.models import ModelFile, Scan, Variant
+from llm_recipes.application.models.naming import Discovery, Reported, candidate_name
 from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Problem, Reason, Scalar
 from llm_recipes.domain.json_input import document
@@ -199,14 +200,20 @@ def _variant(parts: list[_Part], support: list[ModelFile], config: dict[str, obj
     )
 
 
+def _consensus(values: set[str | None]) -> str | None:
+    values.discard(None)
+    return next(iter(values)) if len(values) == 1 else None
+
+
 def _assemble(
     source: Path,
     paths: list[tuple[Path, str]],
     *,
     external: bool = True,
     mtp: MTPReader | None = None,
-) -> Scan:
+) -> Discovery:
     variants: list[Variant] = []
+    reports: dict[ModelFile, Reported] = {}
     blockers: list[str] = []
     split: list[_Part] = []
     safe: list[_Part] = []
@@ -230,6 +237,8 @@ def _assemble(
         if not result:
             continue
         file, header, info = result
+        if header and header.format == "gguf":
+            reports[file] = header.reported
         if (file.device, file.inode) in identities:
             raise Problem(Reason.INVALID, "Aliased model files")
         identities.add((file.device, file.inode))
@@ -312,10 +321,22 @@ def _assemble(
         variants.append(_variant(safe, support, config))
     if not variants and not blockers:
         blockers.append("No supported model data found")
-    return Scan(str(source), tuple(variants), duplicates, tuple(blockers))
+    names = []
+    for variant in variants:
+        found = [reports[file] for file in variant.files if file in reports]
+        reported = Reported(
+            _consensus({item.title for item in found}),
+            _consensus({item.preparer for item in found}),
+        )
+        names.append(candidate_name(source, variant, reported))
+    return Discovery(Scan(str(source), tuple(variants), duplicates, tuple(blockers)), tuple(names))
 
 
 def inspect_local(source: Path, *, mtp: MTPReader | None = None) -> Scan:
+    return discover_local(source, mtp=mtp).scan
+
+
+def discover_local(source: Path, *, mtp: MTPReader | None = None) -> Discovery:
     try:
         if not source.is_absolute() or source.resolve(strict=True) != source or source == Path("/"):
             raise Problem(Reason.INVALID, "Select a canonical local model path")
@@ -375,7 +396,7 @@ def inspect_blobs(
 ) -> Scan:
     try:
         paths = [(directory / f.sha256, f.name) for f in files]
-        scan = _assemble(source, paths, external=False, mtp=mtp)
+        scan = _assemble(source, paths, external=False, mtp=mtp).scan
     except OSError as exc:
         raise Problem(Reason.UNAVAILABLE, "Cannot inspect acquired files") from exc
     actual = {(f.name, f.sha256, f.size) for v in scan.variants for f in v.files}

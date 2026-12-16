@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass, replace
@@ -5,13 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.application.catalog import Kind
+from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.models import ModelFile
 from llm_recipes.application.models.registration import Models
+from llm_recipes.application.models.workspace import registration
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason, Step, canonical, digest
 from llm_recipes.infrastructure.storage.blobs import Blobs
-from tests.models.fixtures import gguf, split_gguf
+from tests.models.fixtures import gguf, safetensors, split_gguf
 
 
 @dataclass
@@ -111,6 +113,144 @@ def test_copy_publishes_only_selected_shards_and_survives_source_loss(
     assert local.models.variant(variant.id) == scan.variants[0]
     assert scan.variants[0].architecture == "qwen4exp"
     assert len(local.models.catalog.list(Kind.ARTIFACT)) == 2
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_register_persists_edited_name_and_provenance_in_either_mode(
+    local: Copy, tmp_path: Path, copy: bool
+) -> None:
+    root = tmp_path / "UD-IQ4_XS"
+    root.mkdir()
+    source = root / "Qwen3.8-Flash-Next.gguf"
+    source.write_bytes(
+        gguf(
+            "qwen4exp",
+            metadata=(("general.name", "Qwen3.8 Flash Next"), ("general.quantized_by", "Unsloth")),
+        )
+    )
+
+    discovery = local.models.discover(root)
+    review = local.models.preview(root, True, acquire=False, copy=copy, display_name=" Lab model ")
+    assert discovery.display_name() == "Qwen3.8 Flash Next"
+    assert local.models.catalog.list(Kind.MODEL) == ()
+    assert dict(review.facts)["display_name"] == "Lab model"
+    for index, step in enumerate(review.steps):
+        local.models.perform(step, f"step-{index}")
+    (model,) = local.models.catalog.list(Kind.MODEL)
+    saved = registration(local.models, model.id)
+
+    assert model.label == "Lab model"
+    assert saved.source == str(root)
+    assert saved.pins == ()
+    (variant,) = saved.variants
+    assert (variant.name, variant.preparer) == ("UD-IQ4_XS", "Unsloth")
+    assert variant.files[0].ownership == ("managed" if copy else "external")
+
+
+@pytest.mark.parametrize(("name", "copy"), [(None, False), ("Before", True)])
+def test_rename_preserves_registration_and_recovery_without_inspecting_files(
+    local: Copy, source: Path, name: str | None, copy: bool
+) -> None:
+    models = local.models
+    review = models.preview(source, True, acquire=False, display_name=name, copy=copy)
+    for index, transfer in enumerate(review.steps[:-1]):
+        models.perform(transfer, f"copy-{index}")
+    step = review.steps[-1]
+    receipt = models.perform(step, "register")
+    (model,) = models.catalog.list(Kind.MODEL)
+    (variant,) = models.catalog.list(Kind.VARIANT)
+    profile = Resource("profile", Kind.PROFILE, "Run it", "{}", (("main", variant.id),))
+    models.catalog.publish((profile,))
+    before = registration(models, model.id)
+    source.unlink()
+    offline = replace(
+        models,
+        inspect=lambda _: pytest.fail("inspected source"),
+        discover=lambda _: pytest.fail("discovered source"),
+    )
+
+    offline.rename(model.id, " After ", expected=model.fingerprint)
+
+    assert models.catalog.get(model.id).label == "After"
+    assert models.catalog.get(variant.id) == variant
+    after = registration(models, model.id)
+    assert (after.source, after.proof, after.pins) == (before.source, before.proof, before.pins)
+    assert replace(after.variants[0], consumers=before.variants[0].consumers) == before.variants[0]
+    assert models.catalog.get(profile.id) == profile
+    assert profile in after.variants[0].consumers
+    assert offline.perform(step, "register", recover=True) == receipt
+    with pytest.raises(Problem, match="changed"):
+        offline.rename(model.id, "Stale", expected=model.fingerprint)
+    assert models.catalog.get(model.id).label == "After"
+
+
+def test_register_keeps_source_distinct_for_identical_display_names_and_variants(
+    local: Copy, tmp_path: Path
+) -> None:
+    sources = (tmp_path / "first", tmp_path / "second")
+    for root in sources:
+        root.mkdir()
+        (root / "Summit-Q4.gguf").write_bytes(gguf("tiny"))
+        (step,) = local.models.preview(root, True, acquire=False, display_name="Summit").steps
+        local.models.perform(step, root.name)
+
+    records = local.models.catalog.list(Kind.MODEL)
+    registered = tuple(registration(local.models, record.id) for record in records)
+
+    assert [record.label for record in records] == ["Summit", "Summit"]
+    assert {entry.source for entry in registered} == {str(root) for root in sources}
+    assert all(not entry.pins for entry in registered)
+    assert [(entry.variants[0].name, entry.variants[0].preparer) for entry in registered] == [
+        ("Q4", None),
+        ("Q4", None),
+    ]
+
+
+def test_copy_preserves_presentation_with_reordered_safetensors_shards(
+    local: Copy, tmp_path: Path
+) -> None:
+    root = tmp_path / "mixed"
+    root.mkdir()
+    (root / "Summit-Q4.gguf").write_bytes(gguf("tiny"))
+    tensors = sorted(
+        ("left", "right"), key=lambda t: hashlib.sha256(safetensors(t)).digest(), reverse=True
+    )
+    index = {}
+    for number, tensor in enumerate(tensors, 1):
+        name = f"model-0000{number}-of-00002.safetensors"
+        (root / name).write_bytes(safetensors(tensor))
+        index[tensor] = name
+    (root / "model.safetensors.index.json").write_text(canonical({"weight_map": index}))
+    review = local.models.preview(root, True, acquire=False, copy=True, display_name="Mixed models")
+
+    for number, step in enumerate(review.steps):
+        local.models.perform(step, f"step-{number}")
+    (model,) = local.models.catalog.list(Kind.MODEL)
+    saved = registration(local.models, model.id)
+
+    assert {variant.format: variant.name for variant in saved.variants} == {
+        "gguf": "Q4",
+        "safetensors": "F32",
+    }
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_register_refuses_a_conflicting_name_for_an_existing_registration(
+    local: Copy, source: Path, copy: bool
+) -> None:
+    models = local.models
+    original = models.preview(source, True, acquire=False, copy=copy, display_name="First")
+    stale = models.preview(source, True, acquire=False, copy=copy, display_name="Second")
+    for index, step in enumerate(original.steps):
+        models.perform(step, f"original-{index}")
+
+    repeat = models.preview(source, True, acquire=False, copy=copy, display_name="Second")
+    with pytest.raises(Problem, match="Rename"):
+        models.perform(stale.steps[-1], "repeat")
+
+    assert any("Rename" in blocker for blocker in repeat.blockers)
+    (model,) = models.catalog.list(Kind.MODEL)
+    assert model.label == "First"
 
 
 def test_copy_reuses_competing_content_without_adopting_it(local: Copy, source: Path) -> None:

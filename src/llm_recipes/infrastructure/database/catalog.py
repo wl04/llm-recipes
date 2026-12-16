@@ -1,7 +1,7 @@
 """Commit resource identities and references together under the registered authority."""
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.domain.contracts import Problem, Reason
@@ -74,6 +74,24 @@ class Catalog:
             self._require(db)
             rows = db.execute("SELECT * FROM resources WHERE kind=? ORDER BY label,id", (kind,))
             return tuple(_load(db, row) for row in rows)
+
+    def rename_model(self, key: str, name: str, *, expected: str) -> None:
+        with self.store.transaction() as db:
+            self._require(db)
+            row = db.execute("SELECT * FROM resources WHERE id=?", (key,)).fetchone()
+            if not row:
+                raise Problem(Reason.MISSING, "Unknown model", key)
+            model = _load(db, row)
+            if model.kind != Kind.MODEL:
+                raise Problem(Reason.INVALID, "Expected a model", key)
+            if model.fingerprint != expected:
+                raise Problem(Reason.CHANGED, "Model registration changed", key)
+            if model.label != name:
+                revised = replace(model, label=name, revision=model.revision + 1)
+                db.execute(
+                    "UPDATE resources SET label=?,revision=?,digest=? WHERE id=?",
+                    (revised.label, revised.revision, revised.fingerprint, key),
+                )
 
     def save_profile(self, record: Resource, source: Resource | None = None) -> None:
         if record.kind != Kind.PROFILE:

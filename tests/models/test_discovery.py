@@ -7,8 +7,40 @@ import pytest
 
 from llm_recipes.application.models import ModelFile, Variant
 from llm_recipes.domain.contracts import Problem, Reason
-from llm_recipes.infrastructure.storage.discovery import inspect_local
+from llm_recipes.infrastructure.storage.discovery import discover_local, inspect_local
 from tests.models.fixtures import gguf, safetensors, split_gguf
+
+
+@pytest.mark.parametrize("title", [None, "\x1b[31mNot a display name"])
+def test_discover_suggests_original_model_stem_for_unnamed_split_gguf(
+    tmp_path: Path, title: str | None
+) -> None:
+    root = tmp_path / "UD-IQ4_XS"
+    root.mkdir()
+    metadata = (("general.name", title),) if title is not None else ()
+    for index in range(2):
+        path = root / f"Summit-Flash-0000{index + 1}-of-00002.gguf"
+        path.write_bytes(
+            gguf("tiny", shard=index, count=2, tensor=f"weight.{index}", metadata=metadata)
+        )
+
+    discovery = discover_local(root)
+
+    assert discovery.scan.blockers == ()
+    assert discovery.display_name() == "Summit Flash"
+    (description,) = discovery.names
+    assert description.variant.name == "UD-IQ4_XS"
+    assert description.variant.preparer is None
+
+
+def test_discover_preserves_version_in_extensionless_gguf_filename(tmp_path: Path) -> None:
+    source = tmp_path / "Summit3.8-Flash-Q4"
+    source.write_bytes(gguf("tiny"))
+
+    discovery = discover_local(source)
+
+    assert discovery.display_name() == "Summit3.8 Flash"
+    assert discovery.names[0].variant.name == "Q4"
 
 
 def test_scan_exposes_exact_physical_dense_layout_for_native_pack(tmp_path: Path) -> None:

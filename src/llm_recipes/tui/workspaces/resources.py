@@ -15,6 +15,7 @@ from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.manage import Manage
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
+from llm_recipes.tui.workspaces.models.rename import RenameModel
 from llm_recipes.tui.workspaces.profiles.documents import Duplicate, ImportProfile, Remove
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from llm_recipes.tui.workspaces.profiles.export import Export
@@ -121,6 +122,8 @@ class Resources:
             return editor()
         if item.destination == "versions" and row:
             return Versions(self.reads, self.commands, self.runtimes, snapshot, row)
+        if item.destination == "rename" and row:
+            return RenameModel(self.reads, self.profiles.materials.models, snapshot, row)
         if item.destination == "artifacts" and row:
             return Artifacts(
                 self.reads, self.commands, self.profiles.materials.models, snapshot, row, editor
