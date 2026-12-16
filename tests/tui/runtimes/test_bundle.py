@@ -69,7 +69,7 @@ def test_register_reviews_only_trusted_source_and_keeps_draft_on_return(tmp_path
 
     asyncio.run(run_ui())
     assert not run.effects
-    assert not backend.observe(Workspace.RUNTIMES).rows
+    assert {row.state for row in backend.observe(Workspace.RUNTIMES).rows} == {"Available"}
 
 
 def test_register_blocks_revised_source_even_if_digest_matches(

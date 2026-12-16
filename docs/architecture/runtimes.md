@@ -12,7 +12,7 @@ A model can be registered without a runtime. A runtime can be built without a mo
 | Installation | A verified image on a specific Docker daemon with immutable image ID and build or acquisition evidence. A tag, directory or matching name is insufficient. |
 | Instance | Endpoint, daemon, full container ID, image, launch snapshot and actual bindings. Later profile edits do not change these. |
 
-Only exact registered releases are available. Comparison projects a switch and its impact on consumers without editing them. Show missing evidence as unavailable. There is no trusted latest feed or prebuilt final image provider. Do not resolve a branch tip or silently replace a pin. A catalog may propose compatible versions, never supply arbitrary host commands.
+Runtimes lists exact packaged starters and registered releases. The launcher verifies packaged inputs against pinned manifest digests before review and publishes a sealed copy only under approval. Saved profiles still require a registered release. Comparison projects a switch and its impact on consumers without editing them. Show missing evidence as unavailable. There is no trusted latest feed or prebuilt final image provider. Do not resolve a branch tip or silently replace a pin. A catalog may propose compatible versions, never supply arbitrary host commands.
 
 - **Automatic** can reuse a matching verified installation or propose a local build. Show the resolved source, strategy, access and costs before approval.
 - **Build locally** uses the selected bundle and pinned inputs. Show any required base pull and network access. A failed pull cannot trigger an unapproved build. A missing build-only base does not by itself invalidate a proven installation.

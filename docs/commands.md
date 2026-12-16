@@ -52,15 +52,24 @@ Strata vision requires the pinned BF16 CLIP projector of **907543008 bytes**, SH
 
 Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. External registration rejects marked downloads, including incomplete transfers and aliases. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
 
-`runtimes install BUNDLE --digest SHA256` accepts a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
+`runtimes install BUNDLE --digest SHA256` is the advanced import command for a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
 
-Use `runtimes versions FAMILY` with the family ID from `runtimes list`. `runtimes compare RELEASE` shows the hypothetical effect of switching profiles, without saving changes. Only exact registered releases are available. There is no trusted latest feed or prebuilt final image source. Radiance is pinned only.
+Use `runtimes list` to find the exact starter release ID. Use `runtimes versions FAMILY` for the manifest digest and registration evidence. Review and approve a build without a model:
+
+```sh
+llm-recipes runtimes build "$RELEASE" --dry-run
+llm-recipes runtimes build "$RELEASE" --approve "$REVIEW_DIGEST" --submission-id "$SUBMISSION_ID"
+```
+
+Check the pinned base, required transfers and build mode in the review. Copy the review digest, not the manifest digest. The build registers its exact packaged bundle when needed. Use `--offline` for a local-only review. A missing input requires a new decision, not a different release. There is no trusted latest feed or prebuilt final image source.
+
+For a registered release, `runtimes compare RELEASE` shows the hypothetical effect of switching profiles, without saving changes.
 
 If comparison requires foreground Docker access, the CLI returns `interactive-required` without prompting. In **Versions**, use **Authenticate and inspect** (`a`) to retry only the selected comparison. Authentication does not approve any work.
 
 `runtimes provision RELEASE [--strategy automatic|build|prebuilt]` reviews an image independently of models. Automatic can reuse a verified local installation or plan a local build. Prebuilt is blocked, not a fallback to Build. Add `--verify PROFILE` once for each temporary verification target. To verify an existing image without rebuilding, use `runtimes verify RELEASE --installation ID --profile PROFILE` and repeat `--profile` as needed. The release, profile revisions and installation must match. These commands do not change a profile's pin.
 
-To stage Strata from an audited source distribution of the runtime, set `STRATA_SOURCE` to its physical directory and use the Python interpreter that has the matching launcher installed:
+To stage Strata from the launcher source distribution, set `STRATA_SOURCE` to the physical path of `src/llm_recipes/runtime_contexts/strata`. Use the Python interpreter that has the matching launcher installed:
 
 ```sh
 bundle=$(mktemp -d)

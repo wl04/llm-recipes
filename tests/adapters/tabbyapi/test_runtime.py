@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-SOURCE = Path(__file__).resolve().parents[3] / "runtimes/tabbyapi"
+SOURCE = Path(__file__).resolve().parents[3] / "src/llm_recipes/runtime_contexts/tabbyapi"
 
 
 @pytest.fixture(scope="session")

@@ -11,6 +11,28 @@ from tests.instances.test_lifecycle import prepared
 from tests.instances.test_prepare import selected
 
 
+def test_runtimes_list_offers_exact_starters_without_docker_on_first_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_docker(*args: object, **kwargs: object) -> Result:
+        pytest.fail("Discovery must not contact Docker")
+
+    app = bootstrap.launcher(None, False, authority=tmp_path / "authority", run=no_docker)
+    app.store.initialize()
+    monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
+
+    rows = call(tmp_path, "runtimes", "list")["rows"]
+
+    assert {row["label"]: row["releases"][0][1] for row in rows} == {
+        "radiance": "v2.10.1",
+        "strata": "v0.2.33",
+        "tabbyapi": "v1.7.4",
+    }
+    assert {row["state"] for row in rows} == {"Available"}
+    assert not app.store.roots.data.joinpath("bundles").exists()
+    assert not app.jobs.recent()
+
+
 def test_compare_returns_foreground_remedy_without_requesting_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -40,7 +62,11 @@ def test_versions_observe_immutable_installation_and_compare_without_profile_cha
     run = External()
     app, profile = prepared(tmp_path, run)
     monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
-    (row,) = app.observe(Workspace.RUNTIMES).rows
+    row = next(
+        row
+        for row in app.observe(Workspace.RUNTIMES).rows
+        if profile.draft.release in dict(row.releases)
+    )
     effects = tuple(run.effects)
 
     family = call(tmp_path, "runtimes", "versions", row.key)
@@ -84,7 +110,11 @@ def test_verify_requires_exact_recorded_installation_and_profile(
     app, profile = prepared(tmp_path, run)
     monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
     args = ("runtimes", "verify", profile.draft.release, "--profile", profile.id, "--installation")
-    (row,) = app.observe(Workspace.RUNTIMES).rows
+    row = next(
+        row
+        for row in app.observe(Workspace.RUNTIMES).rows
+        if profile.draft.release in dict(row.releases)
+    )
     (release,) = app.runtimes().family(row.key).releases
     (installation,) = release.installations
     effects = tuple(run.effects)

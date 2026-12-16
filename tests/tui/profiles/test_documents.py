@@ -12,6 +12,7 @@ from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_for_profile
 
 
 @pytest.mark.parametrize("denied", [False, True])
@@ -95,9 +96,11 @@ def test_duplicate_creates_distinct_profile_and_remove_leaves_shared_references(
             name.value = "Copy"
             await pilot.press("ctrl+s")
             await settle(pilot)
+            (record,) = (row for row in catalog.list(Kind.PROFILE) if row.id != profile.id)
+            copied = backend.profiles().get(record.id)
+            await wait_for_profile(pilot, app, copied.id, copied.revision)
             assert app.table.selected
             assert app.table.selected.label == "Copy"
-            copied = backend.profiles().get(app.table.selected.key)
             assert copied.draft.references == profile.draft.references
             assert copied.id != profile.id
             await pilot.press("delete")

@@ -1,5 +1,6 @@
 import hashlib
 import os
+import py_compile
 import shutil
 import stat
 from pathlib import Path
@@ -7,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from llm_recipes.domain.contracts import Problem, Reason, canonical
+from llm_recipes.infrastructure.images import packaged
 from llm_recipes.infrastructure.images.bundles import LocalBundles
+from llm_recipes.infrastructure.images.packaged import PackagedBundles
 
 PLATFORM = "linux/amd64"
 FILES = {
@@ -16,6 +19,7 @@ FILES = {
     "serve/start": ("helper", b"start"),
     "serve/chat": ("template", b"{{text}}"),
     "deps.lock": ("lock", b"pin"),
+    "tools/check.py": ("context", b"pass\n"),
 }
 
 
@@ -272,3 +276,198 @@ def test_materialize_preserves_foreign_target_when_publication_collides(
 
     assert not list(foreign.iterdir())
     assert not list((root / expected).glob("*"))
+
+
+@pytest.fixture
+def packaged_source(source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    package = tmp_path / "site-packages" / "llm_recipes"
+    contexts = package / "runtime_contexts"
+    contexts.mkdir(parents=True)
+    destination = source.rename(contexts / "strata")
+    monkeypatch.setattr(packaged, "files", lambda _: package)
+    return destination
+
+
+def test_packaged_inspect_checks_inventory_without_writes_when_installer_changes_modes(
+    packaged_source: Path, bundles: LocalBundles, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected = write_manifest(packaged_source)
+    helper = packaged_source / "serve/start"
+    helper.chmod(0o644)
+    monkeypatch.chdir(tmp_path)
+
+    bundle = PackagedBundles(bundles).inspect("strata", expected)
+
+    assert bundle.source == packaged_source
+    assert bundle.sha256 == expected
+    assert {item.path: item.mode for item in bundle.files}["serve/start"] == 0o755
+    assert stat.S_IMODE(helper.stat().st_mode) == 0o644
+    assert not (tmp_path / "managed").exists()
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("manifest", Reason.CHANGED),
+        ("same size bytes", Reason.CHANGED),
+        ("missing", Reason.MISSING),
+        ("undeclared", Reason.INVALID),
+        ("symlink", Reason.INVALID),
+    ],
+)
+def test_packaged_inspect_refuses_context_when_inventory_changes(
+    packaged_source: Path, bundles: LocalBundles, change: str, reason: Reason
+) -> None:
+    expected = write_manifest(packaged_source)
+    target = packaged_source / "src/main"
+    if change == "manifest":
+        write_manifest(packaged_source, release="1.3")
+    elif change == "same size bytes":
+        target.write_bytes(b"fake")
+    elif change == "missing":
+        target.unlink()
+    elif change == "undeclared":
+        (packaged_source / "extra").touch()
+    elif change == "symlink":
+        alternate = target.rename(packaged_source.parent / "alternate")
+        target.symlink_to(alternate)
+
+    with pytest.raises(Problem) as error:
+        PackagedBundles(bundles).inspect("strata", expected)
+
+    assert error.value.reason == reason
+
+
+def test_packaged_inspect_refuses_manifest_when_family_differs(
+    packaged_source: Path, bundles: LocalBundles
+) -> None:
+    expected = write_manifest(packaged_source, family="tabbyapi")
+
+    with pytest.raises(Problem) as error:
+        PackagedBundles(bundles).inspect("strata", expected)
+
+    assert error.value.reason == Reason.CHANGED
+
+
+def test_packaged_inspect_refuses_requested_family_when_not_a_bundled_family(
+    packaged_source: Path, bundles: LocalBundles
+) -> None:
+    expected = write_manifest(packaged_source)
+
+    with pytest.raises(Problem) as error:
+        PackagedBundles(bundles).inspect("strata/../strata", expected)
+
+    assert error.value.reason == Reason.INVALID
+
+
+def test_packaged_publish_normalizes_and_seals_when_installer_changes_modes(
+    packaged_source: Path, tmp_path: Path
+) -> None:
+    expected = write_manifest(packaged_source)
+    (packaged_source / "serve/start").chmod(0o644)
+    managed = tmp_path / "managed"
+    local = LocalBundles(managed, PLATFORM, store="test-store")
+    bundles = PackagedBundles(local)
+
+    published, receipt = bundles.publish("strata", expected)
+    again, reused_receipt = bundles.publish("strata", expected)
+    shutil.rmtree(packaged_source)
+
+    assert published == again == local.verify(expected)
+    assert published.source == managed / expected
+    assert receipt
+    assert receipt == local.ownership(published)
+    assert reused_receipt is None
+    assert stat.S_IMODE((published.source / "serve/start").stat().st_mode) == 0o555
+    assert stat.S_IMODE((published.source / "manifest.json").stat().st_mode) == 0o444
+
+
+def test_packaged_publish_refuses_corrupt_resources_when_managed_copy_exists(
+    packaged_source: Path, bundles: LocalBundles
+) -> None:
+    expected = write_manifest(packaged_source)
+    original = bundles.materialize(packaged_source, expected)
+    (packaged_source / "src/main").write_bytes(b"fake")
+
+    with pytest.raises(Problem) as error:
+        PackagedBundles(bundles).publish("strata", expected)
+
+    assert error.value.reason == Reason.CHANGED
+    assert bundles.verify(expected) == original
+
+
+def test_packaged_publish_preserves_unverified_target_when_destination_exists(
+    packaged_source: Path, bundles: LocalBundles, tmp_path: Path
+) -> None:
+    expected = write_manifest(packaged_source)
+    target = tmp_path / "managed" / expected
+    target.mkdir(parents=True)
+    inode = target.stat().st_ino
+
+    with pytest.raises(Problem) as error:
+        PackagedBundles(bundles).publish("strata", expected)
+
+    assert error.value.reason == Reason.MISSING
+    assert target.stat().st_ino == inode
+    assert not list(target.iterdir())
+
+
+def test_packaged_publish_copies_bytes_when_installer_hard_links_resources(
+    packaged_source: Path, bundles: LocalBundles
+) -> None:
+    expected = write_manifest(packaged_source)
+    cached = packaged_source.parent / "cached"
+    cached.hardlink_to(packaged_source / "serve/start")
+
+    published, _ = PackagedBundles(bundles).publish("strata", expected)
+
+    assert (published.source / "serve/start").stat().st_nlink == 1
+    assert stat.S_IMODE(cached.stat().st_mode) == 0o755
+
+
+def test_packaged_publish_excludes_bytecode_when_installer_compiles_helper(
+    packaged_source: Path, bundles: LocalBundles
+) -> None:
+    expected = write_manifest(packaged_source)
+    py_compile.compile(str(packaged_source / "tools/check.py"), doraise=True)
+
+    published, _ = PackagedBundles(bundles).publish("strata", expected)
+
+    assert not (published.source / "tools/__pycache__").exists()
+
+
+def test_packaged_inspect_refuses_undeclared_file_when_hidden_in_bytecode_cache(
+    packaged_source: Path, bundles: LocalBundles
+) -> None:
+    expected = write_manifest(packaged_source)
+    cache = packaged_source / "tools/__pycache__"
+    cache.mkdir()
+    (cache / "undeclared.cpython-314.pyc").touch()
+
+    with pytest.raises(Problem) as error:
+        PackagedBundles(bundles).inspect("strata", expected)
+
+    assert error.value.reason == Reason.INVALID
+
+
+@pytest.mark.parametrize(
+    ("family", "expected"),
+    [
+        ("strata", "fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768"),
+        ("tabbyapi", "a1cfdf59e516fa8b4d9e1310e6988949853183f349f545c547517b857ea1a604"),
+        ("radiance", "071f9821485d201a7ec6fd553a846e8ee12322af3d3d198efcac2698963bfeff"),
+    ],
+)
+def test_packaged_inspect_matches_documented_pin_when_using_package_resources(
+    bundles: LocalBundles,
+    family: str,
+    expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    bundle = PackagedBundles(bundles).inspect(family, expected)
+
+    assert bundle.family == family
+    assert bundle.sha256 == expected

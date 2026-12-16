@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, replace
 
 from llm_recipes.application.contracts import Job, Request
 from llm_recipes.application.runtimes.bundles import check_reference
+from llm_recipes.application.runtimes.starters import matches_registration
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Need, Output, State, Work, costs, ordered
@@ -39,6 +40,19 @@ def _verification(step: Step, profile: str, assessed: Target) -> None:
         raise Problem(Reason.CHANGED, "Verification does not match assessed profile", profile)
 
 
+def _bundle_proof(request: Request, bundle: Need, manifest: object) -> str:
+    if bundle.state == State.VERIFIED:
+        return bundle.proof
+    if (
+        request.operation == "runtimes.build"
+        and bundle.producer is not None
+        and isinstance(manifest, str)
+        and matches_registration(bundle.producer, request.target, manifest)
+    ):
+        return manifest
+    raise Problem(Reason.INVALID, "Expected a verified bundle or its exact packaged producer")
+
+
 def _build(request: Request, target: Target, needs: tuple[Need, ...]) -> None:
     builds = [n for n in needs if n.producer and n.producer.kind == "build-image"]
     pulls = [n for n in needs if n.producer and n.producer.kind == "pull-base"]
@@ -48,15 +62,15 @@ def _build(request: Request, target: Target, needs: tuple[Need, ...]) -> None:
         raise Problem(Reason.INVALID, "Expected one runtime build with its base images")
     step = builds[0].producer
     identity, fields = dict(target.identity), dict(step.inputs)
-    bundles = [n for n in needs if n.role == "bundle" and n.state == State.VERIFIED]
+    bundles = [n for n in needs if n.role == "bundle"]
     if (
         len(bundles) != 1
         or bundles[0].key not in step.requires
-        or identity.get("bundle") != bundles[0].proof
+        or identity.get("bundle") != _bundle_proof(request, bundles[0], fields.get("bundle"))
         or not isinstance(identity.get("daemon"), str)
         or not identity["daemon"]
         or fields.get("daemon") != identity["daemon"]
-        or fields.get("bundle") != bundles[0].proof
+        or fields.get("bundle") != identity.get("bundle")
         or ("release" in identity and fields.get("release") != identity["release"])
         or (
             request.operation == "runtimes.build"
@@ -71,6 +85,7 @@ def _build(request: Request, target: Target, needs: tuple[Need, ...]) -> None:
             or base.role != "base"
             or check_reference(base.key) not in step.requires
             or dict(pull.inputs).get("daemon") != identity["daemon"]
+            or (bundles[0].producer is not None and needs.index(base) < needs.index(bundles[0]))
         ):
             raise Problem(Reason.INVALID, "Unbound base image", base.key)
 
@@ -95,7 +110,9 @@ def _validate(
     request: Request, target: Target, needs: tuple[Need, ...], provider: Provider
 ) -> dict[str, Target]:
     expected = verification_targets(request)
-    allowed = _BUILD if request.operation == "runtimes.build" else _PREPARE
+    allowed = (
+        _BUILD | {"register-packaged-bundle"} if request.operation == "runtimes.build" else _PREPARE
+    )
     _build(request, target, needs)
     tests: dict[str, Target] = {}
     images = {
@@ -113,6 +130,8 @@ def _validate(
             continue
         if step.kind not in allowed:
             raise Problem(Reason.INVALID, "Effect outside requested operation", step.kind)
+        if step.kind == "register-packaged-bundle" and item.role != "bundle":
+            raise Problem(Reason.INVALID, "Expected the selected build bundle", step.target)
         upstream = step.kind in ("download", "pull-base", "pull-image")
         if step.kind == "build-image" and "sources" in dict(step.inputs):
             sources = dict(step.inputs)["sources"]

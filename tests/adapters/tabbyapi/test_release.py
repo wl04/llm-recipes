@@ -8,7 +8,7 @@ import pytest
 from llm_recipes.adapters.tabbyapi import build, stage
 from llm_recipes.domain.contracts import Problem, Reason
 
-SOURCE = Path(__file__).resolve().parents[3] / "runtimes/tabbyapi"
+SOURCE = Path(__file__).resolve().parents[3] / "src/llm_recipes/runtime_contexts/tabbyapi"
 
 
 def test_stage_binds_locked_image_engine_api_and_helpers_without_model(tmp_path: Path) -> None:

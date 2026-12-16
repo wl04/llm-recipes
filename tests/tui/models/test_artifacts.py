@@ -16,6 +16,7 @@ from tests.models.fixtures import gguf
 from tests.tui.instances.test_managed import settle
 from tests.tui.models.test_discover import setup_models
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 def _registered_variants(backend: Launcher, root: Path) -> Snapshot:
@@ -61,10 +62,18 @@ def test_rename_updates_selected_model_without_available_source(
                 assert await pilot.click("#rename-confirm")
             else:
                 await pilot.press("ctrl+s")
-            await settle(pilot)
-            assert "Lab rename" in rendered(ui)
-            assert ui.table.selected
-            assert ui.table.selected.key == row.key
+
+            def renamed() -> bool:
+                selected = ui.table.selected
+                return (
+                    len(ui.screen_stack) == 1
+                    and selected is not None
+                    and selected.key == row.key
+                    and selected.label == "Lab rename"
+                    and "Lab rename" in rendered(ui)
+                )
+
+            await wait_until(pilot, renamed, "the renamed model selected in Models")
 
     asyncio.run(exercise())
     assert models.catalog.get(row.key).label == "Lab rename"

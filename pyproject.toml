@@ -43,7 +43,7 @@ target-version = "py314"
 force-exclude = true
 
 [tool.ruff.per-file-target-version]
-"runtimes/strata/**/*.py" = "py312"
+"src/llm_recipes/runtime_contexts/strata/**/*.py" = "py312"
 
 [tool.ruff.lint]
 select = [
@@ -56,5 +56,6 @@ python_version = "3.14"
 python_executable = ".venv-launcher/bin/python"
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
 files = ["src", "scripts", "tests"]
+exclude = ["^src/llm_recipes/runtime_contexts/"]
 explicit_package_bases = true
 strict = true

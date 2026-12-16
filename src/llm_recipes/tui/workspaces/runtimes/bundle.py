@@ -39,7 +39,7 @@ class RegisterBundle(Inspection[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            yield Static("Register local runtime bundle", classes="title")
+            yield Static("Import trusted runtime bundle (advanced)", classes="title")
             with VerticalScroll():
                 yield Static(
                     "Register verified inputs only. To build an image afterwards, "

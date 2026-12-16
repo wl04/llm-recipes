@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-START = Path(__file__).resolve().parents[3] / "runtimes/radiance/start"
+START = Path(__file__).resolve().parents[3] / "src/llm_recipes/runtime_contexts/radiance/start"
 ARGS = ("--model", "/model", "radiance", "1024", "tiny.rad", "yes")
 INVALID_ARGUMENTS = (
     (),

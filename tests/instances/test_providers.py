@@ -36,7 +36,9 @@ def family(request: pytest.FixtureRequest) -> str:
 def release(app: Launcher, family: str, path: Path) -> str:
     path.mkdir()
     provider = {"strata": strata, "radiance": radiance, "tabbyapi": tabbyapi}[family]
-    bundle = provider.stage(Path(__file__).resolve().parents[2] / "runtimes" / family, path)
+    bundle = provider.stage(
+        Path(__file__).resolve().parents[2] / "src/llm_recipes/runtime_contexts" / family, path
+    )
     request = Request("runtimes.install", str(path), (("digest", bundle.sha256),))
     with pytest.raises(Problem):
         preview(app, replace(request, options=(("digest", "0" * 64),)))

@@ -12,6 +12,7 @@ from tests.instances.test_runtime import approve, preview
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_for_profile
 
 
 def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
@@ -110,7 +111,7 @@ def test_edit_keeps_newer_settings_when_previous_preparation_finishes(tmp_path: 
             await settle(pilot)
             assert context.value == "2048"
             await pilot.press("ctrl+s")
-            await settle(pilot)
+            await wait_for_profile(pilot, app, profile.id, revision=2)
             assert app.table.selected
             assert app.table.selected.revision == "2"
             assert "2048" in str(app.table.selected.details)
