@@ -10,7 +10,7 @@ from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical
 from tests.instances.test_cli import call
 from tests.instances.test_runtime import approve, preview
-from tests.models.fixtures import gguf
+from tests.models.fixtures import gguf, split_gguf
 
 
 def sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Launcher, Path]:
@@ -58,6 +58,42 @@ def test_register_retains_exact_selection_across_cli_worker_and_source_removal(
     }
     prior = call(tmp_path, *args, "--approve", plan["digest"], "--submission-id", "selected")
     assert prior["job_id"] == job.id
+
+
+@pytest.mark.parametrize("operation", ["add", "copy"])
+def test_register_preserves_complete_split_variant_with_unpadded_metadata_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    app, directory = sources(tmp_path, monkeypatch)
+    split = directory / "split"
+    split.mkdir()
+    first, last = "model-00001-of-00002.gguf", "model-00002-of-00002.gguf"
+    (split / first).write_bytes(split_gguf(0, empty_shard=0, padded=False))
+    (split / last).write_bytes(
+        gguf("qwen4exp", shard=1, count=2, dtype=42, elements=64, payload=18)
+    )
+    result = call(tmp_path, "models", "scan", str(split))
+    assert not result["blockers"]
+    (selected,) = result["variants"]
+    request = Request(
+        f"models.{operation}", str(split), (("variants", canonical([selected["key"]])),)
+    )
+    review = preview(app, request)
+    key = approve(app, review, "split")
+
+    job = app.run_worker(key, 1)
+
+    assert job.state == JobState.SUCCEEDED, job.progress
+    if operation == "copy":
+        split.rename(tmp_path / "hidden")
+    models = app.materials(app.store.identity()).models
+    (variant,) = models.catalog.list(Kind.VARIANT)
+    registered = models.variant(variant.id)
+    assert registered.architecture == "qwen4exp"
+    assert registered.quantization == ("Q2_0",)
+    assert tuple(file.name for file in registered.files) == (first, last)
+    (row,) = app.observe(Workspace.MODELS).rows
+    assert dict(row.details)["ownership"] == ("managed" if operation == "copy" else "external")
 
 
 def test_copy_rechecks_selected_source_before_worker_dispatch(

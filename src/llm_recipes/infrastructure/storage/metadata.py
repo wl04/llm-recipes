@@ -27,8 +27,10 @@ _WIDTHS = {
     18: ("IQ3_XXS", 256, 98),
     20: ("IQ4_NL", 32, 18),
     21: ("IQ3_S", 256, 110),
+    22: ("IQ2_S", 256, 82),
     23: ("IQ4_XS", 256, 136),
     30: ("BF16", 1, 2),
+    42: ("Q2_0", 64, 18),
 }
 _SIZES = {
     "F32": 4,
@@ -215,10 +217,11 @@ def _gguf(stream: BinaryIO, size: int) -> Header:
             experts[name] = (dtype, offset, length, shape)
         elif arch == "qwen4exp" or (shard > 0 and arch is None):
             dense[f"strata.dense.{name}"] = ":".join(map(str, (dtype, *shape)))
-    data_start = stream.tell() + (-stream.tell() % alignment)
+    header_end = stream.tell()
+    data_start = header_end + (-header_end % alignment)
     if count:
         _layout(ranges, size - data_start, alignment)
-    elif size != data_start:
+    elif size not in (header_end, data_start):
         raise invalid()
     keys = (
         ".context_length",

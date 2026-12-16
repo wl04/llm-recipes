@@ -38,21 +38,29 @@ def gguf(
     return header + bytes(-len(header) % 32) + bytes(size)
 
 
-def split_gguf(shard: int, *, metadata_only: bool = False, total: int | None = None) -> bytes:
-    """Two-shard GGUF with model metadata on shard zero only."""
-    tensors = 1 if metadata_only else 2
+def split_gguf(
+    shard: int,
+    *,
+    empty_shard: int | None = None,
+    total: int | None = None,
+    padded: bool = True,
+) -> bytes:
+    """Two-shard GGUF with an optional metadata-only shard."""
+    tensors = 2 if empty_shard is None else 1
     fields = [
         _text("split.no") + struct.pack("<IH", 2, shard),
         _text("split.count") + struct.pack("<IH", 2, 2),
         _text("split.tensors.count") + struct.pack("<Ii", 5, tensors if total is None else total),
     ]
-    if shard == 0:
+    if shard == 0 or shard == empty_shard:
         fields.append(_text("general.architecture") + struct.pack("<I", 8) + _text("qwen4exp"))
-    count = 0 if metadata_only and shard == 0 else 1
+    count = 0 if shard == empty_shard else 1
     header = struct.pack("<4sIQQ", b"GGUF", 3, count, len(fields)) + b"".join(fields)
     if count:
         header += _text(f"blk.{shard}.attn_q.weight") + struct.pack("<IQIQ", 1, 4, 1, 0)
-    return header + bytes(-len(header) % 32) + bytes(count * 8)
+    if count or padded:
+        header += bytes(-len(header) % 32)
+    return header + bytes(count * 8)
 
 
 def safetensors(tensor: str) -> bytes:
