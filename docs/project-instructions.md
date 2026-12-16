@@ -1,6 +1,6 @@
 # llm-recipes project instructions
 
-Follow the general rules in `~/Dev/AGENTS.md` and the [launcher](architecture/launcher.md), [runtime](architecture/runtimes.md) and [terminal](architecture/terminal.md) contracts. Apply the [dependency and provenance policy](research/dependencies.md). Use only our own code, our repository's applicable reference code and public APIs of approved dependencies. Preserve provenance. Consult individual files at the `legacy-final` Git tag for reference only. Never import, execute, package or scan the tagged tree in active checks.
+Follow the [launcher](architecture/launcher.md), [runtime](architecture/runtimes.md) and [terminal](architecture/terminal.md) contracts. Apply the [dependency and provenance policy](research/dependencies.md). Use only our own code, our repository's applicable reference code and public APIs of approved dependencies. Preserve provenance. Consult individual files at the `legacy-final` Git tag for reference only. Never import, execute, package or scan the tagged tree in active checks.
 
 ## Issue-driven development
 
