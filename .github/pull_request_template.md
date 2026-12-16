@@ -1,6 +1,6 @@
 ## Issue and scope
 
-<!-- Use Refs #N while any work or validation remains. Use Closes #N only if merging completes acceptance. -->
+<!-- Link the issue if one exists. Use Refs #N while work or validation remains. Use Closes #N only if merging completes acceptance. For authorized issue-free work, describe the scope here. -->
 
 ## What changed and why
 

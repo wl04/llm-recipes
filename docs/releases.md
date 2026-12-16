@@ -1,6 +1,6 @@
 # Launcher release policy
 
-A launcher release is a published [GitHub Release](https://github.com/wl04/llm-recipes/releases) for one protected tag, one reviewed commit and one verified set of artifacts. A project status describes work. A milestone groups the issues planned for a version. Neither a completed milestone, a merge to `main` nor a green CI run publishes anything. PyPI publication is out of scope.
+A launcher release is a published [GitHub Release](https://github.com/wl04/llm-recipes/releases) for one protected tag, one reviewed commit and one verified set of artifacts. A milestone groups the issues planned for a version. Neither a completed milestone, a merge to `main` nor a green CI run publishes anything. PyPI publication is out of scope.
 
 ## Choose a launcher version
 
@@ -49,7 +49,7 @@ Use the [manual release workflow](release-workflow.md) to build, verify and atte
 2. **Freeze the candidate.** After merge, record the full commit SHA on `main` and its successful `checks` run. Build from a clean checkout of that SHA, not a moving branch. Use the [kit builder](../scripts/build_release.py) with locked inputs. Retain the wheel, source distribution, offline kit, SHA-256 checksums and provenance attestations or signatures that users can verify independently. Keep verification sidecars outside the flat kit. Exclude model weights, runtime images and benchmark datasets.
 3. **Obtain candidate sign-off.** Complete the evidence below. Present the commit, proposed tag, exact artifact digests, manifest digest, verification instructions and known limits to the maintainer and record their sign-off. Stop on conflicting tags, incomplete evidence or any mismatch. Changes to the source or artifacts invalidate sign-off; repeat affected checks and the integrated gate.
 4. **Tag and review a draft.** Confirm protection against tag updates and deletion. Only a maintainer or explicitly authorized release workflow may create the tag, with explicit approval for that exact commit. Verify the tag resolves to the recorded SHA. Attach the accepted bytes to a draft without rebuilding. Review the notes, digests and channel. Mark previews as pre-releases, never latest stable.
-5. **Publish only with explicit maintainer approval of the draft.** Tag approval alone is not publication approval. Verify the public tag, download hashes, provenance, channel and isolated installation, including `llm-recipes --version`. Record the release URL and results on the release issue. Keep it in Validation until verified.
+5. **Publish only with explicit maintainer approval of the draft.** Tag approval alone is not publication approval. Verify the public tag, download hashes, provenance, channel and isolated installation, including `llm-recipes --version`. Record the release URL and results on the release issue. Keep the issue open with the `validation` label until verification succeeds.
 
 ## Acceptance evidence
 

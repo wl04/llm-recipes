@@ -1,7 +1,6 @@
 name: Bug report
 description: Report a reproducible failure or unexpected launcher behavior.
 labels: [bug]
-projects: ["wl04/1"]
 body:
   - type: markdown
     attributes:
