@@ -321,6 +321,9 @@ def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
             await pilot.press("end", "enter")
             await wait_for_text(pilot, "Review import")
             assert "Second choice" in rendered(ui)
+            name = screen.query_one("#import-model-name", Input)
+            name.value = "Production Beta"
+            await wait_for_text(pilot, "Model: Production Beta")
             await pilot.press("ctrl+p")
             assert ui.screen.id == "help"
             await pilot.press("escape")
@@ -333,7 +336,9 @@ def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
             assert ui.screen is screen
             assert field.value == str(source)
             assert choice.has_focus
-            assert "Second choice" in rendered(ui)
+            assert "Source: b.gguf" in rendered(ui)
+            assert name.value == "Production Beta"
+            assert "Model: Production Beta" in rendered(ui)
             assert not backend.jobs.recent()
             assert await pilot.click("#import_gguf-copy")
             await wait_for_text(pilot, "Transfer: Copy")
@@ -341,7 +346,87 @@ def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
             assert await pilot.click("#import_gguf-approve")
             await wait_for_text(pilot, "Queued")
             (job,) = backend.jobs.recent()
-            assert dict(job.review.facts)["model"] == "Second choice"
+            assert dict(job.review.facts)["model"] == "Production Beta"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("refresh", ["help", "resize", "manual"])
+def test_import_requires_explicit_replacement_when_selected_variant_changes(
+    tmp_path: Path, size: tuple[int, int], refresh: str
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "models"
+    source.mkdir()
+    alpha, beta = source / "Alpha.gguf", source / "Beta.gguf"
+    if refresh == "help":
+        alpha.write_bytes(gguf("Alpha"))
+    beta.write_bytes(gguf("Beta"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            field = screen.query_one(Input)
+            name = screen.query_one("#import-model-name", Input)
+            choice = screen.query_one(Select)
+            field.value = str(source)
+            if refresh == "help":
+                await wait_for_text(pilot, "2 complete model variants")
+                await pilot.press("tab", "enter", "end", "enter")
+            await wait_for_text(pilot, "Source: Beta.gguf")
+            name.value = "Production Beta"
+            await wait_for_text(pilot, "Model: Production Beta")
+            if refresh == "help":
+                await pilot.press("ctrl+p")
+                assert ui.screen.id == "help"
+            elif refresh == "resize":
+                await pilot.resize_terminal(79, 24)
+                assert ui.screen.id == "guard"
+            # Replace the bytes under the same pathname in the single-variant cases.
+            beta.unlink()
+            if refresh != "help":
+                beta.write_bytes(gguf("Beta"))
+
+            if refresh == "help":
+                await pilot.press("escape")
+            elif refresh == "resize":
+                await pilot.resize_terminal(*size)
+            else:
+                assert await pilot.click("#import_gguf-move")
+                await pilot.press("r")
+            async with asyncio.timeout(5):
+                while not any(
+                    text in rendered(ui)
+                    for text in ("Review import", "Selected variant is no longer available")
+                ):
+                    await pilot.pause(0.05)
+            await pilot.press("ctrl+s")
+            await pilot.click("#import_gguf-approve")
+            await settle(pilot)
+
+            replacement = alpha if refresh == "help" else beta
+            assert not backend.jobs.recent()
+            assert replacement.exists()
+            assert "Selected variant is no longer available" in rendered(ui)
+            assert name.value == ""
+            await pilot.click(choice)
+            assert choice.query_one(OptionList).has_focus
+            await pilot.press("end", "enter")
+            await wait_for_text(pilot, f"Source: {replacement.name}")
+            assert "Production Beta" not in rendered(ui)
+            assert not backend.jobs.recent()
+            assert await pilot.click("#import_gguf-approve")
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+            assert dict(job.review.facts)["model"] != "Production Beta"
+            assert tuple(
+                dict(step.inputs)["source"] for step in job.review.steps if step.kind == TRANSFER
+            ) == (str(replacement),)
 
     asyncio.run(exercise())
 

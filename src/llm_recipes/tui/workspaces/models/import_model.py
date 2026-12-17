@@ -124,6 +124,7 @@ class ImportModel(Inspection[Discovery]):
         self.path_text = ""
         self.paths: tuple[Path, ...] = ()
         self.keys: tuple[str, ...] = ()
+        self.variant_lost = False
         self.mode = "move"
         self.previews: tuple[Review | Problem, ...] = ()
         self.reviewed: dict[str, Review] = {}
@@ -147,8 +148,6 @@ class ImportModel(Inspection[Discovery]):
 
     @property
     def selected(self) -> str:
-        if len(self.keys) == 1:
-            return self.keys[0]
         selected = self.choice.value
         return selected if isinstance(selected, str) and selected in self.keys else ""
 
@@ -200,7 +199,10 @@ class ImportModel(Inspection[Discovery]):
             and self.active
             and self.result is not None
             and not self.path.disabled
+            and event.value == self.choice.value
         ):
+            if self.selected:
+                self.variant_lost = False
             self.preview_modes()
 
     def reload(self, *, manual: bool = False) -> None:
@@ -243,6 +245,9 @@ class ImportModel(Inspection[Discovery]):
         self.result = None
         if reset_source:
             self.keys = ()
+            self.variant_lost = False
+            with self.prevent(Select.Changed):
+                self.choice.clear()
             self.choice.display = False
             self.display_name.display = False
             self.viewport.scroll_to(y=0, animate=False)
@@ -264,19 +269,29 @@ class ImportModel(Inspection[Discovery]):
         selected = self.selected
         keys = tuple(selection_key(variant) for variant in result.scan.variants)
         if len(keys) != len(set(keys)):
-            self.invalidate(reset_source=True)
+            self.invalidate()
+            self.choice.display = self.display_name.display = False
             self.present("Select a narrower model source.", "Ambiguous variants", "warning")
             return
-        if len(keys) > 1 and keys != self.keys:
-            self.choice.set_options(
-                (Text(plain(f"{name.variant.name} / {variant.files[0].name}")), key)
-                for name, variant, key in zip(result.names, result.scan.variants, keys, strict=True)
-            )
-            if selected in keys:
-                self.choice.value = selected
+        if selected and selected not in keys:
+            self.variant_lost = True
+            with self.prevent(Input.Changed):
+                self.display_name.value = ""
+        if keys != self.keys:
+            with self.prevent(Select.Changed):
+                self.choice.set_options(
+                    (Text(plain(f"{name.variant.name} / {variant.files[0].name}")), key)
+                    for name, variant, key in zip(
+                        result.names, result.scan.variants, keys, strict=True
+                    )
+                )
+                if selected in keys:
+                    self.choice.value = selected
+                elif len(keys) == 1 and not self.keys and not self.variant_lost:
+                    self.choice.value = keys[0]
         self.keys = keys
         self.result = result
-        self.choice.display = len(keys) > 1
+        self.choice.display = len(keys) > 1 or (bool(keys) and not self.selected)
         self.preview_modes()
 
     def preview_modes(self) -> None:
@@ -294,9 +309,12 @@ class ImportModel(Inspection[Discovery]):
         self.display_name.display = bool(key)
         if not key:
             count = len(self.keys)
-            exclusions = [f"Excluded: {plain(reason)}" for reason in result.scan.blockers]
+            lines = [f"{count} complete model variants"]
+            if self.variant_lost:
+                lines.insert(0, "Selected variant is no longer available. Choose a replacement.")
+            lines.extend(f"Excluded: {plain(reason)}" for reason in result.scan.blockers)
             self.present(
-                "\n".join([f"{count} complete model variants", *exclusions]),
+                "\n".join(lines),
                 "Choose a variant" if count else "No complete model variant",
                 "warning",
             )
