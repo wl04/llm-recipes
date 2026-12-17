@@ -10,6 +10,7 @@ from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.models import ModelFile, Scan, Variant
 from llm_recipes.application.models.importing import Members, read_members
 from llm_recipes.application.models.local import (
+    NON_GGUF,
     SelectionChanged,
     copy_blockers,
     local_file,
@@ -264,12 +265,21 @@ class Models:
                 offline=offline,
                 blockers=tuple(f"Offline: missing {f.name}" for f in missing if offline),
             )
-        discovery = (
-            self.inspect(source) if allow_legacy_gguf else self.discover_non_gguf(source).scan
-        )
-        scan = select(discovery, keys)
+        excluded_gguf = False
+        if allow_legacy_gguf:
+            discovery = self.inspect(source)
+        else:
+            filtered = self.discover_non_gguf(source)
+            discovery, excluded_gguf = filtered.scan, filtered.excluded_gguf
+        pinned = keys
+        if excluded_gguf and not copy and not keys and not discovery.blockers:
+            # Keep mixed-directory references readable by selecting exact variants.
+            pinned = selection(tuple(selection_key(variant) for variant in discovery.variants))
+        scan = select(discovery, pinned)
         local = observed(scan)
-        inputs = _local_inputs(scan, keys)
+        inputs = _local_inputs(scan, pinned)
+        if not allow_legacy_gguf:
+            inputs += ((NON_GGUF, True),)
         claims = {f"file:{f.device}:{f.inode}" for f in local}
         facts: Options = (
             ("variants", len(scan.variants)),
@@ -290,6 +300,8 @@ class Models:
                 ),
             ),
         )
+        if not allow_legacy_gguf:
+            facts += ((NON_GGUF, True),)
         request: Options = (("variants", canonical(keys)),) if keys else ()
         warnings: tuple[str, ...] = ()
         if name is not None:
@@ -350,17 +362,21 @@ class Models:
         inputs = dict(step.inputs)
         if step.kind == "register-external" or "proof" in inputs:
             keys = read_selection(inputs["variants"]) if "variants" in inputs else ()
+            non_gguf = inputs.get(NON_GGUF) is True
+            discover = self.discover_non_gguf if non_gguf else self.discover
             if name is not None:
-                discovery = self.discover(source)
+                discovery = discover(source)
                 scan = select(discovery.scan, keys)
                 names = {
                     _variant_files(variant): entry.variant
                     for variant, entry in zip(discovery.scan.variants, discovery.names, strict=True)
                 }
             else:
-                scan = select(self.inspect(source), keys)
+                scan = select(discover(source).scan if non_gguf else self.inspect(source), keys)
                 names = {}
             expected = _local_inputs(scan, keys)
+            if non_gguf:
+                expected += ((NON_GGUF, True),)
             if name is not None:
                 expected += (("display_name", name),)
             if scan.blockers or expected != step.inputs:
@@ -384,6 +400,14 @@ class Models:
         """Rename a catalog model without accessing its model files."""
         self.catalog.rename_model(key, validate_display_name(name), expected=expected)
 
+    def _inspect_registered_local(self, record: Resource, source: Path) -> Scan:
+        if all(
+            document(self.catalog.get(key).payload.encode()).get("format") not in (None, "gguf")
+            for _, key in record.inputs
+        ):
+            return self.discover_non_gguf(source).scan
+        return self.inspect(source)
+
     def inspect_model(self, key: str) -> tuple[str, Scan]:
         record = self.catalog.get(key)
         if record.kind != Kind.MODEL:
@@ -393,7 +417,7 @@ class Models:
         proof = str(payload["proof"])
         pins = payload["pins"]
         if pins is None:
-            return proof, self.inspect(source)
+            return proof, self._inspect_registered_local(record, source)
         if not isinstance(pins, str):
             raise Problem(Reason.INVALID, "Invalid model pins")
         files: tuple[PinnedFile | ModelFile, ...]
@@ -405,7 +429,7 @@ class Models:
                 return proof, self.read_import(source, read_members(local["members"])).scan
             if local.keys() == {"variants"}:
                 keys = read_selection(local["variants"])
-                return proof, select(self.inspect(source), keys)
+                return proof, select(self._inspect_registered_local(record, source), keys)
             if local.keys() != {"local"}:
                 raise Problem(Reason.INVALID, "Invalid local model pins")
             files = read_copy(local["local"])

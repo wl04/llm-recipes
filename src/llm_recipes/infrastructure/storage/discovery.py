@@ -7,6 +7,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from llm_recipes.application.models import ModelFile, Scan, Variant
 from llm_recipes.application.models.naming import CandidateName, Discovery, Reported, candidate_name
@@ -72,7 +73,9 @@ def _read(
     mtp_files: dict[str, bytes] | None = None,
     checksum: bool = True,
     allow_gguf: bool = True,
-) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
+) -> tuple[ModelFile, Header | None, dict[str, object]] | Literal["gguf"] | None:
+    if not allow_gguf and name.lower().endswith(".gguf"):
+        return "gguf"
     target = _target(path)
     before = target.lstat()
     if not stat.S_ISREG(before.st_mode):
@@ -88,10 +91,8 @@ def _read(
         if external:
             require_external(fd)
         if not allow_gguf:
-            if name.lower().endswith(".gguf") or stream.read(4) == b"GGUF":
-                raise Problem(
-                    Reason.UNSUPPORTED, "Use Import GGUF or models import for local GGUF files"
-                )
+            if stream.read(4) == b"GGUF":
+                return "gguf"
             stream.seek(0)
         if mtp_files is not None:
             header = None
@@ -237,6 +238,7 @@ def _assemble(
     seen: set[str] = set()
     identities: set[tuple[int, int]] = set()
     duplicates = 0
+    excluded_gguf = False
     index: dict[str, object] | None = None
     config: dict[str, object] = {}
     quantization: dict[str, object] | None = None
@@ -257,6 +259,9 @@ def _assemble(
             checksum=checksum,
             allow_gguf=allow_gguf,
         )
+        if result == "gguf":
+            excluded_gguf = True
+            continue
         if not result:
             continue
         file, header, info = result
@@ -344,6 +349,10 @@ def _assemble(
     elif safe:
         variants.append(_variant(safe, support, config))
     if not variants and not blockers:
+        if excluded_gguf:
+            raise Problem(
+                Reason.UNSUPPORTED, "Use Import GGUF or models import for local GGUF files"
+            )
         blockers.append("No supported model data found")
     names = []
     for variant in variants:
@@ -353,7 +362,11 @@ def _assemble(
             _consensus({item.preparer for item in found}),
         )
         names.append(candidate_name(source, variant, reported))
-    return Discovery(Scan(str(source), tuple(variants), duplicates, tuple(blockers)), tuple(names))
+    return Discovery(
+        Scan(str(source), tuple(variants), duplicates, tuple(blockers)),
+        tuple(names),
+        excluded_gguf=excluded_gguf,
+    )
 
 
 def inspect_local(source: Path, *, mtp: MTPReader | None = None) -> Scan:

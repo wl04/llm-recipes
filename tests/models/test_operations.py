@@ -1,7 +1,9 @@
+import hashlib
 import json
 import sys
 import time
 from dataclasses import asdict
+from io import BufferedReader
 from pathlib import Path
 
 import pytest
@@ -45,6 +47,46 @@ def test_legacy_model_command_refuses_gguf_without_hashing(
     assert "models import" in result["detail"]
     assert not app.jobs.recent()
     assert weights.is_file()
+
+
+@pytest.mark.parametrize("operation", ["models.add", "models.copy"])
+def test_legacy_registration_keeps_sharded_safetensors_in_mixed_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "authority")
+    store = app.store.initialize()
+    source = tmp_path / "mixed"
+    source.mkdir()
+    (source / "a.safetensors").write_bytes(safetensors("a"))
+    (source / "b.safetensors").write_bytes(safetensors("b"))
+    index = {"weight_map": {"a": "a.safetensors", "b": "b.safetensors"}}
+    (source / "model.safetensors.index.json").write_text(json.dumps(index))
+    (source / "weights.gguf").write_bytes(gguf("tiny"))
+    (source / "weights.bin").write_bytes(gguf("alias"))
+    file_digest = hashlib.file_digest
+
+    def reject_gguf_hash(stream: BufferedReader, algorithm: str) -> object:
+        offset = stream.tell()
+        assert stream.read(4) != b"GGUF", "Hashed excluded GGUF weights"
+        stream.seek(offset)
+        return file_digest(stream, algorithm)
+
+    monkeypatch.setattr(hashlib, "file_digest", reject_gguf_hash)
+    controls = app.operations(spawn=lambda *_: None)
+
+    review = controls.preview(Request(operation, str(source)), app.observe(Workspace.MODELS))
+    receipt = controls.approve(review, "non-gguf")
+    assert isinstance(receipt, Receipt)
+    job = app.run_worker(receipt.job_id, 1)
+
+    assert job.state == JobState.SUCCEEDED
+    (variant,) = app.materials(store).models.catalog.list(Kind.VARIANT)
+    assert app.materials(store).variant(variant.id).format == "safetensors"
+    assert {name for name, _ in variant.inputs} == {
+        "a.safetensors",
+        "b.safetensors",
+        "model.safetensors.index.json",
+    }
 
 
 def test_approve_rejects_legacy_gguf_review_when_no_job_was_admitted(tmp_path: Path) -> None:

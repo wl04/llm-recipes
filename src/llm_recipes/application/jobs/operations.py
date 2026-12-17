@@ -20,6 +20,7 @@ from llm_recipes.application.jobs import (
     verify_resumed_import,
 )
 from llm_recipes.application.models.importing import IMPORT
+from llm_recipes.application.models.local import NON_GGUF
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.application.preparation.planner import Planner, original
 from llm_recipes.application.removal import CLEANUP
@@ -99,7 +100,9 @@ class Controls:
                 raise Problem(Reason.BLOCKED, "Operation requires upstream access")
             request = self._original(review)
             if review.operation not in INTENTS:
-                return self._plan_admitted(request) if job is not None else self.plan(request)
+                if job is None:
+                    return self.plan(request)
+                return self._plan_admitted(request, review)
             fresh = self._planner().plan(request, approved=review, job=job)
         # A stricter caller can execute an unchanged local approval. Resolve under
         # the effective restriction first, then compare all other material facts.
@@ -113,8 +116,12 @@ class Controls:
             return review
         return fresh
 
-    def _plan_admitted(self, request: Request) -> Review:
-        if self.replan_local_models and request.operation in ("models.add", "models.copy"):
+    def _plan_admitted(self, request: Request, review: Review) -> Review:
+        if (
+            self.replan_local_models
+            and request.operation in ("models.add", "models.copy")
+            and dict(review.facts).get(NON_GGUF) is not True
+        ):
             return self.replan_local_models(request)
         return self.plan(request)
 
@@ -161,7 +168,7 @@ class Controls:
         if request.operation in INTENTS:
             fresh = self._planner().plan(request, failed_job=job)
         else:
-            fresh = self._plan_admitted(request)
+            fresh = self._plan_admitted(request, job.review)
         selected = tuple(step for step in fresh.steps if step in failed)
         if not selected:
             raise Problem(Reason.CHANGED, "Failed target changed; review the full operation")

@@ -52,7 +52,7 @@ If a Move stops before it records its quarantine receipt, or a transfer changes 
 
 For non-GGUF sources, use `models scan PATH` to inspect a local file or directory. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
 
-Use `models copy PATH` with the same selection to store verified non-GGUF bytes in managed storage. Without `--variant`, the review covers the complete scan and refuses any blockers. A fingerprint selects inspected files; it is not the registered variant ID used by a profile. Neither operation authorizes a source deletion. If the selected source contains GGUF files, use `models import` for those files and select a separate non-GGUF source for `scan`, `add`, or `copy`.
+Use `models copy PATH` with the same selection to store verified non-GGUF bytes in managed storage. Without `--variant`, the review covers the complete scan and refuses any blockers. A fingerprint selects inspected files; it is not the registered variant ID used by a profile. Neither operation authorizes a source deletion. These commands skip GGUF files in mixed directories. Use `models import` to register the GGUF files separately.
 
 For `models acquire MANIFEST.json`, supply an independently verified set of public HTTPS files. Each name is a single filename, not a relative path. Each size is an exact byte count. Supply the SHA-256 of the file body, not an ETag. This example illustrates the schema; it is not a downloadable model:
 
