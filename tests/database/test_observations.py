@@ -141,6 +141,41 @@ def test_diagnose_store_reports_malformed_registration_when_path_is_invalid(
     assert app.store.path.read_bytes() == database
 
 
+@pytest.mark.parametrize("field", ["file", "state", "data", "authority"])
+@pytest.mark.parametrize(("component", "value"), [(0, False), (1, True)])
+def test_diagnose_store_refuses_boolean_registration_identity_components(
+    tmp_path: Path, field: str, component: int, value: bool
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    app.store.initialize()
+    path = app.store.registration
+    registered = path.read_bytes()
+    record = json.loads(registered)
+    assert all(type(part) is int for part in record[field])
+    record[field][component] = value
+    malformed = json.dumps(record).encode()
+    path.write_bytes(malformed)
+    database = app.store.path.read_bytes()
+
+    (refused,) = app.diagnose("store")
+
+    assert refused.reason == Reason.UNAVAILABLE
+    assert refused.storage is not None
+    assert refused.storage.status == "unavailable"
+    assert refused.storage.schema is None
+    assert "registration is incomplete or malformed" in refused.detail
+    assert path.read_bytes() == malformed
+    assert app.store.path.read_bytes() == database
+
+    path.write_bytes(registered)
+    (valid,) = app.diagnose("store")
+    assert valid.storage is not None
+    assert valid.storage.status == "compatible"
+    assert valid.storage.schema == 3
+    assert path.read_bytes() == registered
+    assert app.store.path.read_bytes() == database
+
+
 def test_diagnose_store_does_not_infer_schema_when_database_cannot_be_opened(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -67,7 +67,7 @@ def _read_registration(stream: BinaryIO) -> dict[str, object]:
             if (
                 not isinstance(identity, list)
                 or len(identity) != 2
-                or not all(isinstance(number, int) for number in identity)
+                or not all(type(number) is int for number in identity)
             ):
                 raise ValueError(f"Missing or invalid {key}")
     except (Problem, ValueError) as exc:
