@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from llm_recipes.application.contracts import JobState, Workspace
 from llm_recipes.application.models.importing import REGISTER, TRANSFER, import_request
+from llm_recipes.cli.presentation import terminal_line
 from llm_recipes.domain.contracts import Problem, Reason, Review, canonical
 
 if TYPE_CHECKING:
@@ -30,7 +31,7 @@ _EFFECTS = {
 
 
 def _notice(message: str, *, end: str = "\n") -> None:
-    print(message, end=end, file=sys.stderr, flush=True)
+    print(terminal_line(message), end=end, file=sys.stderr, flush=True)
 
 
 def _show_review(review: Review) -> None:
@@ -67,7 +68,8 @@ def _confirmed(review: Review) -> bool:
     try:
         return sys.stdin.readline().strip().lower() in {"y", "yes"}
     except KeyboardInterrupt:
-        _notice("\nImport not approved")
+        _notice("")
+        _notice("Import not approved")
         return False
 
 

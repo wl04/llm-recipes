@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Never
 
 from llm_recipes.application import removal
 from llm_recipes.cli import profiles
+from llm_recipes.cli.presentation import terminal_line
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canonical
 
 if TYPE_CHECKING:
@@ -472,7 +473,8 @@ def main(argv: list[str] | None = None, *, authority: Path | None = None) -> int
             }
             print(canonical({"schema": 1, "error": error}))
         else:
-            print(f"{exc.reason}: {exc.detail}. {exc.remedy}".rstrip(), file=sys.stderr)
+            message = f"{exc.reason}: {exc.detail}. {exc.remedy}".rstrip()
+            print(terminal_line(message), file=sys.stderr)
         return {Reason.INVALID: 2, Reason.UNCERTAIN: 4, Reason.FAILED: 5}.get(exc.reason, 3)
     if machine:
         print(canonical({"schema": 1, "result": result}))

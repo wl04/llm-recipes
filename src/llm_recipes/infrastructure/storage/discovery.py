@@ -344,19 +344,17 @@ def _assemble(
         config["quantization_config"] = quantization
     if index is not None:
         mapping = index.get("weight_map")
-        if (
-            not isinstance(mapping, dict)
-            or not mapping
-            or not all(
-                isinstance(name, str)
-                and name not in (".", "..")
-                and Path(name).name == name
-                and name
-                and "\\" not in name
-                for name in mapping.values()
-            )
-        ):
+        if not isinstance(mapping, dict) or not mapping:
             raise invalid()
+        if not all(
+            isinstance(name, str)
+            and name.isprintable()
+            and Path(name).name == name
+            and Path(name).suffix == ".safetensors"
+            and "\\" not in name
+            for name in mapping.values()
+        ):
+            raise Problem(Reason.INVALID, "Invalid SafeTensors shard filename in model index")
         actual = {name: part.file.name for part in safe for name in part.header.tensors}
         missing = set(mapping.values()) - {part.file.name for part in safe}
         if missing:

@@ -91,6 +91,43 @@ def test_import_discovery_preserves_gguf_when_safetensors_config_is_invalid(
     assert [file.name for file in variant.files] == ["model.gguf"]
 
 
+@pytest.mark.parametrize(
+    "filename",
+    ["broken\nrow.safetensors", "broken\x1bname.safetensors", "subdir/model.safetensors", "x.bin"],
+)
+def test_import_discovery_excludes_invalid_index_filename_without_hiding_neighbor(
+    tmp_path: Path, filename: str
+) -> None:
+    root = write_model(tmp_path / "mixed")
+    (root / "model.gguf").write_bytes(gguf("tiny"))
+    index = root / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"weight": filename}}))
+
+    result = discover_import((root,))
+
+    (variant,) = result.scan.variants
+    assert variant.files[0].name == "model.gguf"
+    assert result.scan.blockers == (
+        "Invalid SafeTensors candidate: Invalid SafeTensors shard filename in model index",
+    )
+    with pytest.raises(Problem, match="Invalid SafeTensors shard filename"):
+        discover_import(tuple(path for path in root.iterdir() if path.suffix != ".gguf"))
+
+
+def test_import_discovery_reports_printable_unicode_index_filename_when_missing(
+    tmp_path: Path,
+) -> None:
+    source = write_model(tmp_path / "model")
+    filename = "Modèle spécial.safetensors"
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"weight": filename}})
+    )
+
+    result = discover_import((source,))
+
+    assert result.scan.blockers == (f"Missing safetensors shards: {filename}",)
+
+
 @pytest.mark.parametrize("observed", [False, True])
 def test_import_discovery_refuses_index_listing_only_part_of_split(
     tmp_path: Path, observed: bool

@@ -19,6 +19,8 @@ from llm_recipes.application.contracts import (
 )
 from llm_recipes.cli import main
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
+from tests.adapters.tabbyapi.fixture import write_model
+from tests.models.fixtures import gguf
 
 pytestmark = pytest.mark.integration
 
@@ -214,6 +216,76 @@ def test_import_refuses_partial_approval_before_preview(
     assert error(capsys.readouterr().out)["reason"] == Reason.INVALID
     assert not backend.lookups
     assert not backend.requests
+    assert not backend.approvals
+
+
+def test_import_shows_one_approval_prompt_when_neighbor_index_is_malformed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority = tmp_path / "authority"
+    app = bootstrap.launcher(None, True, authority=authority)
+    app.store.initialize()
+    source = write_model(tmp_path / "mixed")
+    gguf_path = source / "model.gguf"
+    gguf_path.write_bytes(gguf("tiny"))
+    index = source / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"weight": "bad\nUntrusted line.safetensors"}}))
+
+    def check_prompt() -> None:
+        lines = capsys.readouterr().err.splitlines()
+        assert lines[0].startswith("Move files into")
+        assert lines[-1] == "Import these files? [y/N] "
+        assert not any("Untrusted line" in line for line in lines)
+        assert [line for line in lines if line.startswith("Warning:")] == [
+            "Warning: Invalid SafeTensors candidate: "
+            "Invalid SafeTensors shard filename in model index"
+        ]
+        assert not app.jobs.recent()
+
+    monkeypatch.setattr(sys, "stdin", TerminalInput("\n", check_prompt))
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+
+    status = main(["--offline", "--json", "models", "import", str(source)], authority=authority)
+
+    assert status == 0
+    assert result(capsys.readouterr().out)["steps"]
+    assert not app.jobs.recent()
+    assert gguf_path.exists()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_import_escapes_controls_in_review_without_changing_digest(
+    backend: ImportBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    blocked: bool,
+) -> None:
+    text = "Modèle\nnext\x1bname\u2028end"
+    backend.review = replace(
+        backend.review,
+        warnings=() if blocked else (text,),
+        blockers=(text,) if blocked else (),
+    )
+    digest = backend.review.digest
+    rendered = ""
+
+    def check_prompt() -> None:
+        nonlocal rendered
+        assert not blocked
+        rendered = capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "stdin", TerminalInput("n\n", check_prompt))
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+
+    assert main(backend.args()) == 0
+
+    captured = capsys.readouterr()
+    lines = (rendered + captured.err).splitlines()
+    prefix = "Blocked" if blocked else "Warning"
+    assert f"{prefix}: Modèle\\nnext\\x1bname\\u2028end" in lines
+    assert not any(line.startswith("next") for line in lines)
+    assert f"Approval digest: {digest}" in lines
+    assert result(captured.out)["digest"] == digest
     assert not backend.approvals
 
 
