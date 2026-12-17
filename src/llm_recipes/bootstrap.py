@@ -264,6 +264,7 @@ class Launcher:
             current_job,
             models.register_import,
             models.recover_registration,
+            models.validate_import_registration,
         )
 
         bundles = LocalBundles(

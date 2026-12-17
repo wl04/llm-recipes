@@ -483,6 +483,59 @@ def test_import_registers_tabbyapi_layout_without_hashing_weights(
     )
 
 
+@pytest.mark.parametrize("mode", [None, "copy", "symlink", "hard-link"])
+@pytest.mark.parametrize("oversized", [False, True])
+def test_import_validates_catalog_representation_before_transfer(
+    tmp_path: Path, mode: str | None, oversized: bool
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    source = write_model(tmp_path / "tabby")
+    weights = source / "model.safetensors"
+    count = 10_000 if oversized else 100
+    tensors = {
+        f"layer.{index:05d}.{'tensor_name_' * 8}weight": {
+            "dtype": "U8",
+            "shape": [1],
+            "data_offsets": [index, index + 1],
+        }
+        for index in range(count)
+    }
+    header = json.dumps(tensors).encode()
+    weights.write_bytes(len(header).to_bytes(8, "little") + header + bytes(count))
+    before = {path: (path.stat().st_ino, path.read_bytes()) for path in source.iterdir()}
+    models = backend.materials(store).models
+    (candidate,) = models.discover_import((source,)).scan.variants
+    assert len(candidate.tensors) == count
+    operations = backend.operations(spawn=lambda *_: None)
+    request = import_request((source,)) if mode is None else import_request((source,), mode)
+
+    review = operations.preview(request, backend.observe(Workspace.MODELS))
+
+    if oversized:
+        (blocker,) = review.blockers
+        assert "cannot be represented in the model catalog" in blocker
+        assert not review.steps
+        with pytest.raises(Problem) as refused:
+            operations.approve(review, str(uuid4()))
+        assert refused.value.reason == Reason.BLOCKED
+        assert not backend.jobs.recent()
+        assert not Path(str(dict(review.facts)["destination"])).exists()
+        assert not models.catalog.list(Kind.MODEL)
+        assert not models.catalog.list(Kind.VARIANT)
+        assert not models.catalog.list(Kind.ARTIFACT)
+        after = {path: (path.stat().st_ino, path.read_bytes()) for path in source.iterdir()}
+        assert after == before
+    else:
+        assert not review.blockers
+        receipt = operations.approve(review, str(uuid4()))
+        assert isinstance(receipt, Receipt)
+        job = backend.run_worker(receipt.job_id, 1)
+        assert job.state == JobState.SUCCEEDED, job.progress
+        (saved,) = models.catalog.list(Kind.VARIANT)
+        assert models.variant(saved.id).tensors == candidate.tensors
+
+
 @pytest.mark.parametrize("member", ["model.safetensors", "tokenizer.json"])
 def test_imported_tabbyapi_refuses_changed_linked_member(tmp_path: Path, member: str) -> None:
     backend = launcher(None, True, authority=tmp_path / "authority")

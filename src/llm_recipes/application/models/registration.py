@@ -10,7 +10,13 @@ from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.models import ModelFile, Scan, Variant
 from llm_recipes.application.models.importing import Members, read_import_members
 from llm_recipes.application.models.local import selection_key
-from llm_recipes.application.models.naming import Discovery, VariantName
+from llm_recipes.application.models.naming import (
+    CandidateName,
+    Discovery,
+    Reported,
+    VariantName,
+    candidate_name,
+)
 from llm_recipes.application.models.naming import display_name as validate_display_name
 from llm_recipes.application.models.pins import projector_record
 from llm_recipes.application.models.sources import PinnedFile, read_manifest
@@ -51,7 +57,7 @@ def _records(
     store: str,
     scan: Scan,
     pins: str,
-    catalog: Resources,
+    catalog: Resources | None,
     name: str | None,
     names: dict[VariantFiles, VariantName],
 ) -> tuple[Resource, ...]:
@@ -62,7 +68,7 @@ def _records(
         inputs = []
         for file in variant.files:
             artifact = _artifact(store, file)
-            if (saved := _existing(catalog, artifact.id)) is not None:
+            if catalog is not None and (saved := _existing(catalog, artifact.id)) is not None:
                 if saved.kind != Kind.ARTIFACT or saved.payload != artifact.payload:
                     raise Problem(Reason.CHANGED, "Artifact identity changed")
                 artifact = saved
@@ -94,7 +100,7 @@ def _records(
         ),
         tuple(sorted(("variant", variant.id) for variant in variants)),
     )
-    if (saved := _existing(catalog, model.id)) is not None:
+    if catalog is not None and (saved := _existing(catalog, model.id)) is not None:
         if (
             saved.kind != Kind.MODEL
             or saved.inputs != model.inputs
@@ -252,6 +258,38 @@ class Models:
             ("inode", verified.inode),
             ("reused", not created),
         )
+
+    def validate_import_registration(
+        self, directory: Path, variant: Variant, candidate: CandidateName, pins: str, name: str
+    ) -> None:
+        """Validate the planned catalog records without publishing or inspecting the destination."""
+        try:
+            members = dict(read_import_members(pins))
+            planned = replace(
+                variant,
+                files=tuple(
+                    replace(file, path=members[file.name] or str(directory / file.name))
+                    for file in variant.files
+                ),
+            )
+            reported = Reported(candidate.title, candidate.variant.preparer)
+            presentation = candidate_name(directory, planned, reported)
+            _records(
+                self.store,
+                Scan(str(directory), (planned,), 0, ()),
+                pins,
+                None,
+                name,
+                {_variant_files(planned): presentation.variant},
+            )
+        except Problem as error:
+            if error.reason != Reason.INVALID:
+                raise
+            raise Problem(
+                Reason.INVALID,
+                "Model metadata or paths cannot be represented in the model catalog. "
+                "Select a different model or variant.",
+            ) from error
 
     def register_import(
         self, step: Step, intent: str, discovery: Discovery, pins: str, name: str

@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Protocol
 
 from llm_recipes.application.contracts import Job, Request
-from llm_recipes.application.models import SAFETENSORS_SIDECARS, ModelFile
+from llm_recipes.application.models import SAFETENSORS_SIDECARS, ModelFile, Variant
 from llm_recipes.application.models.local import selection_key
-from llm_recipes.application.models.naming import Discovery
+from llm_recipes.application.models.naming import CandidateName, Discovery
 from llm_recipes.application.models.naming import display_name as validate_display_name
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.domain.json_input import decode, document
@@ -135,6 +135,7 @@ class Imports:
     job: Callable[[], Job]
     register: Callable[[Step, str, Discovery, str, str], Options]
     recover_registration: Callable[[str], Options]
+    validate_registration: Callable[[Path, Variant, CandidateName, str, str], None]
 
     def plan(self, request: Request) -> Review:
         options = dict(request.options)
@@ -229,13 +230,29 @@ class Imports:
             )
             members.append((file.name, str(entry.target) if mode == "symlink" else ""))
         pins = canonical({"import": 1, "members": members})
+        facts = (*facts, ("destination", str(directory)), ("bytes_to_copy", size), ("model", label))
+        try:
+            self.validate_registration(directory, variant, result.names[index], pins, label)
+        except Problem as error:
+            if error.reason != Reason.INVALID:
+                raise
+            return Review(
+                self.store,
+                IMPORT,
+                request.target,
+                (),
+                facts,
+                offline=request.offline,
+                blockers=(error.detail,),
+                warnings=result.scan.blockers,
+            )
         registration = Step(REGISTER, str(directory), (("pins", pins), ("name", label)))
         return Review(
             self.store,
             IMPORT,
             request.target,
             (*transfers, registration),
-            (*facts, ("destination", str(directory)), ("bytes_to_copy", size), ("model", label)),
+            facts,
             tuple(sorted(claims)),
             request.offline,
             warnings=result.scan.blockers,
