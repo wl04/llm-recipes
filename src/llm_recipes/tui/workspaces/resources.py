@@ -70,13 +70,7 @@ class Resources:
             return RegisterBundle(self.reads, self.commands, self.runtimes, snapshot)
         if action == "import_gguf":
             return ImportGGUF(self.reads, self.commands, self.profiles.materials.models, snapshot)
-        return Discover(
-            self.reads,
-            self.commands,
-            self.profiles.materials.models,
-            snapshot,
-            remote=action == "acquire",
-        )
+        return Discover(self.reads, self.commands, self.profiles.materials.models, snapshot)
 
     def dialog(self, item: Action, table: InventoryTable) -> Dialog | None:
         snapshot, row = table.snapshot, table.selected

@@ -9,20 +9,7 @@ from uuid import UUID, uuid5
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.models import ModelFile, Scan, Variant
 from llm_recipes.application.models.importing import Members, read_members
-from llm_recipes.application.models.local import (
-    NON_GGUF,
-    SelectionChanged,
-    copy_blockers,
-    local_file,
-    observed,
-    read_copy,
-    read_selection,
-    select,
-    selection,
-)
-from llm_recipes.application.models.local import (
-    selection_key as selection_key,
-)
+from llm_recipes.application.models.local import selection_key
 from llm_recipes.application.models.naming import Discovery, VariantName
 from llm_recipes.application.models.naming import display_name as validate_display_name
 from llm_recipes.application.models.pins import projector_record
@@ -32,10 +19,6 @@ from llm_recipes.domain.json_input import document
 
 _NAME_CONFLICT = "Model already registered under a different display name. Use Rename in Models."
 type VariantFiles = tuple[tuple[str, str], ...]
-
-
-def _no_import(_paths: tuple[Path, ...]) -> Discovery:
-    raise Problem(Reason.UNSUPPORTED, "Local GGUF import is unavailable")
 
 
 def _key(store: str, *values: str) -> str:
@@ -67,7 +50,7 @@ def _existing(catalog: Resources, key: str) -> Resource | None:
 def _records(
     store: str,
     scan: Scan,
-    pins: str | None,
+    pins: str,
     catalog: Resources,
     name: str | None,
     names: dict[VariantFiles, VariantName],
@@ -101,7 +84,7 @@ def _records(
     proof = digest(asdict(scan))
     payload = {"source": scan.source, "proof": proof, "pins": pins}
     model = Resource(
-        _key(store, "model", proof, pins or ""),
+        _key(store, "model", proof, pins),
         Kind.MODEL,
         name if name is not None else Path(scan.source).name,
         canonical(
@@ -153,37 +136,6 @@ def publish_missing(
         catalog.publish(tuple(additions))
 
 
-def _local_inputs(scan: Scan, keys: tuple[str, ...]) -> Options:
-    inputs: Options = (
-        ("proof", digest(asdict(scan))),
-        ("files", canonical([asdict(f) for f in observed(scan)])),
-    )
-    return (*inputs, ("variants", canonical(keys))) if keys else inputs
-
-
-def _pins(step: Step) -> str | None:
-    inputs = dict(step.inputs)
-    if step.kind == "register-cache":
-        files = str(inputs["files"])
-        if "proof" in inputs:
-            return '{"local":' + files + "}"
-        return files
-    if "variants" in inputs:
-        return canonical({"variants": inputs["variants"]})
-    return None
-
-
-def _copy_step(file: ModelFile) -> Step:
-    return Step(
-        "copy",
-        file.sha256,
-        (("file", canonical(asdict(file))),),
-        size=file.size,
-        access=("read-only", "managed storage"),
-        allow_reuse=True,
-    )
-
-
 class ModelCatalog(Resources, Protocol):
     def rename_model(self, key: str, name: str, *, expected: str) -> None: ...
 
@@ -192,19 +144,15 @@ class ModelCatalog(Resources, Protocol):
 class Models:
     store: str
     catalog: ModelCatalog
-    inspect: Callable[[Path], Scan]
     manifest: Callable[[Path], tuple[PinnedFile, ...]]
-    available: Callable[[PinnedFile | ModelFile], bool]
-    acquired: Callable[[Path, tuple[PinnedFile | ModelFile, ...]], Scan]
+    available: Callable[[PinnedFile], bool]
+    acquired: Callable[[Path, tuple[PinnedFile, ...]], Scan]
     publish_blob: Callable[[PinnedFile, str, bool], tuple[ModelFile, bool]]
     record_registration: Callable[[str, Step, str, str], None]
     registration: Callable[[str], tuple[str, str]]
     partial_size: Callable[[PinnedFile], int]
-    discover: Callable[[Path], Discovery]
-    discover_non_gguf: Callable[[Path], Discovery]
-    copy_blob: Callable[[ModelFile, str, bool], tuple[ModelFile, bool]] | None = None
-    discover_import: Callable[[tuple[Path, ...]], Discovery] = _no_import
-    read_import: Callable[[Path, Members], Discovery] | None = None
+    discover_import: Callable[[tuple[Path, ...]], Discovery]
+    read_import: Callable[[Path, Members], Discovery]
 
     def pin_projector(self, source: Path, *, expected: tuple[PinnedFile, ...] | None = None) -> str:
         """Save metadata only. A profile must separately select and approve acquisition."""
@@ -215,195 +163,36 @@ class Models:
         publish_missing(self.catalog, (record,))
         return record.id
 
-    def preview(
-        self,
-        source: Path,
-        offline: bool,
-        *,
-        acquire: bool,
-        selected: tuple[str, ...] = (),
-        copy: bool = False,
-        display_name: str | None = None,
-        allow_legacy_gguf: bool = True,
-    ) -> Review:
-        keys = selection(selected)
-        if (
-            type(copy) is not bool
-            or type(acquire) is not bool
-            or (acquire and (keys or copy or display_name is not None))
-        ):
-            raise Problem(Reason.INVALID, "Selection, copy and display name require a local source")
-        name = validate_display_name(display_name) if display_name is not None else None
-        if acquire:
-            files = self.manifest(source)
-            missing = [f for f in files if not self.available(f)]
-            transfers = tuple(
-                Step(
-                    "download",
-                    f.sha256,
-                    (("file", canonical(asdict(f))),),
-                    size=f.size,
-                    access=("network",),
-                    allow_reuse=True,
-                )
-                for f in missing
+    def preview_acquire(self, source: Path, offline: bool) -> Review:
+        files = self.manifest(source)
+        missing = [file for file in files if not self.available(file)]
+        transfers = tuple(
+            Step(
+                "download",
+                file.sha256,
+                (("file", canonical(asdict(file))),),
+                size=file.size,
+                access=("network",),
+                allow_reuse=True,
             )
-            steps = (
-                *transfers,
-                Step(
-                    "register-cache",
-                    str(source),
-                    (("files", canonical([asdict(f) for f in files])),),
-                ),
-            )
-            return Review(
-                self.store,
-                "models.acquire",
-                str(source),
-                steps,
-                claims=tuple(sorted({"blob:" + f.sha256 for f in files})),
-                offline=offline,
-                blockers=tuple(f"Offline: missing {f.name}" for f in missing if offline),
-            )
-        discovery = (
-            self.inspect(source) if allow_legacy_gguf else self.discover_non_gguf(source).scan
+            for file in missing
         )
-        pinned = keys
-        if not allow_legacy_gguf and not copy and not keys and not discovery.blockers:
-            # Keep external references independent of excluded GGUF files.
-            pinned = selection(tuple(selection_key(variant) for variant in discovery.variants))
-        scan = select(discovery, pinned)
-        local = observed(scan)
-        inputs = _local_inputs(scan, pinned)
-        claims = {f"file:{f.device}:{f.inode}" for f in local}
-        facts: Options = (
-            ("variants", len(scan.variants)),
-            ("duplicate_bytes", scan.duplicate_bytes),
-            ("ownership", "managed storage" if copy else "external"),
-            (
-                "candidates",
-                canonical(
-                    [
-                        {
-                            "files": [f.name for f in variant.files],
-                            "format": variant.format,
-                            "architecture": variant.architecture,
-                            "quantization": variant.quantization,
-                        }
-                        for variant in scan.variants
-                    ]
-                ),
-            ),
+        register = Step(
+            "register-cache", str(source), (("files", canonical([asdict(f) for f in files])),)
         )
-        if not allow_legacy_gguf:
-            facts += ((NON_GGUF, True),)
-        request: Options = (("variants", canonical(keys)),) if keys else ()
-        warnings: tuple[str, ...] = ()
-        if name is not None:
-            inputs += (("display_name", name),)
-            request += (("display_name", name),)
-            facts += (("display_name", name),)
-        if not allow_legacy_gguf:
-            inputs += ((NON_GGUF, True),)
-        if request:
-            facts += (("request", canonical(dict(request))),)
-        if keys:
-            excluded = len(discovery.variants) - len(scan.variants)
-            warnings = discovery.blockers
-            if excluded:
-                warnings += (f"Excluded {excluded} unselected variants",)
-        blockers = scan.blockers
-        if copy:
-            claims.update("blob:" + f.sha256 for f in local)
-            facts += (
-                ("source_ownership", "external, read-only"),
-                ("reuse", "Reused blobs retain their existing ownership"),
-            )
-            blockers += copy_blockers(local)
-            copies = (
-                () if blockers else tuple(_copy_step(f) for f in local if not self.available(f))
-            )
-            steps = (*copies, Step("register-cache", str(source), inputs))
-        else:
-            steps = (
-                Step(
-                    "register-external",
-                    str(source),
-                    inputs,
-                    size=sum(f.size for f in local),
-                    access=("read-only",),
-                ),
-            )
-        if name is not None and not blockers and len(steps) == 1:
-            final_scan = self.acquired(source, local) if copy else scan
-            key = _key(self.store, "model", digest(asdict(final_scan)), _pins(steps[-1]) or "")
-            saved = _existing(self.catalog, key)
-            if saved is not None and saved.kind == Kind.MODEL and saved.label != name:
-                blockers = (_NAME_CONFLICT,)
         return Review(
             self.store,
-            "models.copy" if copy else "models.add",
+            "models.acquire",
             str(source),
-            steps,
-            facts,
-            tuple(sorted(claims)),
-            offline,
-            blockers,
-            warnings,
+            (*transfers, register),
+            claims=tuple(sorted({"blob:" + file.sha256 for file in files})),
+            offline=offline,
+            blockers=tuple(f"Offline: missing {file.name}" for file in missing if offline),
         )
-
-    def _registration_scan(
-        self, step: Step, name: str | None
-    ) -> tuple[Scan, dict[VariantFiles, VariantName]]:
-        source = Path(step.target)
-        inputs = dict(step.inputs)
-        if step.kind == "register-external" or "proof" in inputs:
-            keys = read_selection(inputs["variants"]) if "variants" in inputs else ()
-            non_gguf = inputs.get(NON_GGUF) is True
-            discover = self.discover_non_gguf if non_gguf else self.discover
-            if name is not None:
-                discovery = discover(source)
-                scan = select(discovery.scan, keys)
-                names = {
-                    _variant_files(variant): entry.variant
-                    for variant, entry in zip(discovery.scan.variants, discovery.names, strict=True)
-                }
-            else:
-                scan = select(discover(source).scan if non_gguf else self.inspect(source), keys)
-                names = {}
-            expected = _local_inputs(scan, keys)
-            if name is not None:
-                expected += (("display_name", name),)
-            if non_gguf:
-                expected += ((NON_GGUF, True),)
-            if scan.blockers or expected != step.inputs:
-                raise Problem(Reason.CHANGED, "Local source changed")
-            if step.kind == "register-external":
-                return scan, names
-            local = observed(scan)
-            if copy_blockers(local) or not all(self.available(f) for f in local):
-                raise Problem(Reason.CHANGED, "Managed copy missing or ambiguous")
-            return self.acquired(source, local), names
-        files = self.manifest(source)
-        if (
-            name is not None
-            or canonical([asdict(f) for f in files]) != inputs["files"]
-            or not all(self.available(f) for f in files)
-        ):
-            raise Problem(Reason.CHANGED, "Acquired files or source manifest changed")
-        return self.acquired(source, files), {}
 
     def rename(self, key: str, name: str, *, expected: str) -> None:
         """Rename a catalog model without accessing its model files."""
         self.catalog.rename_model(key, validate_display_name(name), expected=expected)
-
-    def _inspect_registered_local(self, record: Resource, source: Path) -> Scan:
-        if all(
-            document(self.catalog.get(key).payload.encode()).get("format") not in (None, "gguf")
-            for _, key in record.inputs
-        ):
-            return self.discover_non_gguf(source).scan
-        return self.inspect(source)
 
     def inspect_model(self, key: str) -> tuple[str, Scan]:
         record = self.catalog.get(key)
@@ -413,25 +202,14 @@ class Models:
         source = Path(str(payload["source"]))
         proof = str(payload["proof"])
         pins = payload["pins"]
-        if pins is None:
-            return proof, self._inspect_registered_local(record, source)
         if not isinstance(pins, str):
             raise Problem(Reason.INVALID, "Invalid model pins")
-        files: tuple[PinnedFile | ModelFile, ...]
         if pins.startswith("{"):
             local = document(pins.encode())
-            if local.keys() == {"import", "members"} and local["import"] == 1:
-                if self.read_import is None:
-                    raise Problem(Reason.UNSUPPORTED, "Local GGUF import is unavailable")
-                return proof, self.read_import(source, read_members(local["members"])).scan
-            if local.keys() == {"variants"}:
-                keys = read_selection(local["variants"])
-                return proof, select(self._inspect_registered_local(record, source), keys)
-            if local.keys() != {"local"}:
-                raise Problem(Reason.INVALID, "Invalid local model pins")
-            files = read_copy(local["local"])
-        else:
-            files = read_manifest(('{"schema":1,"files":' + pins + "}").encode())
+            if local.keys() != {"import", "members"} or local["import"] != 1:
+                raise Problem(Reason.INVALID, "Invalid model import record")
+            return proof, self.read_import(source, read_members(local["members"])).scan
+        files = read_manifest(('{"schema":1,"files":' + pins + "}").encode())
         for file in files:
             if not self.available(file):
                 raise Problem(Reason.MISSING, "Acquired file missing", file.name)
@@ -447,8 +225,6 @@ class Models:
         for parent in parents:
             try:
                 _, scan = self.inspect_model(parent.id)
-            except SelectionChanged:
-                continue
             except Problem as error:
                 if failure is None:
                     failure = error
@@ -464,24 +240,10 @@ class Models:
 
     def _transfer(self, step: Step, intent: str, recover: bool) -> Options:
         raw = str(dict(step.inputs).get("file"))
-        if step.kind == "copy":
-            local = local_file(document(raw.encode()))
-            if step != _copy_step(local):
-                raise Problem(Reason.CHANGED, "Copy identity changed")
-            if self.copy_blob is None:
-                raise Problem(Reason.UNSUPPORTED, "Local copy unavailable")
-            verified, created = self.copy_blob(local, intent, recover)
-            if (
-                verified.sha256 != local.sha256
-                or verified.size != local.size
-                or (verified.device, verified.inode) == (local.device, local.inode)
-            ):
-                raise Problem(Reason.UNCERTAIN, "Managed copy identity changed")
-        else:
-            (file,) = read_manifest(('{"schema":1,"files":[' + raw + "]}").encode())
-            if file.sha256 != step.target:
-                raise Problem(Reason.CHANGED, "Download identity changed")
-            verified, created = self.publish_blob(file, intent, recover)
+        (file,) = read_manifest(('{"schema":1,"files":[' + raw + "]}").encode())
+        if file.sha256 != step.target:
+            raise Problem(Reason.CHANGED, "Download identity changed")
+        verified, created = self.publish_blob(file, intent, recover)
         artifact = _artifact(self.store, verified, intent if created else None)
         if created:
             publish_missing(self.catalog, (artifact,))
@@ -523,17 +285,20 @@ class Models:
         return (("model", key), ("proof", proof))
 
     def perform(self, step: Step, intent: str, *, recover: bool = False) -> Options:
-        if step.kind in ("download", "copy"):
+        if step.kind == "download":
             return self._transfer(step, intent, recover)
-        if step.kind not in ("register-cache", "register-external"):
+        if step.kind != "register-cache":
             raise Problem(Reason.UNSUPPORTED, "Unsupported model operation")
         if recover:
             return self.recover_registration(intent)
         try:
-            raw_name = dict(step.inputs).get("display_name")
-            name = validate_display_name(raw_name) if raw_name is not None else None
-            scan, names = self._registration_scan(step, name)
-            records = _records(self.store, scan, _pins(step), self.catalog, name, names)
+            source = Path(step.target)
+            files = self.manifest(source)
+            pins = canonical([asdict(file) for file in files])
+            if step.inputs != (("files", pins),) or not all(self.available(file) for file in files):
+                raise Problem(Reason.CHANGED, "Acquired files or source manifest changed")
+            scan = self.acquired(source, files)
+            records = _records(self.store, scan, pins, self.catalog, None, {})
         except Problem as exc:
             raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
-        return self._publish_registration(step, intent, records, name)
+        return self._publish_registration(step, intent, records, None)

@@ -35,7 +35,7 @@ def test_acquire_reuses_verified_files_without_adoption_or_network_offline(tmp_p
     async def exercise() -> None:
         async with ui.run_test(size=(120, 30)) as pilot:
             await settle(pilot)
-            dialog = discovery(backend, models, ui, remote=True)
+            dialog = discovery(backend, models, ui)
             await ui.push_screen(dialog)
             dialog.query_one(Input).value = str(source)
             await pilot.press("enter")

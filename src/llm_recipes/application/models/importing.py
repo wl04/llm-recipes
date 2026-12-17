@@ -1,4 +1,4 @@
-"""Review exact local GGUF imports without reading the weights."""
+"""Review exact local model imports."""
 
 import re
 from collections.abc import Callable
@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from llm_recipes.application.contracts import Job, Request
-from llm_recipes.application.models import ModelFile
+from llm_recipes.application.models import SAFETENSORS_SIDECARS, ModelFile
 from llm_recipes.application.models.local import selection_key
 from llm_recipes.application.models.naming import Discovery
 from llm_recipes.application.models.naming import display_name as validate_display_name
@@ -22,6 +22,13 @@ type Stamp = tuple[int, int, int, int, int]
 type Members = tuple[tuple[str, str], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ImportSource:
+    target: Path
+    stamp: Stamp
+    link_stamp: Stamp | None = None
+
+
 def import_request(
     paths: tuple[Path, ...],
     mode: str = "move",
@@ -32,7 +39,7 @@ def import_request(
 ) -> Request:
     """Build the shared CLI and terminal request for an explicitly scoped input set."""
     if not paths:
-        raise Problem(Reason.INVALID, "Select a GGUF folder or files")
+        raise Problem(Reason.INVALID, "Select a model folder or files")
     sources = tuple(sorted(str(path.absolute()) for path in paths))
     return Request(
         IMPORT,
@@ -84,7 +91,14 @@ def read_members(value: object) -> Members:
 
 
 def _safe_name(name: str) -> bool:
-    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,249}\.gguf", name) is not None
+    return (
+        name in SAFETENSORS_SIDECARS
+        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,249}\.gguf", name) is not None
+        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,239}\.safetensors", name) is not None
+        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,155}\.rad", name) is not None
+        or name in {"mtp-inventory.json", "mtp-manifest.json"}
+        or re.fullmatch(r"mtp\.[A-Za-z0-9_.-]{1,240}\.bin", name) is not None
+    )
 
 
 def _matches(file: ModelFile, identity: Stamp) -> bool:
@@ -99,7 +113,7 @@ def _matches(file: ModelFile, identity: Stamp) -> bool:
 class Library(Protocol):
     def discover(self, paths: tuple[Path, ...]) -> Discovery: ...
     def preview(self, directory: Path, sources: tuple[Path, ...], mode: str, size: int) -> None: ...
-    def stamp(self, path: Path) -> Stamp: ...
+    def source(self, path: Path, mode: str) -> ImportSource: ...
     def move_file(self, step: Step, intent: str, *, recover: bool) -> Options: ...
     def observed(self, directory: Path, members: Members) -> Discovery: ...
     def check_receipts(self, directory: Path, job: Job, members: Members) -> None: ...
@@ -140,7 +154,7 @@ class Imports:
         chosen = tuple(index for index, key in enumerate(keys) if not selected or key == selected)
         if len(chosen) != 1 or (result.scan.blockers and len(sources) > 1):
             blockers = result.scan.blockers or (
-                "Selected GGUF variant changed" if selected else "Select one complete GGUF variant",
+                "Selected variant changed" if selected else "Select one complete model variant",
             )
             choices = [
                 [key, info.variant.name] for key, info in zip(keys, result.names, strict=True)
@@ -165,6 +179,7 @@ class Imports:
         directory = self.root / f"{slug}-{digest(tuple(map(str, paths)))[:12]}"
         size = sum(file.size for file in variant.files) if mode == "copy" else 0
         try:
+            observed = tuple(self.library.source(path, mode) for path in paths)
             self.library.preview(directory, paths, mode, size)
         except Problem as error:
             return Review(
@@ -179,22 +194,33 @@ class Imports:
         claims = {f"import:{directory}"}
         transfers = []
         members = []
-        for file, source in zip(variant.files, paths, strict=True):
+        for file, source, entry in zip(variant.files, paths, observed, strict=True):
             if not _safe_name(file.name) or source.name != file.name:
                 raise Problem(Reason.INVALID, "Unsupported local import filename")
-            identity = self.library.stamp(source)
+            identity = entry.stamp
+            inputs: Options = (
+                ("source", str(source)),
+                ("mode", mode),
+                ("stamp", canonical(identity)),
+            )
+            if entry.link_stamp is not None:
+                inputs = (
+                    *inputs,
+                    ("blob", str(entry.target)),
+                    ("link_stamp", canonical(entry.link_stamp)),
+                )
             if not _matches(file, identity):
-                raise Problem(Reason.CHANGED, "GGUF source changed after inspection")
+                raise Problem(Reason.CHANGED, "Model source changed after inspection")
             claims.add(f"file:{file.device}:{file.inode}")
             transfers.append(
                 Step(
                     TRANSFER,
                     str(directory / file.name),
-                    (("source", str(source)), ("mode", mode), ("stamp", canonical(identity))),
+                    inputs,
                     size=file.size if mode == "copy" else 0,
                 )
             )
-            members.append((file.name, str(source) if mode == "symlink" else ""))
+            members.append((file.name, str(entry.target) if mode == "symlink" else ""))
         pins = canonical({"import": 1, "members": members})
         registration = Step(REGISTER, str(directory), (("pins", pins), ("name", label)))
         return Review(
@@ -225,5 +251,5 @@ class Imports:
         observed = self.library.observed(directory, members)
         self.library.check_receipts(directory, self.job(), members)
         if observed.scan.blockers or len(observed.scan.variants) != 1:
-            raise Problem(Reason.UNCERTAIN, "Imported GGUF set is incomplete; inspect the job")
+            raise Problem(Reason.UNCERTAIN, "Imported model set is incomplete; inspect the job")
         return self.register(step, intent, observed, pins, name)

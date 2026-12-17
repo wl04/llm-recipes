@@ -22,7 +22,7 @@ from llm_recipes.tui.navigation.registry import ACTIONS, edges
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from tests.models.fixtures import gguf
-from tests.models.legacy import legacy_review
+from tests.models.import_fixture import queue_import
 from tests.preparation.fixtures import Engine
 from tests.preparation.test_execution import admit, start
 from tests.tui.shell.test_shell import rendered
@@ -103,8 +103,7 @@ def test_resume_runs_one_effect_when_cli_tui_and_delayed_worker_compete(
     backend.store.initialize()
     source = tmp_path / "test.gguf"
     source.write_bytes(gguf("tiny"))
-    review = legacy_review(backend, Request("models.add", str(source)))
-    receipt = backend.jobs.admit(review, "one")
+    receipt = queue_import(backend, source, "one")
     gate = Barrier(3, timeout=8)
     outcomes: list[JobState] = []
 
@@ -140,7 +139,7 @@ def test_resume_runs_one_effect_when_cli_tui_and_delayed_worker_compete(
     assert job.id == receipt.job_id
     assert job.state == JobState.SUCCEEDED
     with backend.store.read() as db:
-        assert db.execute("SELECT count(intent) FROM steps").fetchone()[0] == 1
+        assert db.execute("SELECT count(intent) FROM steps").fetchone()[0] == 2
         assert db.execute("SELECT count(*) FROM resources WHERE kind='model'").fetchone()[0] == 1
 
 

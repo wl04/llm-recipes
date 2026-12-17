@@ -1,18 +1,26 @@
 import hashlib
+import json
 import os
 from collections.abc import Callable
+from io import BufferedReader
 from pathlib import Path
+from types import ModuleType
 from uuid import uuid4
 
 import pytest
 
+from llm_recipes.adapters.radiance import adapter as radiance_adapter
+from llm_recipes.adapters.strata import assessment as strata_assessment
+from llm_recipes.adapters.strata import mtp
+from llm_recipes.adapters.tabbyapi.layout import layout
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState, Receipt, Workspace
 from llm_recipes.application.models.importing import TRANSFER, import_request, read_stamp
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason
+from tests.adapters.tabbyapi.fixture import write_model
 from tests.models.fixtures import gguf
-from tests.models.legacy import admit_legacy_job
+from tests.models.import_fixture import queue_import
 
 
 @pytest.mark.parametrize("mode", ["move", "copy", "symlink", "hard-link"])
@@ -64,6 +72,446 @@ def test_import_registers_complete_gguf_set_without_content_hashes(
         ]
 
 
+def _write_mtp(root: Path, *, nested: bool) -> tuple[Path, Path, Path]:
+    root.mkdir()
+    blob_root = root / "tensors" if nested else root
+    blob_root.mkdir(exist_ok=True)
+    payload = blob_root / "mtp.test.bin"
+    payload.write_bytes(b"ok")
+    inventory, manifest = root / "mtp-inventory.json", root / "mtp-manifest.json"
+    row = {"name": "mtp.test", "shape": [1], "dtype": "BF16"}
+    inventory.write_text(
+        json.dumps(
+            {
+                "repo": f"https://huggingface.co/{mtp.REPOSITORY}/resolve/{mtp.REVISION}/",
+                "total_bytes": 2,
+                "tensors": [
+                    {**row, "shard": "model.safetensors", "start": 0, "end": 1, "bytes": 2}
+                ],
+            }
+        )
+    )
+    manifest.write_text(
+        json.dumps(
+            [{**row, "file": "tensors/mtp.test.bin", "sha256": hashlib.sha256(b"ok").hexdigest()}]
+        )
+    )
+    return inventory, manifest, payload
+
+
+@pytest.mark.parametrize(("nested", "explicit"), [(False, False), (True, False), (True, True)])
+def test_import_registers_complete_mtp_set(tmp_path: Path, nested: bool, explicit: bool) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    source = tmp_path / "draft"
+    paths = _write_mtp(source, nested=nested)
+    operations = backend.operations(spawn=lambda *_: None)
+
+    request = import_request(paths if explicit else (source,), "copy")
+    review = operations.preview(request, backend.observe(Workspace.MODELS))
+    assert not review.blockers
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    job = backend.run_worker(receipt.job_id, 1)
+
+    assert job.state == JobState.SUCCEEDED, job.progress
+    models = backend.materials(store).models
+    (saved,) = models.catalog.list(Kind.VARIANT)
+    variant = models.variant(saved.id)
+    assert (variant.format, variant.tensors) == ("strata-mtp", ("mtp.test",))
+    assert {file.name: file.sha256 for file in variant.files} == {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths
+    }
+    assert variant.metadata == mtp.PINS
+
+
+@pytest.mark.parametrize("mode", ["copy", "symlink"])
+def test_import_snapshot_registers_mtp_folder_when_records_and_tensors_are_links(
+    tmp_path: Path, mode: str
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    cache = tmp_path / "models--test--mtp"
+    snapshot = cache / "snapshots" / ("c" * 40)
+    snapshot.parent.mkdir(parents=True)
+    blobs = cache / "blobs"
+    blobs.mkdir()
+    files = _write_mtp(snapshot, nested=True)
+    targets = {}
+    for entry in files:
+        target = blobs / hashlib.sha256(entry.read_bytes()).hexdigest()
+        entry.rename(target)
+        entry.symlink_to(os.path.relpath(target, entry.parent))
+        targets[entry] = target
+    operations = backend.operations(spawn=lambda *_: None)
+    request = import_request((snapshot,), mode)
+    review = operations.preview(request, backend.observe(Workspace.MODELS))
+    assert not review.blockers
+
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    job = backend.run_worker(receipt.job_id, 1)
+
+    assert job.state == JobState.SUCCEEDED, job.progress
+    models = backend.materials(store).models
+    (saved,) = models.catalog.list(Kind.VARIANT)
+    variant = models.variant(saved.id)
+    assert variant.format == "strata-mtp"
+    assert {file.name: file.sha256 for file in variant.files} == {
+        entry.name: target.name for entry, target in targets.items()
+    }
+    assert all(entry.is_symlink() and entry.samefile(target) for entry, target in targets.items())
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_import_refuses_inconsistent_mtp_tensor_table_before_move(
+    tmp_path: Path, remove: bool
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    source = tmp_path / "draft"
+    inventory, manifest, payload = _write_mtp(source, nested=True)
+    if remove:
+        payload.unlink()
+    else:
+        payload.write_bytes(b"no")
+    operations = backend.operations(spawn=lambda *_: None)
+    request = import_request((source,))
+
+    with pytest.raises(Problem, match=r"MTP (source differs|tensor range)"):
+        operations.preview(request, backend.observe(Workspace.MODELS))
+
+    assert inventory.is_file()
+    assert manifest.is_file()
+    assert not backend.jobs.recent()
+
+
+@pytest.fixture
+def snapshot_entry(tmp_path: Path) -> tuple[Path, Path]:
+    cache = tmp_path / "models--test--example"
+    snapshot = cache / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    blob = cache / "blobs" / ("b" * 64)
+    blob.parent.mkdir()
+    blob.write_bytes(gguf("tiny"))
+    entry = snapshot / "logical-name.gguf"
+    entry.symlink_to(Path("../../blobs") / blob.name)
+    return entry, blob
+
+
+@pytest.mark.parametrize(("mode", "folder"), [("copy", True), ("symlink", False)])
+def test_import_snapshot_preserves_logical_name_without_touching_cache(
+    tmp_path: Path, snapshot_entry: tuple[Path, Path], mode: str, folder: bool
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    entry, blob = snapshot_entry
+    before = blob.stat()
+    operations = backend.operations(spawn=lambda *_: None)
+
+    request = import_request((entry.parent if folder else entry,), mode)
+    review = operations.preview(request, backend.observe(Workspace.MODELS))
+    assert not review.blockers
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    job = backend.run_worker(receipt.job_id, 1)
+
+    assert job.state == JobState.SUCCEEDED, job.progress
+    destination = Path(review.steps[0].target)
+    assert (dict(review.steps[0].inputs)["source"], destination.name) == (str(entry), entry.name)
+    assert destination.is_symlink() == (mode == "symlink")
+    if mode == "symlink":
+        assert destination.readlink() == blob
+    assert destination.read_bytes() == blob.read_bytes()
+    assert blob.stat().st_ctime_ns == before.st_ctime_ns
+    assert blob.stat().st_nlink == before.st_nlink
+    assert entry.is_symlink()
+    models = backend.materials(store).models
+    (saved,) = models.catalog.list(Kind.VARIANT)
+    assert [file.name for file in models.variant(saved.id).files] == [entry.name]
+
+
+@pytest.mark.parametrize(("mode", "linked"), [("move", True), ("hard-link", True), ("move", False)])
+def test_import_snapshot_refuses_modes_that_modify_cache(
+    tmp_path: Path, snapshot_entry: tuple[Path, Path], mode: str, linked: bool
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    entry, blob = snapshot_entry
+    if not linked:
+        entry.unlink()
+        entry.write_bytes(blob.read_bytes())
+    operations = backend.operations(spawn=lambda *_: None)
+
+    review = operations.preview(import_request((entry,), mode), backend.observe(Workspace.MODELS))
+
+    assert review.blockers == ("Pinned snapshot imports require Copy or Symlink",)
+    assert not review.steps
+    assert entry.exists()
+    assert blob.exists()
+
+
+@pytest.mark.parametrize("during_copy", [False, True])
+def test_import_snapshot_refuses_retargeted_entry_after_admission(
+    tmp_path: Path,
+    snapshot_entry: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    during_copy: bool,
+) -> None:
+    from llm_recipes.infrastructure.storage import import_transfer
+
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    entry, blob = snapshot_entry
+    operations = backend.operations(spawn=lambda *_: None)
+    review = operations.preview(import_request((entry,), "copy"), backend.observe(Workspace.MODELS))
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    replacement = blob.with_name("c" * 64)
+    replacement.write_bytes(blob.read_bytes())
+
+    def retarget() -> None:
+        entry.unlink()
+        entry.symlink_to(Path("../../blobs") / replacement.name)
+
+    if during_copy:
+        copy = import_transfer._copy_bytes
+
+        def copy_then_retarget[**P](effect: Callable[P, None]) -> Callable[P, None]:
+            def perform(*args: P.args, **kwargs: P.kwargs) -> None:
+                effect(*args, **kwargs)
+                retarget()
+
+            return perform
+
+        monkeypatch.setattr(import_transfer, "_copy_bytes", copy_then_retarget(copy))
+        job = backend.run_worker(receipt.job_id, 1)
+        assert job.state == JobState.UNCERTAIN
+        assert "Snapshot link changed" in job.progress[0].detail
+    else:
+        retarget()
+        with pytest.raises(Problem, match="Review changed"):
+            backend.run_worker(receipt.job_id, 1)
+    assert not Path(review.steps[0].target).exists()
+    assert blob.exists()
+    assert replacement.exists()
+
+
+@pytest.mark.parametrize("mode", ["copy", "symlink"])
+def test_import_snapshot_checks_link_after_recording_stage(
+    tmp_path: Path,
+    snapshot_entry: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    from llm_recipes.infrastructure.database.jobs import Jobs
+
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    entry, blob = snapshot_entry
+    operations = backend.operations(spawn=lambda *_: None)
+    review = operations.preview(import_request((entry,), mode), backend.observe(Workspace.MODELS))
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    replacement = blob.with_name("c" * 64)
+    replacement.write_bytes(blob.read_bytes())
+    stage = Jobs.record_import_stage
+
+    def retarget_after[**P](record: Callable[P, None]) -> Callable[P, None]:
+        def perform(*args: P.args, **kwargs: P.kwargs) -> None:
+            record(*args, **kwargs)
+            entry.unlink()
+            entry.symlink_to(Path("../../blobs") / replacement.name)
+
+        return perform
+
+    monkeypatch.setattr(Jobs, "record_import_stage", retarget_after(stage))
+
+    job = backend.run_worker(receipt.job_id, 1)
+
+    assert job.state == JobState.UNCERTAIN
+    assert "Snapshot link changed" in job.progress[0].detail
+    assert not Path(review.steps[0].target).exists()
+
+
+@pytest.mark.parametrize("layout", ["linked", "duplicate"])
+def test_import_refuses_untrusted_mtp_tensor_directory(tmp_path: Path, layout: str) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    source = tmp_path / "draft"
+    _, _, payload = _write_mtp(source, nested=True)
+    if layout == "linked":
+        outside = payload.parent.rename(tmp_path / "outside")
+        payload.parent.symlink_to(outside, target_is_directory=True)
+        message = "Expected a local tensor directory"
+    else:
+        (source / payload.name).write_bytes(payload.read_bytes())
+        message = "Model member names must be unique"
+    operations = backend.operations(spawn=lambda *_: None)
+    request = import_request((source,))
+
+    with pytest.raises(Problem, match=message):
+        operations.preview(request, backend.observe(Workspace.MODELS))
+
+    assert not backend.jobs.recent()
+
+
+@pytest.fixture(params=["rad", "projector"])
+def pinned_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Path:
+    module: ModuleType
+    if request.param == "rad":
+        source = tmp_path / "arbitrary-name.rad"
+        source.write_bytes(b"fixture radiance model")
+        module, constant = radiance_adapter, "MODEL_PIN"
+    else:
+        source = tmp_path / "vision.gguf"
+        source.write_bytes(gguf("clip", dtype=30, payload=8))
+        module, constant = strata_assessment, "PROJECTOR_SOURCE"
+    monkeypatch.setattr(
+        module, constant, (source.stat().st_size, hashlib.sha256(source.read_bytes()).hexdigest())
+    )
+    return source
+
+
+def test_import_registers_exact_pin_for_pinned_asset(tmp_path: Path, pinned_source: Path) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    expected_digest = hashlib.sha256(pinned_source.read_bytes()).hexdigest()
+    operations = backend.operations(spawn=lambda *_: None)
+
+    review = operations.preview(import_request((pinned_source,)), backend.observe(Workspace.MODELS))
+    assert not review.blockers
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    job = backend.run_worker(receipt.job_id, 1)
+
+    assert job.state == JobState.SUCCEEDED, job.progress
+    models = backend.materials(store).models
+    (saved,) = models.catalog.list(Kind.VARIANT)
+    variant = models.variant(saved.id)
+    (file,) = variant.files
+    assert (file.name, file.sha256) == (pinned_source.name, expected_digest)
+    assert not pinned_source.exists()
+    if pinned_source.suffix == ".gguf":
+        assert strata_assessment.supports_projector(variant) is True
+    else:
+        assert (variant.format, file.size) == ("rad", radiance_adapter.MODEL_PIN[0])
+
+
+def test_import_observation_rejects_same_size_pinned_payload_edit(
+    tmp_path: Path, pinned_source: Path
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    operations = backend.operations(spawn=lambda *_: None)
+    review = operations.preview(import_request((pinned_source,)), backend.observe(Workspace.MODELS))
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    assert backend.run_worker(receipt.job_id, 1).state == JobState.SUCCEEDED
+    models = backend.materials(store).models
+    (model,) = models.catalog.list(Kind.MODEL)
+    target = Path(review.steps[0].target)
+    content = target.read_bytes()
+    target.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+
+    with pytest.raises(Problem, match="Asset SHA-256 does not match its pin"):
+        models.inspect_model(model.id)
+
+
+@pytest.mark.parametrize("wrong_size", [False, True])
+def test_import_refuses_wrong_pinned_asset_before_move(
+    tmp_path: Path, pinned_source: Path, wrong_size: bool
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    content = pinned_source.read_bytes()
+    replacement = content + b"!" if wrong_size else content[:-1] + bytes([content[-1] ^ 1])
+    if wrong_size and pinned_source.suffix == ".gguf":
+        replacement = gguf("clip", dtype=30, elements=8, payload=16)
+    pinned_source.write_bytes(replacement)
+    operations = backend.operations(spawn=lambda *_: None)
+
+    review = operations.preview(import_request((pinned_source,)), backend.observe(Workspace.MODELS))
+
+    assert review.blockers
+    assert "pin" in review.blockers[0]
+    assert not review.steps
+    assert pinned_source.read_bytes() == replacement
+    assert not backend.jobs.recent()
+
+
+@pytest.mark.parametrize(("mode", "native"), [("copy", True), ("symlink", False)])
+def test_import_registers_tabbyapi_layout_without_hashing_weights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, native: bool
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    source = write_model(tmp_path / "tabby", native=native, split=True)
+    (source / "README.md").write_text("Not part of the model")
+    operations = backend.operations(spawn=lambda *_: None)
+    file_digest = hashlib.file_digest
+
+    def check_digest(stream: BufferedReader, algorithm: str) -> object:
+        name = Path(os.readlink(f"/proc/self/fd/{stream.fileno()}")).name
+        assert not name.endswith(".safetensors"), "Hashed SafeTensors weights"
+        return file_digest(stream, algorithm)
+
+    monkeypatch.setattr(hashlib, "file_digest", check_digest)
+
+    review = operations.preview(import_request((source,), mode), backend.observe(Workspace.MODELS))
+    assert not review.blockers
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    job = backend.run_worker(receipt.job_id, 1)
+
+    assert job.state == JobState.SUCCEEDED, job.progress
+    models = backend.materials(store).models
+    (saved,) = models.catalog.list(Kind.VARIANT)
+    variant = models.variant(saved.id)
+    geometry = layout(variant)
+    assert geometry is not None
+    assert geometry.bits == (4 if native else None)
+    assert {file.name for file in variant.files} == {
+        path.name for path in source.iterdir() if path.name != "README.md"
+    }
+    assert all(not file.sha256 for file in variant.files if file.name.endswith(".safetensors"))
+    assert (
+        dict(geometry.geometry.tokenizer)["tokenizer.json"]
+        == hashlib.sha256((source / "tokenizer.json").read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("member", ["model.safetensors", "tokenizer.json"])
+def test_imported_tabbyapi_refuses_changed_linked_member(tmp_path: Path, member: str) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    source = write_model(tmp_path / "tabby")
+    operations = backend.operations(spawn=lambda *_: None)
+    review = operations.preview(
+        import_request((source,), "symlink"), backend.observe(Workspace.MODELS)
+    )
+    receipt = operations.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    assert backend.run_worker(receipt.job_id, 1).state == JobState.SUCCEEDED
+    models = backend.materials(store).models
+    (saved,) = models.catalog.list(Kind.VARIANT)
+    path = source / member
+    before = path.stat()
+    with path.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        last_byte = stream.read(1)[0]
+        stream.seek(-1, os.SEEK_END)
+        stream.write(bytes([last_byte ^ 1]))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    with pytest.raises(Problem) as error:
+        models.variant(saved.id)
+
+    assert error.value.reason == Reason.CHANGED
+
+
 def test_import_refuses_review_when_an_approved_source_changes(tmp_path: Path) -> None:
     backend = launcher(None, True, authority=tmp_path / "authority")
     backend.store.initialize()
@@ -108,20 +556,21 @@ def test_import_detects_replaced_symlink_source_when_resolving_model(tmp_path: P
 
 @pytest.mark.parametrize("mode", ["move", "hard-link"])
 def test_import_refuses_to_change_a_registered_file(tmp_path: Path, mode: str) -> None:
-    from llm_recipes.application.contracts import Request
-
     backend = launcher(None, True, authority=tmp_path / "authority")
     backend.store.initialize()
     source = tmp_path / "summit.gguf"
     source.write_bytes(gguf("tiny"))
+    alternate = tmp_path / "alternate.gguf"
+    alternate.hardlink_to(source)
     operations = backend.operations(spawn=lambda *_: None)
-    old = admit_legacy_job(backend, Request("models.add", str(source)), str(uuid4()))
+    old = queue_import(backend, source, str(uuid4())).job_id
     assert backend.run_worker(old, 1).state == JobState.SUCCEEDED
 
-    current = operations.preview(import_request((source,), mode), backend.observe(Workspace.MODELS))
+    request = import_request((alternate,), mode)
+    current = operations.preview(request, backend.observe(Workspace.MODELS))
 
     assert current.blockers == ("Source is already registered; use Copy or Symlink",)
-    assert source.exists()
+    assert alternate.samefile(source)
 
 
 def test_imported_gguf_supports_strata_pack_planning(tmp_path: Path) -> None:
@@ -158,16 +607,21 @@ def test_imported_gguf_supports_strata_pack_planning(tmp_path: Path) -> None:
     assert conversion.role == "pack"
 
 
-def test_import_reconciles_first_move_without_repeating_or_moving_other_shards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("mtp_set", [False, True])
+def test_import_reconciles_first_move_without_repeating_or_moving_other_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mtp_set: bool
 ) -> None:
     from llm_recipes.infrastructure.storage import import_library, import_transfer
 
     backend = launcher(None, True, authority=tmp_path / "authority")
     backend.store.initialize()
-    paths = tuple(tmp_path / f"summit-{index + 1:05}-of-00002.gguf" for index in range(2))
-    for index, path in enumerate(paths):
-        path.write_bytes(gguf("tiny", shard=index, count=2, tensor=f"weight.{index}"))
+    paths: tuple[Path, ...]
+    if mtp_set:
+        paths = _write_mtp(tmp_path / "draft", nested=True)
+    else:
+        paths = tuple(tmp_path / f"summit-{index + 1:05}-of-00002.gguf" for index in range(2))
+        for index, path in enumerate(paths):
+            path.write_bytes(gguf("tiny", shard=index, count=2, tensor=f"weight.{index}"))
     operations = backend.operations(spawn=lambda *_: None)
     review = operations.preview(import_request(paths), backend.observe(Workspace.MODELS))
     receipt = operations.approve(review, str(uuid4()))
@@ -190,10 +644,11 @@ def test_import_reconciles_first_move_without_repeating_or_moving_other_shards(
     recovered = operations.reconcile(running.id, running.revision)
 
     assert recovered.state == JobState.BLOCKED
-    assert [step.state for step in recovered.progress] == ["succeeded", "unstarted", "unstarted"]
+    expected_progress = ["succeeded", *(["unstarted"] * len(paths))]
+    assert [step.state for step in recovered.progress] == expected_progress
     assert moved.exists()
     assert not paths[0].exists()
-    assert paths[1].exists()
+    assert all(path.exists() for path in paths[1:])
     assert not backend.observe(Workspace.MODELS).rows
 
     verified_stamp = moved.stat()
@@ -204,7 +659,7 @@ def test_import_reconciles_first_move_without_repeating_or_moving_other_shards(
     assert completed.state == JobState.SUCCEEDED, completed.progress
     assert moved.stat().st_ctime_ns == verified_stamp.st_ctime_ns
     assert moved.stat().st_ino == verified_stamp.st_ino
-    assert not paths[1].exists()
+    assert not any(path.exists() for path in paths[1:])
     assert len(backend.observe(Workspace.MODELS).rows) == 1
 
 

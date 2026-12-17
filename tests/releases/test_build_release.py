@@ -47,7 +47,7 @@ def test_build_release_prints_only_the_manifest_digest_for_an_offline_release(
     digest = fixture.sha((output / "release.json").read_bytes())
     assert capsys.readouterr().out == f"{digest}\n"
     assert distribution.inspect(output, digest) == distribution.Release(
-        fixture.VERSION, digest, 1, 2, 2
+        fixture.VERSION, digest, 3, 3, 3
     )
     for name in (fixture.REQUIREMENTS, fixture.RUNTIME):
         assert (output / name).read_bytes() == (tmp_path / name).read_bytes()

@@ -150,7 +150,7 @@ class Artifacts(Inspection[Registration]):
                 f"Source: {model.source}",
                 f"Source revision: {model.proof}",
                 *(f"{pin.name}: {pin.url}" for pin in model.pins),
-                "For replacement GGUF files, open Import GGUF from Models."
+                "For replacement local files, open Import Model from Models."
                 if local_gguf
                 else "External files are read-only. Repair reviews a new registration or download.",
                 "Verifying files does not change files or profiles.",
@@ -184,8 +184,6 @@ class Artifacts(Inspection[Registration]):
             query = partial(registration, self.models, self.row.key, verify=True)
             self.reads.start(query, self.receive, manual=True)
         elif item.id == "artifacts.repair":
-            discover = Discover(
-                self.reads, self.commands, self.models, self.snapshot, remote=bool(self.model.pins)
-            )
+            discover = Discover(self.reads, self.commands, self.models, self.snapshot)
             discover.path.value = self.model.source
             self.app.push_screen(discover, self.restore)

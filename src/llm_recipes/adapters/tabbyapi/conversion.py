@@ -1,8 +1,8 @@
 """Bind draft quantization to its exact source inventory and reviewed release."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
-from llm_recipes.application.models import ModelFile, Variant
+from llm_recipes.application.models import ModelFile, Variant, local_identity
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.domain.contracts import Options, Problem, Reason, digest, validate_options
 from llm_recipes.domain.settings import resolve
@@ -39,7 +39,7 @@ def conversion(bundle: Bundle, variant: Variant, role: str, settings: Options) -
     argv = (*CONVERT, str(bits))
     if not valid_command(argv):
         raise Problem(Reason.INVALID, "Invalid ExLlamaV3 conversion settings")
-    files = sorted((f.name, f.sha256, f.size) for f in variant.files)
+    files = sorted((f.name, f.sha256 or local_identity(asdict(f)), f.size) for f in variant.files)
     key = digest(("tabbyapi-draft-v1", bundle.sha256, files, argv))
     # Reserve an uncompressed output envelope plus metadata and two source-size work copies.
     size = sum(f.size for f in variant.files) + (64 << 20)

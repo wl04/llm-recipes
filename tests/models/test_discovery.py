@@ -273,23 +273,6 @@ def test_scan_rejects_inconsistent_binary_metadata(tmp_path: Path, fault: str) -
     assert error.value.reason == Reason.INVALID
 
 
-def test_scan_revalidates_hub_blob_without_adopting_shared_cache(tmp_path: Path) -> None:
-    snapshot = tmp_path / "snapshots" / ("a" * 40)
-    snapshot.mkdir(parents=True)
-    blobs = tmp_path / "blobs"
-    blobs.mkdir()
-    blob = blobs / "b"
-    blob.write_bytes(gguf("tiny"))
-    (snapshot / "a").symlink_to(blob)
-    original = inspect_local(snapshot)
-
-    blob.write_bytes(gguf("tiny", tensor="k"))
-
-    assert original != inspect_local(snapshot)
-    assert (snapshot / "a").is_symlink()
-    assert original.variants[0].files[0].path == str(blob)
-
-
 def test_scan_refuses_snapshot_pivot_before_parent_traversal(tmp_path: Path) -> None:
     snapshot = tmp_path / "snapshots" / ("c" * 40)
     snapshot.mkdir(parents=True)

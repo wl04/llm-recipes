@@ -1,4 +1,4 @@
-"""Discover, review and explicitly admit a local GGUF import on one screen."""
+"""Discover, review and explicitly admit a local model import on one screen."""
 
 import asyncio
 import shlex
@@ -16,7 +16,7 @@ from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER,
 from llm_recipes.application.models.local import selection_key
 from llm_recipes.application.models.naming import Discovery
 from llm_recipes.application.models.registration import Models
-from llm_recipes.domain.contracts import Problem, Reason, Review
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action, owned
@@ -58,7 +58,7 @@ def _discover(models: Models, paths: tuple[Path, ...]) -> Discovery:
     try:
         return models.discover_import(paths)
     except OSError as error:
-        raise Problem(Reason.UNAVAILABLE, "Cannot read the local GGUF paths") from error
+        raise Problem(Reason.UNAVAILABLE, "Cannot read the local model paths") from error
 
 
 def _effects(mode: str, review: Review) -> str:
@@ -72,6 +72,16 @@ def _effects(mode: str, review: Review) -> str:
         "hard-link": f"Hard link: {size} B copied; both paths share the same file.",
     }
     return effect[mode]
+
+
+def _mapping(step: Step) -> str:
+    inputs = dict(step.inputs)
+    if step.kind == REGISTER:
+        return plain(f"Register model: {inputs['name']}")
+    text = f"{inputs['source']} → {step.target}"
+    if blob := inputs.get("blob"):
+        text += f"\nPinned cache blob: {blob}"
+    return plain(text)
 
 
 class ImportGGUF(Inspection[Discovery]):
@@ -93,7 +103,7 @@ class ImportGGUF(Inspection[Discovery]):
         self.models = models
         self.snapshot = snapshot
         self.path = Input(
-            placeholder="/folder or '/path with spaces/file.gguf'", id="import-gguf-paths"
+            placeholder="/model-folder or '/path with spaces/model-file'", id="import-gguf-paths"
         )
         self.choice = Select[str](
             [], prompt="Choose one complete variant", id="import-gguf-variant"
@@ -115,9 +125,9 @@ class ImportGGUF(Inspection[Discovery]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="import-form"):
-            yield Static("Import GGUF", classes="title")
+            yield Static("Import Model", classes="title")
             yield Static(
-                "One absolute folder or a list of GGUF files; quote paths with spaces.",
+                "Enter one model folder or all files in a set. Quote paths with spaces.",
                 classes="import-hint",
             )
             yield self.path
@@ -169,12 +179,10 @@ class ImportGGUF(Inspection[Discovery]):
             if self.models.store != self.snapshot.store:
                 self.present("Store changed. Return and refresh.", "Import unavailable", "failed")
             elif self.source.strip():
-                self.present("Reading GGUF metadata only.", "Waiting to inspect…")
+                self.present("Read metadata and check required pins.", "Waiting to inspect…")
                 self.debounce = self.set_timer(DEBOUNCE_SECONDS, self.inspect_paths)
             else:
-                self.present(
-                    "Enter a folder or GGUF files to inspect metadata.", "Nothing submitted"
-                )
+                self.present("Enter a folder or model files to inspect.", "Nothing submitted")
 
     def invalidate(self, *, reset_source: bool = False) -> None:
         if self.debounce is not None:
@@ -201,7 +209,7 @@ class ImportGGUF(Inspection[Discovery]):
             return
         source = self.source
         paths = self.paths
-        self.present("Reading GGUF metadata only.", "Inspecting GGUF…")
+        self.present("Reading metadata and checking required pins.", "Inspecting model files…")
         self.reads.start(
             lambda: _discover(self.models, paths),
             lambda result: self.receive(result) if source == self.path.value else None,
@@ -212,7 +220,7 @@ class ImportGGUF(Inspection[Discovery]):
         keys = tuple(selection_key(variant) for variant in result.scan.variants)
         if len(keys) != len(set(keys)):
             self.invalidate(reset_source=True)
-            self.present("Select a narrower GGUF source.", "Ambiguous variants", "warning")
+            self.present("Select a narrower model source.", "Ambiguous variants", "warning")
             return
         if len(keys) > 1 and keys != self.keys:
             self.choice.set_options(
@@ -237,8 +245,8 @@ class ImportGGUF(Inspection[Discovery]):
         if not key:
             count = len(self.keys)
             self.present(
-                "\n".join([f"{count} complete GGUF variants", *exclusions]),
-                "Choose a variant" if count else "No complete GGUF variant",
+                "\n".join([f"{count} complete model variants", *exclusions]),
+                "Choose a variant" if count else "No complete model variant",
                 "warning",
             )
             return
@@ -248,10 +256,9 @@ class ImportGGUF(Inspection[Discovery]):
         files = variant.files
         quantization = ", ".join(variant.quantization) or "unknown quantization"
         architecture = variant.architecture or "unknown architecture"
-        shard_label = "shard" if len(files) == 1 else "shards"
-        heading = plain(
-            f"Model: {name} / {architecture} / {quantization} / {len(files)} {shard_label}"
-        )
+        unit = "shard" if variant.format == "gguf" else "file"
+        unit += "s" if len(files) != 1 else ""
+        heading = plain(f"Model: {name} / {architecture} / {quantization} / {len(files)} {unit}")
         self.present(heading, "Checking transfer modes…")
         paths, source = self.paths, self.source
 
@@ -307,11 +314,7 @@ class ImportGGUF(Inspection[Discovery]):
                 review.require(self.snapshot.store, review.digest)
                 effects.append(_effects(action.command, review))
                 lines = tuple(
-                    plain(f"Register model: {dict(step.inputs)['name']}")
-                    if step.kind == REGISTER
-                    else plain(f"{dict(step.inputs)['source']} → {step.target}")
-                    for step in review.steps
-                    if step.kind in (REGISTER, TRANSFER)
+                    _mapping(step) for step in review.steps if step.kind in (REGISTER, TRANSFER)
                 )
                 details.setdefault(lines, []).append(action.label)
                 self.reviewed[action.command] = review

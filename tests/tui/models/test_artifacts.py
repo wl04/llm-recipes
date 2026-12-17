@@ -14,7 +14,7 @@ from llm_recipes.tui.navigation.dialogs import Dialog
 from llm_recipes.tui.workspaces.models import Artifacts
 from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf
-from tests.models.legacy import admit_legacy_job
+from tests.models.import_fixture import cached_manifest
 from tests.tui.instances.test_managed import settle
 from tests.tui.models.test_discover import setup_models
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
@@ -22,10 +22,8 @@ from tests.tui.waits import wait_until
 
 
 def _registered_variants(backend: Launcher, root: Path) -> Snapshot:
-    root.mkdir()
-    for name in ("one", "two"):
-        (root / name).write_bytes(gguf(name))
-    job = admit_legacy_job(backend, Request("models.add", str(root)), "add")
+    manifest = cached_manifest(backend, root, {name: gguf(name) for name in ("one", "two")})
+    job = approve(backend, preview(backend, Request("models.acquire", str(manifest))), "register")
     assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
     return backend.observe(Workspace.MODELS)
 
@@ -184,8 +182,7 @@ def test_artifacts_shows_variant_picker_and_selected_files_at_breakpoints(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("imported", [False, True])
-def test_artifacts_directs_to_import_after_shard_change(tmp_path: Path, imported: bool) -> None:
+def test_artifacts_directs_to_import_after_shard_change(tmp_path: Path) -> None:
     backend, models, ui = setup_models(tmp_path)
     root = tmp_path / "local"
     root.mkdir()
@@ -193,11 +190,8 @@ def test_artifacts_directs_to_import_after_shard_change(tmp_path: Path, imported
     second = root / "model-00002-of-00002.gguf"
     first.write_bytes(gguf("tiny", count=2))
     second.write_bytes(gguf("tiny", count=2, shard=1, tensor="v"))
-    if imported:
-        review = preview(backend, import_request((root,), "symlink"))
-        job = approve(backend, review, "import")
-    else:
-        job = admit_legacy_job(backend, Request("models.add", str(root)), "add")
+    review = preview(backend, import_request((root,), "symlink"))
+    job = approve(backend, review, "import")
     assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
     (variant,) = models.catalog.list(Kind.VARIANT)
     models.catalog.publish(
@@ -238,7 +232,7 @@ def test_artifacts_directs_to_import_after_shard_change(tmp_path: Path, imported
             await pilot.press("e")
             await settle(pilot)
             assert ui.screen is dialog
-            assert "Import GGUF" in str(dialog.body.content)
+            assert "Import Model" in str(dialog.body.content)
             assert not dialog.query_one("#artifacts-repair").display
             assert first.read_bytes() == gguf("changed")
             assert len(backend.jobs.recent()) == 1

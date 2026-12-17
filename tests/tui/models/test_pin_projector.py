@@ -39,7 +39,7 @@ async def inspect_manifest(
     backend: Launcher, app: LauncherApp, pilot: Pilot[None], source: Path
 ) -> Discover:
     await settle(pilot)
-    dialog = discovery(backend, backend.editor().materials.models, app, remote=True)
+    dialog = discovery(backend, backend.editor().materials.models, app)
     await app.push_screen(dialog)
     dialog.query_one(Input).value = str(source)
     await pilot.press("enter")

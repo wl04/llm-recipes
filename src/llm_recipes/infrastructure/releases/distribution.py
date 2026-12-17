@@ -4,7 +4,7 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -135,7 +135,14 @@ def inspect(source: Path, expected: str) -> Release:
         return _snapshot(source, expected)[0]
 
 
-def stage(source: Path, expected: str, destination: Path, uv: Path) -> Release:
+def stage(
+    source: Path,
+    expected: str,
+    destination: Path,
+    uv: Path,
+    *,
+    authorize: Callable[[Release], None] | None = None,
+) -> Release:
     """Install at the final physical path. Never reuse an incomplete destination."""
     with _boundary():
         if not uv.is_absolute() or not uv.is_file():
@@ -143,6 +150,8 @@ def stage(source: Path, expected: str, destination: Path, uv: Path) -> Release:
         if destination.is_relative_to(source):
             raise Problem(Reason.INVALID, "Release destination must be outside the source")
         release, contents, versions = _snapshot(source, expected)
+        if authorize:
+            authorize(release)
         with _files.directory(destination.parent) as parent:
             os.mkdir(destination.name, mode=0o700, dir_fd=parent)
         copy = destination / "release"

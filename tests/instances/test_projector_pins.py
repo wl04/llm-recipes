@@ -24,10 +24,12 @@ def test_pin_projector_binds_only_metadata_and_exports_only_hash_and_length(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = External()
-    backend, profile = selected(tmp_path, run)
+    backend, profile = selected(tmp_path, run, pinned=True)
     monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: backend)
     path = manifest(tmp_path / "pin.json", PIN)
     before = backend.jobs.recent()
+    directory = backend.store.roots.data / "blobs"
+    cached = set(directory.iterdir())
 
     key = call(tmp_path, "models", "pin-projector", str(path))["id"]
     assert call(tmp_path, "models", "pin-projector", str(path))["id"] == key
@@ -56,7 +58,7 @@ def test_pin_projector_binds_only_metadata_and_exports_only_hash_and_length(
     assert PIN.url.encode() not in content
     assert backend.jobs.recent() == before
     assert not run.effects
-    assert not (backend.store.roots.data / "blobs").exists()
+    assert set(directory.iterdir()) == cached
 
 
 def test_pin_projector_refuses_changed_manifest_without_creating_a_selection(

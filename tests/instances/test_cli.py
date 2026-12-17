@@ -29,7 +29,7 @@ def call(root: Path, *args: str, status: int = 0) -> dict[str, Any]:
 def test_import_returns_device_revision_without_internal_gpu_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matched: bool
 ) -> None:
-    app, profile = selected(tmp_path, External())
+    app, profile = selected(tmp_path, External(), pinned=True)
     monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
     path = tmp_path / "draft.json"
     app.editor().export(profile.id, profile.revision, path)
@@ -46,7 +46,7 @@ def test_profiles_expose_revision_checked_edits_and_portable_drafts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app, original = prepared(tmp_path, External())
+    app, original = selected(tmp_path, External(), pinned=True)
     monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
     draft = original.draft
     args = (

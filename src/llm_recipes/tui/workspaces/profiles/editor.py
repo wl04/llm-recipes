@@ -264,7 +264,7 @@ class Editor(Inspection[Choices]):
         if all(self.selected.get(k) for k in ("model", "release", "device")):
             actions.append("rank")
         if self.register:
-            actions.extend(("import_gguf", "add", "install"))
+            actions.extend(("import_gguf", "install"))
         if self.catalog.fields:
             actions.extend(("settings", *self.catalog.roles))
         if self.overrides or self.selected.keys() - {"model", "release", "device"}:
@@ -456,7 +456,7 @@ class Editor(Inspection[Choices]):
         elif action == "preset" and self.projection and self.projection.preset:
             self.apply_options(self.projection.preset.effective)
             self.recalculate()
-        elif action in ("import_gguf", "add", "install") and self.register:
+        elif action in ("import_gguf", "install") and self.register:
             self.reads.stop()
             self.app.push_screen(self.register(action), self.restore)
         elif action == "save" and self.projection:

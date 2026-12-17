@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ from llm_recipes.application.preparation.assessment import Inputs
 from llm_recipes.domain.capacity import Fit
 from llm_recipes.domain.compatibility import Outcome
 from llm_recipes.domain.contracts import Problem
-from llm_recipes.infrastructure.storage.discovery import inspect_local
+from llm_recipes.infrastructure.storage.discovery import discover_import, inspect_local
 
 from .fixture import write_model
 
@@ -17,6 +18,49 @@ from .fixture import write_model
 def source(tmp_path: Path) -> Variant:
     (variant,) = inspect_local(write_model(tmp_path / "hf", native=False, split=True)).variants
     return variant
+
+
+@pytest.mark.parametrize(("native", "compatible"), [(True, True), (False, True), (False, False)])
+def test_resolve_accepts_imported_draft_only_when_tokenizer_matches(
+    inputs: Inputs, tmp_path: Path, native: bool, compatible: bool
+) -> None:
+    root = write_model(tmp_path / "draft", native=native, split=True)
+    if not compatible:
+        (root / "tokenizer.json").write_text("{}")
+    (draft,) = discover_import((root,)).scan.variants
+
+    plan = tabbyapi.resolve(inputs, (("draft", True),), draft=draft, host_bytes=32 << 30)
+
+    if compatible:
+        expected = Outcome.COMPATIBLE if native else Outcome.PREPARATION_REQUIRED
+        assert plan.assessment.compatibility.outcome == expected
+        assert tuple(step.role for step in plan.conversions) == (() if native else ("draft",))
+    else:
+        assert plan.assessment.compatibility.blockers
+        assert not plan.conversions
+
+
+def test_conversion_changes_key_when_an_unhashed_draft_weight_changes(
+    inputs: Inputs, source: Variant
+) -> None:
+    files = tuple(
+        replace(file, sha256="") if file.name.endswith(".safetensors") else file
+        for file in source.files
+    )
+    before = replace(source, files=files)
+    after = replace(
+        source,
+        files=tuple(
+            replace(file, changed_ns=file.changed_ns + 1) if not file.sha256 else file
+            for file in files
+        ),
+    )
+    settings = (("draft_bits", 4),)
+
+    initial = tabbyapi.conversion(inputs.bundle, before, "draft", settings)
+    updated = tabbyapi.conversion(inputs.bundle, after, "draft", settings)
+
+    assert initial.key != updated.key
 
 
 def test_resolve_ignores_draft_when_disabled(inputs: Inputs, source: Variant) -> None:

@@ -85,13 +85,17 @@ def registration(models: Models, key: str, *, verify: bool = False) -> Registrat
         or not model.inputs
         or not isinstance(source, str)
         or not isinstance(proof, str)
-        or not (pins is None or isinstance(pins, str))
+        or not isinstance(pins, str)
     ):
         raise Problem(Reason.INVALID, "Incomplete model registration")
     remote: tuple[PinnedFile, ...] = ()
-    if pins is not None and not pins.startswith("{"):
+    imported = pins.startswith("{")
+    if imported:
+        descriptor = document(pins.encode())
+        if descriptor.keys() != {"import", "members"} or descriptor["import"] != 1:
+            raise Problem(Reason.INVALID, "Invalid model import record")
+    else:
         remote = read_manifest(('{"schema":1,"files":' + pins + "}").encode())
-    imported = bool(pins and pins.startswith("{") and document(pins.encode()).get("import") == 1)
     variants = tuple(
         _variant(models.catalog, target, payload.get("presentation"), imported=imported)
         for _, target in model.inputs

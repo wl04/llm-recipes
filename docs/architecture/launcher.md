@@ -66,6 +66,8 @@ Keep launcher versions, runtime bundles, catalog data and optional tools indepen
 
 Both versions must be able to read **and write** throughout the rollback window. Apply compatible migrations transactionally and switch the stable entry point atomically. Inject interruption after migration commit and after activation. In either case ordinary startup must preserve profiles, receipts and claims without replaying Jobs. Rollback switches executables; never restore a backup over newer writes. Uninstall removes only the verified managed command.
 
+The schema 3 store uses a separate compatibility boundary from schemas 1 and 2. The launcher does not migrate those stores. It refuses activation before changing the database or the stable entry point. A fresh store does not create a rollback relationship with another store.
+
 ### R4: Unclaimed work
 
 Resume only approved queued work with valid reservations, no owner, no cancellation, no execution intent and no effects. Revalidate the same immutable plan. Race a delayed original worker against CLI and TUI recovery after admission but before claim. One conditional revision claim wins; losers observe that Job. Require one execution of each approved effect. Changed inputs require review, uncertain ownership requires reconciliation.

@@ -132,16 +132,22 @@ def _probe(window: Maintenance, state: Pointer, path: Path) -> None:
                 raise Problem(Reason.CHANGED, "Installed database contract differs from manifest")
 
 
+def _check_schema(version: int, *clients: Release | None) -> None:
+    for client in clients:
+        if client is not None and (
+            not client.minimum <= version <= client.maximum or client.writer > version
+        ):
+            raise Problem(Reason.UNSUPPORTED, "Launcher versions lack a shared schema range")
+
+
 def _switch(
     window: Maintenance, old: Pointer | None, state: Pointer, script: Path | None = None
 ) -> Status:
     store = window.store
     result = _status(store, state)
-    target = max(window.version, result.active.writer)
-    for client in (result.active, result.previous):
-        if client and not client.minimum <= window.version <= target <= client.maximum:
-            raise Problem(Reason.UNSUPPORTED, "Launcher versions lack a shared schema range")
-    window.apply(target, lambda path: _probe(window, state, path))
+    version = window.version
+    _check_schema(version, result.active, result.previous)
+    window.apply(version, lambda path: _probe(window, state, path))
     if _existing(store, window.identity) != old or _status(store, state) != result:
         raise Problem(Reason.CHANGED, "Activation inputs changed")
     staged = store.authority / f".activation-{uuid4().hex}"
@@ -188,7 +194,14 @@ def install(
         elif current or os.path.lexists(directory / "llm-recipes"):
             raise Problem(Reason.CONFLICT, "Missing managed entry or conflicting launcher command")
         root = store.authority / f"release-{uuid4().hex}"
-        distribution.stage(source, expected, root, uv)
+        previous = _release(store, old.active) if old else None
+        distribution.stage(
+            source,
+            expected,
+            root,
+            uv,
+            authorize=lambda active: _check_schema(window.version, active, previous),
+        )
         active = Selection(root.name, expected, _shim.proof(root, expected))
         if old:
             return _switch(window, old, replace(old, active=active, previous=old.active))

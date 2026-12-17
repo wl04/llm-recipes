@@ -37,6 +37,37 @@ async def wait_for_text(pilot: Pilot[None], text: str) -> None:
             await pilot.pause(0.05)
 
 
+def test_import_model_displays_snapshot_modes_without_admitting_a_job(tmp_path: Path) -> None:
+    backend, ui = setup_import(tmp_path)
+    snapshot = tmp_path / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    blob = tmp_path / "blobs" / ("b" * 40)
+    blob.parent.mkdir()
+    blob.write_bytes(gguf("tiny"))
+    (snapshot / "logical.gguf").symlink_to(Path("../../blobs") / blob.name)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(160, 53)) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2", "alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = shlex.quote(str(snapshot))
+            await pilot.press("enter")
+            await wait_for_text(pilot, "Choose a transfer mode")
+
+            assert screen.query_one("#import_gguf-move", ActionButton).disabled
+            assert not screen.query_one("#import_gguf-copy", ActionButton).disabled
+            assert not screen.query_one("#import_gguf-symlink", ActionButton).disabled
+            assert screen.query_one("#import_gguf-hard_link", ActionButton).disabled
+            text = rendered(ui)
+            assert "Pinned snapshot imports require Copy or Symlink" in text
+            assert "logical.gguf" in text
+            assert "Pinned cache blob:" in text
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize(
     ("mode", "button", "pointer"),
@@ -61,7 +92,7 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
             await settle(pilot)
             await pilot.press("alt+2")
             await settle(pilot)
-            assert "Import GGUF" in check_bar(ui)
+            assert "Import Model" in check_bar(ui)
             if pointer:
                 assert await pilot.click("#shell-import_gguf")
             else:
@@ -204,7 +235,7 @@ def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
             field = screen.query_one(Input)
             choice = screen.query_one(Select)
             field.value = str(source)
-            await wait_for_text(pilot, "3 complete GGUF variants")
+            await wait_for_text(pilot, "3 complete model variants")
             assert screen.query_one("#import_gguf-move", ActionButton).disabled
 
             await pilot.press("tab")
@@ -383,7 +414,7 @@ def test_import_gguf_presents_the_original_job_when_reopened_during_approval(
 
             try:
                 await pilot.press("escape")
-                await wait_for_text(pilot, "Import GGUF")
+                await wait_for_text(pilot, "Import Model")
                 await pilot.press("alt+i")
                 assert ui.screen is not original
                 assert ui.screen.query_one(Input).disabled

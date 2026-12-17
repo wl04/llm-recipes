@@ -8,7 +8,6 @@ from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import GPU, Request, Row
 from llm_recipes.application.models import Variant
 from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER, Imports
-from llm_recipes.application.models.local import read_selection
 from llm_recipes.application.models.naming import registered_variant_name
 from llm_recipes.application.models.registration import Models, publish_missing
 from llm_recipes.application.preparation.assessment import Inputs
@@ -22,7 +21,6 @@ from llm_recipes.domain.contracts import (
     Review,
     Step,
     canonical,
-    validate_options,
 )
 from llm_recipes.domain.json_input import document
 
@@ -173,28 +171,14 @@ class Materials:
             *((v.id, v.label) for v in variants),
         )
 
-    def plan(self, request: Request, *, allow_legacy_gguf: bool = False) -> Review:
+    def plan(self, request: Request) -> Review:
         if request.operation == IMPORT and self.imports is not None:
             return self.imports.plan(request)
         source = Path(request.target)
-        if request.operation in ("models.add", "models.copy", "models.acquire"):
-            validate_options(request.options)
-            options = dict(request.options)
-            if options.keys() - {"variants", "display_name"}:
-                raise Problem(Reason.INVALID, "Expected selected model variants and display name")
-            keys = read_selection(options["variants"]) if "variants" in options else ()
-            name = options.get("display_name", "")
-            if not isinstance(name, str):
-                raise Problem(Reason.INVALID, "Expected a display name")
-            return self.models.preview(
-                source,
-                request.offline,
-                acquire=request.operation == "models.acquire",
-                selected=keys,
-                copy=request.operation == "models.copy",
-                display_name=name if "display_name" in options else None,
-                allow_legacy_gguf=allow_legacy_gguf,
-            )
+        if request.operation == "models.acquire":
+            if request.options:
+                raise Problem(Reason.INVALID, "Model acquisition takes only a pinned manifest")
+            return self.models.preview_acquire(source, request.offline)
         if request.operation == "runtimes.install":
             expected = dict(request.options).get("digest")
             if not isinstance(expected, str) or len(request.options) != 1:

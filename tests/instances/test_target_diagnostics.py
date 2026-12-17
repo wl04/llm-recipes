@@ -8,6 +8,7 @@ import pytest
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU, Finding, JobState, Request
 from llm_recipes.application.diagnostics import Doctor
+from llm_recipes.application.models.importing import import_request
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason
@@ -201,7 +202,7 @@ def test_diagnose_checks_only_mounted_draft_when_profile_no_longer_references_it
     run = External()
     app, profile, _ = configured(tmp_path, "tabbyapi", run, monkeypatch)
     source = write_model(tmp_path / "draft", split=True)
-    job = approve(app, preview(app, Request("models.add", str(source))), "draft")
+    job = approve(app, preview(app, import_request((source,), "symlink")), "draft")
     assert app.run_worker(job, 1).state == JobState.SUCCEEDED
     variants = app.materials(app.store.identity()).models.catalog.list(Kind.VARIANT)
     (draft,) = (variant for variant in variants if variant.id != profile.draft.model)

@@ -5,16 +5,16 @@ import sqlite3
 from llm_recipes.domain.contracts import Problem, Reason
 
 APPLICATION_ID = 0x4C4C4D52
-MIN_SCHEMA = 1
-MAX_SCHEMA = 2
-WRITER_SCHEMA = 2
+MIN_SCHEMA = 3
+MAX_SCHEMA = 3
+WRITER_SCHEMA = 3
 
 
 def initialize_schema(db: sqlite3.Connection, store: str) -> None:
     # autocommit=True; the caller owns the surrounding explicit transaction.
     db.executescript("""
         PRAGMA application_id=0x4C4C4D52;
-        PRAGMA user_version=1;
+        PRAGMA user_version=3;
         CREATE TABLE store(uuid TEXT PRIMARY KEY, min_writer INTEGER NOT NULL) STRICT;
         CREATE TABLE resources(
             id TEXT PRIMARY KEY, kind TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -30,6 +30,7 @@ def initialize_schema(db: sqlite3.Connection, store: str) -> None:
             submission TEXT PRIMARY KEY, digest TEXT NOT NULL, job TEXT UNIQUE NOT NULL,
             admitted REAL NOT NULL, disposition TEXT NOT NULL, cleared INTEGER NOT NULL DEFAULT 0
         ) STRICT;
+        CREATE INDEX recent_receipts ON receipts(admitted DESC);
         CREATE TABLE jobs(
             id TEXT PRIMARY KEY REFERENCES receipts(job), review TEXT NOT NULL,
             revision INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL, owner TEXT,
@@ -38,6 +39,7 @@ def initialize_schema(db: sqlite3.Connection, store: str) -> None:
             pending_terminal TEXT,
             started REAL, ended REAL, attempt INTEGER NOT NULL DEFAULT 1, parent TEXT
         ) STRICT;
+        CREATE INDEX jobs_by_state ON jobs(state);
         CREATE TABLE steps(
             job TEXT REFERENCES jobs ON DELETE CASCADE, position INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'unstarted', intent TEXT UNIQUE,
@@ -67,6 +69,12 @@ def initialize_schema(db: sqlite3.Connection, store: str) -> None:
 def validate_schema(db: sqlite3.Connection, store: str) -> None:
     app = db.execute("PRAGMA application_id").fetchone()[0]
     number = db.execute("PRAGMA user_version").fetchone()[0]
+    if app == APPLICATION_ID and number in (1, 2):
+        raise Problem(
+            Reason.UNSUPPORTED,
+            "This launcher requires a fresh store",
+            remedy="Keep the existing store intact and use an empty store for this launcher",
+        )
     if app != APPLICATION_ID or not MIN_SCHEMA <= number <= MAX_SCHEMA:
         raise Problem(Reason.UNSUPPORTED, "Incompatible database application or schema")
     rows = db.execute("SELECT uuid, min_writer FROM store LIMIT 2").fetchall()

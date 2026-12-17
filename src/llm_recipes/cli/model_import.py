@@ -1,4 +1,4 @@
-"""Review local GGUF imports and follow their durable Jobs."""
+"""Review local model imports and follow their durable Jobs."""
 
 import sys
 from dataclasses import asdict
@@ -48,6 +48,8 @@ def _show_review(review: Review) -> None:
         inputs = dict(step.inputs)
         if step.kind == TRANSFER:
             _notice(f"  {canonical(inputs['source'])} -> {canonical(step.target)}")
+            if blob := inputs.get("blob"):
+                _notice(f"    Pinned cache blob: {canonical(blob)}")
         elif step.kind == REGISTER:
             _notice(f"  Register {canonical(inputs.get('name'))} from {canonical(step.target)}")
     for warning in review.warnings:

@@ -20,7 +20,6 @@ from llm_recipes.application.jobs import (
     verify_resumed_import,
 )
 from llm_recipes.application.models.importing import IMPORT
-from llm_recipes.application.models.local import NON_GGUF
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.application.preparation.planner import Planner, original
 from llm_recipes.application.removal import CLEANUP
@@ -49,7 +48,6 @@ class Controls:
     recover_effect: Callable[[Step, str], Options]
     preparation: Planner | None = None
     verify_import: Callable[[Job], None] | None = None
-    replan_local_models: Callable[[Request], Review] | None = None
 
     def _planner(self) -> Planner:
         if not self.preparation:
@@ -69,10 +67,7 @@ class Controls:
             raise Problem(Reason.CHANGED, "Different resource authority")
         if review.operation in INTENTS:
             return replace(original(review), offline=self.offline or review.offline)
-        if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS, CLEANUP) or (
-            review.operation in (IMPORT, "models.add", "models.copy")
-            and "request" in dict(review.facts)
-        ):
+        if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS, CLEANUP, IMPORT):
             raw = dict(review.facts).get("request")
             if not isinstance(raw, str):
                 raise Problem(Reason.INVALID, "Missing requested options")
@@ -100,9 +95,7 @@ class Controls:
                 raise Problem(Reason.BLOCKED, "Operation requires upstream access")
             request = self._original(review)
             if review.operation not in INTENTS:
-                if job is None:
-                    return self.plan(request)
-                return self._plan_admitted(request, review)
+                return self.plan(request)
             fresh = self._planner().plan(request, approved=review, job=job)
         # A stricter caller can execute an unchanged local approval. Resolve under
         # the effective restriction first, then compare all other material facts.
@@ -115,15 +108,6 @@ class Controls:
         ):
             return review
         return fresh
-
-    def _plan_admitted(self, request: Request, review: Review) -> Review:
-        if (
-            self.replan_local_models
-            and request.operation in ("models.add", "models.copy")
-            and dict(review.facts).get(NON_GGUF) is not True
-        ):
-            return self.replan_local_models(request)
-        return self.plan(request)
 
     @property
     def admission(self) -> Admission:
@@ -168,7 +152,7 @@ class Controls:
         if request.operation in INTENTS:
             fresh = self._planner().plan(request, failed_job=job)
         else:
-            fresh = self._plan_admitted(request, job.review)
+            fresh = self.plan(request)
         selected = tuple(step for step in fresh.steps if step in failed)
         if not selected:
             raise Problem(Reason.CHANGED, "Failed target changed; review the full operation")
@@ -223,9 +207,9 @@ class Controls:
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 if (
-                    job.review.operation in ("models.acquire", "models.add", "models.copy")
+                    job.review.operation == "models.acquire"
                     and exc.reason == Reason.MISSING
-                    and step.kind in ("download", "copy", "register-external", "register-cache")
+                    and step.kind in ("download", "register-cache")
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 return None
@@ -257,7 +241,6 @@ class Controls:
                     return approved
             if job.state == JobState.QUEUED or approved.operation not in (
                 "models.acquire",
-                "models.copy",
                 CLEANUP,
             ):
                 return self._revalidate(approved, job)

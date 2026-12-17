@@ -23,6 +23,20 @@ from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 pytestmark = pytest.mark.integration
 
 
+@pytest.mark.parametrize("action", ["scan", "add", "copy"])
+def test_models_rejects_retired_local_commands_without_touching_input(
+    tmp_path: Path, action: str
+) -> None:
+    source = tmp_path / "untouched.safetensors"
+    source.write_bytes(b"original")
+
+    status = main(["models", action, str(source)], authority=tmp_path / "authority")
+
+    assert status == 2
+    assert source.read_bytes() == b"original"
+    assert not (tmp_path / "authority").exists()
+
+
 class ImportBackend:
     def __init__(self, tmp_path: Path) -> None:
         self.sources = (tmp_path / "01.gguf", tmp_path / "02.gguf")
