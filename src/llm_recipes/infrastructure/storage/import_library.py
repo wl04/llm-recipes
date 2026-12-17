@@ -230,8 +230,13 @@ class ImportLibrary:
                 raise Problem(Reason.CHANGED, "Snapshot link changed since approval")
 
     def move_file(self, step: Step, intent: str, *, recover: bool) -> Options:
-        source, destination, expected, mode = self._inputs(step)
-        job = self.job(intent)
+        try:
+            source, destination, expected, mode = self._inputs(step)
+            job = self.job(intent)
+        except Problem as exc:
+            if recover and exc.reason == Reason.MISSING:
+                raise Problem(Reason.UNAVAILABLE, exc.detail, exc.resource, exc.remedy) from exc
+            raise
         try:
             fields = dict(self.evidence(intent))
             if not recover:

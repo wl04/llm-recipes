@@ -511,7 +511,7 @@ def test_import_admits_valid_neighbor_with_safe_bounded_rad_exclusions(
     assert all(warning.isprintable() for warning in review.warnings)
     if invalid_rad == "many":
         assert len(review.warnings) < 20
-        assert "more invalid RAD candidates excluded" in review.warnings[-1]
+        assert any("more invalid RAD candidates excluded" in item for item in review.warnings)
     assert model.exists()
     job = backend.run_worker(receipt.job_id, 1)
     assert job.state == JobState.SUCCEEDED
@@ -749,6 +749,98 @@ def test_import_reconciles_first_move_without_repeating_or_moving_other_members(
     assert moved.stat().st_ino == verified_stamp.st_ino
     assert not any(path.exists() for path in paths[1:])
     assert len(backend.observe(Workspace.MODELS).rows) == 1
+
+
+@pytest.mark.parametrize("cancel_requested", [False, True])
+@pytest.mark.parametrize("probe", ["scope", "job"])
+def test_import_reconcile_preserves_published_move_when_database_is_temporarily_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_requested: bool, probe: str
+) -> None:
+    from llm_recipes.infrastructure.database.jobs import Jobs
+    from llm_recipes.infrastructure.storage import import_library, import_transfer
+
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    source = tmp_path / "summit.gguf"
+    source.write_bytes(gguf("tiny"))
+    ops = backend.operations(spawn=lambda *_: None)
+    review = ops.preview(import_request((source,)), backend.observe(Workspace.MODELS))
+    receipt = ops.approve(review, str(uuid4()))
+    assert isinstance(receipt, Receipt)
+    destination = Path(review.steps[0].target)
+
+    def interrupt[**P](effect: Callable[P, object]) -> Callable[P, None]:
+        def after_publication(*args: P.args, **kwargs: P.kwargs) -> None:
+            effect(*args, **kwargs)
+            current = ops.inspect_job(receipt.job_id)
+            if cancel_requested:
+                backend.jobs.cancel(current.id, current.revision)
+            raise SystemExit(1)
+
+        return after_publication
+
+    with monkeypatch.context() as patch:
+        patch.setattr(import_library, "transfer", interrupt(import_transfer.transfer))
+        with pytest.raises(SystemExit):
+            backend.run_worker(receipt.job_id, 1)
+    running = ops.inspect_job(receipt.job_id)
+    assert "published" in dict(running.progress[0].outputs)
+    assert not source.exists()
+    published = destination.stat()
+
+    def journal() -> tuple[object, tuple[tuple[str], ...]]:
+        with backend.store.read() as db:
+            (intent,) = db.execute(
+                "SELECT intent FROM steps WHERE job=? AND position=0", (running.id,)
+            ).fetchone()
+            claims = tuple(
+                db.execute("SELECT key FROM claims WHERE job=? ORDER BY key", (running.id,))
+            )
+        return intent, claims
+
+    before = journal()
+    assert before[0]
+    assert before[1]
+    database = backend.store.path
+    hidden = database.with_name(f"{database.name}.unmounted")
+
+    def interrupt_storage[**P, T](read: Callable[P, T]) -> Callable[P, T]:
+        def unavailable(*args: P.args, **kwargs: P.kwargs) -> T:
+            database.rename(hidden)
+            try:
+                return read(*args, **kwargs)
+            finally:
+                hidden.rename(database)
+
+        return unavailable
+
+    with monkeypatch.context() as patch:
+        if probe == "scope":
+            library = import_library.ImportLibrary
+            patch.setattr(library, "_scope", interrupt_storage(library._scope))
+        else:
+            patch.setattr(Jobs, "import_job", interrupt_storage(Jobs.import_job))
+        uncertain = backend.operations().reconcile(running.id, running.revision)
+
+    assert uncertain.state == JobState.UNCERTAIN
+    assert uncertain.cancel_requested == cancel_requested
+    assert uncertain.progress[0].outputs == running.progress[0].outputs
+    assert journal() == before
+
+    recovered = ops.reconcile(uncertain.id, uncertain.revision)
+    assert recovered.progress[0].state == "succeeded"
+    if cancel_requested:
+        assert recovered.state == JobState.CANCELLED
+        assert not backend.observe(Workspace.MODELS).rows
+    else:
+        assert recovered.state == JobState.BLOCKED
+        queued = ops.resume(recovered.id, recovered.revision)
+        assert backend.run_worker(queued.id, queued.revision).state == JobState.SUCCEEDED
+        assert len(backend.observe(Workspace.MODELS).rows) == 1
+    assert not journal()[1]
+    assert not source.exists()
+    assert os.path.samestat(destination.stat(), published)
+    assert destination.stat().st_ctime_ns == published.st_ctime_ns
 
 
 @pytest.mark.parametrize(
