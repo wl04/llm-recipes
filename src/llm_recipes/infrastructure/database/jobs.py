@@ -892,7 +892,7 @@ class Jobs:
     def registration(self, intent: str) -> tuple[str, str]:
         fields = dict(self._pending(intent))
         if not fields:
-            raise Problem(Reason.MISSING, "Registration did not reach publication")
+            raise Problem(Reason.MISSING, "Registration did not reach publication", intent)
         key, proof = fields.get("model"), fields.get("proof")
         if not isinstance(key, str) or not isinstance(proof, str):
             raise Problem(Reason.UNCERTAIN, "Registration evidence incomplete")

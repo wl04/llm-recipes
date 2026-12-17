@@ -313,8 +313,16 @@ class Models:
 
     def recover_registration(self, intent: str) -> Options:
         """Match recorded registration evidence without publishing new resources."""
-        key, proof = self.registration(intent)
-        model = self.catalog.get(key)
+        expected = intent
+        try:
+            key, proof = self.registration(intent)
+            expected = key
+            model = self.catalog.get(key)
+        except Problem as error:
+            # A missing store or authority is not evidence that this effect is absent.
+            if error.reason == Reason.MISSING and error.resource != expected:
+                raise Problem(Reason.UNAVAILABLE, error.detail, remedy=error.remedy) from error
+            raise
         if model.kind != Kind.MODEL or _registration_proof(model) != proof:
             raise Problem(Reason.CHANGED, "Model registration changed")
         return (("model", key), ("proof", proof))

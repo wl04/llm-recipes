@@ -867,6 +867,132 @@ def test_import_reconcile_records_proven_success_when_cancelled(
     assert bool(backend.observe(Workspace.MODELS).rows) == registered
 
 
+@pytest.mark.parametrize("cancel_requested", [False, True])
+@pytest.mark.parametrize("probe", ["receipt", "catalog"])
+@pytest.mark.parametrize("missing", ["database", "authority"])
+def test_import_reconcile_preserves_registration_when_storage_is_temporarily_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel_requested: bool,
+    probe: str,
+    missing: str,
+) -> None:
+    from llm_recipes.infrastructure.database.catalog import Catalog
+    from llm_recipes.infrastructure.database.jobs import Jobs
+
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    identity = backend.store.initialize()
+    source = tmp_path / "summit.gguf"
+    source.write_bytes(gguf("tiny"))
+    receipt = queue_import(backend, source, str(uuid4()))
+    job = backend.jobs.inspect_job(receipt.job_id)
+    ops = backend.operations(spawn=lambda *_: None)
+    finish = Jobs.finish
+
+    def interrupt_registration[**P](effect: Callable[P, object]) -> Callable[P, object]:
+        def interrupted(*args: P.args, **kwargs: P.kwargs) -> object:
+            current = ops.inspect_job(job.id)
+            if current.progress[-1].state == "running":
+                if cancel_requested:
+                    backend.jobs.cancel(job.id, current.revision)
+                raise SystemExit(1)
+            return effect(*args, **kwargs)
+
+        return interrupted
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Jobs, "finish", interrupt_registration(finish))
+        with pytest.raises(SystemExit):
+            backend.run_worker(job.id, job.revision)
+    running = ops.inspect_job(job.id)
+    (model,) = backend.materials(identity).models.catalog.list(Kind.MODEL)
+    assert dict(running.progress[-1].outputs)["model"] == model.id
+
+    def journal() -> tuple[str, tuple[str, ...]]:
+        with backend.store.read() as db:
+            (intent,) = db.execute(
+                "SELECT intent FROM steps WHERE job=? ORDER BY position DESC LIMIT 1", (job.id,)
+            ).fetchone()
+            claims = tuple(
+                key
+                for (key,) in db.execute(
+                    "SELECT key FROM claims WHERE job=? ORDER BY key", (job.id,)
+                )
+            )
+        assert isinstance(intent, str)
+        return intent, claims
+
+    before = journal()
+    assert before[1]
+    path = backend.store.path if missing == "database" else backend.store.authority
+    hidden = path.with_name(f"{path.name}.unmounted")
+
+    def interrupt_storage[**P, T](read: Callable[P, T]) -> Callable[P, T]:
+        def unavailable(*args: P.args, **kwargs: P.kwargs) -> T:
+            path.rename(hidden)
+            try:
+                return read(*args, **kwargs)
+            finally:
+                hidden.rename(path)
+
+        return unavailable
+
+    with monkeypatch.context() as patch:
+        if probe == "receipt":
+            patch.setattr(Jobs, "registration", interrupt_storage(Jobs.registration))
+        else:
+            patch.setattr(Catalog, "get", interrupt_storage(Catalog.get))
+        uncertain = backend.operations().reconcile(job.id, running.revision)
+
+    assert uncertain.state == JobState.UNCERTAIN
+    assert uncertain.cancel_requested == cancel_requested
+    assert uncertain.progress[-1].outputs == running.progress[-1].outputs
+    assert journal() == before
+    recovered = ops.reconcile(job.id, uncertain.revision)
+    assert recovered.state == JobState.SUCCEEDED
+    assert recovered.progress[-1].outputs == running.progress[-1].outputs
+    assert backend.materials(identity).models.catalog.list(Kind.MODEL) == (model,)
+    assert journal()[1] == ()
+
+
+@pytest.mark.parametrize("has_proof", [False, True])
+def test_import_reconcile_resets_registration_when_catalog_proves_no_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_proof: bool
+) -> None:
+    from llm_recipes.infrastructure.database.catalog import Catalog
+    from llm_recipes.infrastructure.database.jobs import Jobs
+
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    identity = backend.store.initialize()
+    source = tmp_path / "summit.gguf"
+    source.write_bytes(gguf("tiny"))
+    receipt = queue_import(backend, source, str(uuid4()))
+    job = backend.jobs.inspect_job(receipt.job_id)
+    ops = backend.operations(spawn=lambda *_: None)
+
+    def interrupt(*_args: object, **_kwargs: object) -> None:
+        raise SystemExit(1)
+
+    with monkeypatch.context() as patch:
+        if has_proof:
+            patch.setattr(Catalog, "publish", interrupt)
+        else:
+            patch.setattr(Jobs, "record_registration", interrupt)
+        with pytest.raises(SystemExit):
+            backend.run_worker(job.id, job.revision)
+    running = ops.inspect_job(job.id)
+    assert bool(running.progress[-1].outputs) == has_proof
+
+    recovered = ops.reconcile(job.id, running.revision)
+
+    assert recovered.state == JobState.BLOCKED
+    assert recovered.progress[-1].state == "unstarted"
+    assert not backend.materials(identity).models.catalog.list(Kind.MODEL)
+    queued = ops.resume(job.id, recovered.revision)
+    assert backend.run_worker(job.id, queued.revision).state == JobState.SUCCEEDED
+    assert len(backend.materials(identity).models.catalog.list(Kind.MODEL)) == 1
+
+
 def test_import_retains_changed_capture_when_resume_worker_dispatches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

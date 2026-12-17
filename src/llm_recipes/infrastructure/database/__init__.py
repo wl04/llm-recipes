@@ -197,10 +197,11 @@ class Store:
                 raise Problem(Reason.CHANGED, "Registered store or storage identity changed")
         except FileNotFoundError as exc:
             if exc.filename == str(self.path):
-                raise Problem(
-                    Reason.MISSING,
+                raise StoreRefusal(
+                    StoreStatus.MISSING,
+                    Reason.UNAVAILABLE,
                     "Registered database is missing",
-                    remedy="Check the registered mount. Do not initialize over the authority.",
+                    "Check the registered mount. Do not initialize over the authority.",
                 ) from exc
             raise Problem(
                 Reason.UNAVAILABLE,
@@ -411,7 +412,7 @@ class Store:
                 "error",
                 error.detail,
                 observed_at,
-                error.reason,
+                Reason.MISSING if status == StoreStatus.MISSING else error.reason,
                 expected,
                 f"Launcher schema {observed}" if observed is not None else "Schema not verified",
                 error.remedy or "Keep the state intact. Check the registered paths and authority.",

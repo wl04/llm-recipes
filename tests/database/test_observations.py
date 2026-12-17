@@ -7,7 +7,7 @@ import pytest
 
 from llm_recipes.application.contracts import Workspace
 from llm_recipes.bootstrap import launcher
-from llm_recipes.domain.contracts import Reason, Review, Step
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.processes import Result
 
@@ -73,6 +73,9 @@ def test_diagnose_store_distinguishes_missing_database_from_conflicting_registra
     registration = app.store.registration.read_bytes()
     if missing:
         app.store.path.unlink()
+        with pytest.raises(Problem) as unavailable:
+            app.store.identity()
+        assert unavailable.value.reason == Reason.UNAVAILABLE
     else:
         app = launcher(tmp_path / "other", True, authority=authority)
 
@@ -80,6 +83,8 @@ def test_diagnose_store_distinguishes_missing_database_from_conflicting_registra
 
     assert finding.storage is not None
     assert finding.storage.status == ("missing" if missing else "authority-conflict")
+    if missing:
+        assert finding.reason == Reason.MISSING
     assert finding.storage.schema is None
     assert app.store.registration.read_bytes() == registration
 
