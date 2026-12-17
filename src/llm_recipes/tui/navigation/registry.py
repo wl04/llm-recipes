@@ -340,6 +340,7 @@ WORKSPACE_ACTIONS = (
     _form("editor", "mtp", "MTP…", "f8", "picker"),
     _form("editor", "draft", "Draft model…", "f9", "picker"),
     _form("editor", "reset", "Reset options…", "f10"),
+    _form("editor", "import_gguf", "Import GGUF", "alt+i", "import_gguf"),
     _form("editor", "add", "Add model…", "ctrl+l", "discover"),
     _form("editor", "install", "Install runtime…", "ctrl+t", "bundle"),
     *(

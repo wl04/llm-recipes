@@ -16,6 +16,7 @@ from unittest.mock import patch
 from llm_recipes import bootstrap, cli, worker
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState
+from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.infrastructure.database.catalog import Catalog
@@ -267,8 +268,24 @@ def workflow(home: Path, phase: str, family: str) -> None:
         else:
             model = home / "selected.rad"
         prior = catalog.list(Kind.VARIANT)
-        (candidate,) = invoke("models", "scan", str(model))["variants"]
-        finish(submit("model", "models", "add", str(model), "--variant", candidate["key"]))
+        if family == "strata":
+            invoke("models", "add", str(model), refused=True)
+            args = ("models", "import", str(model), "--symlink")
+            review = invoke(*args, "--dry-run")
+            operations = Launcher.operations
+
+            def with_inline_worker(backend: Launcher) -> Controls:
+                def run_job(key: str, revision: int) -> None:
+                    operations(backend, job_id=key).run(key, revision)
+
+                return operations(backend, spawn=run_job)
+
+            with patch.object(Launcher, "operations", with_inline_worker):
+                receipt = invoke(*args, "--approve", review["digest"], "--submission-id", "model")
+            assert receipt["disposition"] == "succeeded"
+        else:
+            (candidate,) = invoke("models", "scan", str(model))["variants"]
+            finish(submit("model", "models", "add", str(model), "--variant", candidate["key"]))
         (variant,) = [v for v in catalog.list(Kind.VARIANT) if v not in prior]
         install = ("runtimes", "install", str(source), "--digest")
         sha = sys.argv[4]

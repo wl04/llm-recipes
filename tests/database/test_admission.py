@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.application.contracts import JobState, Receipt
+from llm_recipes.application.contracts import Job, JobState, Receipt
 from llm_recipes.application.jobs import Admission
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.infrastructure.database import Store
@@ -24,7 +24,7 @@ def test_approve_preserves_queued_receipt_on_failed_spawn(jobs: Jobs) -> None:
     def fail(job_id: str, revision: int) -> None:
         raise FileNotFoundError
 
-    service = Admission(jobs, lambda plan: plan, fail)
+    service = Admission(jobs, lambda plan, _: plan, fail)
     receipt = service.approve(review, "request")
 
     assert isinstance(receipt, Receipt)
@@ -40,7 +40,9 @@ def test_approve_preserves_queued_receipt_on_failed_spawn(jobs: Jobs) -> None:
 def test_approve_returns_existing_receipt_before_observing_changed_inputs(jobs: Jobs) -> None:
     review = Review(jobs.store.identity(), "install", "bundle", (Step("build", "sha"),))
     original = jobs.admit(review, "lost")
-    service = Admission(jobs, lambda _: pytest.fail("replanned"), lambda *_: pytest.fail("spawned"))
+    service = Admission(
+        jobs, lambda *_: pytest.fail("replanned"), lambda *_: pytest.fail("spawned")
+    )
 
     assert service.approve(review, "lost") == original
     with pytest.raises(Problem) as failure:
@@ -51,7 +53,7 @@ def test_approve_returns_existing_receipt_before_observing_changed_inputs(jobs: 
 def test_approve_returns_changed_plan_without_job_or_spawn(jobs: Jobs) -> None:
     review = Review(jobs.store.identity(), "install", "bundle", (Step("build", "sha"),))
     revised = replace(review, target="another")
-    service = Admission(jobs, lambda _: revised, lambda *_: pytest.fail("spawned"))
+    service = Admission(jobs, lambda *_: revised, lambda *_: pytest.fail("spawned"))
 
     assert service.approve(review, "one") == revised
     assert jobs.inspect_submission("one") is None
@@ -64,7 +66,7 @@ def test_approve_returns_concurrent_receipt_when_revalidation_changes(
 ) -> None:
     review = Review(jobs.store.identity(), "install", "bundle", (Step("build", "sha"),))
 
-    def changed(plan: Review) -> Review:
+    def changed(plan: Review, _job: Job | None) -> Review:
         jobs.admit(review, "same")
         if error:
             raise Problem(Reason.CHANGED, "Installed")

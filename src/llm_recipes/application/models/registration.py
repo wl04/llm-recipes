@@ -200,6 +200,7 @@ class Models:
     registration: Callable[[str], tuple[str, str]]
     partial_size: Callable[[PinnedFile], int]
     discover: Callable[[Path], Discovery]
+    discover_non_gguf: Callable[[Path], Discovery]
     copy_blob: Callable[[ModelFile, str, bool], tuple[ModelFile, bool]] | None = None
     discover_import: Callable[[tuple[Path, ...]], Discovery] = _no_import
     read_import: Callable[[Path, Members], Discovery] | None = None
@@ -222,6 +223,7 @@ class Models:
         selected: tuple[str, ...] = (),
         copy: bool = False,
         display_name: str | None = None,
+        allow_legacy_gguf: bool = True,
     ) -> Review:
         keys = selection(selected)
         if (
@@ -262,7 +264,9 @@ class Models:
                 offline=offline,
                 blockers=tuple(f"Offline: missing {f.name}" for f in missing if offline),
             )
-        discovery = self.inspect(source)
+        discovery = (
+            self.inspect(source) if allow_legacy_gguf else self.discover_non_gguf(source).scan
+        )
         scan = select(discovery, keys)
         local = observed(scan)
         inputs = _local_inputs(scan, keys)

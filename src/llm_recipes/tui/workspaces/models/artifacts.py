@@ -121,14 +121,17 @@ class Artifacts(Inspection[Registration]):
             self.selected = Target(self.models.store, record.id, record.fingerprint)
         unit = "variant" if count == 1 else "variants"
         lines = [f"{self.row.label} / {count} {unit} / complete at registration"]
+        local_gguf = not model.pins and any(variant.format == "gguf" for variant in model.variants)
         message, tone = "Not verified / Verify files to check the current bytes", "normal"
         if model.failure:
-            message, tone = "Verification failed / Review repair for a new registration", "failed"
+            message, tone = "Verification failed", "failed"
             lines.append(explain(model.failure))
         elif model.verified:
             message, tone = "Verified / file identity matches this registration", "success"
         lines.append("New profile compares all choices for a runtime and GPU.")
-        actions = ["select", "check", "repair"]
+        actions = ["select", "check"]
+        if not local_gguf:
+            actions.append("repair")
         others = []
         for variant in model.variants:
             row = _row(variant)
@@ -147,8 +150,10 @@ class Artifacts(Inspection[Registration]):
                 f"Source: {model.source}",
                 f"Source revision: {model.proof}",
                 *(f"{pin.name}: {pin.url}" for pin in model.pins),
-                "External files are read-only. Repair reviews a new registration or download.",
-                "No overwrite, deletion or profile changes. Reused files keep their ownership.",
+                "For replacement GGUF files, open Import GGUF from Models."
+                if local_gguf
+                else "External files are read-only. Repair reviews a new registration or download.",
+                "Verifying files does not change files or profiles.",
             )
         )
         self.present("\n".join(map(plain, lines)), message, tone, actions=tuple(actions))

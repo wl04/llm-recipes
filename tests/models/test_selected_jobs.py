@@ -5,22 +5,26 @@ import pytest
 
 from llm_recipes import bootstrap
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import JobState, Request, Workspace
+from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
+from llm_recipes.application.models.local import selection_key
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical
 from tests.instances.test_cli import call
-from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf, split_gguf
+from tests.models.legacy import admit_legacy_job
 
 
-def sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Launcher, Path]:
+def sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, suffix: str = ".gguf"
+) -> tuple[Launcher, Path]:
     app = launcher(None, True, authority=tmp_path / "authority")
     app.store.initialize()
     monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)
     directory = tmp_path / "models"
     directory.mkdir()
     for name in ("first", "second", "third"):
-        (directory / f"{name}.gguf").write_bytes(gguf(name))
+        content = gguf(name) if suffix == ".gguf" else name.encode()
+        (directory / f"{name}{suffix}").write_bytes(content)
     return app, directory
 
 
@@ -28,7 +32,7 @@ def sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Launcher, 
 def test_register_retains_exact_selection_across_cli_worker_and_source_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
-    app, directory = sources(tmp_path, monkeypatch)
+    app, directory = sources(tmp_path, monkeypatch, suffix=".rad")
     result = call(tmp_path, "models", "scan", str(directory))
     assert not app.jobs.recent()
     assert len(result["variants"]) == 3
@@ -72,14 +76,12 @@ def test_register_preserves_complete_split_variant_with_unpadded_metadata_shard(
     (split / last).write_bytes(
         gguf("qwen4exp", shard=1, count=2, dtype=42, elements=64, payload=18)
     )
-    result = call(tmp_path, "models", "scan", str(split))
-    assert not result["blockers"]
-    (selected,) = result["variants"]
+    models = app.materials(app.store.identity()).models
+    (selected,) = models.inspect(split).variants
     request = Request(
-        f"models.{operation}", str(split), (("variants", canonical([selected["key"]])),)
+        f"models.{operation}", str(split), (("variants", canonical([selection_key(selected)])),)
     )
-    review = preview(app, request)
-    key = approve(app, review, "split")
+    key = admit_legacy_job(app, request, "split")
 
     job = app.run_worker(key, 1)
 
@@ -100,12 +102,12 @@ def test_copy_rechecks_selected_source_before_worker_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app, directory = sources(tmp_path, monkeypatch)
-    result = call(tmp_path, "models", "scan", str(directory))
-    choice = result["variants"][0]
-    request = Request("models.copy", str(directory), (("variants", canonical([choice["key"]])),))
-    review = preview(app, request)
-    key = approve(app, review, "copy")
-    (directory / choice["files"][0]["name"]).write_bytes(gguf("changed"))
+    models = app.materials(app.store.identity()).models
+    selected = models.inspect(directory).variants[0]
+    keys = canonical([selection_key(selected)])
+    request = Request("models.copy", str(directory), (("variants", keys),))
+    key = admit_legacy_job(app, request, "copy")
+    (directory / selected.files[0].name).write_bytes(gguf("changed"))
 
     with pytest.raises(Problem) as error:
         app.run_worker(key, 1)
@@ -120,8 +122,7 @@ def test_reconcile_verifies_managed_copy_after_lost_publication_acknowledgment(
 ) -> None:
     app, directory = sources(tmp_path, monkeypatch)
     source = directory / "first.gguf"
-    review = preview(app, Request("models.copy", str(source)))
-    key = approve(app, review, "interrupted-copy")
+    key = admit_legacy_job(app, Request("models.copy", str(source)), "interrupted-copy")
     controls = app.operations(job_id=key)
 
     def lose_acknowledgment(step: Step, intent: str) -> Options:
@@ -138,3 +139,29 @@ def test_reconcile_verifies_managed_copy_after_lost_publication_acknowledgment(
     (copy,) = app.materials(app.store.identity()).models.catalog.list(Kind.ARTIFACT)
     assert copy.ownership
     assert not app.observe(Workspace.MODELS).rows
+
+
+def test_retry_registers_legacy_copy_using_the_completed_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, directory = sources(tmp_path, monkeypatch)
+    source = directory / "first.gguf"
+    key = admit_legacy_job(app, Request("models.copy", str(source)), "copy")
+    controls = app.operations(job_id=key, spawn=lambda *_: None)
+
+    def fail_registration(step: Step, intent: str) -> Options:
+        if step.kind == "register-cache":
+            raise Problem(Reason.FAILED, "Registration failed before publication")
+        return controls.perform(step, intent)
+
+    failed = replace(controls, perform=fail_registration).run(key, 1)
+    assert failed.state == JobState.FAILED
+    recovery = app.operations(spawn=lambda *_: None)
+    review = recovery.retry_failed(key, failed.revision)
+    receipt = recovery.approve(review, "retry")
+
+    assert isinstance(receipt, Receipt)
+    assert [step.kind for step in review.steps] == ["register-cache"]
+    assert app.run_worker(receipt.job_id, 1).state == JobState.SUCCEEDED
+    assert app.observe(Workspace.MODELS).rows
+    assert source.read_bytes() == gguf("first")

@@ -9,7 +9,8 @@ from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from tests.adapters.strata.fixture import DENSE_PREFIX, TENSORS, Tensor, gguf
 from tests.instances.external import DEVICE, External, Hardware
-from tests.instances.test_runtime import approve, install, preview
+from tests.instances.test_runtime import install, preview
+from tests.models.legacy import admit_legacy_job
 
 
 def _assert_prepare_blocked(tmp_path: Path, source: bytes) -> None:
@@ -18,7 +19,7 @@ def _assert_prepare_blocked(tmp_path: Path, source: bytes) -> None:
     store = app.store.initialize()
     path = tmp_path / "model.gguf"
     path.write_bytes(source)
-    key = approve(app, preview(app, Request("models.add", str(path))), "register")
+    key = admit_legacy_job(app, Request("models.add", str(path)), "register")
     assert app.run_worker(key, 1).state == JobState.SUCCEEDED
     catalog = app.materials(store).models.catalog
     (variant,) = catalog.list(Kind.VARIANT)

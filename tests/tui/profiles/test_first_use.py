@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shlex
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -8,15 +9,14 @@ from types import SimpleNamespace
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Input, SelectionList, Static
+from textual.widgets import Input, Static
 
 from llm_recipes.adapters import strata
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import Job, JobState, Request, Workspace
-from llm_recipes.application.models.registration import selection_key
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher, launcher
-from llm_recipes.domain.contracts import Review, canonical
+from llm_recipes.domain.contracts import Review
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.reviews.view import ReviewScreen
 from tests.adapters.strata.fixture import gguf
@@ -28,7 +28,7 @@ from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import activate, settle
 from tests.tui.profiles.test_editor import select, ui
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
-from tests.tui.waits import wait_for_profile
+from tests.tui.waits import wait_for_profile, wait_until
 
 
 async def capture(app: LauncherApp, pilot: Pilot[None], directory: Path | None, stage: str) -> None:
@@ -84,32 +84,33 @@ async def register_model(
     backend: Launcher, app: LauncherApp, pilot: Pilot[None], pointer: bool, source: Path
 ) -> str:
     source.write_bytes(gguf())
-    models = backend.materials(backend.store.identity()).models
-    (variant,) = models.inspect(source).variants
-    await pilot.press("ctrl+l")
+    await pilot.press("alt+i")
     await settle(pilot)
-    assert app.screen.id == "discover"
-    app.screen.query_one(Input).value = str(source)
-    await settle(pilot)
-    await activate(pilot, pointer, "#discover-scan", "enter")
-    choices = app.screen.query_one(SelectionList)
-    assert choices.has_focus
-    assert not choices.selected
-    await pilot.press("space")
-    assert choices.selected == [selection_key(variant)]
-    await activate(pilot, pointer, "#discover-reference", "ctrl+e")
-    review = reviewed(app, "models.add")
+    dialog = app.screen
+    assert dialog.id == "import_gguf"
+    dialog.query_one(Input).value = shlex.quote(str(source))
+    await pilot.press("enter")
+    await wait_until(pilot, lambda: "Choose a transfer mode" in rendered(app), "GGUF review")
     assert source.name in rendered(app)
-    assert dict(review.facts)["ownership"] == "external"
-    assert dict(review.steps[-1].inputs)["variants"] == canonical(choices.selected)
-    await approve_and_finish(backend, pilot, pointer, "reference", review)
-    (model,) = backend.observe(Workspace.MODELS).rows
-    assert dict(model.details)["ownership"] == "external"
+    assert not backend.jobs.recent()
+
+    button = dialog.query_one("#import_gguf-symlink")
+    if pointer:
+        assert await pilot.click(button)
+    else:
+        button.focus()
+        await pilot.press("enter")
+    await wait_until(pilot, lambda: "Queued" in rendered(app), "queued import")
+    (job,) = backend.jobs.recent()
+    assert job.review.operation == "models.import"
+    assert dict(job.review.facts)["mode"] == "symlink"
+    finished = await asyncio.to_thread(backend.run_worker, job.id, job.revision)
+    assert finished.state == JobState.SUCCEEDED, finished.progress
+    await wait_until(pilot, lambda: "Succeeded" in rendered(app), "completed import")
+    assert source.exists()
     await pilot.press("escape")
     await settle(pilot)
-    assert app.screen.id == "discover"
-    await pilot.press("escape")
-    await settle(pilot)
+    models = backend.materials(backend.store.identity()).models
     (registered,) = models.catalog.list(Kind.VARIANT)
     return registered.id
 

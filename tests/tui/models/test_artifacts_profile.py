@@ -13,7 +13,8 @@ from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.workspaces.models import Artifacts
 from tests.adapters.strata.fixture import gguf
 from tests.instances.external import External, Hardware
-from tests.instances.test_runtime import approve, install, preview
+from tests.instances.test_runtime import install
+from tests.models.legacy import admit_legacy_job
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import select, ui
 from tests.tui.waits import wait_until
@@ -33,7 +34,7 @@ def test_artifacts_refreshes_selected_variant_consumers_after_profile_save(
     root.mkdir()
     for name in ("first.gguf", "second.gguf"):
         (root / name).write_bytes(gguf())
-    job = approve(backend, preview(backend, Request("models.add", str(root))), "register")
+    job = admit_legacy_job(backend, Request("models.add", str(root)), "register")
     assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
     jobs = backend.jobs.recent()
     app = ui(backend)

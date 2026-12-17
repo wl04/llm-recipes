@@ -12,6 +12,7 @@ from llm_recipes.application.models.importing import TRANSFER, import_request, r
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from tests.models.fixtures import gguf
+from tests.models.legacy import admit_legacy_job
 
 
 @pytest.mark.parametrize("mode", ["move", "copy", "symlink", "hard-link"])
@@ -114,10 +115,8 @@ def test_import_refuses_to_change_a_registered_file(tmp_path: Path, mode: str) -
     source = tmp_path / "summit.gguf"
     source.write_bytes(gguf("tiny"))
     operations = backend.operations(spawn=lambda *_: None)
-    old = operations.preview(Request("models.add", str(source)), backend.observe(Workspace.MODELS))
-    receipt = operations.approve(old, str(uuid4()))
-    assert isinstance(receipt, Receipt)
-    assert backend.run_worker(receipt.job_id, 1).state == JobState.SUCCEEDED
+    old = admit_legacy_job(backend, Request("models.add", str(source)), str(uuid4()))
+    assert backend.run_worker(old, 1).state == JobState.SUCCEEDED
 
     current = operations.preview(import_request((source,), mode), backend.observe(Workspace.MODELS))
 

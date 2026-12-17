@@ -22,6 +22,7 @@ from llm_recipes.tui.navigation.registry import ACTIONS, edges
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from tests.models.fixtures import gguf
+from tests.models.legacy import legacy_review
 from tests.preparation.fixtures import Engine
 from tests.preparation.test_execution import admit, start
 from tests.tui.shell.test_shell import rendered
@@ -102,9 +103,7 @@ def test_resume_runs_one_effect_when_cli_tui_and_delayed_worker_compete(
     backend.store.initialize()
     source = tmp_path / "test.gguf"
     source.write_bytes(gguf("tiny"))
-    review = backend.operations().preview(
-        Request("models.add", str(source)), backend.observe(Workspace.MODELS)
-    )
+    review = legacy_review(backend, Request("models.add", str(source)))
     receipt = backend.jobs.admit(review, "one")
     gate = Barrier(3, timeout=8)
     outcomes: list[JobState] = []

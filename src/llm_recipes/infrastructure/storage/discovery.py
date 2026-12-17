@@ -71,6 +71,7 @@ def _read(
     external: bool,
     mtp_files: dict[str, bytes] | None = None,
     checksum: bool = True,
+    allow_gguf: bool = True,
 ) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
     target = _target(path)
     before = target.lstat()
@@ -86,6 +87,12 @@ def _read(
             raise Problem(Reason.CHANGED, "Model file changed before opening")
         if external:
             require_external(fd)
+        if not allow_gguf:
+            if name.lower().endswith(".gguf") or stream.read(4) == b"GGUF":
+                raise Problem(
+                    Reason.UNSUPPORTED, "Use Import GGUF or models import for local GGUF files"
+                )
+            stream.seek(0)
         if mtp_files is not None:
             header = None
             if name in _MTP:
@@ -219,6 +226,7 @@ def _assemble(
     external: bool = True,
     mtp: MTPReader | None = None,
     checksum: bool = True,
+    allow_gguf: bool = True,
 ) -> Discovery:
     variants: list[Variant] = []
     reports: dict[ModelFile, Reported] = {}
@@ -247,6 +255,7 @@ def _assemble(
             external=external,
             mtp_files=mtp_bytes if tensor else None,
             checksum=checksum,
+            allow_gguf=allow_gguf,
         )
         if not result:
             continue
@@ -351,12 +360,14 @@ def inspect_local(source: Path, *, mtp: MTPReader | None = None) -> Scan:
     return discover_local(source, mtp=mtp).scan
 
 
-def discover_local(source: Path, *, mtp: MTPReader | None = None) -> Discovery:
+def discover_local(
+    source: Path, *, mtp: MTPReader | None = None, allow_gguf: bool = True
+) -> Discovery:
     try:
         if not source.is_absolute() or source.resolve(strict=True) != source or source == Path("/"):
             raise Problem(Reason.INVALID, "Select a canonical local model path")
         if not source.is_dir():
-            return _assemble(source, [(source, source.name)])
+            return _assemble(source, [(source, source.name)], allow_gguf=allow_gguf)
         before = source.stat()
         paths: list[Path] = []
         for entry in source.iterdir():
@@ -374,7 +385,7 @@ def discover_local(source: Path, *, mtp: MTPReader | None = None) -> Discovery:
                 if len(paths) >= 4096 or not re.fullmatch(r"mtp\.[\w.-]+\.bin", entry.name):
                     raise invalid()
                 paths.append(entry)
-        scan = _assemble(source, [(p, p.name) for p in paths], mtp=mtp)
+        scan = _assemble(source, [(p, p.name) for p in paths], mtp=mtp, allow_gguf=allow_gguf)
         if tensor_stat is not None and tensor_root.lstat().st_ctime_ns != tensor_stat.st_ctime_ns:
             raise Problem(Reason.CHANGED, "Tensor directory changed during inspection")
         after = source.stat()

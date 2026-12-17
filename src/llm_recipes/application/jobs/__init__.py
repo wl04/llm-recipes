@@ -41,7 +41,7 @@ class Submissions(Protocol):
 @dataclass(frozen=True)
 class Admission:
     journal: Submissions
-    revalidate: Callable[[Review], Review]
+    revalidate: Callable[[Review, Job | None], Review]
     spawn: Callable[[str, int], None]
     verify_import: Callable[[Job], None] | None = None
 
@@ -55,7 +55,7 @@ class Admission:
         if previous := self._existing(review, submission_id):
             return previous
         try:
-            fresh = self.revalidate(review)
+            fresh = self.revalidate(review, None)
         except Problem:
             if previous := self._existing(review, submission_id):
                 return previous
@@ -82,7 +82,7 @@ class Admission:
             if job.review.operation == IMPORT and job.started_at is not None:
                 verify_resumed_import(job, self.verify_import)
             else:
-                self.revalidate(job.review).require(job.review.store, job.review.digest)
+                self.revalidate(job.review, job).require(job.review.store, job.review.digest)
         except Problem:
             if (latest := self.journal.inspect_job(job_id)).revision != revision:
                 return latest

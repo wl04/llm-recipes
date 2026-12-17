@@ -5,6 +5,7 @@ import pytest
 
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
+from llm_recipes.application.models.importing import import_request
 from llm_recipes.application.preparation.assessment import Selection
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.bootstrap import launcher
@@ -34,7 +35,7 @@ def test_select_binds_verified_registered_files_and_rejects_drift_before_estimat
     store = app.store.initialize()
     ops = app.operations(spawn=lambda *_: None)
     for scope, intent in (
-        (Workspace.MODELS, Request("models.add", str(model))),
+        (Workspace.MODELS, import_request((model,), "symlink")),
         (Workspace.RUNTIMES, Request("runtimes.install", str(directory), (("digest", pin),))),
     ):
         review = ops.preview(intent, app.observe(scope))

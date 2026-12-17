@@ -55,7 +55,7 @@ def _inspect(models: Models, path: Path, remote: bool) -> Discovery:
         raise Problem(Reason.INVALID, "Enter an absolute local path")
     if remote:
         return models.manifest(path)
-    local = models.discover(path)
+    local = models.discover_non_gguf(path)
     scan = local.scan
     if scan.source != str(path):
         raise Problem(Reason.CHANGED, "Source changed. Inspect again.")
@@ -112,7 +112,7 @@ class Discover(Inspection[Discovery]):
             yield Static(
                 "Local manifest for public HTTPS files / Enter: inspect metadata only"
                 if self.remote
-                else "File, directory or cache snapshot / Enter: inspect / Space: check"
+                else "Non-GGUF file, directory or cache snapshot / GGUF: use Import GGUF"
             )
             yield self.path
             yield self.variants

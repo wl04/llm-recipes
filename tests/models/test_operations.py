@@ -12,7 +12,54 @@ from llm_recipes.bootstrap import launcher
 from llm_recipes.cli import main
 from llm_recipes.domain.contracts import Problem, Reason, Review, canonical
 from llm_recipes.infrastructure.database.catalog import Catalog
-from tests.models.fixtures import gguf
+from tests.models.fixtures import gguf, safetensors
+from tests.models.legacy import legacy_review
+
+
+@pytest.mark.parametrize("action", ["add", "copy", "scan"])
+@pytest.mark.parametrize("folder", [False, True])
+def test_legacy_model_command_refuses_gguf_without_hashing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+    folder: bool,
+) -> None:
+    authority = tmp_path / "authority"
+    app = launcher(None, True, authority=authority)
+    app.store.initialize()
+    source = tmp_path / "incoming"
+    source.mkdir()
+    weights = source / "weights.bin"
+    weights.write_bytes(gguf("tiny"))
+    monkeypatch.setattr("hashlib.file_digest", lambda *_: pytest.fail("Hashed GGUF weights"))
+
+    status = main(
+        ["--offline", "--json", "models", action, str(source if folder else weights)],
+        authority=authority,
+    )
+
+    result = json.loads(capsys.readouterr().out)["error"]
+    assert status == 3
+    assert result["reason"] == Reason.UNSUPPORTED
+    assert "models import" in result["detail"]
+    assert not app.jobs.recent()
+    assert weights.is_file()
+
+
+def test_approve_rejects_legacy_gguf_review_when_no_job_was_admitted(tmp_path: Path) -> None:
+    app = launcher(None, True, authority=tmp_path / "authority")
+    app.store.initialize()
+    source = tmp_path / "weights.gguf"
+    source.write_bytes(gguf("tiny"))
+    review = legacy_review(app, Request("models.copy", str(source)))
+    operations = app.operations(spawn=lambda *_: pytest.fail("unexpected spawn"))
+
+    with pytest.raises(Problem, match="models import") as error:
+        operations.approve(review, "new")
+
+    assert error.value.reason == Reason.UNSUPPORTED
+    assert operations.inspect_submission("new") is None
 
 
 def test_preview_rejects_duplicate_display_names_in_one_request(tmp_path: Path) -> None:
@@ -29,15 +76,15 @@ def test_preview_rejects_duplicate_display_names_in_one_request(tmp_path: Path) 
 
 
 def test_preview_detects_replaced_model_without_registration(tmp_path: Path) -> None:
-    source = tmp_path / "weights"
-    source.write_bytes(gguf("tiny"))
+    source = tmp_path / "weights.safetensors"
+    source.write_bytes(safetensors("tiny"))
     app = launcher(None, True, authority=tmp_path / "fixed")
     store = app.store.initialize()
     ops = app.operations(spawn=lambda *_: pytest.fail("unexpected spawn"))
     review = ops.preview(
         Request("models.add", str(source), offline=True), app.observe(Workspace.MODELS)
     )
-    source.write_bytes(gguf("changed"))
+    source.write_bytes(safetensors("changed"))
 
     changed = ops.approve(review, "request")
 
@@ -53,11 +100,8 @@ def test_register_persists_exact_external_variants_and_exposes_drift(tmp_path: P
     app = launcher(None, True, authority=tmp_path / "fixed")
     identity = app.store.initialize()
     ops = app.operations(spawn=lambda *_: None)
-    review = ops.preview(
-        Request("models.add", str(source), offline=True), app.observe(Workspace.MODELS)
-    )
-    receipt = ops.approve(review, "one")
-    assert isinstance(receipt, Receipt)
+    review = legacy_review(app, Request("models.add", str(source)))
+    receipt = app.jobs.admit(review, "one")
 
     final = app.run_worker(receipt.job_id, 1)
 
@@ -84,7 +128,7 @@ def test_register_persists_exact_external_variants_and_exposes_drift(tmp_path: P
 
 
 def test_cli_resume_starts_detached_child_with_exact_approved_local_input(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     authority = tmp_path / "fixed"
     app = launcher(None, True, authority=authority)
@@ -101,12 +145,7 @@ def test_cli_resume_starts_detached_child_with_exact_approved_local_input(
     source = tmp_path / "weights"
     source.write_bytes(gguf("tiny"))
     args = ["--offline", "--json", "models", "add", str(source)]
-    assert main(args, authority=authority) == 0
-    preview = json.loads(capsys.readouterr().out)["result"]
-    review = app.operations().preview(
-        Request("models.add", str(source), offline=True), app.observe(Workspace.MODELS)
-    )
-    assert preview["digest"] == review.digest
+    review = legacy_review(app, Request("models.add", str(source)))
     receipt = app.jobs.admit(review, "recover")
 
     assert main(["--offline", "--json", "jobs", "resume", receipt.job_id], authority=authority) == 0

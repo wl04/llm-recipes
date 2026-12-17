@@ -14,6 +14,7 @@ from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.jobs import Jobs
 from tests.models.fixtures import gguf
+from tests.models.legacy import admit_legacy_job, legacy_review
 from tests.models.test_downloads import URL, Transfer
 
 
@@ -198,10 +199,8 @@ def test_acquire_keeps_registered_external_partial_unmodified(
     assert len(content) == pin.size
     foreign.write_bytes(content)
     foreign.chmod(0o600)
-    ops = app.operations(spawn=lambda *_: None)
-    review = ops.preview(Request("models.add", str(foreign)), app.observe(Workspace.MODELS))
-    job = app.jobs.admit(review, "external")
-    assert app.run_worker(job.job_id, 1).state == JobState.SUCCEEDED
+    job_id = admit_legacy_job(app, Request("models.add", str(foreign)), "external")
+    assert app.run_worker(job_id, 1).state == JobState.SUCCEEDED
 
     receipt = submit(app, path, "download")
     result = app.run_worker(receipt.job_id, 1)
@@ -260,9 +259,7 @@ def test_reconcile_confirms_committed_registration_after_rename_and_source_loss(
         selected = tmp_path / "model"
         selected.write_bytes(transfer.body)
         options = (("display_name", name),) if name is not None else ()
-        review = app.operations().preview(
-            Request("models.add", str(selected), options), app.observe(Workspace.MODELS)
-        )
+        review = legacy_review(app, Request("models.add", str(selected), options))
         receipt = app.jobs.admit(review, "register")
     publish = Catalog.publish
 

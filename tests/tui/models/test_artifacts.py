@@ -6,13 +6,15 @@ from textual.widgets import Input
 
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import JobState, Request, Snapshot, Workspace
+from llm_recipes.application.models.importing import import_request
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import Dialog
-from llm_recipes.tui.workspaces.models import Artifacts, Discover
+from llm_recipes.tui.workspaces.models import Artifacts
 from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf
+from tests.models.legacy import admit_legacy_job
 from tests.tui.instances.test_managed import settle
 from tests.tui.models.test_discover import setup_models
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
@@ -23,7 +25,7 @@ def _registered_variants(backend: Launcher, root: Path) -> Snapshot:
     root.mkdir()
     for name in ("one", "two"):
         (root / name).write_bytes(gguf(name))
-    job = approve(backend, preview(backend, Request("models.add", str(root))), "add")
+    job = admit_legacy_job(backend, Request("models.add", str(root)), "add")
     assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
     return backend.observe(Workspace.MODELS)
 
@@ -182,14 +184,20 @@ def test_artifacts_shows_variant_picker_and_selected_files_at_breakpoints(
     asyncio.run(exercise())
 
 
-def test_artifacts_retains_registration_and_shows_repair_after_shard_change(tmp_path: Path) -> None:
+@pytest.mark.parametrize("imported", [False, True])
+def test_artifacts_directs_to_import_after_shard_change(tmp_path: Path, imported: bool) -> None:
     backend, models, ui = setup_models(tmp_path)
     root = tmp_path / "local"
     root.mkdir()
-    first = root / "first.gguf"
+    first = root / "model-00001-of-00002.gguf"
+    second = root / "model-00002-of-00002.gguf"
     first.write_bytes(gguf("tiny", count=2))
-    (root / "next.gguf").write_bytes(gguf("tiny", count=2, shard=1, tensor="v"))
-    job = approve(backend, preview(backend, Request("models.add", str(root))), "add")
+    second.write_bytes(gguf("tiny", count=2, shard=1, tensor="v"))
+    if imported:
+        review = preview(backend, import_request((root,), "symlink"))
+        job = approve(backend, review, "import")
+    else:
+        job = admit_legacy_job(backend, Request("models.add", str(root)), "add")
     assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
     (variant,) = models.catalog.list(Kind.VARIANT)
     models.catalog.publish(
@@ -217,7 +225,7 @@ def test_artifacts_retains_registration_and_shows_repair_after_shard_change(tmp_
             await ui.push_screen(dialog)
             await settle(pilot)
             assert "Not verified" in rendered(ui)
-            for label in ("chat", "code", "draft", "packed", "first.gguf", "next.gguf", "external"):
+            for label in ("chat", "code", "draft", "packed", first.name, second.name):
                 assert label in str(dialog.body.content)
             await pilot.press("f")
             await settle(pilot)
@@ -226,12 +234,12 @@ def test_artifacts_retains_registration_and_shows_repair_after_shard_change(tmp_
             await pilot.press("f")
             await settle(pilot)
             assert "Verification failed" in rendered(ui)
-            assert "first.gguf" in str(dialog.body.content)
+            assert first.name in str(dialog.body.content)
             await pilot.press("e")
             await settle(pilot)
-            assert isinstance(ui.screen, Discover)
-            assert ui.screen.query_one(Input).value == str(root)
-            assert not ui.screen.query_one("#discover-reference").display
+            assert ui.screen is dialog
+            assert "Import GGUF" in str(dialog.body.content)
+            assert not dialog.query_one("#artifacts-repair").display
             assert first.read_bytes() == gguf("changed")
             assert len(backend.jobs.recent()) == 1
 
