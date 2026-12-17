@@ -59,6 +59,8 @@ The CPU gate builds and installs a wheel outside the checkout. Set `LLM_RECIPES_
 
 Start with the [architecture](docs/architecture/launcher.md), [runtime contracts](docs/architecture/runtimes.md) and [terminal interaction](docs/architecture/terminal.md). See the [project instructions](docs/project-instructions.md) for checks and [GitHub Issues](https://github.com/wl04/llm-recipes/issues) for open work. The [legacy-final tag](https://github.com/wl04/llm-recipes/tree/legacy-final) preserves the pre-redesign source for reference only.
 
+Use the [launcher redesign agent cheatsheet](docs/ui/agent-cheatsheet.md) to start a task, request a review or hand off work to a fresh session.
+
 ## License
 
 `llm-recipes` is licensed under the [MIT License](LICENSE). Third-party runtimes, model weights and tools have their own licenses.
