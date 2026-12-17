@@ -61,6 +61,20 @@ Start with the [architecture](docs/architecture/launcher.md), [runtime contracts
 
 Use the [launcher redesign agent cheatsheet](docs/ui/agent-cheatsheet.md) to start a task, request a review or hand off work to a fresh session.
 
+### Reset a development installation
+
+**Destructive: use only for disposable launcher data.** Back up anything you need, including models imported with **Move**. Close the launcher and finish or reconcile its Jobs. Stop any launcher-managed instances before erasing the store. Do not move or mount any of the listed directories while the script runs.
+
+From the upstream `main` checkout on Linux, run as your normal user. Use Python 3.11 or later for `python3` and unset `LLM_RECIPES_DATA` if it is set.
+
+```bash
+git pull --ff-only origin main && bash scripts/reset-launcher.sh
+```
+
+[The reset script](scripts/reset-launcher.sh) lists the directories and requires `DELETE` before making changes. It uninstalls the `uv tool` launcher, removes its XDG config, state, data, and cache and the account authority, and installs the checked-out `origin/main` commit with Python 3.14. If it reports a registered custom data directory, review that directory and rerun with its absolute path as the only argument. The reset does not remove Docker images, containers, or build cache, and does not support managed release kits.
+
+If the reset refuses a missing or invalid store registration, keep the files intact and inspect the store before attempting cleanup.
+
 ## License
 
 `llm-recipes` is licensed under the [MIT License](LICENSE). Third-party runtimes, model weights and tools have their own licenses.
