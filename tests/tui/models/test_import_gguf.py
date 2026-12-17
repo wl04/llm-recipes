@@ -39,12 +39,14 @@ async def wait_for_text(pilot: Pilot[None], text: str) -> None:
 
 def test_import_model_displays_snapshot_modes_without_admitting_a_job(tmp_path: Path) -> None:
     backend, ui = setup_import(tmp_path)
-    snapshot = tmp_path / "snapshots" / ("a" * 40)
+    cache = tmp_path / ("models--example--" + "m" * 120)
+    snapshot = cache / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents=True)
-    blob = tmp_path / "blobs" / ("b" * 40)
+    blob = cache / "blobs" / ("b" * 40)
     blob.parent.mkdir()
     blob.write_bytes(gguf("tiny"))
-    (snapshot / "logical.gguf").symlink_to(Path("../../blobs") / blob.name)
+    logical = snapshot / "logical.gguf"
+    logical.symlink_to(Path("../../blobs") / blob.name)
 
     async def exercise() -> None:
         async with ui.run_test(size=(160, 53)) as pilot:
@@ -59,10 +61,11 @@ def test_import_model_displays_snapshot_modes_without_admitting_a_job(tmp_path: 
             assert not screen.query_one("#import_gguf-copy", ActionButton).disabled
             assert not screen.query_one("#import_gguf-symlink", ActionButton).disabled
             assert screen.query_one("#import_gguf-hard_link", ActionButton).disabled
-            text = rendered(ui)
+            text = rendered(ui).replace("\n", "")
             assert "Pinned snapshot imports require Copy or Symlink" in text
-            assert "logical.gguf" in text
+            assert str(logical) in text
             assert "Pinned cache blob:" in text
+            assert str(blob) in text
             assert not backend.jobs.recent()
 
     asyncio.run(exercise())
