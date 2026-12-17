@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import BinaryIO, Never
 
@@ -73,6 +74,46 @@ def test_import_discovery_rejects_directory_in_explicit_file_set(tmp_path: Path)
 
     with pytest.raises(Problem, match="Select distinct model files"):
         discover_import((model, directory))
+
+
+def test_import_discovery_excludes_empty_rad_without_hiding_neighbor(tmp_path: Path) -> None:
+    (tmp_path / "good.gguf").write_bytes(gguf("tiny"))
+    incomplete = tmp_path / "unfinished.rad"
+    incomplete.touch()
+
+    result = discover_import((tmp_path,))
+
+    (variant,) = result.scan.variants
+    assert variant.files[0].name == "good.gguf"
+    (exclusion,) = result.scan.blockers
+    assert exclusion.startswith("Invalid RAD candidate unfinished.rad:")
+    with pytest.raises(Problem) as refused:
+        discover_import((incomplete,))
+    assert refused.value.reason == Reason.INVALID
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"), [(PermissionError, Reason.DENIED), (OSError, Reason.UNAVAILABLE)]
+)
+def test_import_discovery_reports_access_failure_when_rad_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[OSError], reason: Reason
+) -> None:
+    (tmp_path / "good.gguf").write_bytes(gguf("tiny"))
+    rad = tmp_path / "source.rad"
+    rad.write_bytes(b"synthetic")
+    open_file = os.open
+
+    def inaccessible(path: Path, flags: int) -> int:
+        if path == rad:
+            raise failure("Synthetic storage failure")
+        return open_file(path, flags)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", inaccessible)
+        with pytest.raises(Problem) as refused:
+            discover_import((tmp_path,))
+
+    assert refused.value.reason == reason
 
 
 @pytest.mark.parametrize("has_safetensors", [False, True])

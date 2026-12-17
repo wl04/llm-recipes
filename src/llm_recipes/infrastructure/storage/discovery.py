@@ -561,6 +561,9 @@ def discover_import(
                 if error.reason == Reason.BLOCKED:
                     blockers.append(error.detail)
                     continue
+                if folder and expected_format == "rad" and error.reason == Reason.INVALID:
+                    blockers.append(f"Invalid RAD candidate {members[0][1]}: {error.detail}")
+                    continue
                 if not (folder and is_safe and variants and error.reason == Reason.INVALID):
                     raise
                 blockers.append(f"Invalid SafeTensors candidate: {error.detail}")
