@@ -132,12 +132,19 @@ def _probe(window: Maintenance, state: Pointer, path: Path) -> None:
                 raise Problem(Reason.CHANGED, "Installed database contract differs from manifest")
 
 
-def _check_schema(version: int, *clients: Release | None) -> None:
+def _check_schema(window: Maintenance, *clients: Release | None) -> None:
+    version, min_writer = window.version, window.min_writer
     for client in clients:
-        if client is not None and (
-            not client.minimum <= version <= client.maximum or client.writer > version
-        ):
+        if client is None:
+            continue
+        if not client.minimum <= version <= client.maximum or client.writer > version:
             raise Problem(Reason.UNSUPPORTED, "Launcher versions lack a shared schema range")
+        if client.writer < min_writer:
+            raise Problem(
+                Reason.UNSUPPORTED,
+                f"Launcher {client.digest[:12]} declares writer {client.writer}; "
+                f"the store requires writer {min_writer}",
+            )
 
 
 def _switch(
@@ -145,9 +152,8 @@ def _switch(
 ) -> Status:
     store = window.store
     result = _status(store, state)
-    version = window.version
-    _check_schema(version, result.active, result.previous)
-    window.apply(version, lambda path: _probe(window, state, path))
+    _check_schema(window, result.active, result.previous)
+    window.apply(window.version, lambda path: _probe(window, state, path))
     if _existing(store, window.identity) != old or _status(store, state) != result:
         raise Problem(Reason.CHANGED, "Activation inputs changed")
     staged = store.authority / f".activation-{uuid4().hex}"
@@ -200,7 +206,7 @@ def install(
             expected,
             root,
             uv,
-            authorize=lambda active: _check_schema(window.version, active, previous),
+            authorize=lambda active: _check_schema(window, active, previous),
         )
         active = Selection(root.name, expected, _shim.proof(root, expected))
         if old:

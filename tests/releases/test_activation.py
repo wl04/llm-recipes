@@ -16,6 +16,8 @@ from llm_recipes.infrastructure.database import Store
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.infrastructure.releases import activation
+from llm_recipes.infrastructure.releases._shim import Selection
+from llm_recipes.infrastructure.releases.distribution import Release
 from tests.releases import _distribution as fixture
 
 SCHEMA = """MIN_SCHEMA = 3
@@ -293,6 +295,71 @@ def test_install_refuses_legacy_kit_without_staging_or_switching(case: Case) -> 
     assert case.store.path.read_bytes() == live
     assert activation.status(case.store).active.digest == active
     assert case.run() == "fresh 3 0 1"
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_install_refuses_insufficient_declared_writer_without_staging(
+    case: Case, upgrade: bool
+) -> None:
+    active = case.install(*case.release("active")) if upgrade else ""
+    schema = SCHEMA.replace("MIN_SCHEMA = 3", "MIN_SCHEMA = 1").replace(
+        "WRITER_SCHEMA = 3", "WRITER_SCHEMA = 2"
+    )
+    source, _ = case.release("readable", schema=schema)
+    digest = fixture.manifest(source, minimum=1, maximum=3, writer=2)
+    pointer = case.store.authority / "activation.json"
+    paths = [case.store.path, case.store.registration]
+    if upgrade:
+        paths.extend((pointer, case.entry))
+    files = {path: path.read_bytes() for path in paths}
+    authority = set(case.store.authority.iterdir())
+
+    with pytest.raises(Problem) as refused:
+        case.install(source, digest, current=active)
+
+    assert set(case.store.authority.iterdir()) == authority
+    assert refused.value.reason == Reason.UNSUPPORTED
+    assert "writer 2" in refused.value.detail
+    assert "writer 3" in refused.value.detail
+    assert {path: path.read_bytes() for path in files} == files
+    if upgrade:
+        assert activation.status(case.store).active.digest == active
+        assert case.run() == "active 3 0 1"
+    else:
+        assert not pointer.exists()
+        assert not case.entry.exists()
+
+
+@pytest.mark.parametrize("deficient", ["active", "previous"])
+def test_rollback_refuses_insufficient_declared_writer_without_backup(
+    case: Case, monkeypatch: pytest.MonkeyPatch, deficient: str
+) -> None:
+    previous = case.install(*case.release("first"))
+    source, digest = case.release("second")
+    active = case.install(source, digest, current=previous)
+    assert case.run("write") == "second 3 1 1"
+    paths = (case.store.path, case.store.registration, case.store.authority / "activation.json")
+    files = {path: path.read_bytes() for path in (*paths, case.entry)}
+    authority = set(case.store.authority.iterdir())
+    checked_release = activation._release
+    target = active if deficient == "active" else previous
+
+    def declared_release(store: Store, selection: Selection) -> Release:
+        release = checked_release(store, selection)
+        return replace(release, minimum=1, writer=2) if release.digest == target else release
+
+    with monkeypatch.context() as patch:
+        patch.setattr(activation, "_release", declared_release)
+        with pytest.raises(Problem) as refused:
+            activation.rollback(case.store, active, previous)
+
+    assert set(case.store.authority.iterdir()) == authority
+    assert refused.value.reason == Reason.UNSUPPORTED
+    assert "writer 2" in refused.value.detail
+    assert "writer 3" in refused.value.detail
+    assert {path: path.read_bytes() for path in files} == files
+    assert activation.status(case.store).active.digest == active
+    assert case.run() == "second 3 1 1"
 
 
 def test_install_refuses_conflicting_shim_and_unrelated_paths(case: Case) -> None:

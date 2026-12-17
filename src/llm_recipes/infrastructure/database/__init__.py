@@ -463,6 +463,10 @@ class Maintenance:
     def version(self) -> int:
         return int(self.db.execute("PRAGMA user_version").fetchone()[0])
 
+    @property
+    def min_writer(self) -> int:
+        return int(self.db.execute("SELECT min_writer FROM store").fetchone()[0])
+
     def _backup(self) -> Path:
         backup = self.store.authority / f"backup-{uuid4()}.sqlite3"
         backup.touch(mode=0o600, exist_ok=False)
