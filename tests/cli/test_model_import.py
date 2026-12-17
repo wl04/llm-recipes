@@ -219,6 +219,31 @@ def test_import_refuses_partial_approval_before_preview(
     assert not backend.approvals
 
 
+def test_import_keeps_json_missing_reason_when_registered_database_is_absent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority = tmp_path / "authority"
+    app = bootstrap.launcher(None, True, authority=authority)
+    app.store.initialize()
+    source = tmp_path / "untouched.gguf"
+    original = gguf("tiny")
+    source.write_bytes(original)
+    registration = app.store.registration.read_bytes()
+    app.store.path.unlink()
+
+    status = main(
+        ["--offline", "--json", "models", "import", str(source), "--dry-run"], authority=authority
+    )
+
+    assert status == 3
+    observed = error(capsys.readouterr().out)
+    assert observed["reason"] == Reason.MISSING
+    assert "Registered database is missing" in str(observed["detail"])
+    assert app.store.registration.read_bytes() == registration
+    assert not app.store.path.exists()
+    assert source.read_bytes() == original
+
+
 def test_import_shows_one_approval_prompt_when_neighbor_index_is_malformed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

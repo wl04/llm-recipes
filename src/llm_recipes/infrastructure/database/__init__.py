@@ -199,7 +199,7 @@ class Store:
             if exc.filename == str(self.path):
                 raise StoreRefusal(
                     StoreStatus.MISSING,
-                    Reason.UNAVAILABLE,
+                    Reason.MISSING,
                     "Registered database is missing",
                     "Check the registered mount. Do not initialize over the authority.",
                 ) from exc
@@ -412,7 +412,7 @@ class Store:
                 "error",
                 error.detail,
                 observed_at,
-                Reason.MISSING if status == StoreStatus.MISSING else error.reason,
+                error.reason,
                 expected,
                 f"Launcher schema {observed}" if observed is not None else "Schema not verified",
                 error.remedy or "Keep the state intact. Check the registered paths and authority.",
