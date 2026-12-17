@@ -1,19 +1,25 @@
 # Launcher redesign: agent cheatsheet
 
-Open a fresh agent in `wl04/llm-recipes` with read access to the repository and GitHub Issues. Copy **one** prompt below. [#43 → Delivery phases](https://github.com/wl04/llm-recipes/issues/43#delivery-phases) sets the order and approval checkpoints. For implementation, supply one child issue number. The agent reads the requirements and linked contracts; you do not need to paste them or the previous chat.
+Open a fresh agent in `wl04/llm-recipes` with read access to the repository and GitHub Issues. [#43 → Delivery phases](https://github.com/wl04/llm-recipes/issues/43#delivery-phases) sets the order and approval checkpoints. If you know the child issue, start with **Plan**. Otherwise use **Select** first. Copy one prompt at a time and replace `#44` with your child issue number.
 
 ## Pick a prompt
 
-**Choose the next task** if you are unsure what is ready:
+**Select the next task** if you are unsure what is ready:
 
 ```text
-Read docs/ui/agent-cheatsheet.md and follow Plan for #43. Recommend one ready task. Do not edit anything.
+Read docs/ui/agent-cheatsheet.md and follow Select for #43. Recommend one ready child issue and give me its planning prompt. Do not edit or publish anything.
 ```
 
-**Implement one issue.** Replace `#44` with the chosen child number. This example targets the queued build blocker.
+**Plan one issue** before making changes:
 
 ```text
-Read docs/ui/agent-cheatsheet.md and follow Implement for #44 under #43. After checks and independent review, give me the handoff.
+Read docs/ui/agent-cheatsheet.md and follow Plan for #44 under #43. Investigate the current behavior, challenge the issue's assumptions and propose an implementation plan. Do not edit files or publish anything. Stop for my approval.
+```
+
+**Approve and implement** only after reviewing the plan. In a fresh session, include the exact plan or a reference the agent can read.
+
+```text
+I approve the proposed plan for #44. Read docs/ui/agent-cheatsheet.md and follow Implement for that plan. Stop for my approval before materially changing the scope or design. After checks and independent review, give me the handoff.
 ```
 
 **Propose the shared design.** This can run alongside the blocker fix in a separate worktree.
@@ -37,10 +43,10 @@ Read docs/ui/agent-cheatsheet.md and follow Accept for #43. Audit the current ma
 **Resume work** instead of starting a second implementation. Paste the previous handoff after this prompt:
 
 ```text
-Read docs/ui/agent-cheatsheet.md. Verify the handoff below against Git, the live issue and any open PR. Reuse the task worktree only if it has no active writer. Continue the named task from the first unfinished step. Do not assume previous publication permissions carry over.
+Read docs/ui/agent-cheatsheet.md. Verify the handoff against Git, the live issue and any open PR. Confirm the exact plan, approval and agreed deviations before resuming implementation. If unclear, stop and ask. Reuse the task worktree only if it has no active writer. Continue from the first unfinished step. Do not assume previous publication permissions carry over.
 ```
 
-**Optional publication permission.** Append only to the integration lead's prompt. Delegated workers return their handoff and never push.
+**Optional publication permission.** Append only to the integration lead's implementation prompt. Delegated workers return their handoff and never push.
 
 ```text
 As integration lead, after checks and independent review pass, you may commit, push only this task branch and open a PR against main. Reference #43 and the child. Do not merge, close issues or publish a release.
@@ -52,9 +58,21 @@ Read the [project instructions](../project-instructions.md), [launcher](../archi
 
 Use a task worktree under `~/Dev/worktrees` for edits. Keep one writer per worktree. Default to local work only. Do not change GitHub, operate a workstation or use real credentials, installations, data roots, Docker or GPUs without explicit authorization. Keep simulated and installed evidence separate.
 
+### Select
+
+Return the current phase, one ready child issue, its dependencies, any active writer or overlapping PR, and the **Plan** prompt with the issue number filled in. If blocked, name the smallest decision or prerequisite that unblocks it.
+
 ### Plan
 
-Return the current phase, one ready issue, its dependencies, any active writer or overlapping PR, and the exact prompt to start it. If blocked, name the smallest decision or prerequisite that unblocks it. Do not infer design approval from a merged fix.
+Investigate one child issue without editing files or publishing. Keep the plan proportional to the risk. A few bullets in the conversation can be enough; no separate document is required.
+
+1. Trace the current operator journey in code and tests. Reproduce the problem with isolated CPU fixtures where feasible. Separate confirmed behavior from assumptions.
+2. Describe the proposed journey and observable acceptance criteria. Sketch the interaction if it helps the maintainer assess a UI change.
+3. Identify services and components to reuse. Compare alternatives where trade-offs matter. Recommend the simplest approach and justify any extra screen, abstraction or dependency.
+4. List the affected modules and contracts, dependencies, overlapping work and non-goals. Give the implementation steps in order.
+5. Specify which regression tests should fail first, then cover success, refusal, recovery and stale state. List required checks and any separate workstation validation.
+
+State risks and open decisions. **Stop for explicit maintainer approval of this plan.** Approval applies only to this child. It does not approve the shared design in phase 2A or authorize publication.
 
 ### Design
 
@@ -67,7 +85,7 @@ Demonstrate Tab order, pointer targets, primary action, Back, resize and no-colo
 
 ### Implement
 
-1. Confirm the child is ready and state its observable outcome. For shared redesign work, locate the approved design. For later workflows, reuse the accepted runtime example. Do not implement sibling issues implicitly.
+1. Verify the approved plan against the current child issue and code. If the plan or approval is missing, stop and ask. For shared redesign work, also verify phase 2A approval. For later workflows, reuse the accepted runtime example. Stay within the child issue and seek renewed approval before a material change to scope or design.
 2. Reproduce the problem with a failing test before changing behavior. Keep the CLI and TUI on shared typed services. Never execute displayed commands. Keep target, state, first blocker and next action together. Preserve approval, identity and recovery boundaries.
 3. Test keyboard and pointer at 80×24 and 120×30. Check visible controls, focus, Back, stale targets and actual effects. Follow the [acceptance matrix](../architecture/terminal.md#acceptance-matrix) and [project checks](../project-instructions.md#checks). Regenerate affected references through their generators. Run the full gate serially at integration.
 4. Inspect the diff and obtain fresh independent review. Include rendered evidence for UI changes. Use `Refs #43` and `Refs #N` while acceptance remains. Stop at the authorized boundary.
@@ -84,6 +102,7 @@ Follow both acceptance slices in #43. Start the runtime build with zero models. 
 
 ```text
 Issue and phase:
+Plan or accessible reference, approval status and approved deviations:
 Worktree, branch, tested revision and PR (if any):
 Completed behavior and evidence:
 Checks run, results and checks still pending:
