@@ -41,6 +41,8 @@ def test_compare_returns_foreground_remedy_without_requesting_credentials(
             assert not foreground
             if argv[0] == "/usr/bin/docker":
                 return Result(1, err="permission denied")
+            if argv == ("/usr/bin/sudo", "-V"):
+                return Result(0, "Sudo version 1.9.17p2\n")
             assert argv[:4] == ("/usr/bin/sudo", "-n", "-N", "--")
             return Result(1, err="sudo: a password is required")
 

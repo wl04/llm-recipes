@@ -26,6 +26,8 @@ class EngineHost(External):
     base_queries: int = 0
 
     def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        if argv == ("/usr/bin/sudo", "-V"):
+            return Result(0, "Sudo version 1.9.17p2\n")
         elevated = argv[0] == "/usr/bin/sudo"
         if elevated:
             argv = argv[4:]

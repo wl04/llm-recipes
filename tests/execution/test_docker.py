@@ -7,6 +7,8 @@ from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.docker import Docker
 from llm_recipes.infrastructure.processes import Result
 
+SUDO_VERSION = Result(0, "Sudo version 1.9.17p2\n")
+SUDO_RS_VERSION = Result(0, "sudo-rs 0.2.14-1ubuntu4.2\n")
 INFO = Result(0, "daemon-a 28.1.0\n")
 DENIED = Result(1, err="permission denied while trying to connect to the Docker daemon socket")
 PROMPT = Result(1, err="sudo: a password is required\n")
@@ -20,6 +22,7 @@ CACHED = ("/usr/bin/sudo", "-n", "-N", "--")
 class Script:
     def __init__(self, *results: Result) -> None:
         self.results = deque(results)
+        self.sudo_version = SUDO_VERSION
         self.commands: list[tuple[str, ...]] = []
         self.foreground: list[tuple[str, ...]] = []
 
@@ -27,6 +30,8 @@ class Script:
         self.commands.append(argv)
         if foreground:
             self.foreground.append(argv)
+        if argv == ("/usr/bin/sudo", "-V"):
+            return self.sudo_version
         return self.results.popleft()
 
 
@@ -63,7 +68,9 @@ def test_image_pins_cached_route_and_full_id_when_direct_denied() -> None:
 
     assert docker.image(engine, "runtime:latest") == IMAGE
     assert engine.route == "cached"
-    assert all(cmd[: len(PREFIX + CACHED)] == CACHED + PREFIX for cmd in run.commands[1:])
+    elevated = [cmd for cmd in run.commands if cmd[1] == "-n"]
+    assert len(elevated) == 4
+    assert all(cmd[: len(PREFIX + CACHED)] == CACHED + PREFIX for cmd in elevated)
     assert not run.foreground
 
 
@@ -75,7 +82,7 @@ def test_check_does_not_challenge_when_grant_absent() -> None:
 
     assert finding.reason == Reason.INTERACTIVE
     assert not run.foreground
-    assert run.commands[1][:4] == CACHED
+    assert run.commands[-1][:4] == CACHED
 
 
 def test_authenticate_only_challenges_after_rechecking_blocked_access() -> None:
@@ -85,6 +92,46 @@ def test_authenticate_only_challenges_after_rechecking_blocked_access() -> None:
 
     assert engine.route == "cached"
     assert run.foreground == [("/usr/bin/sudo", "-v")]
+
+
+def test_check_reports_foreground_authentication_when_sudo_rs_needs_a_grant() -> None:
+    run = Script(DENIED, Result(1, err="sudo: interactive authentication is required\n"))
+    run.sudo_version = SUDO_RS_VERSION
+    doctor = Doctor(lambda *_: (Docker(run).check(),))
+
+    (finding,) = doctor.diagnose("system")
+
+    assert finding.reason == Reason.INTERACTIVE
+    assert run.commands[-1][:3] == ("/usr/bin/sudo", "-n", "--")
+    assert not run.foreground
+
+
+def test_authenticate_refuses_sudo_policy_denial_without_challenge() -> None:
+    run = Script(DENIED, Result(1, err="sudo: user is not allowed to execute the command\n"))
+    run.sudo_version = SUDO_RS_VERSION
+
+    with pytest.raises(Problem) as error:
+        Docker(run).authenticate()
+
+    assert error.value.reason == Reason.DENIED
+    assert run.commands[-1][:3] == ("/usr/bin/sudo", "-n", "--")
+    assert not run.foreground
+
+
+def test_access_preserves_timestamp_when_system_switches_from_sudo_rs_to_traditional() -> None:
+    run = Script(DENIED, INFO, DENIED, PROMPT)
+    run.sudo_version = SUDO_RS_VERSION
+    docker = Docker(run)
+    assert docker.access().route == "cached"
+    assert run.commands[-1][:3] == ("/usr/bin/sudo", "-n", "--")
+    run.sudo_version = SUDO_VERSION
+
+    with pytest.raises(Problem) as error:
+        docker.access()
+
+    assert error.value.reason == Reason.INTERACTIVE
+    assert run.commands[-1][:4] == CACHED
+    assert not run.foreground
 
 
 def test_inventory_fails_without_retargeting_when_daemon_changes() -> None:

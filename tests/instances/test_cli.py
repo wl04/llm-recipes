@@ -140,9 +140,11 @@ def test_resume_rejects_stale_queued_revision_in_both_execution_modes(
     assert run.effects == before
 
 
+@pytest.mark.parametrize("sudo_rs", [False, True], ids=["sudo", "sudo-rs"])
 def test_resume_runs_queued_worker_in_foreground_when_grant_is_terminal_scoped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    sudo_rs: bool,
 ) -> None:
     from dataclasses import replace
 
@@ -152,15 +154,21 @@ def test_resume_runs_queued_worker_in_foreground_when_grant_is_terminal_scoped(
     run = External()
     app, profile = prepared(tmp_path, run)
     terminal = True
+    flags = ("-n", "--") if sudo_rs else ("-n", "-N", "--")
+    version = "sudo-rs 0.2.14-1ubuntu4.2" if sudo_rs else "Sudo version 1.9.17p2"
+    prompt = "interactive authentication is required" if sudo_rs else "a password is required"
 
     def runner(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
         assert not foreground
         if argv[0] == "/usr/bin/docker":
             return Result(1, err="permission denied")
-        assert argv[:4] == ("/usr/bin/sudo", "-n", "-N", "--")
+        if argv == ("/usr/bin/sudo", "-V"):
+            return Result(0, version)
+        prefix = ("/usr/bin/sudo", *flags)
+        assert argv[: len(prefix)] == prefix
         if not terminal:
-            return Result(1, err="sudo: a password is required")
-        return run(argv[4:])
+            return Result(1, err=f"sudo: {prompt}")
+        return run(argv[len(prefix) :])
 
     app = replace(app, docker=replace(app.docker, run=runner, long_run=runner))
     monkeypatch.setattr(bootstrap, "launcher", lambda *a, **kw: app)

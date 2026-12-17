@@ -17,7 +17,7 @@ from llm_recipes.infrastructure.docker.receipt import Container, Creation, parse
 from llm_recipes.infrastructure.hardware import GPU
 from llm_recipes.infrastructure.processes import Result, Runner
 
-_SUDO = ("/usr/bin/sudo", "-n", "-N", "--")
+_SUDO = "/usr/bin/sudo"
 _SOCKET = "unix:///var/run/docker.sock"
 
 
@@ -56,7 +56,9 @@ def _read(result: Result, resource: str = "docker") -> str:
     if result.code == 0:
         return result.out.strip()
     message = result.err.lower().strip()
-    if message.startswith("sudo:") and re.search(r"password\s+is\s+required", message):
+    if message.startswith("sudo:") and re.search(
+        r"password\s+is\s+required|^sudo: interactive authentication is required$", message
+    ):
         raise Problem(
             Reason.INTERACTIVE,
             "Docker requires foreground access",
@@ -80,12 +82,20 @@ class Docker:
     gpus: Callable[[], tuple[GPU, ...]] | None = None
     long_run: Runner | None = None
 
+    def _sudo_prefix(self) -> tuple[str, ...]:
+        # The system can select a different sudo implementation between commands.
+        version = self.run((_SUDO, "-V"))
+        # sudo-rs does not support -N and manages renewal of its own timestamp.
+        if version.code == 0 and version.out.startswith("sudo-rs "):
+            return (_SUDO, "-n", "--")
+        return (_SUDO, "-n", "-N", "--")
+
     def _command(self, route: Route, *args: str) -> Result:
         if self.context != "default" or self.endpoint not in (_SOCKET, "unix:///run/docker.sock"):
             raise Problem(Reason.UNSUPPORTED, "Only the local system Docker socket is supported")
         if route not in ("direct", "cached"):
             raise Problem(Reason.INVALID, "Unknown Docker access route")
-        prefix = _SUDO if route == "cached" else ()
+        prefix = self._sudo_prefix() if route == "cached" else ()
         # Avoid reading the user's or root's config, credentials, proxies and contexts.
         long = args[:1] == ("build",) or args[:2] in (("image", "pull"), ("container", "wait"))
         run = self.long_run if long and self.long_run else self.run
@@ -129,7 +139,7 @@ class Docker:
         except Problem as error:
             if error.reason != Reason.INTERACTIVE:
                 raise
-        if self.run(("/usr/bin/sudo", "-v"), foreground=True).code:
+        if self.run((_SUDO, "-v"), foreground=True).code:
             raise Problem(Reason.DENIED, "Foreground authentication failed")
         return self.access()
 
