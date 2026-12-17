@@ -140,7 +140,15 @@ def parser() -> Parser:
         resources = commands.add_parser(group).add_subparsers(dest="action", required=True)
         resources.add_parser("list")
         for action in actions:
-            operation = resources.add_parser(action)
+            operation = resources.add_parser(
+                action,
+                help={
+                    "add": "Register existing non-GGUF files by reference",
+                    "copy": "Copy existing non-GGUF files into managed storage",
+                    "acquire": "Download files from a pinned manifest",
+                    "install": "Register a pinned runtime release",
+                }[action],
+            )
             operation.add_argument("path", type=Path)
             if group == "runtimes":
                 operation.add_argument("--digest", required=True, help="Trusted manifest SHA-256")
@@ -171,7 +179,7 @@ def parser() -> Parser:
             resources.add_parser(
                 "pin-projector", help="Save one public GGUF pin without downloading"
             ).add_argument("path", type=Path, metavar="MANIFEST")
-            resources.add_parser("scan", help="Inspect only the specified source").add_argument(
+            resources.add_parser("scan", help="Inspect a local non-GGUF source").add_argument(
                 "path", type=Path
             )
         if group == "runtimes":
@@ -397,7 +405,8 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
     if options.command == "models" and options.action == "scan":
         from llm_recipes.application.models.registration import selection_key
 
-        scan = app.materials(app.store.identity()).models.inspect(options.path.absolute())
+        models = app.materials(app.store.identity()).models
+        scan = models.discover_non_gguf(options.path.absolute()).scan
         return {
             "source": scan.source,
             "duplicate_bytes": scan.duplicate_bytes,

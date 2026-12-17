@@ -35,15 +35,10 @@ def discovery(
 
 
 def _discovery_root(tmp_path: Path) -> Path:
-    root = tmp_path / "UD-IQ4_XS"
+    root = tmp_path / "local-models"
     root.mkdir()
-    (root / "a.gguf").write_bytes(gguf("a"))
-    (root / "b.gguf").write_bytes(
-        gguf(
-            "b",
-            metadata=(("general.name", "Qwen3.8 Flash Next"), ("general.quantized_by", "Unsloth")),
-        )
-    )
+    (root / "a.rad").write_bytes(b"a")
+    (root / "b.rad").write_bytes(b"b")
     return root
 
 
@@ -60,12 +55,12 @@ def test_discover_reviews_only_checked_variants_after_navigation_and_return(
 
     def observe(path: Path) -> Discovery:
         calls.append(path)
-        return models.discover(path)
+        return models.discover_non_gguf(path)
 
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            dialog = discovery(backend, replace(models, discover=observe), ui)
+            dialog = discovery(backend, replace(models, discover_non_gguf=observe), ui)
             await ui.push_screen(dialog)
             field = dialog.query_one(Input)
             field.value = str(root)
@@ -97,9 +92,8 @@ def test_discover_reviews_only_checked_variants_after_navigation_and_return(
             assert choices.selected == [selection_key(second)]
             assert "1 selected" in check_bar(ui)
             name = dialog.query_one("#model-display-name", Input)
-            assert name.value == "Qwen3.8 Flash Next"
-            assert "UD-IQ4_XS" in rendered(ui)
-            assert "Reported preparer: Unsloth" in rendered(ui)
+            assert name.value == "b"
+            assert "local-models" in rendered(ui)
             if pointer:
                 assert await pilot.click(name)
             else:
@@ -123,7 +117,7 @@ def test_discover_reviews_only_checked_variants_after_navigation_and_return(
             assert review.target == str(root)
             assert "lab" in rendered(ui)
             assert selection_key(first) not in str(review)
-            assert "b.gguf" in rendered(ui)
+            assert "b.rad" in rendered(ui)
             await pilot.press("escape")
             await settle(pilot)
             assert field.value == str(root)
@@ -161,14 +155,14 @@ def test_discover_shows_variants_and_reference_review_at_breakpoints(
             choices = dialog.query_one(SelectionList)
             assert choices.has_focus
             text = rendered(ui)
-            assert "a.gguf" in text
-            assert "b.gguf" in text
+            assert "a.rad" in text
+            assert "b.rad" in text
             assert await pilot.click(choices, offset=(1, 1))
             assert "1 selected" in check_bar(ui)
             assert await pilot.click("#discover-reference")
             await settle(pilot)
             assert isinstance(ui.screen, ReviewScreen)
-            assert "b.gguf" in check_bar(ui)
+            assert "b.rad" in check_bar(ui)
             assert ui.screen.query_one("#review-reference").display
 
     asyncio.run(exercise())
@@ -176,8 +170,8 @@ def test_discover_shows_variants_and_reference_review_at_breakpoints(
 
 def test_copy_registers_managed_bytes_only_after_approval_offline(tmp_path: Path) -> None:
     backend, models, ui = setup_models(tmp_path)
-    source = tmp_path / "local.gguf"
-    source.write_bytes(gguf("tiny"))
+    source = tmp_path / "local.rad"
+    source.write_bytes(b"rad weights")
 
     async def exercise() -> None:
         async with ui.run_test(size=(80, 24)) as pilot:
@@ -201,7 +195,7 @@ def test_copy_registers_managed_bytes_only_after_approval_offline(tmp_path: Path
             (job,) = backend.jobs.recent()
             assert job.review.operation == "models.copy"
             assert backend.run_worker(job.id, 1).state == JobState.SUCCEEDED
-            assert source.read_bytes() == gguf("tiny")
+            assert source.read_bytes() == b"rad weights"
             (row,) = backend.observe(Workspace.MODELS).rows
             assert dict(row.details)["ownership"] == "managed"
             assert row.label == "Lab copy"
@@ -209,14 +203,13 @@ def test_copy_registers_managed_bytes_only_after_approval_offline(tmp_path: Path
     asyncio.run(exercise())
 
 
-def test_discover_excludes_missing_shards_and_clears_changed_selection(tmp_path: Path) -> None:
+def test_discover_clears_duplicate_selection_after_source_changes(tmp_path: Path) -> None:
     backend, models, ui = setup_models(tmp_path)
     root = tmp_path / "local"
     root.mkdir()
-    (root / "split").write_bytes(gguf("tiny", count=2))
-    old = root / "one"
-    old.write_bytes(gguf("a"))
-    (root / "two").write_bytes(gguf("a"))
+    old = root / "one.rad"
+    old.write_bytes(b"duplicate")
+    (root / "two.rad").write_bytes(b"duplicate")
 
     async def exercise() -> None:
         async with ui.run_test() as pilot:
@@ -226,7 +219,6 @@ def test_discover_excludes_missing_shards_and_clears_changed_selection(tmp_path:
             dialog.query_one(Input).value = str(root)
             await pilot.press("enter")
             await settle(pilot)
-            assert "Missing GGUF shards" in str(dialog.body.content)
             assert f"{old.stat().st_size} B duplicate" in str(dialog.body.content)
             await pilot.press("space", "down", "space", "ctrl+y")
             await settle(pilot)
@@ -234,7 +226,7 @@ def test_discover_excludes_missing_shards_and_clears_changed_selection(tmp_path:
             assert not ui.screen.query_one("#review-copy").display
             await pilot.press("escape")
             await settle(pilot)
-            old.write_bytes(gguf("replacement"))
+            old.write_bytes(b"replacement")
             await pilot.press("r")
             await settle(pilot)
             assert not dialog.query_one(SelectionList).selected
@@ -249,7 +241,7 @@ def test_discover_refuses_replacement_review_for_another_local_selection(tmp_pat
     root = tmp_path / "models"
     root.mkdir()
     for name in ("a", "b"):
-        (root / name).write_bytes(gguf(name))
+        (root / f"{name}.rad").write_bytes(name.encode())
     _, other = models.inspect(root).variants
     changed = models.preview(root, True, acquire=False, selected=(selection_key(other),))
 
@@ -272,6 +264,30 @@ def test_discover_refuses_replacement_review_for_another_local_selection(tmp_pat
             await pilot.pause()
             assert "Approval unavailable" in rendered(ui)
             assert not review.query_one("#review-reference").display
+
+    asyncio.run(exercise())
+
+
+def test_discover_blocks_legacy_approval_for_gguf(tmp_path: Path) -> None:
+    backend, models, ui = setup_models(tmp_path)
+    source = tmp_path / "model.gguf"
+    source.write_bytes(gguf("tiny"))
+
+    async def exercise() -> None:
+        async with ui.run_test() as pilot:
+            await settle(pilot)
+            dialog = discovery(backend, models, ui)
+            await ui.push_screen(dialog)
+            dialog.query_one(Input).value = str(source)
+
+            await pilot.press("enter")
+            await settle(pilot)
+
+            assert "for local GGUF files" in str(dialog.body.content)
+            assert "Import GGUF" in str(dialog.body.content)
+            assert not dialog.query_one("#discover-reference").display
+            assert not dialog.query_one("#discover-copy").display
+            assert not backend.jobs.recent()
 
     asyncio.run(exercise())
 

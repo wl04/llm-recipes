@@ -13,14 +13,14 @@ from llm_recipes.domain.contracts import Problem, Reason, canonical
 from tests.adapters.strata.fixture import gguf
 from tests.instances.external import External, Hardware
 from tests.instances.test_prepare import selected
-from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf as other_gguf
+from tests.models.legacy import admit_legacy_job
 
 
 def _register(app: Launcher, source: Path, *variants: Variant) -> None:
     keys = canonical(sorted(selection_key(variant) for variant in variants))
     request = Request("models.add", str(source), (("variants", keys),))
-    job = approve(app, preview(app, request), variants[-1].files[0].name)
+    job = admit_legacy_job(app, request, variants[-1].files[0].name)
     assert app.run_worker(job, 1).state == JobState.SUCCEEDED
 
 

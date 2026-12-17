@@ -13,6 +13,7 @@ from llm_recipes.adapters import radiance, strata, tabbyapi
 from llm_recipes.adapters.radiance import adapter as rad
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState, Request, Workspace
+from llm_recipes.application.models.importing import import_request
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.profiles import Draft, Profile
 from llm_recipes.application.profiles.portable import export_profile, import_profile
@@ -66,7 +67,12 @@ def configured(
         source.write_bytes(gguf())
     else:
         source = create_model(path / "unknown.rad")
-    key = approve(app, preview(app, Request("models.add", str(source))), "register")
+    request = (
+        import_request((source,), "symlink")
+        if source.suffix == ".gguf"
+        else Request("models.add", str(source))
+    )
+    key = approve(app, preview(app, request), "register")
     assert app.run_worker(key, 1).state == JobState.SUCCEEDED
     (variant,) = app.materials(store).models.catalog.list(Kind.VARIANT)
     draft = Draft("API", variant.id, runtime, DEVICE.claim, 5190, "local-api", (("context", 4096),))

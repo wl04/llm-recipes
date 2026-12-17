@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 
 from llm_recipes.application.contracts import Request
 from llm_recipes.application.models import ModelFile, Scan
-from llm_recipes.application.models.local import observed, select
+from llm_recipes.application.models.local import NON_GGUF, observed, select
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canonical, digest
 from llm_recipes.tui.components.inventory import plain
@@ -59,7 +59,7 @@ class Selection:
         source = self.request.target
         inputs: Options = (("files", canonical([asdict(f) for f in self.files])),)
         if self.proof:
-            inputs = (("proof", self.proof), *inputs, *self.request.options)
+            inputs = ("proof", self.proof), *inputs, *self.request.options, (NON_GGUF, True)
         if (
             review.operation != operation
             or review.target != source

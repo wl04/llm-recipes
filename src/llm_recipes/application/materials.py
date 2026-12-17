@@ -173,7 +173,7 @@ class Materials:
             *((v.id, v.label) for v in variants),
         )
 
-    def plan(self, request: Request) -> Review:
+    def plan(self, request: Request, *, allow_legacy_gguf: bool = False) -> Review:
         if request.operation == IMPORT and self.imports is not None:
             return self.imports.plan(request)
         source = Path(request.target)
@@ -193,6 +193,7 @@ class Materials:
                 selected=keys,
                 copy=request.operation == "models.copy",
                 display_name=name if "display_name" in options else None,
+                allow_legacy_gguf=allow_legacy_gguf,
             )
         if request.operation == "runtimes.install":
             expected = dict(request.options).get("digest")

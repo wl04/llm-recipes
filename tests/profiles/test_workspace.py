@@ -9,8 +9,8 @@ from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
-from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf
+from tests.models.legacy import admit_legacy_job
 
 
 def test_welcome_requires_authoritative_empty_inventory_before_showing_hardware(
@@ -27,7 +27,7 @@ def test_welcome_requires_authoritative_empty_inventory_before_showing_hardware(
     file.write_bytes(gguf("test"))
 
     welcome = service.welcome()
-    approve(app, preview(app, Request("models.add", str(file))), "registered")
+    admit_legacy_job(app, Request("models.add", str(file)), "registered")
 
     assert welcome
     assert welcome.store == store

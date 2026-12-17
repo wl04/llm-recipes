@@ -14,13 +14,13 @@ from llm_recipes.domain.contracts import Problem, Reason
 from tests.adapters.strata.fixture import TENSORS, gguf
 from tests.instances.external import DEVICE, External
 from tests.instances.test_prepare import selected
-from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf as other_gguf
+from tests.models.legacy import admit_legacy_job
 
 
 def _register(app: Launcher, path: Path, content: bytes) -> None:
     path.write_bytes(content)
-    job = approve(app, preview(app, Request("models.add", str(path))), f"add-{path.name}")
+    job = admit_legacy_job(app, Request("models.add", str(path)), f"add-{path.name}")
     assert app.run_worker(job, 1).state == JobState.SUCCEEDED
 
 

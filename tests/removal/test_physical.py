@@ -22,6 +22,7 @@ from tests.instances.external import IMAGE, External, Hardware
 from tests.instances.test_lifecycle import prepared
 from tests.instances.test_runtime import approve, preview
 from tests.instances.test_runtime import install as install_runtime
+from tests.models.legacy import admit_legacy_job
 from tests.removal.test_management import selection
 
 
@@ -87,7 +88,8 @@ def blob(path: Path, run: Boundary) -> tuple[Launcher, Resource, Path]:
     app = application(path, run)
     source = path / "external.gguf"
     source.write_bytes(gguf())
-    execute(app, Request("models.copy", str(source)), "copy")
+    job_id = admit_legacy_job(app, Request("models.copy", str(source)), "copy")
+    assert app.run_worker(job_id, 1).state == JobState.SUCCEEDED
     catalog = app.profiles().catalog
     (artifact,) = catalog.list(Kind.ARTIFACT)
     for kind in (Kind.MODEL, Kind.VARIANT):

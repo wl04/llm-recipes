@@ -260,6 +260,7 @@ class Launcher:
             partial_size=blobs.partial_size,
             copy_blob=publish,
             discover=partial(discover_local, mtp=strata.mtp_variant),
+            discover_non_gguf=partial(discover_local, mtp=strata.mtp_variant, allow_gguf=False),
             discover_import=library.discover,
             read_import=library.observed,
         )
@@ -451,6 +452,7 @@ class Launcher:
             verify_import=(
                 materials.imports.library.verify_remaining if materials.imports else None
             ),
+            replan_local_models=partial(materials.plan, allow_legacy_gguf=True),
         )
 
     def authenticate(self) -> None:

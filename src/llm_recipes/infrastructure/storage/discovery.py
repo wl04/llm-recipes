@@ -7,6 +7,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from llm_recipes.application.models import ModelFile, Scan, Variant
 from llm_recipes.application.models.naming import CandidateName, Discovery, Reported, candidate_name
@@ -71,7 +72,10 @@ def _read(
     external: bool,
     mtp_files: dict[str, bytes] | None = None,
     checksum: bool = True,
-) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
+    allow_gguf: bool = True,
+) -> tuple[ModelFile, Header | None, dict[str, object]] | Literal["gguf"] | None:
+    if not allow_gguf and name.lower().endswith(".gguf"):
+        return "gguf"
     target = _target(path)
     before = target.lstat()
     if not stat.S_ISREG(before.st_mode):
@@ -86,6 +90,10 @@ def _read(
             raise Problem(Reason.CHANGED, "Model file changed before opening")
         if external:
             require_external(fd)
+        if not allow_gguf:
+            if stream.read(4) == b"GGUF":
+                return "gguf"
+            stream.seek(0)
         if mtp_files is not None:
             header = None
             if name in _MTP:
@@ -212,6 +220,22 @@ def _consensus(values: set[str | None]) -> str | None:
     return next(iter(values)) if len(values) == 1 else None
 
 
+def _has_mtp(paths: list[tuple[Path, str]], *, external: bool, allow_gguf: bool) -> bool:
+    for path, name in paths:
+        if name not in _MTP:
+            continue
+        if allow_gguf:
+            return True
+        if path.is_dir() and not path.is_symlink():
+            continue
+        manifest = _read(
+            path, name, external=external, mtp_files={}, checksum=False, allow_gguf=False
+        )
+        if manifest != "gguf":
+            return True
+    return False
+
+
 def _assemble(
     source: Path,
     paths: list[tuple[Path, str]],
@@ -219,6 +243,7 @@ def _assemble(
     external: bool = True,
     mtp: MTPReader | None = None,
     checksum: bool = True,
+    allow_gguf: bool = True,
 ) -> Discovery:
     variants: list[Variant] = []
     reports: dict[ModelFile, Reported] = {}
@@ -229,12 +254,13 @@ def _assemble(
     seen: set[str] = set()
     identities: set[tuple[int, int]] = set()
     duplicates = 0
+    excluded_gguf = False
     index: dict[str, object] | None = None
     config: dict[str, object] = {}
     quantization: dict[str, object] | None = None
     mtp_bytes: dict[str, bytes] = {}
     mtp_files: dict[str, ModelFile] = {}
-    has_mtp = any(name in _MTP for _, name in paths)
+    has_mtp = _has_mtp(paths, external=external, allow_gguf=allow_gguf)
     if has_mtp and mtp is None:
         raise Problem(Reason.UNSUPPORTED, "Tensor manifest reader unavailable")
     for path, name in sorted(paths):
@@ -247,7 +273,11 @@ def _assemble(
             external=external,
             mtp_files=mtp_bytes if tensor else None,
             checksum=checksum,
+            allow_gguf=allow_gguf,
         )
+        if result == "gguf":
+            excluded_gguf = True
+            continue
         if not result:
             continue
         file, header, info = result
@@ -335,6 +365,10 @@ def _assemble(
     elif safe:
         variants.append(_variant(safe, support, config))
     if not variants and not blockers:
+        if excluded_gguf:
+            raise Problem(
+                Reason.UNSUPPORTED, "Use Import GGUF or models import for local GGUF files"
+            )
         blockers.append("No supported model data found")
     names = []
     for variant in variants:
@@ -351,12 +385,14 @@ def inspect_local(source: Path, *, mtp: MTPReader | None = None) -> Scan:
     return discover_local(source, mtp=mtp).scan
 
 
-def discover_local(source: Path, *, mtp: MTPReader | None = None) -> Discovery:
+def discover_local(
+    source: Path, *, mtp: MTPReader | None = None, allow_gguf: bool = True
+) -> Discovery:
     try:
         if not source.is_absolute() or source.resolve(strict=True) != source or source == Path("/"):
             raise Problem(Reason.INVALID, "Select a canonical local model path")
         if not source.is_dir():
-            return _assemble(source, [(source, source.name)])
+            return _assemble(source, [(source, source.name)], allow_gguf=allow_gguf)
         before = source.stat()
         paths: list[Path] = []
         for entry in source.iterdir():
@@ -364,7 +400,9 @@ def discover_local(source: Path, *, mtp: MTPReader | None = None) -> Discovery:
                 raise Problem(Reason.BLOCKED, "Select a smaller model directory")
             paths.append(entry)
         tensor_root = source / "tensors"
-        nested = tensor_root in paths and any(p.name in _MTP for p in paths)
+        nested = tensor_root in paths and _has_mtp(
+            [(p, p.name) for p in paths], external=True, allow_gguf=allow_gguf
+        )
         tensor_stat = None
         if nested:
             tensor_stat = tensor_root.lstat()
@@ -374,7 +412,7 @@ def discover_local(source: Path, *, mtp: MTPReader | None = None) -> Discovery:
                 if len(paths) >= 4096 or not re.fullmatch(r"mtp\.[\w.-]+\.bin", entry.name):
                     raise invalid()
                 paths.append(entry)
-        scan = _assemble(source, [(p, p.name) for p in paths], mtp=mtp)
+        scan = _assemble(source, [(p, p.name) for p in paths], mtp=mtp, allow_gguf=allow_gguf)
         if tensor_stat is not None and tensor_root.lstat().st_ctime_ns != tensor_stat.st_ctime_ns:
             raise Problem(Reason.CHANGED, "Tensor directory changed during inspection")
         after = source.stat()

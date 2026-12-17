@@ -8,6 +8,8 @@ from llm_recipes.application.models import ModelFile, Scan, Variant
 from llm_recipes.domain.contracts import Problem, Reason, canonical, digest
 from llm_recipes.domain.json_input import decode, fields
 
+NON_GGUF = "non_gguf"
+
 
 class SelectionChanged(Problem):
     """The scan succeeded but no longer resolves the exact local selection."""

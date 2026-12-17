@@ -20,6 +20,7 @@ from llm_recipes.application.jobs import (
     verify_resumed_import,
 )
 from llm_recipes.application.models.importing import IMPORT
+from llm_recipes.application.models.local import NON_GGUF
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.application.preparation.planner import Planner, original
 from llm_recipes.application.removal import CLEANUP
@@ -48,6 +49,7 @@ class Controls:
     recover_effect: Callable[[Step, str], Options]
     preparation: Planner | None = None
     verify_import: Callable[[Job], None] | None = None
+    replan_local_models: Callable[[Request], Review] | None = None
 
     def _planner(self) -> Planner:
         if not self.preparation:
@@ -98,7 +100,9 @@ class Controls:
                 raise Problem(Reason.BLOCKED, "Operation requires upstream access")
             request = self._original(review)
             if review.operation not in INTENTS:
-                return self.plan(request)
+                if job is None:
+                    return self.plan(request)
+                return self._plan_admitted(request, review)
             fresh = self._planner().plan(request, approved=review, job=job)
         # A stricter caller can execute an unchanged local approval. Resolve under
         # the effective restriction first, then compare all other material facts.
@@ -111,6 +115,15 @@ class Controls:
         ):
             return review
         return fresh
+
+    def _plan_admitted(self, request: Request, review: Review) -> Review:
+        if (
+            self.replan_local_models
+            and request.operation in ("models.add", "models.copy")
+            and dict(review.facts).get(NON_GGUF) is not True
+        ):
+            return self.replan_local_models(request)
+        return self.plan(request)
 
     @property
     def admission(self) -> Admission:
@@ -155,7 +168,7 @@ class Controls:
         if request.operation in INTENTS:
             fresh = self._planner().plan(request, failed_job=job)
         else:
-            fresh = self.plan(request)
+            fresh = self._plan_admitted(request, job.review)
         selected = tuple(step for step in fresh.steps if step in failed)
         if not selected:
             raise Problem(Reason.CHANGED, "Failed target changed; review the full operation")
@@ -259,7 +272,7 @@ class Controls:
                 expected = cleanup_review(self.store, value, remaining)
                 fresh = self.plan(value)
                 return approved if fresh.digest == expected.digest else fresh
-            fresh = self._revalidate(approved)
+            fresh = self._revalidate(approved, job)
             if fresh.digest == replace(approved, steps=remaining).digest:
                 return approved
             return fresh

@@ -12,6 +12,7 @@ from llm_recipes.infrastructure.hardware import LinuxHost
 from tests.adapters.strata.fixture import gguf
 from tests.instances.external import DEVICE, External, Hardware, Process
 from tests.instances.test_runtime import approve, install, preview
+from tests.models.legacy import admit_legacy_job
 
 
 def selected(
@@ -21,7 +22,7 @@ def selected(
     store = app.store.initialize()
     source = tmp_path / filename
     source.write_bytes(gguf())
-    key = approve(app, preview(app, Request("models.add", str(source))), "register")
+    key = admit_legacy_job(app, Request("models.add", str(source)), "register")
     assert app.run_worker(key, 1).state == JobState.SUCCEEDED
     (variant,) = app.materials(store).models.catalog.list(Kind.VARIANT)
     release = install(app, tmp_path / "source")

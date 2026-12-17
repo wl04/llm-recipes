@@ -70,6 +70,7 @@ flowchart LR
     v_editor -->|"Device…"| v_picker
     v_editor -->|"Draft model…"| v_picker
     v_editor -->|"? Help"| v_help
+    v_editor -->|"Import GGUF"| v_import_gguf
     v_editor -->|"Install runtime…"| v_bundle
     v_editor -->|"Model…"| v_picker
     v_editor -->|"More…"| v_more
@@ -227,6 +228,7 @@ flowchart LR
 | editor | editor.device | picker |
 | editor | editor.draft | picker |
 | editor | editor.help | help |
+| editor | editor.import_gguf | import_gguf |
 | editor | editor.install | bundle |
 | editor | editor.model | picker |
 | editor | editor.more | more |
@@ -320,6 +322,7 @@ flowchart LR
 | help | help.back | storage |
 | help | help.back | versions |
 | help | resize | guard |
+| import_gguf | import_gguf.back | editor |
 | import_gguf | import_gguf.back | models |
 | import_gguf | import_gguf.help | help |
 | import_gguf | import_gguf.more | more |

@@ -13,6 +13,7 @@ from llm_recipes.application import removal
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import Job, JobState, Request, Workspace
 from llm_recipes.application.jobs.operations import Controls
+from llm_recipes.application.models.importing import import_request
 from llm_recipes.application.profiles import Draft
 from llm_recipes.application.runtimes.acquisition import Strategy
 from llm_recipes.application.verification import Verifier
@@ -262,7 +263,7 @@ def exercise(home: Path, sha: str) -> None:
     model = home / "shared.gguf"
     content = gguf()
     model.write_bytes(content)
-    run("register", ops.preview(Request("models.add", str(model)), app.observe(Workspace.MODELS)))
+    run("register", ops.preview(import_request((model,), "symlink"), app.observe(Workspace.MODELS)))
     (variant,) = catalog.list(Kind.VARIANT)
     draft = Draft(
         "First",

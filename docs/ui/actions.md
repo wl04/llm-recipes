@@ -62,6 +62,7 @@
 | editor.discard | Discard edits | editor | form | — | primary | discard | stay | Check selection |
 | editor.draft | Draft model… | editor | form | f9 | secondary | picker | origin | Check selection |
 | editor.help | ? Help | editor | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| editor.import_gguf | Import GGUF | editor | form | alt+i | secondary | import_gguf | origin | Check selection |
 | editor.install | Install runtime… | editor | form | ctrl+t | secondary | bundle | origin | Check selection |
 | editor.model | Model… | editor | form | f2 | secondary | picker | origin | Check selection |
 | editor.more | More… | editor | dialog | ctrl+o | more | more | origin | Back |

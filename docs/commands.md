@@ -50,9 +50,9 @@ The terminal prints the Job ID when the import is admitted. Interrupting the pro
 
 If a Move stops before it records its quarantine receipt, or a transfer changes file metadata before it records its publication receipt, reconciliation may leave the Job uncertain. A matching filename, size or inode does not prove that the approved file is unchanged.
 
-Use `models scan PATH` on the selected local file or directory. Check the formats, architectures, quantization, missing shards and duplicate bytes. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
+For non-GGUF sources, use `models scan PATH` to inspect a local file or directory. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Without `--variant`, `add` requires a scan without blockers and registers all complete non-GGUF variants in the review. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
 
-Use `models copy PATH` with the same selection to store verified bytes in managed storage instead. Without `--variant`, the review covers the complete scan and refuses any blockers. A fingerprint selects inspected files; it is not the registered variant ID used by a profile. Neither operation authorizes a source deletion.
+Use `models copy PATH` with the same selection to store verified non-GGUF bytes in managed storage. Without `--variant`, the review covers the complete scan and refuses any blockers. A fingerprint selects inspected files; it is not the registered variant ID used by a profile. Neither operation authorizes a source deletion. These commands skip GGUF files in mixed directories. Use `models import` to register the GGUF files separately.
 
 For `models acquire MANIFEST.json`, supply an independently verified set of public HTTPS files. Each name is a single filename, not a relative path. Each size is an exact byte count. Supply the SHA-256 of the file body, not an ETag. This example illustrates the schema; it is not a downloadable model:
 
@@ -199,10 +199,12 @@ Finish or reconcile active work before cleanup. References, leases, stopped cont
 
 The Jobs list includes all active Jobs and the 100 most recently completed Jobs. Use `jobs show ID` for older retained details. In Profiles, each saved revision included in a combined preparation links to the same active Job.
 
-1. Inspect the preview. For example, run `llm-recipes --offline --json models add /absolute/path/to/model`.
-2. To approve, repeat the same command with `--approve DIGEST --submission-id KEY`. Use the preview digest and a fresh key for this operation. Admission does not mean execution succeeded.
+1. Inspect the preview. For example, run `llm-recipes --offline --json models import /absolute/path/to/model.gguf --dry-run`.
+2. To approve, replace `--dry-run` with `--approve DIGEST --submission-id KEY`. Use the preview digest and a fresh key for this operation. Admission does not mean execution succeeded.
 3. If the response is lost, run `llm-recipes --json jobs submission KEY`. Keep the same key and digest. Do not resubmit if the store cannot confirm absence.
 4. Use `jobs show ID` or open the Job from the Jobs tab. `jobs resume ID` rechecks an eligible unclaimed operation. It cannot restart an uncertain effect. `jobs retry ID` previews only confirmed failures. `jobs reconcile ID` checks external evidence and can complete an interrupted publication. Cancelling a Job never deletes the registered source.
+
+Use these recovery commands for admitted checksum-based GGUF Jobs. An import is a separate operation and cannot resume a legacy copy.
 
 If a detached worker cannot use a terminal-scoped Docker grant, check `jobs show ID`. For a queued Job, run `jobs resume ID --revision N --foreground` in the authorized terminal. Keep it open until the worker returns. This uses the same approval, worker lock and conditional claim. It neither prompts for credentials nor repeats an uncertain effect.
 
