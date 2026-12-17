@@ -15,7 +15,7 @@ from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.manage import Manage
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
-from llm_recipes.tui.workspaces.models.import_gguf import ImportGGUF
+from llm_recipes.tui.workspaces.models.import_model import ImportModel
 from llm_recipes.tui.workspaces.models.rename import RenameModel
 from llm_recipes.tui.workspaces.profiles.documents import Duplicate, ImportProfile, Remove
 from llm_recipes.tui.workspaces.profiles.editor import Editor
@@ -69,7 +69,7 @@ class Resources:
         if action == "install":
             return RegisterBundle(self.reads, self.commands, self.runtimes, snapshot)
         if action == "import_gguf":
-            return ImportGGUF(self.reads, self.commands, self.profiles.materials.models, snapshot)
+            return ImportModel(self.reads, self.commands, self.profiles.materials.models, snapshot)
         return Discover(self.reads, self.commands, self.profiles.materials.models, snapshot)
 
     def dialog(self, item: Action, table: InventoryTable) -> Dialog | None:

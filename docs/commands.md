@@ -16,7 +16,7 @@ Reviewed Jobs default to preview. To submit, repeat the same arguments with `--a
 
 | Intent | Syntax |
 | --- | --- |
-| Storage and inspection | `init [--data PATH]`, `doctor [--profile ID]`, `tui` |
+| Storage and inspection | `init [--data PATH]`, `doctor [--store \| --profile ID]`, `tui` |
 | Models | `models list`, `models import PATH [PATH ...] [--dry-run]`, `models acquire MANIFEST.json`, `models pin-projector MANIFEST.json` |
 | Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes versions FAMILY`, `runtimes compare RELEASE`, `runtimes build RELEASE`, `runtimes provision RELEASE`, `runtimes verify RELEASE --installation ID --profile PROFILE` |
 | Profiles | `profiles list`, `profiles devices`, `profiles show ID`, `profiles create`, `profiles edit ID --revision N`, `profiles duplicate ID --revision N --name NAME`, `profiles remove ID --revision N`, `profiles export ID --output FILE`, `profiles import FILE` |
@@ -34,23 +34,29 @@ IDs are stable resource keys, never display names. A new review is required for 
 
 `doctor --profile ID --json` adds checks for the saved selection to the host report. Inspect each finding's `reason`, `expected`, `observed`, `fresh` and `remedy` fields. A successful command means the report is available, not that every check passed. Missing resources, denied access, changed identities and port conflicts require different actions. Diagnosis neither prepares resources nor repairs them.
 
-## Local registration and acquisition
+Use `doctor --store` for store compatibility without hardware or Docker probes. The `storage` field of the store finding identifies the status, supported schema range and observed schema when verified. When the store cannot be read safely, the observed schema is unknown. In the TUI, open **Ctrl+P → Diagnostics** with no inventory row selected for the same Store check.
+
+## Local import and acquisition
 
 Use `models import PATH [PATH ...] --dry-run` to plan a local import. Supply one folder or explicitly list one complete model set. If a folder contains several complete variants, select one with `--variant FINGERPRINT`. The plan lists the file mappings under the data directory’s `models/` library. The import never overwrites a destination.
 
+In **Models** or the profile editor, open **Import Model** (`Alt+I`). Select a complete variant and edit the suggested display name if needed (`--display-name` in the CLI). Selecting a transfer method only changes the preview. Check the selected method, source and destination paths, disk requirement and restrictions, then select **Approve import** (`Ctrl+S`). Follow progress on the same screen or use **View job** (`j`) to inspect and recover the exact admitted Job. Back does not cancel it.
+
 - **Move** (default) renames each selected file on the same filesystem. The source names disappear. Use `--copy` or `--symlink` if the source and destination are on different filesystems.
-- `--copy` keeps the originals and checks source identity during the copy. Follow shard and byte progress in the terminal or in **Jobs**.
+- `--copy` keeps the originals, writes independent library files and checks source identity during the copy. Follow shard and byte progress in the terminal or in **Jobs**.
 - `--symlink` requires the source paths to remain accessible. `--hard-link` requires the same filesystem and creates another name for the same inode. Neither creates an independent backup.
 
 Copy and Hard link require access to `/proc/self/fd`. Copy also requires the library filesystem to support Linux anonymous temporary files (`O_TMPFILE`). Unsupported operations fail without switching transfer modes.
 
-Ordinary GGUF imports use headers and file identity, not a checksum of the weights. A GGUF folder scan does not recurse, follow symbolic links, or read ordinary tensor payloads. Removing a catalog entry does not delete imported files.
+Ordinary GGUF imports use headers and file identity, not a checksum of the weights. A GGUF folder scan does not recurse, follow symbolic links, or read ordinary tensor payloads.
 
 For a TabbyAPI import, supply the complete SafeTensors directory or explicitly list all weights and sidecars. Include the model config, tokenizer config and tokenizer. Use the shard index for split weights. The launcher hashes tokenizer sidecars for draft compatibility and limits each tokenizer sidecar to 64 MiB. It does not hash the weights.
 
 Radiance RAD files and Strata BF16 projectors must match the adapter’s exact size and SHA-256 pins before transfer. For a Strata MTP draft, include both inventory records and every listed tensor. The importer accepts the tensors next to the records or in their `tensors/` subdirectory. It verifies the inventory and tensor digests and preserves their basenames in the library. The Strata conversion checks the image’s own tensor pins.
 
 For a Hugging Face cache snapshot, provide the path under `snapshots/<commit>` rather than a moving reference. Only **Copy** and **Symlink** are available. The importer preserves the snapshot filenames and validates links to regular blobs in that cache. **Symlink** points directly to those blobs, so keep the blobs available. Import does not move or hard-link cache files.
+
+Import from outside the managed data directory. Forgetting a catalog reference does not remove a library entry or delete external files. A successful import or a path under `models/` is not a physical removal receipt. Model details show recorded external link targets; the retained Job records the transfer method and its effects.
 
 The terminal prints the Job ID when the import is admitted. Interrupting the progress display does not cancel the Job. If execution was interrupted, use `jobs show ID` to inspect the source, destination and step receipts. `jobs reconcile ID` confirms the interrupted effect without moving the remaining files. When reconciliation confirms the outcome and the remaining files are unchanged, use `jobs resume ID` to continue the same import. If a step remains uncertain, preserve its source, destination and any reported quarantine path. Do not rerun the command against a partially moved folder.
 
@@ -68,7 +74,9 @@ For Strata vision, `models pin-projector MANIFEST.json` saves one `.gguf` entry 
 
 Strata vision requires the pinned BF16 CLIP projector of **907543008 bytes**, SHA-256 `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0`. Verify the source independently. The launcher checks the complete file and GGUF metadata before conversion. A filename is not evidence of compatibility.
 
-Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. External registration rejects marked downloads, including incomplete transfers and aliases. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
+Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
+
+## Runtime registration and provisioning
 
 `runtimes install BUNDLE --digest SHA256` is the advanced import command for a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
 

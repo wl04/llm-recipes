@@ -37,12 +37,12 @@ The launcher includes verified starter build inputs for Strata, TabbyAPI with Ex
 
 1. Run `llm-recipes tui`. On first launch, check the [storage location](docs/ui/screens/storage.svg) and available space. Accept the proposed directory or enter a new, empty absolute path. Select **Initialize** (`Ctrl+S`) to save it and open **Profiles**. `Esc` cancels without creating a store.
 2. Open **Runtimes**. Select a runtime, open **Versions** (`v`), choose the exact release (`v`), then select **Build only** (`b`). Review the bundle, pinned base, transfers and build mode. Approve the build and follow it in **Jobs**. No model, profile or manual import is needed.
-3. Add a model in **Models**, then create a profile (`n` in **Profiles**). Choose the variant, registered release and device. Save with `Ctrl+S`. Review preparation with `p`. Check the exact launch with `g`.
+3. Open **Models → Import Model** (`Alt+I`). Enter a folder or complete file set, choose a transfer method, and check its effects before selecting **Approve import**. Then create a profile (`n` in **Profiles**), choose the variant, registered release and device, and save with `Ctrl+S`. Review preparation with `p` and launch with `g`. See [local model import](docs/commands.md#local-import-and-acquisition).
 4. In **Instances**, inspect logs, connect, verify inference or stop the service. You can [connect Pi to the running model](docs/clients/pi.md#connect-pi-to-a-local-model) with a separate approval. Monitor needs no benchmark tool. BetterBench is a separate, optional installation.
 
 For noninteractive setup, run `llm-recipes init` for the configured location or `llm-recipes init --data /mnt/ai/llm-recipes` to save a custom directory. Check `llm-recipes paths` before and after setup. Initialization does not move an existing store. See [storage and recovery](docs/operator-guide.md#choose-storage-before-initialization).
 
-For a CLI build, use `llm-recipes runtimes list` to find an exact release ID and `llm-recipes runtimes build RELEASE --dry-run` to preview it. See [runtime commands](docs/commands.md#local-registration-and-acquisition) for exact approval and manual bundle import.
+For a CLI build, use `llm-recipes runtimes list` to find an exact release ID and `llm-recipes runtimes build RELEASE --dry-run` to preview it. See [runtime commands](docs/commands.md#runtime-registration-and-provisioning) for exact approval and manual bundle import.
 
 ## Development
 

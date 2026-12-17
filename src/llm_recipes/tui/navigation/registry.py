@@ -302,7 +302,7 @@ def _import_mode(key: str, label: str) -> Action:
         Placement.PRIMARY,
         "import mode",
         command=key,
-        recovery="Inspect GGUF paths",
+        recovery="Inspect local model paths",
     )
 
 
@@ -350,6 +350,8 @@ WORKSPACE_ACTIONS = (
             ("hard-link", "Hard link"),
         )
     ),
+    _form("import_gguf", "approve", "Approve import", "ctrl+s", primary=True),
+    _form("import_gguf", "job", "View job", "j", "job", primary=True),
     _form("import_gguf", "check", "Check submission", "ctrl+k"),
     _form("discover", "scan", "Inspect", "ctrl+s", primary=True),
     _form("discover", "download", "Review download…", "ctrl+d", "review"),

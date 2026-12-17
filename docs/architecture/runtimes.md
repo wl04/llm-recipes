@@ -28,7 +28,7 @@ The supported bundles target Linux x86-64 and one `gfx1201` GPU. Compare [manife
 | TabbyAPI with ExLlamaV3 v1.7.4 and v1.6.7 | TabbyAPI serves; ExLlamaV3 supplies inference. Check dense Qwen3 or Llama text layouts, safetensors spans, EXL3 quantization evidence and tokenizer. Bind any draft to tokenizer and vocabulary. Distinguish native artifacts from reviewed GPU conversion. No vision. |
 | Radiance v2.10.1 and v2.9.0 | Pinned RAD size and SHA-256, not filename recognition. One text slot, i8 KV cache, no draft or vision. Streamed-layer and resident-weight estimates are projections. No latest resolver. |
 
-Use [registration and acquisition](../commands.md#local-registration-and-acquisition) for accepted settings, pins and staging. [Paiton on RDNA4](../research/paiton-rdna4.md) is an unqualified research candidate, not a supported option.
+See [model import and acquisition](../commands.md#local-import-and-acquisition) and [runtime registration](../commands.md#runtime-registration-and-provisioning) for supported inputs and staging. [Paiton on RDNA4](../research/paiton-rdna4.md) is an unqualified research candidate, not a supported option.
 
 ## Models and preparation
 
@@ -66,14 +66,14 @@ These checks apply across interfaces. For release evidence see [release acceptan
 | A5 | Renaming a profile preserves derived artifacts and running snapshots. |
 | A6 | Both clients reject unsupported settings combinations. |
 | A7 | A replaced resource loses readiness without implicit repair. |
-| A8 | Register an external snapshot without copying it or assuming ownership. |
+| A8 | Import a pinned Hugging Face commit via Copy or Symlink, preserving logical filenames and cache blobs. Refuse Move and Hard link. |
 | A9 | Local operations work with upstream access denied. |
 | A10 | Container startup alone cannot establish readiness. |
 | A11 | Two instances cannot silently redirect each other's clients. |
 | A12 | Dry run matches the redacted execution specification and starts nothing. |
-| A13 | Import into a fresh store creates a draft, not a Job. |
+| A13 | Portable profile import into a fresh store creates a draft, not a Job. |
 | A14 | Explicit overrides survive refreshed recommendations. |
 | A15 | Comparison lists affected profiles without switching them. |
-| A16 | A new offline user can register a local model without a mandatory profile wizard. |
+| A16 | A new offline user can import a local model without a mandatory profile wizard. |
 | A17 | Explain a missing optional asset and reuse verified inputs on retry. |
 | A18 | Refuse untrusted images. Gate image publication separately from local builds. |

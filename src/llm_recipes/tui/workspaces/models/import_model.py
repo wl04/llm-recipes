@@ -14,7 +14,7 @@ from textual.widgets import Input, Select, Static
 from llm_recipes.application.contracts import Job, Receipt, Snapshot
 from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER, import_request
 from llm_recipes.application.models.local import selection_key
-from llm_recipes.application.models.naming import Discovery
+from llm_recipes.application.models.naming import Discovery, display_name
 from llm_recipes.application.models.registration import Models
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.components.inventory import Target, plain
@@ -24,6 +24,7 @@ from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.submission import Intent, Submission
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, progress_label
 
 VIEW = "import_gguf"
@@ -67,9 +68,9 @@ def _effects(mode: str, review: Review) -> str:
     paths = "path" if count == 1 else "paths"
     effect = {
         "move": f"Move removes {count} original {paths}; {size} B copied.",
-        "copy": f"Copy: {size} B; originals stay.",
-        "symlink": f"Symlink: {size} B copied; originals must stay available.",
-        "hard-link": f"Hard link: {size} B copied; both paths share the same file.",
+        "copy": f"Copy: {size} B; originals stay; managed bytes are independent.",
+        "symlink": f"Symlink: {size} B copied; the external target must stay available.",
+        "hard-link": f"Hard link: {size} B copied; shared file; needs filesystem support.",
     }
     return effect[mode]
 
@@ -84,15 +85,15 @@ def _mapping(step: Step) -> str:
     return plain(text)
 
 
-class ImportGGUF(Inspection[Discovery]):
+class ImportModel(Inspection[Discovery]):
     BINDINGS = bindings(VIEW)
     AUTO_FOCUS = "#import-gguf-paths"
     DEFAULT_CSS = """
-    ImportGGUF .import-form {
+    ImportModel .import-form {
         width: 100%; max-width: 120; height: 100%; padding: 0 1; background: $panel;
     }
-    ImportGGUF .import-hint { height: auto; }
-    ImportGGUF VerticalScroll { height: 1fr; }
+    ImportModel .import-hint { height: auto; }
+    ImportModel VerticalScroll { height: 1fr; }
     """
 
     def __init__(
@@ -109,6 +110,9 @@ class ImportGGUF(Inspection[Discovery]):
             [], prompt="Choose one complete variant", id="import-gguf-variant"
         )
         self.choice.display = False
+        self.display_name = Input(placeholder="Display name", id="import-model-name")
+        self.display_name.border_title = "Display name"
+        self.display_name.display = False
         self.viewport = VerticalScroll(self.body)
         self.debounce: Timer | None = None
         self.job_poll: Timer | None = None
@@ -117,11 +121,13 @@ class ImportGGUF(Inspection[Discovery]):
         self.receipt: Receipt | None = None
         self.terminal = False
         self.result: Discovery | None = None
-        self.source = ""
+        self.path_text = ""
         self.paths: tuple[Path, ...] = ()
         self.keys: tuple[str, ...] = ()
+        self.mode = "move"
+        self.previews: tuple[Review | Problem, ...] = ()
         self.reviewed: dict[str, Review] = {}
-        self.reviewed_key = ""
+        self.reviewed_input: tuple[tuple[Path, ...], str, str] | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="import-form"):
@@ -132,6 +138,7 @@ class ImportGGUF(Inspection[Discovery]):
             )
             yield self.path
             yield self.choice
+            yield self.display_name
             yield self.viewport
             yield self.bar
 
@@ -145,14 +152,53 @@ class ImportGGUF(Inspection[Discovery]):
         selected = self.choice.value
         return selected if isinstance(selected, str) and selected in self.keys else ""
 
+    def review_input(self) -> tuple[tuple[Path, ...], str, str]:
+        return self.paths, self.selected, self.display_name.value
+
+    def set_paths(self, paths: tuple[Path, ...]) -> None:
+        """Set a folder or explicit file set without going through the text input."""
+        if not self.active or self.path.disabled:
+            return
+        self.path_text = ""
+        with self.prevent(Input.Changed):
+            self.path.value = ""
+        self.update_paths(paths)
+
+    def update_paths(self, paths: tuple[Path, ...]) -> None:
+        if paths != self.paths:
+            self.paths = paths
+            self.invalidate(reset_source=True)
+            with self.prevent(Input.Changed):
+                self.display_name.value = ""
+        self.reload()
+
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input is self.path and self.active and self.path.value != self.source:
-            self.reload()
+        if not self.active or event.input.disabled or event.value != event.input.value:
+            return
+        if event.input is self.path and self.path.value != self.path_text:
+            self.path_text = self.path.value
+            try:
+                paths = _paths(self.path_text) if self.path_text.strip() else ()
+            except Problem as error:
+                self.update_paths(())
+                self.present(explain(error), "Check the paths", "warning")
+            else:
+                self.update_paths(paths)
+        elif event.input is self.display_name and self.result is not None:
+            self.reads.stop()
+            self.reviewed_input = None
+            if self.debounce is not None:
+                self.debounce.stop()
+            self.present("Review the updated display name.", "Waiting to preview…")
+            self.debounce = self.set_timer(DEBOUNCE_SECONDS, self.preview_modes)
 
     def on_input_submitted(self) -> None:
-        # Enter flushes a pending inspection and cannot select a transfer mode.
+        # Enter flushes pending inspection; it never approves an import.
         if self.debounce is not None:
-            self.inspect_paths()
+            if self.result is None:
+                self.inspect_paths()
+            else:
+                self.preview_modes()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if (
@@ -174,11 +220,10 @@ class ImportGGUF(Inspection[Discovery]):
             self.poll_job(manual=manual)
         else:
             self.reads.stop()
-            self.invalidate(reset_source=self.source != self.path.value)
-            self.source = self.path.value
+            self.invalidate()
             if self.models.store != self.snapshot.store:
                 self.present("Store changed. Return and refresh.", "Import unavailable", "failed")
-            elif self.source.strip():
+            elif self.paths:
                 self.present("Read metadata and check required pins.", "Waiting to inspect…")
                 self.debounce = self.set_timer(DEBOUNCE_SECONDS, self.inspect_paths)
             else:
@@ -188,31 +233,27 @@ class ImportGGUF(Inspection[Discovery]):
         if self.debounce is not None:
             self.debounce.stop()
             self.debounce = None
+        self.previews = ()
         self.reviewed.clear()
-        self.reviewed_key = ""
+        self.reviewed_input = None
         self.result = None
         if reset_source:
             self.keys = ()
             self.choice.display = False
+            self.display_name.display = False
             self.viewport.scroll_to(y=0, animate=False)
 
     def inspect_paths(self) -> None:
         if self.debounce is not None:
             self.debounce.stop()
             self.debounce = None
-        if not self.active or self.source != self.path.value or self.path.disabled:
+        if not self.active or self.path_text != self.path.value or self.path.disabled:
             return
-        try:
-            self.paths = _paths(self.source)
-        except Problem as error:
-            self.present(explain(error), "Check the paths", "warning")
-            return
-        source = self.source
         paths = self.paths
         self.present("Reading metadata and checking required pins.", "Inspecting model files…")
         self.reads.start(
             lambda: _discover(self.models, paths),
-            lambda result: self.receive(result) if source == self.path.value else None,
+            lambda result: self.receive(result) if paths == self.paths else None,
         )
 
     def show_discovery(self, result: Discovery) -> None:
@@ -235,39 +276,42 @@ class ImportGGUF(Inspection[Discovery]):
         self.preview_modes()
 
     def preview_modes(self) -> None:
+        if self.debounce is not None:
+            self.debounce.stop()
+            self.debounce = None
         result = self.result
-        if result is None or self.source != self.path.value:
+        if not self.active or result is None or self.path_text != self.path.value:
             return
         self.reads.stop()
+        self.previews = ()
         self.reviewed.clear()
-        key = self.selected
-        exclusions = [f"Excluded: {plain(reason)}" for reason in result.scan.blockers]
+        self.reviewed_input = None
+        paths, key, name = inputs = self.review_input()
+        self.display_name.display = bool(key)
         if not key:
             count = len(self.keys)
+            exclusions = [f"Excluded: {plain(reason)}" for reason in result.scan.blockers]
             self.present(
                 "\n".join([f"{count} complete model variants", *exclusions]),
                 "Choose a variant" if count else "No complete model variant",
                 "warning",
             )
             return
-        index = self.keys.index(key)
-        name = result.display_name((index,))
-        variant = result.scan.variants[index]
-        files = variant.files
-        quantization = ", ".join(variant.quantization) or "unknown quantization"
-        architecture = variant.architecture or "unknown architecture"
-        unit = "shard" if variant.format == "gguf" else "file"
-        unit += "s" if len(files) != 1 else ""
-        heading = plain(f"Model: {name} / {architecture} / {quantization} / {len(files)} {unit}")
-        self.present(heading, "Checking transfer modes…")
-        paths, source = self.paths, self.source
+        suggested = result.display_name((self.keys.index(key),))
+        self.display_name.placeholder = suggested
+        try:
+            label = display_name(name) if name else suggested
+        except Problem as error:
+            self.present(explain(error), "Check the display name", "warning")
+            return
+        self.present(plain(f"Model: {label}"), "Checking transfer modes…")
 
         def read() -> tuple[Review | Problem, ...]:
             previews: list[Review | Problem] = []
             for action in TRANSFER_ACTIONS:
                 try:
                     request = import_request(
-                        paths, action.command, selected=key, offline=self.offline
+                        paths, action.command, selected=key, name=name, offline=self.offline
                     )
                     review = self.commands.operations.preview(request, self.snapshot)
                     if (
@@ -285,26 +329,45 @@ class ImportGGUF(Inspection[Discovery]):
             return tuple(previews)
 
         def apply(previews: tuple[Review | Problem, ...] | Problem) -> None:
-            if not self.active or source != self.path.value or key != self.selected:
+            if (
+                not self.active
+                or inputs != self.review_input()
+                or self.path_text != self.path.value
+            ):
                 return
             if isinstance(previews, Problem):
                 self.present(explain(previews), "Import unavailable", "failed")
                 return
-            self.show_previews(previews, heading, tuple(file.path for file in files), exclusions)
+            self.previews = previews
+            self.reviewed_input = inputs
+            self.show_previews()
 
         self.reads.start(read, apply)
 
-    def show_previews(
-        self,
-        previews: tuple[Review | Problem, ...],
-        heading: str,
-        sources: tuple[str, ...],
-        exclusions: list[str],
-    ) -> None:
+    def show_previews(self) -> None:
+        result = self.result
+        if result is None or self.reviewed_input != self.review_input() or not self.previews:
+            return
+        index = self.keys.index(self.selected)
+        variant = result.scan.variants[index]
+        name = self.display_name.value
+        label = display_name(name) if name else result.display_name((index,))
+        quantization = ", ".join(variant.quantization) or "unknown quantization"
+        architecture = variant.architecture or "unknown architecture"
+        unit = "shard" if variant.format == "gguf" else "file"
+        unit += "s" if len(variant.files) != 1 else ""
+        heading = plain(
+            f"Model: {label} / {architecture} / {quantization} / {len(variant.files)} {unit}"
+        )
+        source = plain(f"Source: {variant.files[0].name}")
+        self.reviewed.clear()
+        selected_mode = next(
+            action.label for action in TRANSFER_ACTIONS if action.command == self.mode
+        )
         effects: list[str] = []
         destinations: dict[str, list[str]] = {}
         details: dict[tuple[str, ...], list[str]] = {}
-        for action, review in zip(TRANSFER_ACTIONS, previews, strict=True):
+        for action, review in zip(TRANSFER_ACTIONS, self.previews, strict=True):
             try:
                 if isinstance(review, Problem):
                     raise review
@@ -314,7 +377,10 @@ class ImportGGUF(Inspection[Discovery]):
                 review.require(self.snapshot.store, review.digest)
                 effects.append(_effects(action.command, review))
                 lines = tuple(
-                    _mapping(step) for step in review.steps if step.kind in (REGISTER, TRANSFER)
+                    _mapping(step)
+                    for kind in (REGISTER, TRANSFER)
+                    for step in review.steps
+                    if step.kind == kind
                 )
                 details.setdefault(lines, []).append(action.label)
                 self.reviewed[action.command] = review
@@ -334,40 +400,68 @@ class ImportGGUF(Inspection[Discovery]):
                 mappings.append(f"Effects for {', '.join(modes)}:")
             mappings.extend(lines)
         if not mappings:
-            mappings = ["Original paths:", *map(plain, sources)]
-        self.reviewed_key = self.selected
+            mappings = ["Original paths:", *(plain(file.path) for file in variant.files)]
+        transfer = f"Transfer: {selected_mode}"
+        actions = tuple(self.reviewed)
+        if self.mode in self.reviewed:
+            actions += ("approve",)
+        else:
+            transfer += " (unavailable)"
+        exclusions = [f"Excluded: {plain(reason)}" for reason in result.scan.blockers]
+        if "approve" in actions:
+            status = "Review import"
+        elif self.reviewed:
+            status = "Choose a transfer mode"
+        else:
+            status = "No transfer mode available"
         self.present(
-            "\n".join((heading, *targets, *effects, *mappings, *exclusions)),
-            "Choose a transfer mode" if self.reviewed else "No transfer mode available",
-            "normal" if self.reviewed else "warning",
-            actions=tuple(self.reviewed),
+            "\n".join((heading, transfer, source, *targets, *effects, *mappings, *exclusions)),
+            status,
+            "normal" if "approve" in actions else "warning",
+            actions=actions,
         )
 
     def restore(self, result: Result | None) -> None:
-        # Only a transfer action on the inline preview can approve it.
-        if result and result.action.context == "import mode":
+        # Help and More can select a method but cannot approve an import.
+        if result and result.action.id == f"{VIEW}.approve":
             result = None
         super().restore(result)
 
     def dispatch(self, item: Action) -> None:
         if not self.active or item.availability(self.context) is not True:
             return
-        if item.context == "import mode":
+        if item.context == "import mode" or item.id == f"{VIEW}.approve":
             if (
                 self.bar.layout_result.blocked
-                or self.path.value != self.source
-                or self.selected != self.reviewed_key
+                or self.path.value != self.path_text
+                or self.review_input() != self.reviewed_input
                 or self.receipt
                 or self.path.disabled
                 or self.intent in self.commands.unanswered
             ):
                 return
-            if review := self.reviewed.get(item.command):
+            if item.context == "import mode":
+                self.mode = item.command
+                self.viewport.scroll_to(y=0, animate=False)
+                self.show_previews()
+            elif review := self.reviewed.get(self.mode):
                 self.reads.stop()
                 submission = ImportSubmission(review, sending=True)
                 self.commands.unanswered[self.intent] = submission
                 self.show_unknown(submission)
                 self.app.run_worker(self.submit(submission), group="admissions")
+        elif item.destination == "job" and (receipt := self.receipt) and receipt.detail_id:
+            self.reads.stop()
+            self.app.push_screen(
+                JobDetail(
+                    self.reads,
+                    self.commands,
+                    Target(receipt.store, receipt.detail_id, ""),
+                    self.offline,
+                    expected_digest=receipt.digest,
+                ),
+                self.restore,
+            )
         elif item.command == "check":
             attempt = self.commands.unanswered.get(self.intent)
             if attempt and not attempt.sending and not self.reads.worker:
@@ -391,7 +485,7 @@ class ImportGGUF(Inspection[Discovery]):
             attempt.sending = False
         attempt.outcome = result
         screen = self.app.screen
-        if isinstance(screen, ImportGGUF) and screen.intent == self.intent:
+        if isinstance(screen, ImportModel) and screen.intent == self.intent:
             screen.show_admission(attempt)
 
     def show_admission(self, attempt: ImportSubmission) -> None:
@@ -404,7 +498,7 @@ class ImportGGUF(Inspection[Discovery]):
             isinstance(result, Problem) and result.reason in REFUSALS
         ):
             del self.commands.unanswered[self.intent]
-            self.path.disabled = self.choice.disabled = False
+            self.path.disabled = self.choice.disabled = self.display_name.disabled = False
             self.invalidate()
             detail = (
                 explain(result) if isinstance(result, Problem) else "The import preview changed."
@@ -416,8 +510,7 @@ class ImportGGUF(Inspection[Discovery]):
             self.checked(attempt, result)
 
     def show_unknown(self, attempt: Submission, error: str = "") -> None:
-        self.path.disabled = True
-        self.choice.disabled = True
+        self.path.disabled = self.choice.disabled = self.display_name.disabled = True
         self.viewport.scroll_to(y=0, animate=False)
         facts = dict(attempt.review.facts)
         self.present(
@@ -437,8 +530,7 @@ class ImportGGUF(Inspection[Discovery]):
             self.show_unknown(attempt, explain(result))
         elif result is None:
             del self.commands.unanswered[self.intent]
-            self.path.disabled = False
-            self.choice.disabled = False
+            self.path.disabled = self.choice.disabled = self.display_name.disabled = False
             self.reload()
         elif not attempt.matches(result):
             self.show_unknown(attempt, "Receipt identity changed")
@@ -448,17 +540,17 @@ class ImportGGUF(Inspection[Discovery]):
 
     def show_receipt(self, review: Review, receipt: Receipt) -> None:
         self.receipt = receipt
-        self.path.disabled = self.choice.disabled = True
+        self.path.disabled = self.choice.disabled = self.display_name.disabled = True
         self.viewport.scroll_to(y=0, animate=False)
         if receipt.history_cleared:
             self.show_cleared(receipt)
             return
         destination = dict(review.facts).get("destination")
         self.present(
-            plain(f"Job: {receipt.job_id} / {destination}")
-            + "\nOpen Jobs to monitor or recover this import.",
+            plain(f"Job: {receipt.job_id} / {destination}"),
             "Admitted",
             "active",
+            actions=("job",),
         )
         self.job_poll = self.set_interval(POLL_SECONDS, self.poll_job)
         self.poll_job()
@@ -512,16 +604,16 @@ class ImportGGUF(Inspection[Discovery]):
         if isinstance(result, Problem) or result.review.digest != self.receipt.digest:
             detail = explain(result) if isinstance(result, Problem) else "Job identity changed"
             self.present(
-                plain(f"Job: {job_id}") + f"\n{detail}\nOpen Jobs to inspect the import.",
+                plain(f"Job: {job_id}") + f"\n{detail}",
                 "Job progress unavailable",
                 "warning",
+                actions=("job",),
             )
             return
         facts = dict(result.review.facts)
         lines = [
             plain(f"Job: {job_id} / {facts.get('mode')} / {facts.get('destination')}"),
             STATUS[result.state],
-            "Open Jobs to inspect steps or recover this import.",
         ]
         steps = tuple(zip(result.review.steps, result.progress, strict=False))
         finished = sum(progress.state == "succeeded" for _, progress in steps)
@@ -529,7 +621,7 @@ class ImportGGUF(Inspection[Discovery]):
         for step, progress in steps:
             if progress.state not in ("succeeded", "pending"):
                 lines.append(f"{plain(Path(step.target).name)}: {progress_label(progress)}")
-        self.present("\n".join(lines), STATUS[result.state])
+        self.present("\n".join(lines), STATUS[result.state], actions=("job",))
         if result.state.terminal:
             self.stop_polling()
 

@@ -84,7 +84,11 @@ def parser() -> Parser:
     uninstall.add_argument("--current", required=True)
     commands.add_parser("tui", help="Open the interactive launcher")
     doctor = commands.add_parser("doctor", help="Inspect store, storage, devices and Docker")
-    doctor.add_argument("--profile", metavar="ID")
+    doctor_scope = doctor.add_mutually_exclusive_group()
+    doctor_scope.add_argument("--profile", metavar="ID")
+    doctor_scope.add_argument(
+        "--store", action="store_true", help="Inspect store compatibility only"
+    )
     prepare = commands.add_parser("prepare", help="Review missing profile prerequisites")
     prepare.add_argument("id", metavar="PROFILE")
     prepare.add_argument("--verify", metavar="PROFILE", action="append", default=[])
@@ -286,7 +290,7 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             )
         )
     if options.command == "doctor":
-        scope = "profile" if options.profile else "host"
+        scope = "store" if options.store else "profile" if options.profile else "host"
         findings = app.diagnose(scope, options.profile or "")
         return {"findings": [asdict(item) for item in findings]}
     if options.command == "cleanup":

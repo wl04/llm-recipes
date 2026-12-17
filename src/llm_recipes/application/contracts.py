@@ -53,6 +53,28 @@ class Snapshot:
     offline: bool = False
 
 
+class StoreStatus(StrEnum):
+    COMPATIBLE = "compatible"
+    LEGACY_SCHEMA = "legacy-schema"
+    NEWER_SCHEMA = "newer-schema"
+    UNRELATED_DATABASE = "unrelated-database"
+    UNSUPPORTED_SCHEMA = "unsupported-schema"
+    UNSUPPORTED_WRITER = "unsupported-writer"
+    MISSING = "missing"
+    UNAVAILABLE = "unavailable"
+    AUTHORITY_CONFLICT = "authority-conflict"
+    INTERRUPTED = "interrupted"
+    BUSY = "busy"
+
+
+@dataclass(frozen=True, slots=True)
+class StoreEvidence:
+    status: StoreStatus
+    schema: int | None
+    min_schema: int
+    max_schema: int
+
+
 @dataclass(frozen=True, slots=True)
 class Finding:
     subject: str
@@ -64,6 +86,7 @@ class Finding:
     observed: str = ""
     remedy: str = ""
     fresh: bool = True
+    storage: StoreEvidence | None = None
 
 
 class JobState(StrEnum):

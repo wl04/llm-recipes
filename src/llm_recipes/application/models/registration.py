@@ -8,7 +8,7 @@ from uuid import UUID, uuid5
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.models import ModelFile, Scan, Variant
-from llm_recipes.application.models.importing import Members, read_members
+from llm_recipes.application.models.importing import Members, read_import_members
 from llm_recipes.application.models.local import selection_key
 from llm_recipes.application.models.naming import Discovery, VariantName
 from llm_recipes.application.models.naming import display_name as validate_display_name
@@ -205,10 +205,7 @@ class Models:
         if not isinstance(pins, str):
             raise Problem(Reason.INVALID, "Invalid model pins")
         if pins.startswith("{"):
-            local = document(pins.encode())
-            if local.keys() != {"import", "members"} or local["import"] != 1:
-                raise Problem(Reason.INVALID, "Invalid model import record")
-            return proof, self.read_import(source, read_members(local["members"])).scan
+            return proof, self.read_import(source, read_import_members(pins)).scan
         files = read_manifest(('{"schema":1,"files":' + pins + "}").encode())
         for file in files:
             if not self.available(file):

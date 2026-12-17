@@ -62,11 +62,13 @@ Reconcile interrupted client edits under the client lock. Detach every managed r
 
 ### R3: Upgrade compatibility
 
-Keep launcher versions, runtime bundles, catalog data and optional tools independently versioned. The [managed upgrade](../operator-guide.md#upgrade-rollback-and-uninstall) uses a stable lock shared with admission. Refuse conflicting commands and incompatible activity. Verify an authenticated kit, stage a private nonrelocatable environment, smoke-test the installed command, verify a backup and rehearse the migration on a copy with both versions before changing live state.
+Keep launcher versions, runtime bundles, catalog data and optional tools independently versioned. The [managed upgrade](../operator-guide.md#upgrade-rollback-and-uninstall) uses a stable lock shared with admission. Refuse conflicting commands and incompatible activity. Verify an authenticated kit, validate the registered store read-only, stage a private nonrelocatable environment and smoke-test the installed command. Verify a backup and test both clients against it before activation.
 
-Both versions must be able to read **and write** throughout the rollback window. Apply compatible migrations transactionally and switch the stable entry point atomically. Inject interruption after migration commit and after activation. In either case ordinary startup must preserve profiles, receipts and claims without replaying Jobs. Rollback switches executables; never restore a backup over newer writes. Uninstall removes only the verified managed command.
+Both versions must be able to read **and write** throughout the rollback window. Switch the stable entry point atomically without changing the live schema. Test interruption before and after activation. Startup must preserve profiles, receipts and claims without replaying Jobs. Rollback switches executables; never restore a backup over newer writes. Uninstall removes only the verified managed command.
 
 The schema 3 store uses a separate compatibility boundary from schemas 1 and 2. The launcher does not migrate those stores. It refuses activation before changing the database or the stable entry point. A fresh store does not create a rollback relationship with another store.
+
+Store diagnostics use the same read-only authority and schema checks as admission. Report a trusted version only when the launcher application and its schema can be read safely. Report an incomplete registration or an unreadable rollback journal without attempting recovery.
 
 ### R4: Unclaimed work
 
@@ -84,12 +86,12 @@ Require a separately trusted digest of the exact manifest bytes. Check the inter
 
 Clearing history, forgetting a reference, removing managed bytes or an installation, deleting a profile and uninstalling the launcher are distinct operations. None cascades into model deletion. Keep up to 512 terminal Job details plus parents needed by active retries. Preserve admission, ownership and recovery evidence independently. Reports have separate limits; offer export before deletion.
 
-Review at most 32 exact items in one category. Recheck references, active and uncertain Jobs, leases, stopped and running containers, ownership, physical identity and reclaimable space under the cleanup reservation. Deny removal on unknown Docker state or missing proof. Equal bytes, a recovered tree or an external registration do not establish ownership.
+Review at most 32 exact items in one category. Recheck references, active and uncertain Jobs, leases, stopped and running containers, ownership, physical identity and reclaimable space under the cleanup reservation. Deny removal on unknown Docker state or missing proof. Equal bytes, a recovered tree or a registered library entry do not establish ownership.
 
 For physical deletion, require sealed managed children, Linux birth time and mount identity, and no-replace quarantine. Cooperating writers are essential: checking an inode and unlinking it are not one atomic operation. Remove only eligible untagged images by immutable ID without force or parent pruning. After interruption account for individual effects; do not repeat an uncertain deletion or initiate an undispatched one. See [cleanup and retention](../commands.md#cleanup-and-retention).
 
 ## Release acceptance
 
-- Run `bash scripts/check.sh` serially in a clean environment. Verify package contents, locked dependencies, offline installed startup outside the checkout, all three adapters, deterministic planning and refusal, contention, recovery, generated documents and installed workflows. Test activation on both sides of a migration with real SQLite. Synthetic clients do not establish compatibility between actual released versions.
+- Run `bash scripts/check.sh` serially in a clean environment. Verify package contents, locked dependencies, offline installed startup outside the checkout, all three adapters, deterministic planning and refusal, contention, recovery, generated documents and installed workflows. Test refusal before incompatible activation and rollback between compatible launchers with real SQLite. Synthetic clients do not establish compatibility between actual released versions.
 - For release acceptance also exercise the [terminal matrix](terminal.md#acceptance-matrix) against the installed package. Verify imports come from the wheel. Report repeated cases separately. Inspect rendered output and obtain independent review of packaging, persistence, execution uncertainty, authentication, cleanup, accessibility and failure reporting. Repeat affected checks and the integrated gate after corrections. Record exact revision, commands, results and unresolved limits in the issue or PR.
 - Keep [opt-in workstation checks](../operator-guide.md#opt-in-workstation-checks) separate. Record actual GPU, engine, artifacts and results per engine. CPU fixtures cannot establish real downloads, credential handling, Docker builds, GPU fit or inference, client writes, benchmark performance, terminal contrast, workstation upgrades or physical cleanup. Each live operation and any publication requires explicit authorization.

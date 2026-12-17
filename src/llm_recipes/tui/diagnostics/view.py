@@ -32,9 +32,9 @@ class Diagnostics(Inspection[tuple[Finding, ...]]):
         snapshot = table.snapshot
         scope = table.scope.value.removesuffix("s") if row else "store"
         target = row.key if row else ""
-        self.scope_label = plain(
-            f"Scope: {scope} {target} / Store: {snapshot.store if snapshot else ''}"
-        )
+        subject = f"{scope} {target}" if target else scope
+        store = f" / Store: {snapshot.store}" if snapshot and snapshot.store else ""
+        self.scope_label = plain(f"Scope: {subject}{store}")
         super().__init__(
             "diagnostics",
             reads,

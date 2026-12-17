@@ -170,10 +170,16 @@ os._exit(0)
             with case.store.worker_lock("0" * 36):
                 pytest.fail("Legacy Job lock was created")
 
+    finding = case.store.compatibility()
+    assert finding.storage is not None
+    assert finding.storage.status == "interrupted"
+    assert finding.storage.schema is None
+    assert {path: path.read_bytes() for path in prior} == prior
+
     with pytest.raises(Problem) as refused:
         access()
     assert {path: path.read_bytes() for path in prior} == prior
-    assert refused.value.reason in {Reason.UNAVAILABLE, Reason.UNSUPPORTED}
+    assert refused.value.reason in {Reason.UNAVAILABLE, Reason.UNSUPPORTED, Reason.UNCERTAIN}
     assert set(case.store.authority.iterdir()) == authority_files
     assert not case.entry.exists()
 

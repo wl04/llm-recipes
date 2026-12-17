@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, replace
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.models import ModelFile
+from llm_recipes.application.models.importing import Members, read_import_members
 from llm_recipes.application.models.local import local_file
 from llm_recipes.application.models.naming import registered_variant_name
 from llm_recipes.application.models.registration import Models
@@ -32,6 +33,7 @@ class Registration:
     variants: tuple[RegisteredVariant, ...]
     verified: bool = False
     failure: Problem | None = None
+    import_links: Members = ()
 
 
 def _file(catalog: Resources, name: str, key: str, *, imported: bool) -> ModelFile:
@@ -90,17 +92,16 @@ def registration(models: Models, key: str, *, verify: bool = False) -> Registrat
         raise Problem(Reason.INVALID, "Incomplete model registration")
     remote: tuple[PinnedFile, ...] = ()
     imported = pins.startswith("{")
+    links: Members = ()
     if imported:
-        descriptor = document(pins.encode())
-        if descriptor.keys() != {"import", "members"} or descriptor["import"] != 1:
-            raise Problem(Reason.INVALID, "Invalid model import record")
+        links = tuple((name, target) for name, target in read_import_members(pins) if target)
     else:
         remote = read_manifest(('{"schema":1,"files":' + pins + "}").encode())
     variants = tuple(
         _variant(models.catalog, target, payload.get("presentation"), imported=imported)
         for _, target in model.inputs
     )
-    result = Registration(source, proof, remote, variants)
+    result = Registration(source, proof, remote, variants, import_links=links)
     if not verify:
         return result
     try:

@@ -2,12 +2,35 @@
 
 import sqlite3
 
+from llm_recipes.application.contracts import StoreStatus
 from llm_recipes.domain.contracts import Problem, Reason
 
 APPLICATION_ID = 0x4C4C4D52
 MIN_SCHEMA = 3
 MAX_SCHEMA = 3
 WRITER_SCHEMA = 3
+
+_KEEP_STORE = "Existing data was not migrated or deleted. Keep it intact."
+_COMPATIBLE_OR_FRESH = (
+    f"{_KEEP_STORE} Use a launcher that supports the observed schema, or provision a fresh store "
+    "with empty state and data and no existing launcher authority. Changing --data alone "
+    "does not change the authority."
+)
+
+
+class StoreRefusal(Problem):
+    def __init__(
+        self,
+        status: StoreStatus,
+        reason: Reason,
+        detail: str,
+        remedy: str,
+        *,
+        schema: int | None = None,
+    ) -> None:
+        super().__init__(reason, detail, remedy=remedy)
+        self.status = status
+        self.schema = schema
 
 
 def initialize_schema(db: sqlite3.Connection, store: str) -> None:
@@ -66,19 +89,45 @@ def initialize_schema(db: sqlite3.Connection, store: str) -> None:
     validate_schema(db, store)
 
 
-def validate_schema(db: sqlite3.Connection, store: str) -> None:
-    app = db.execute("PRAGMA application_id").fetchone()[0]
-    number = db.execute("PRAGMA user_version").fetchone()[0]
-    if app == APPLICATION_ID and number in (1, 2):
-        raise Problem(
+def validate_schema(db: sqlite3.Connection, store: str) -> int:
+    if db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+        raise StoreRefusal(
+            StoreStatus.UNRELATED_DATABASE,
             Reason.UNSUPPORTED,
-            "This launcher requires a fresh store",
-            remedy="Keep the existing store intact and use an empty store for this launcher",
+            "Database is not a launcher store",
+            f"{_KEEP_STORE} Check that registration points to the correct database.",
         )
-    if app != APPLICATION_ID or not MIN_SCHEMA <= number <= MAX_SCHEMA:
-        raise Problem(Reason.UNSUPPORTED, "Incompatible database application or schema")
+    number = int(db.execute("PRAGMA user_version").fetchone()[0])
+    supported = f"Launcher schema {number}; supported range {MIN_SCHEMA} to {MAX_SCHEMA}"
+    if not MIN_SCHEMA <= number <= MAX_SCHEMA:
+        if number in (1, 2):
+            status, detail = StoreStatus.LEGACY_SCHEMA, "This launcher requires a fresh store"
+        elif number > MAX_SCHEMA:
+            status, detail = StoreStatus.NEWER_SCHEMA, "This launcher cannot open a newer store"
+        else:
+            status, detail = StoreStatus.UNSUPPORTED_SCHEMA, "Incompatible database schema"
+        raise StoreRefusal(
+            status,
+            Reason.UNSUPPORTED,
+            f"{detail}. {supported}",
+            _COMPATIBLE_OR_FRESH,
+            schema=number,
+        )
     rows = db.execute("SELECT uuid, min_writer FROM store LIMIT 2").fetchall()
     if len(rows) != 1 or rows[0][0] != store:
-        raise Problem(Reason.CHANGED, "Database does not match workstation registration")
+        raise StoreRefusal(
+            StoreStatus.AUTHORITY_CONFLICT,
+            Reason.CHANGED,
+            "Database does not match workstation registration",
+            "Keep the state intact and check the registered database and authority.",
+            schema=number,
+        )
     if not MIN_SCHEMA <= rows[0][1] <= WRITER_SCHEMA:
-        raise Problem(Reason.UNSUPPORTED, "Database requires a different writer")
+        raise StoreRefusal(
+            StoreStatus.UNSUPPORTED_WRITER,
+            Reason.UNSUPPORTED,
+            f"Database requires a different writer. {supported}",
+            f"{_KEEP_STORE} Use a launcher that supports this store's writer requirement.",
+            schema=number,
+        )
+    return number

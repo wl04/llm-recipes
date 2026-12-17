@@ -90,16 +90,18 @@
 | filter.back | Back | filter | dialog | escape | back | back | origin | Restore focus |
 | guard.quit | Quit… | guard | resize | ctrl+q | primary | quit | origin | Back |
 | help.back | Back | help | dialog | escape | back | back | origin | Restore focus |
+| import_gguf.approve | Approve import | import_gguf | form | ctrl+s | primary | approve | stay | Check selection |
 | import_gguf.authenticate | Authenticate and inspect | import_gguf | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | import_gguf.back | Back | import_gguf | dialog | escape | back | back | origin | Restore focus |
 | import_gguf.check | Check submission | import_gguf | form | ctrl+k | secondary | check | stay | Check selection |
-| import_gguf.copy | Copy | import_gguf | import mode | — | primary | copy | stay | Inspect GGUF paths |
-| import_gguf.hard_link | Hard link | import_gguf | import mode | — | primary | hard-link | stay | Inspect GGUF paths |
+| import_gguf.copy | Copy | import_gguf | import mode | — | primary | copy | stay | Inspect local model paths |
+| import_gguf.hard_link | Hard link | import_gguf | import mode | — | primary | hard-link | stay | Inspect local model paths |
 | import_gguf.help | ? Help | import_gguf | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| import_gguf.job | View job | import_gguf | form | j | primary | job | origin | Check selection |
 | import_gguf.more | More… | import_gguf | dialog | ctrl+o | more | more | origin | Back |
-| import_gguf.move | Move | import_gguf | import mode | — | primary | move | stay | Inspect GGUF paths |
+| import_gguf.move | Move | import_gguf | import mode | — | primary | move | stay | Inspect local model paths |
 | import_gguf.refresh | Refresh | import_gguf | dialog | r | help | refresh | stay | Retry refresh |
-| import_gguf.symlink | Symlink | import_gguf | import mode | — | primary | symlink | stay | Inspect GGUF paths |
+| import_gguf.symlink | Symlink | import_gguf | import mode | — | primary | symlink | stay | Inspect local model paths |
 | job.authenticate | Authenticate and inspect | job | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | job.back | Back | job | dialog | escape | back | back | origin | Restore focus |
 | job.cancel | Cancel job… | job | eligible job | c | secondary | cancel | origin | Back |

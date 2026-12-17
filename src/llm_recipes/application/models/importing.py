@@ -12,7 +12,7 @@ from llm_recipes.application.models.local import selection_key
 from llm_recipes.application.models.naming import Discovery
 from llm_recipes.application.models.naming import display_name as validate_display_name
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
-from llm_recipes.domain.json_input import decode
+from llm_recipes.domain.json_input import decode, document
 
 IMPORT = "models.import"
 TRANSFER = "transfer-import-file"
@@ -72,6 +72,13 @@ def read_stamp(raw: object) -> Stamp:
     if not all(type(item) is int for item in (device, inode, size, modified, changed)):
         raise Problem(Reason.INVALID, "Invalid local import file identity")
     return device, inode, size, modified, changed
+
+
+def read_import_members(pins: str) -> Members:
+    descriptor = document(pins.encode())
+    if descriptor.keys() != {"import", "members"} or descriptor["import"] != 1:
+        raise Problem(Reason.INVALID, "Invalid model import record")
+    return read_members(descriptor["members"])
 
 
 def read_members(value: object) -> Members:

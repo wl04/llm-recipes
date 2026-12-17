@@ -23,7 +23,7 @@ flowchart LR
     v_filter["Filter"]
     v_guard["Guard"]
     v_help["Help"]
-    v_import_gguf["Import_Gguf"]
+    v_import_gguf["Import Model"]
     v_instances["Instances"]
     v_job["Job"]
     v_jobs["Jobs"]
@@ -83,6 +83,7 @@ flowchart LR
     v_export -->|"More…"| v_more
     v_guard -->|"Quit…"| v_quit
     v_import_gguf -->|"? Help"| v_help
+    v_import_gguf -->|"View job"| v_job
     v_import_gguf -->|"More…"| v_more
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"? Help"| v_help
@@ -316,6 +317,7 @@ flowchart LR
 | import_gguf | import_gguf.back | editor |
 | import_gguf | import_gguf.back | models |
 | import_gguf | import_gguf.help | help |
+| import_gguf | import_gguf.job | job |
 | import_gguf | import_gguf.more | more |
 | import_gguf | resize | guard |
 | instances | resize | guard |
@@ -343,6 +345,7 @@ flowchart LR
 | job | job.back | connect |
 | job | job.back | discover |
 | job | job.back | endpoints |
+| job | job.back | import_gguf |
 | job | job.back | instances |
 | job | job.back | job |
 | job | job.back | jobs |

@@ -458,7 +458,6 @@ class Launcher:
 
     def _host_checks(self) -> tuple[Check, ...]:
         return (
-            Check("store", self.store.identity),
             *self.host.checks(self.store.roots.data, optional_tools=("pi", "betterbench")),
             self.docker.check(),
         )
@@ -490,7 +489,10 @@ class Launcher:
         return self._host_checks()
 
     def diagnose(self, scope: str, target: str = "") -> tuple[Finding, ...]:
-        return Doctor(self._checks).diagnose(scope, target)
+        if scope == "store":
+            return (self.store.compatibility(),)
+        store = (self.store.compatibility(),) if scope in ("host", "profile") else ()
+        return (*store, *Doctor(self._checks).diagnose(scope, target))
 
     def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
         store = ""

@@ -36,7 +36,10 @@ def documents() -> dict[str, str]:
         "flowchart LR",
         '    v_shell["Active workspace"]',
     ]
-    graph.extend(f'    v_{view}["{cell(view.title())}"]' for view in sorted(VIEWS))
+    labels = {"import_gguf": "Import Model"}
+    graph.extend(
+        f'    v_{view}["{cell(labels.get(view, view.title()))}"]' for view in sorted(VIEWS)
+    )
     for action in sorted(ACTIONS, key=lambda item: item.id):
         fields = (
             action.id,

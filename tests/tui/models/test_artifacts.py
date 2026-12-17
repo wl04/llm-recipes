@@ -221,6 +221,8 @@ def test_artifacts_directs_to_import_after_shard_change(tmp_path: Path) -> None:
             assert "Not verified" in rendered(ui)
             for label in ("chat", "code", "draft", "packed", first.name, second.name):
                 assert label in str(dialog.body.content)
+            assert f"External link target: {first}" in str(dialog.body.content)
+            assert f"External link target: {second}" in str(dialog.body.content)
             await pilot.press("f")
             await settle(pilot)
             assert "Verified" in rendered(ui)
