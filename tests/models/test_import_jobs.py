@@ -483,6 +483,41 @@ def test_import_registers_tabbyapi_layout_without_hashing_weights(
     )
 
 
+@pytest.mark.parametrize("invalid_rad", ["controls", "undecodable", "many"])
+def test_import_admits_valid_neighbor_with_safe_bounded_rad_exclusions(
+    tmp_path: Path, invalid_rad: str
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    source = tmp_path / "mixed"
+    source.mkdir()
+    model = source / "good.gguf"
+    model.write_bytes(gguf("tiny"))
+    if invalid_rad == "controls":
+        (source / "bidirectional\u200fline\u2028break.rad").touch()
+    elif invalid_rad == "undecodable":
+        (source / os.fsdecode(b"bad-\xff.rad")).touch()
+    else:
+        for index in range(1_600):
+            (source / f"{index:04d}-{'λ' * 118}.rad").touch()
+    ops = backend.operations(spawn=lambda *_: None)
+
+    review = ops.preview(import_request((source,)), backend.observe(Workspace.MODELS))
+    receipt = ops.approve(review, "reviewed-neighbor")
+
+    assert isinstance(receipt, Receipt)
+    assert not review.blockers
+    assert review.warnings
+    assert all(warning.isprintable() for warning in review.warnings)
+    if invalid_rad == "many":
+        assert len(review.warnings) < 20
+        assert "more invalid RAD candidates excluded" in review.warnings[-1]
+    assert model.exists()
+    job = backend.run_worker(receipt.job_id, 1)
+    assert job.state == JobState.SUCCEEDED
+    assert len(backend.materials(receipt.store).models.catalog.list(Kind.MODEL)) == 1
+
+
 @pytest.mark.parametrize("mode", [None, "copy", "symlink", "hard-link"])
 @pytest.mark.parametrize("oversized", [False, True])
 def test_import_validates_catalog_representation_before_transfer(

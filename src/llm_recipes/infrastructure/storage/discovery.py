@@ -30,6 +30,7 @@ from .snapshots import snapshot_source
 type MTPReader = Callable[[tuple[ModelFile, ...], bytes, bytes], Variant]
 _MTP = ("mtp-inventory.json", "mtp-manifest.json")
 _TOKENIZER_LIMIT = 64 << 20
+_RAD_EXCLUSIONS_SHOWN = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,6 +511,7 @@ def discover_import(
         before = source.stat() if folder else None
         groups: dict[tuple[str, str], list[tuple[Path, str]]] = {}
         blockers: list[str] = []
+        invalid_rad = 0
         seen: set[Path] = set()
         entries, tensor_stat = _import_folder_files(source) if folder else (paths, None)
         for path in entries:
@@ -562,7 +564,11 @@ def discover_import(
                     blockers.append(error.detail)
                     continue
                 if folder and expected_format == "rad" and error.reason == Reason.INVALID:
-                    blockers.append(f"Invalid RAD candidate {members[0][1]}: {error.detail}")
+                    if invalid_rad < _RAD_EXCLUSIONS_SHOWN:
+                        basename = members[0][1]
+                        label = basename if basename.isprintable() else ascii(basename)
+                        blockers.append(f"Invalid RAD candidate {label}: {error.detail}")
+                    invalid_rad += 1
                     continue
                 if not (folder and is_safe and variants and error.reason == Reason.INVALID):
                     raise
@@ -592,6 +598,9 @@ def discover_import(
                 variants.append(variant)
                 names.append(name)
             blockers.extend(result.scan.blockers)
+        if invalid_rad > _RAD_EXCLUSIONS_SHOWN:
+            omitted = invalid_rad - _RAD_EXCLUSIONS_SHOWN
+            blockers.append(f"{omitted} more invalid RAD candidates excluded")
         if before is not None:
             _check_directory(source, before)
         if tensor_stat is not None:
