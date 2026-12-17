@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -104,6 +105,34 @@ def test_diagnose_store_reports_incomplete_authority_when_registration_is_invali
     assert "registration" in finding.detail.lower()
     assert "Keep the state intact" in finding.remedy
     assert app.store.registration.read_bytes() == record
+    assert app.store.path.read_bytes() == database
+
+
+@pytest.mark.parametrize(
+    ("field", "path"),
+    [("database", "launcher.sqlite3"), ("data_path", "data"), ("database", "/bad\0/path")],
+)
+def test_diagnose_store_reports_malformed_registration_when_path_is_invalid(
+    tmp_path: Path, field: str, path: str
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    app.store.initialize()
+    registration = app.store.registration
+    record = json.loads(registration.read_bytes())
+    record[field] = path
+    malformed = json.dumps(record).encode()
+    registration.write_bytes(malformed)
+    database = app.store.path.read_bytes()
+
+    (finding,) = app.diagnose("store")
+
+    assert finding.reason == Reason.UNAVAILABLE
+    assert not finding.fresh
+    assert finding.storage is not None
+    assert finding.storage.status == "unavailable"
+    assert finding.storage.schema is None
+    assert "registration is incomplete or malformed" in finding.detail
+    assert registration.read_bytes() == malformed
     assert app.store.path.read_bytes() == database
 
 

@@ -55,10 +55,13 @@ def _identity(path: Path, *, directory: bool = True) -> list[int]:
 def _read_registration(stream: BinaryIO) -> dict[str, object]:
     try:
         record = document(stream.read(8193), limit=8192)
-        for key in ("database", "data_path", "store"):
-            value = record.get(key)
-            if not isinstance(value, str) or not value:
-                raise ValueError(f"Missing or invalid {key}")
+        store = record.get("store")
+        if not isinstance(store, str) or not store:
+            raise ValueError("Missing or invalid store identity")
+        for key in ("database", "data_path"):
+            path = record.get(key)
+            if not isinstance(path, str) or "\0" in path or not Path(path).is_absolute():
+                raise ValueError(f"Invalid {key}")
         for key in ("file", "state", "data", "authority"):
             identity = record.get(key)
             if (
