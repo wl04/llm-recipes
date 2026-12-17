@@ -265,21 +265,16 @@ class Models:
                 offline=offline,
                 blockers=tuple(f"Offline: missing {f.name}" for f in missing if offline),
             )
-        excluded_gguf = False
-        if allow_legacy_gguf:
-            discovery = self.inspect(source)
-        else:
-            filtered = self.discover_non_gguf(source)
-            discovery, excluded_gguf = filtered.scan, filtered.excluded_gguf
+        discovery = (
+            self.inspect(source) if allow_legacy_gguf else self.discover_non_gguf(source).scan
+        )
         pinned = keys
-        if excluded_gguf and not copy and not keys and not discovery.blockers:
-            # Keep mixed-directory references readable by selecting exact variants.
+        if not allow_legacy_gguf and not copy and not keys and not discovery.blockers:
+            # Keep external references independent of excluded GGUF files.
             pinned = selection(tuple(selection_key(variant) for variant in discovery.variants))
         scan = select(discovery, pinned)
         local = observed(scan)
         inputs = _local_inputs(scan, pinned)
-        if not allow_legacy_gguf:
-            inputs += ((NON_GGUF, True),)
         claims = {f"file:{f.device}:{f.inode}" for f in local}
         facts: Options = (
             ("variants", len(scan.variants)),
@@ -308,6 +303,8 @@ class Models:
             inputs += (("display_name", name),)
             request += (("display_name", name),)
             facts += (("display_name", name),)
+        if not allow_legacy_gguf:
+            inputs += ((NON_GGUF, True),)
         if request:
             facts += (("request", canonical(dict(request))),)
         if keys:
@@ -375,10 +372,10 @@ class Models:
                 scan = select(discover(source).scan if non_gguf else self.inspect(source), keys)
                 names = {}
             expected = _local_inputs(scan, keys)
-            if non_gguf:
-                expected += ((NON_GGUF, True),)
             if name is not None:
                 expected += (("display_name", name),)
+            if non_gguf:
+                expected += ((NON_GGUF, True),)
             if scan.blockers or expected != step.inputs:
                 raise Problem(Reason.CHANGED, "Local source changed")
             if step.kind == "register-external":
@@ -446,16 +443,23 @@ class Models:
         parents = [r for r in self.catalog.consumers(key) if r.kind == Kind.MODEL]
         if not parents:
             raise Problem(Reason.MISSING, "No registered source for variant")
+        failure: Problem | None = None
         for parent in parents:
             try:
                 _, scan = self.inspect_model(parent.id)
             except SelectionChanged:
+                continue
+            except Problem as error:
+                if failure is None:
+                    failure = error
                 continue
             if scan.blockers:
                 continue
             for candidate in scan.variants:
                 if _key(self.store, "variant", selection_key(candidate)) == key:
                     return candidate
+        if failure is not None:
+            raise failure
         raise Problem(Reason.CHANGED, "Selected model variant changed", key, "Review registration")
 
     def _transfer(self, step: Step, intent: str, recover: bool) -> Options:

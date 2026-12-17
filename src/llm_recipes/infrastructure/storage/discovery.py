@@ -220,6 +220,22 @@ def _consensus(values: set[str | None]) -> str | None:
     return next(iter(values)) if len(values) == 1 else None
 
 
+def _has_mtp(paths: list[tuple[Path, str]], *, external: bool, allow_gguf: bool) -> bool:
+    for path, name in paths:
+        if name not in _MTP:
+            continue
+        if allow_gguf:
+            return True
+        if path.is_dir() and not path.is_symlink():
+            continue
+        manifest = _read(
+            path, name, external=external, mtp_files={}, checksum=False, allow_gguf=False
+        )
+        if manifest != "gguf":
+            return True
+    return False
+
+
 def _assemble(
     source: Path,
     paths: list[tuple[Path, str]],
@@ -244,7 +260,7 @@ def _assemble(
     quantization: dict[str, object] | None = None
     mtp_bytes: dict[str, bytes] = {}
     mtp_files: dict[str, ModelFile] = {}
-    has_mtp = any(name in _MTP for _, name in paths)
+    has_mtp = _has_mtp(paths, external=external, allow_gguf=allow_gguf)
     if has_mtp and mtp is None:
         raise Problem(Reason.UNSUPPORTED, "Tensor manifest reader unavailable")
     for path, name in sorted(paths):
@@ -362,11 +378,7 @@ def _assemble(
             _consensus({item.preparer for item in found}),
         )
         names.append(candidate_name(source, variant, reported))
-    return Discovery(
-        Scan(str(source), tuple(variants), duplicates, tuple(blockers)),
-        tuple(names),
-        excluded_gguf=excluded_gguf,
-    )
+    return Discovery(Scan(str(source), tuple(variants), duplicates, tuple(blockers)), tuple(names))
 
 
 def inspect_local(source: Path, *, mtp: MTPReader | None = None) -> Scan:
@@ -388,7 +400,9 @@ def discover_local(
                 raise Problem(Reason.BLOCKED, "Select a smaller model directory")
             paths.append(entry)
         tensor_root = source / "tensors"
-        nested = tensor_root in paths and any(p.name in _MTP for p in paths)
+        nested = tensor_root in paths and _has_mtp(
+            [(p, p.name) for p in paths], external=True, allow_gguf=allow_gguf
+        )
         tensor_stat = None
         if nested:
             tensor_stat = tensor_root.lstat()

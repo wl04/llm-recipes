@@ -50,7 +50,7 @@ The terminal prints the Job ID when the import is admitted. Interrupting the pro
 
 If a Move stops before it records its quarantine receipt, or a transfer changes file metadata before it records its publication receipt, reconciliation may leave the Job uncertain. A matching filename, size or inode does not prove that the approved file is unchanged.
 
-For non-GGUF sources, use `models scan PATH` to inspect a local file or directory. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
+For non-GGUF sources, use `models scan PATH` to inspect a local file or directory. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Without `--variant`, `add` requires a scan without blockers and registers all complete non-GGUF variants in the review. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
 
 Use `models copy PATH` with the same selection to store verified non-GGUF bytes in managed storage. Without `--variant`, the review covers the complete scan and refuses any blockers. A fingerprint selects inspected files; it is not the registered variant ID used by a profile. Neither operation authorizes a source deletion. These commands skip GGUF files in mixed directories. Use `models import` to register the GGUF files separately.
 

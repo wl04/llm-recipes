@@ -91,7 +91,6 @@ def candidate_name(source: Path, variant: Variant, reported: Reported) -> Candid
 class Discovery:
     scan: Scan
     names: tuple[CandidateName, ...]
-    excluded_gguf: bool = False
 
     def display_name(self, indices: tuple[int, ...] = ()) -> str:
         names = tuple(self.names[index] for index in indices) if indices else self.names

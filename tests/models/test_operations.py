@@ -2,7 +2,7 @@ import hashlib
 import json
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from io import BufferedReader
 from pathlib import Path
 
@@ -63,6 +63,9 @@ def test_legacy_registration_keeps_sharded_safetensors_in_mixed_root(
     (source / "model.safetensors.index.json").write_text(json.dumps(index))
     (source / "weights.gguf").write_bytes(gguf("tiny"))
     (source / "weights.bin").write_bytes(gguf("alias"))
+    (source / "mtp-inventory.json").write_bytes(gguf("alias"))
+    (source / "tensors").mkdir()
+    (source / "tensors" / "unrelated.txt").touch()
     file_digest = hashlib.file_digest
 
     def reject_gguf_hash(stream: BufferedReader, algorithm: str) -> object:
@@ -87,6 +90,59 @@ def test_legacy_registration_keeps_sharded_safetensors_in_mixed_root(
         "b.safetensors",
         "model.safetensors.index.json",
     }
+
+
+def test_add_keeps_review_when_ignored_gguf_moves_out_of_directory(tmp_path: Path) -> None:
+    app = launcher(None, True, authority=tmp_path / "authority")
+    app.store.initialize()
+    source = tmp_path / "mixed"
+    source.mkdir()
+    (source / "weights.safetensors").write_bytes(safetensors("weight"))
+    ignored = source / "ignored.gguf"
+    ignored.write_bytes(gguf("tiny"))
+    operations = app.operations(spawn=lambda *_: None)
+    snapshot = app.observe(Workspace.MODELS)
+    request = Request("models.add", str(source))
+    review = operations.preview(request, snapshot)
+
+    ignored.rename(tmp_path / ignored.name)
+
+    assert operations.preview(request, snapshot).digest == review.digest
+
+
+def test_variant_uses_valid_non_gguf_parent_when_legacy_mixed_parent_is_broken(
+    tmp_path: Path,
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "authority")
+    store = app.store.initialize()
+    source = tmp_path / "mixed"
+    source.mkdir()
+    (source / "weights.safetensors").write_bytes(safetensors("weight"))
+    ignored = source / "ignored.gguf"
+    ignored.write_bytes(gguf("tiny"))
+    request = Request("models.add", str(source))
+    previous = app.jobs.admit(legacy_review(app, request), "legacy")
+    assert app.run_worker(previous.job_id, 1).state == JobState.SUCCEEDED
+    models = app.materials(store).models
+    (legacy,) = models.catalog.list(Kind.MODEL)
+    # Force the unavailable legacy source to be tried first.
+    first = replace(legacy, id="00000000-0000-0000-0000-000000000001")
+    models.catalog.publish((first,))
+    operations = app.operations(spawn=lambda *_: None)
+    review = operations.preview(request, app.observe(Workspace.MODELS))
+    receipt = operations.approve(review, "non-gguf")
+    assert isinstance(receipt, Receipt)
+    assert app.run_worker(receipt.job_id, 1).state == JobState.SUCCEEDED
+    (variant,) = (
+        item
+        for item in models.catalog.list(Kind.VARIANT)
+        if json.loads(item.payload)["format"] == "safetensors"
+    )
+    assert models.catalog.consumers(variant.id)[0] == first
+
+    ignored.write_bytes(b"broken GGUF")
+
+    assert models.variant(variant.id).format == "safetensors"
 
 
 def test_approve_rejects_legacy_gguf_review_when_no_job_was_admitted(tmp_path: Path) -> None:
