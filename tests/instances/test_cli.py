@@ -1,18 +1,24 @@
 import json
-from contextlib import redirect_stdout
+import multiprocessing
+from contextlib import AbstractContextManager, redirect_stdout
+from dataclasses import replace
 from io import StringIO
+from multiprocessing.synchronize import Barrier
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import JobState, Request
+from llm_recipes.application.contracts import Job, JobState, Request, Workspace
 from llm_recipes.cli import main
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.database.jobs import Jobs
+from llm_recipes.infrastructure.processes import Result
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_lifecycle import prepared
 from tests.instances.test_prepare import selected
-from tests.instances.test_runtime import preview
+from tests.instances.test_runtime import approve, preview
 
 
 def call(root: Path, *args: str, status: int = 0) -> dict[str, Any]:
@@ -120,7 +126,6 @@ def test_start_uses_exact_service_approval_and_exposes_connection_and_logs(
 def test_resume_rejects_stale_queued_revision_in_both_execution_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from llm_recipes.domain.contracts import Reason
 
     run = External()
     app, profile = prepared(tmp_path, run)
@@ -146,10 +151,6 @@ def test_resume_runs_queued_worker_in_foreground_when_grant_is_terminal_scoped(
     monkeypatch: pytest.MonkeyPatch,
     sudo_rs: bool,
 ) -> None:
-    from dataclasses import replace
-
-    from llm_recipes.domain.contracts import Problem, Reason
-    from llm_recipes.infrastructure.processes import Result
 
     run = External()
     app, profile = prepared(tmp_path, run)
@@ -181,12 +182,156 @@ def test_resume_runs_queued_worker_in_foreground_when_grant_is_terminal_scoped(
         app.run_worker(key, 1)
     assert refusal.value.reason == Reason.INTERACTIVE
     assert app.jobs.inspect_job(key).state == JobState.QUEUED
-    terminal = True
     resume = ("jobs", "resume", key, "--foreground", "--revision", "1")
+    assert call(tmp_path, *resume, status=3)["reason"] == Reason.INTERACTIVE
+    assert app.jobs.inspect_job(key).revision == 1
+    assert run.effects.count("start") == 1
 
+    terminal = True
     result = call(tmp_path, *resume)
 
     assert result["state"] == "succeeded"
     assert call(tmp_path, *resume) == result
     assert run.effects.count("start") == 2
     assert call(tmp_path, "jobs", "submission", "tty")["job_id"] == key
+
+
+def _resume_build_contender(root: Path, expected: Job, contender: str, ready: Barrier) -> None:
+    docker = External(base=True)
+    backend = bootstrap.launcher(None, False, authority=root / "authority", run=docker)
+    lock = Jobs.worker_lock
+
+    def simultaneous_claim(jobs: Jobs, job_id: str) -> AbstractContextManager[bool]:
+        ready.wait(timeout=8)
+        return lock(jobs, job_id)
+
+    with pytest.MonkeyPatch.context() as patches:
+        patches.setattr(Jobs, "worker_lock", simultaneous_claim)
+        patches.setattr(bootstrap, "launcher", lambda *a, **kw: backend)
+        patches.setattr(bootstrap, "require_foreground_terminal", lambda: None)
+        if contender == "cli":
+            result = call(root, "jobs", "resume", expected.id, "--revision", "1", "--foreground")
+            assert result["id"] == expected.id
+        else:
+            current = (
+                backend.run_docker_job_here(expected)
+                if contender == "session"
+                else backend.run_worker(expected.id, expected.revision)
+            )
+            assert current.id == expected.id
+    (root / contender).write_text("\n".join(docker.effects))
+
+
+def test_resume_executes_one_build_when_cli_session_and_original_contend_for_claim(
+    tmp_path: Path,
+) -> None:
+    docker = External(base=True)
+    backend = bootstrap.launcher(None, False, authority=tmp_path / "authority", run=docker)
+    backend.store.initialize()
+    family = backend.observe(Workspace.RUNTIMES).rows[0]
+    release, _ = family.releases[0]
+    review = preview(backend, Request("runtimes.build", release))
+    key = approve(backend, review, "contended")
+    queued = backend.jobs.inspect_job(key)
+    contenders = ("cli", "session", "original")
+    context = multiprocessing.get_context("spawn")
+    ready = context.Barrier(len(contenders))
+    processes = [
+        context.Process(target=_resume_build_contender, args=(tmp_path, queued, role, ready))
+        for role in contenders
+    ]
+
+    try:
+        for process in processes:
+            process.start()
+        for process in processes:
+            process.join(timeout=12)
+            assert process.exitcode == 0
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=2)
+
+    (finished,) = backend.jobs.recent()
+    assert (finished.id, finished.state) == (key, JobState.SUCCEEDED)
+    receipt = backend.jobs.inspect_submission("contended")
+    assert receipt is not None
+    assert (receipt.job_id, receipt.digest) == (key, review.digest)
+    effects = [
+        effect for role in contenders for effect in (tmp_path / role).read_text().splitlines()
+    ]
+    assert effects == ["build"]
+
+
+def test_resume_keeps_uncertain_build_evidence_without_redispatch_after_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docker = External(base=True, lose_build=True)
+    backend = bootstrap.launcher(None, False, authority=tmp_path / "authority", run=docker)
+    backend.store.initialize()
+    family = backend.observe(Workspace.RUNTIMES).rows[0]
+    release, _ = family.releases[0]
+    review = preview(backend, Request("runtimes.build", release))
+    key = approve(backend, review, "interrupted")
+    queued = backend.jobs.inspect_job(key)
+    monkeypatch.setattr(bootstrap, "require_foreground_terminal", lambda: None)
+
+    interrupted = backend.run_docker_job_here(queued)
+    observed = backend.run_docker_job_here(queued)
+    with pytest.raises(Problem) as refused:
+        backend.run_docker_job_here(interrupted)
+
+    assert interrupted.state == JobState.UNCERTAIN
+    assert observed == interrupted
+    assert refused.value.reason == Reason.BLOCKED
+    assert interrupted.actions == ("reconcile",)
+    assert docker.effects == ["build"]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("store", Reason.CHANGED),
+        ("digest", Reason.CHANGED),
+        ("daemon", Reason.CHANGED),
+        ("offline", Reason.BLOCKED),
+        ("spawn", Reason.UNAVAILABLE),
+    ],
+)
+def test_resume_leaves_original_build_unclaimed_when_dispatch_is_refused(
+    tmp_path: Path, change: str, reason: Reason
+) -> None:
+    docker = External(base=False)
+    backend = bootstrap.launcher(None, False, authority=tmp_path / "authority", run=docker)
+    backend.store.initialize()
+    (release, _), *_ = backend.observe(Workspace.RUNTIMES).rows[0].releases
+    review = preview(backend, Request("runtimes.build", release))
+    key = approve(backend, review, "refused")
+    original = expected = backend.jobs.inspect_job(key)
+
+    def fail_launch(_: str, __: int) -> None:
+        assert change == "spawn"
+        raise OSError("simulated launch failure")
+
+    def changed_daemon(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        if argv[5:6] == ("info",):
+            return Result(0, "daemon-b 28.1.0")
+        return docker(argv, foreground=foreground)
+
+    if change == "store":
+        expected = replace(original, review=replace(review, store="different"))
+    elif change == "digest":
+        expected = replace(original, review=replace(review, target="different"))
+    elif change == "daemon":
+        backend = replace(backend, docker=replace(backend.docker, run=changed_daemon))
+    elif change == "offline":
+        backend = replace(backend, offline=True)
+
+    with pytest.raises(Problem) as refused:
+        backend.operations(spawn=fail_launch).resume_docker_job(expected)
+
+    assert refused.value.reason == reason
+    assert backend.jobs.inspect_job(key) == original
+    assert (original.state, original.revision) == (JobState.QUEUED, 1)
+    assert not docker.effects

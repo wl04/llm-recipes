@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
+from threading import Event
 
 import pytest
 from textual.widgets import OptionList
@@ -10,10 +11,13 @@ from llm_recipes.domain.contracts import Problem, Reason, Step
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.jobs.test_detail import Jobs
 from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_until
 
 
-@pytest.mark.parametrize("outcome", ["resume", "cancel", "changed"])
-def test_resume_offers_explicit_authentication_only_for_unchanged_queued_job(
+@pytest.mark.parametrize(
+    "outcome", ["resume", "cancel", "changed", "already-claimed", "claimed-after-grant"]
+)
+def test_resume_requires_a_separate_authentication_and_run_for_the_same_job(
     monkeypatch: pytest.MonkeyPatch,
     outcome: str,
 ) -> None:
@@ -21,51 +25,187 @@ def test_resume_offers_explicit_authentication_only_for_unchanged_queued_job(
     build = Step("build", "image", access=("docker",))
     jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
     challenges: list[str] = []
-    resume = jobs.resume
 
-    def blocked(key: str, revision: int) -> Job:
+    def run_here(expected: Job) -> Job:
         if not challenges:
             raise Problem(Reason.INTERACTIVE, "Docker access requires authentication")
-        return resume(key, revision)
+        return jobs.resume(expected.id, expected.revision)
+
+    def claim() -> None:
+        jobs.job = replace(jobs.job, revision=8, state=JobState.RUNNING, actions=("cancel",))
 
     def authenticate() -> None:
         challenges.append("challenge")
         if outcome == "cancel":
             raise KeyboardInterrupt
         if outcome == "changed":
-            jobs.job = replace(jobs.job, revision=8, state=JobState.RUNNING, actions=("cancel",))
+            claim()
 
-    monkeypatch.setattr(jobs, "resume", blocked)
-    app = LauncherApp(jobs, operations=jobs, authenticate=authenticate)
+    app = LauncherApp(jobs, operations=jobs, authenticate=authenticate, run_here=run_here)
     monkeypatch.setattr(app, "suspend", nullcontext)
 
     async def run() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.press("alt+5", "enter", "g")
             assert not challenges
-            assert "jobs resume job1 --revision 7 --foreground" in rendered(app)
-            await pilot.press("u")
-            assert "Reauthenticate and resume" in rendered(app)
+            assert "Run in this session" in check_bar(app)
+            assert "--foreground" not in rendered(app)
+            await pilot.press("x")
+            await app.workers.wait_for_complete()
+            assert "Authenticate Docker" in check_bar(app)
             assert not challenges
-            check_bar(app)
-            if outcome == "resume":
-                await pilot.click("#job-reauthenticate")
+            assert not jobs.commands
+
+            auth_button = app.screen.query_one("#job-reauthenticate")
+            if outcome == "already-claimed":
+                await pilot.press("question_mark")
+                choices = app.screen.query_one(OptionList)
+                choices.highlighted = choices.get_option_index("job.reauthenticate")
+                claim()
+                await pilot.press("enter")
+            elif outcome == "resume":
+                assert await pilot.click("#job-reauthenticate")
             else:
+                if outcome == "cancel":
+                    auth_button.focus()
+                    await pilot.pause()
+                    assert app.focused is auth_button
                 await pilot.press("g")
-            await pilot.pause()
-            assert challenges == ["challenge"]
+            await app.workers.wait_for_complete()
+
+            assert challenges == ([] if outcome == "already-claimed" else ["challenge"])
+            assert not jobs.commands
             if outcome == "resume":
+                assert "Docker access checked" in rendered(app)
+                assert await pilot.click("#job-run_here")
+                await app.workers.wait_for_complete()
                 assert jobs.commands == [("resume", "job1", 7)]
-            else:
-                assert not jobs.commands
-            if outcome == "cancel":
+            elif outcome == "cancel":
                 assert "Authentication cancelled" in rendered(app)
+                assert app.focused is auth_button
+            elif outcome == "claimed-after-grant":
+                assert "Docker access checked" in rendered(app)
+                claim()
+                app.poll()
+                await wait_until(
+                    pilot, lambda: "Running / see current step" in rendered(app), "claim"
+                )
+                assert "Choose Run in this session" not in rendered(app)
             else:
-                assert "--foreground" not in rendered(app)
-                assert "Reauthenticate and resume" not in rendered(app)
+                assert "Running / see current step" in rendered(app)
+                assert "Authenticate Docker" not in rendered(app)
             check_bar(app)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        (Reason.UNSUPPORTED, "In-session execution unsupported in this terminal"),
+        (Reason.DENIED, "Docker access denied"),
+        (Reason.UNAVAILABLE, "Worker launch failed"),
+    ],
+)
+def test_resume_displays_the_refusal_and_leaves_the_job_queued(
+    reason: Reason, message: str
+) -> None:
+    jobs = Jobs()
+    build = Step("build", "image", access=("docker",))
+    jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
+
+    def refuse(_: Job) -> Job:
+        raise Problem(reason, message)
+
+    app = LauncherApp(jobs, operations=jobs, run_here=refuse)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("alt+5", "enter", "x")
+            await app.workers.wait_for_complete()
+            assert message in rendered(app)
+            assert "Authenticate Docker" not in rendered(app)
+            assert "Run in this session" in check_bar(app)
+            assert (jobs.job.state, jobs.job.revision) == (JobState.QUEUED, 7)
+            assert not jobs.commands
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_running(
+    compact: bool,
+) -> None:
+    jobs = Jobs()
+    build = Step("build", "image", access=("docker",))
+    jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
+    finish = Event()
+
+    def run_here(expected: Job) -> Job:
+        jobs.resume(expected.id, expected.revision)
+        assert finish.wait(10)
+        jobs.job = replace(
+            jobs.job,
+            state=JobState.UNCERTAIN,
+            revision=10,
+            actions=("reconcile",),
+            progress=(Progress("uncertain", "Stop not confirmed"),),
+        )
+        return jobs.job
+
+    app = LauncherApp(jobs, operations=jobs, run_here=run_here)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            try:
+                await pilot.press("alt+5", "enter", "x", "x")
+                await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
+                assert "Keep the launcher open" in rendered(app)
+                await pilot.resize_terminal(79, 24)
+                await pilot.press("x", "ctrl+q")
+                assert app.screen.id == "compact-quit"
+                assert not app.screen.query_one("#quit-confirm").display
+                assert "Keep the launcher open" in rendered(app)
+                await pilot.press("escape")
+                await pilot.resize_terminal(80, 24)
+                await pilot.press("escape", "ctrl+q")
+                assert app.screen.id == "quit"
+                assert not app.screen.query_one("#quit-confirm").display
+                assert "Keep the launcher open" in rendered(app)
+                await pilot.press("escape", "enter")
+                await wait_until(pilot, lambda: "compiling" in rendered(app), "reopened job")
+                assert "Run in this session" not in rendered(app)
+                await pilot.press("c")
+                assert "Docker command may continue" in " ".join(rendered(app).split())
+                assert await pilot.click("#cancel-confirm")
+                await wait_until(pilot, lambda: "Cancellation requested" in rendered(app), "cancel")
+                assert jobs.commands == [("resume", "job1", 7), ("cancel", "job1", 8)]
+                if compact:
+                    await pilot.resize_terminal(79, 24)
+                else:
+                    await pilot.press("escape")
+                await pilot.press("ctrl+q")
+                assert app.screen.id == ("compact-quit" if compact else "quit")
+                finish.set()
+                await app.workers.wait_for_complete()
+                assert "Keep the launcher open" in rendered(app)
+                assert not app.screen.query_one("#quit-confirm").display
+                await pilot.press("escape", "ctrl+q")
+                assert app.screen.query_one("#quit-confirm").display
+                await pilot.press("escape")
+                if compact:
+                    await pilot.resize_terminal(80, 24)
+                else:
+                    await pilot.press("enter")
+                await wait_until(
+                    pilot, lambda: "Stop not confirmed" in rendered(app), "uncertain result"
+                )
+                assert "Reconcile" in rendered(app)
+                assert "Run in this session" not in rendered(app)
+            finally:
+                finish.set()
+
+    asyncio.run(exercise())
 
 
 def test_resume_preserves_read_only_mode_without_operations() -> None:
@@ -73,7 +213,7 @@ def test_resume_preserves_read_only_mode_without_operations() -> None:
         jobs = Jobs()
         app = LauncherApp(jobs)
         async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter", "u", "c")
+            await pilot.press("alt+5", "enter", "u", "x", "c")
 
             assert app.screen.id == "details"
             assert "Engine" in rendered(app)
@@ -87,15 +227,18 @@ def test_resume_names_exact_upstream_step_and_blocks_offline_launch() -> None:
     async def run() -> None:
         jobs = Jobs()
         jobs.current = replace(jobs.current, offline=True)
-        pull = Step("pull", "image:v1", access=("network",))
+        pull = Step("pull", "image:v1", access=("docker", "network"))
         jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(pull,)))
-        app = LauncherApp(jobs, operations=jobs)
+        app = LauncherApp(
+            jobs, operations=jobs, run_here=lambda job: jobs.resume(job.id, job.revision)
+        )
         async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter", "u")
+            await pilot.press("alt+5", "enter", "u", "x")
 
             assert "Offline" in rendered(app)
             assert "pull: image:v1 / upstream required" in rendered(app)
             assert "Resume queued job" not in rendered(app)
+            assert "Run in this session" not in rendered(app)
             assert not jobs.commands
 
     asyncio.run(run())

@@ -73,6 +73,7 @@ from llm_recipes.infrastructure.processes import (
     LocalRunner,
     Runner,
     installation_runner,
+    require_foreground_terminal,
     require_installation_state,
 )
 from llm_recipes.infrastructure.profile_files import (
@@ -449,6 +450,17 @@ class Launcher:
 
     def authenticate(self) -> None:
         self.docker.authenticate()
+
+    def session_operations(self) -> Controls:
+        def run_here(job_id: str, revision: int) -> None:
+            self.run_worker(job_id, revision)
+
+        return self.operations(spawn=run_here)
+
+    def run_docker_job_here(self, expected: Job) -> Job:
+        """Resume the unchanged Docker Job without leaving the active terminal session."""
+        require_foreground_terminal()
+        return self.session_operations().resume_docker_job(expected)
 
     def run_worker(self, job_id: str, revision: int) -> Job:
         return self.operations(job_id=job_id).run(job_id, revision)

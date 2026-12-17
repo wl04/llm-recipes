@@ -1,3 +1,4 @@
+import subprocess
 import sys
 from pathlib import Path
 
@@ -62,3 +63,50 @@ else:
         )
 
     assert stopped.exists()
+
+
+def test_require_foreground_terminal_refuses_a_detached_session() -> None:
+    child = """
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.processes import require_foreground_terminal
+try:
+    require_foreground_terminal()
+except Problem as error:
+    assert error.reason == Reason.UNSUPPORTED
+else:
+    raise AssertionError('Detached worker has no foreground terminal')
+"""
+
+    result = subprocess.run(
+        (sys.executable, "-c", child),
+        start_new_session=True,
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr.decode()
+
+
+def test_require_foreground_terminal_keeps_noninteractive_children_in_the_pty_session() -> None:
+    child = """
+import os, pty, sys
+from llm_recipes.infrastructure.processes import LocalRunner, require_foreground_terminal
+pid, master = pty.fork()
+if not pid:
+    require_foreground_terminal()
+    check = 'import os; fd = os.open("/dev/tty", os.O_RDONLY); os.close(fd); print(os.getsid(0))'
+    result = LocalRunner(timeout=2)((sys.executable, '-c', check))
+    os._exit(0 if result.code == 0 and int(result.out) == os.getsid(0) else 1)
+try:
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+finally:
+    os.close(master)
+"""
+
+    result = subprocess.run(
+        (sys.executable, "-c", child), capture_output=True, timeout=5, check=False
+    )
+
+    assert result.returncode == 0, result.stderr.decode()

@@ -15,6 +15,7 @@ from textual.widgets import Button, DataTable, Input, Static, TabbedContent, Tab
 from llm_recipes.application.benchmarking.workspace import Performance
 from llm_recipes.application.contracts import (
     Instances,
+    Job,
     Observations,
     Operations,
     Request,
@@ -89,6 +90,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         performance: Performance | None = None,
         cleanup: Inventory | None = None,
         authenticate: Callable[[], None] | None = None,
+        run_here: Callable[[Job], Job] | None = None,
     ) -> None:
         validate()
         super().__init__()
@@ -101,6 +103,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                 operations,
                 launches=(observations, instances) if instances else None,
                 performance=performance,
+                run_here=run_here,
             )
             if operations
             else None
@@ -132,6 +135,9 @@ class LauncherApp(App[None], inherit_bindings=False):
 
     def on_mount(self) -> None:
         self.reads.timer = self.set_interval(2, self.poll, pause=True)
+
+    def session_job_active(self) -> bool:
+        return self.commands is not None and self.commands.running_here is not None
 
     def on_unmount(self) -> None:
         self.reads.close()
@@ -204,7 +210,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         if undersized(self.size):
             self.reads.stop()
             if not any(isinstance(screen, ResizeGuard) for screen in self.screen_stack):
-                self.push_screen(ResizeGuard())
+                self.push_screen(ResizeGuard(quit_blocked=self.session_job_active))
             return
         if isinstance(self.screen, Dialog) and self.screen.compact_quit:
             self.screen.dismiss()
@@ -406,7 +412,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                 if item.requires_row and table.selected
                 else table.filter_text
             )
-            dialog = Dialog(item.destination, text=text)
+            dialog = Dialog(item.destination, text=text, quit_blocked=self.session_job_active)
         self.push_screen(dialog, lambda result: self.restore(origin, result))
 
     def choose_build(

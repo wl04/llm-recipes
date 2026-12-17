@@ -14,6 +14,7 @@ from llm_recipes.application.jobs import (
     Journal,
     Submissions,
     Worker,
+    can_run_docker_job_here,
     completed,
     no_effect,
     unpublished_bundle,
@@ -134,6 +135,18 @@ class Controls:
         if job.review.operation == IMPORT and job.state == JobState.BLOCKED:
             revision = self.jobs.queue_import(job_id, revision).revision
         return self.admission.resume(job_id, revision)
+
+    def resume_docker_job(self, expected: Job) -> Job:
+        if expected.review.store != self.store:
+            raise Problem(Reason.CHANGED, "Job belongs to a different store")
+        latest = self.inspect_job(expected.id)
+        if latest.review.digest != expected.review.digest:
+            raise Problem(Reason.CHANGED, "Approved job changed", remedy="Inspect job")
+        if latest.revision != expected.revision:
+            return latest
+        if not can_run_docker_job_here(latest, self.offline):
+            raise Problem(Reason.BLOCKED, "Job is not eligible to run in this session")
+        return self.admission.resume(latest.id, latest.revision)
 
     def retry_failed(self, job_id: str, revision: int) -> Review:
         job = self.inspect_job(job_id)

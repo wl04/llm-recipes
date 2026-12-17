@@ -255,6 +255,7 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
                 app,
                 operations=app.operations(),
                 authenticate=app.authenticate,
+                run_here=app.run_docker_job_here,
                 instances=app.instances(),
                 profiles=app.editor(),
                 runtimes=app.runtimes(),
@@ -439,12 +440,8 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
 
             return _reviewed(options, ops, retry)
         if options.action in ("resume", "reconcile"):
-
-            def run_here(key: str, revision: int) -> None:
-                app.run_worker(key, revision)
-
             foreground = options.action == "resume" and options.foreground
-            ops = app.operations(spawn=run_here if foreground else None)
+            ops = app.session_operations() if foreground else app.operations()
             job = ops.inspect_job(options.id)
             revision = job.revision if options.revision is None else options.revision
             if options.action == "resume":

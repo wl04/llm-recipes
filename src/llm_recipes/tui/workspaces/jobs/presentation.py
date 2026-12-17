@@ -109,30 +109,25 @@ def report_target(job: Job) -> Target | None:
     return Target(review.store, key, proof)
 
 
-def job_text(job: Job, now: float, *, expanded: bool, resumable: bool = False) -> str:
+def job_text(job: Job, now: float, *, expanded: bool, guidance: str = "") -> str:
     review = job.review
     lines = [
         plain(f"{review.operation}: {review.target} / {job.state}"),
-        plain(f"Store: {review.store} / Job: {job.id}"),
-        f"Attempt: {job.attempt} / Revision: {job.revision}",
     ]
+    if guidance:
+        lines.append(guidance)
+    lines.extend(
+        (
+            plain(f"Store: {review.store} / Job: {job.id}"),
+            f"Attempt: {job.attempt} / Revision: {job.revision}",
+        )
+    )
     if instance := launched(job):
         lines.extend(
             (
                 plain(f"Launch: {instance.endpoint} / {instance.daemon}"),
                 instance.container,
                 "Start recorded / inspect the instance for current readiness.",
-            )
-        )
-    if (
-        resumable
-        and any("docker" in step.access for step in review.steps)
-        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", job.id)
-    ):
-        lines.extend(
-            (
-                "If Docker access is terminal-only, keep the authorized terminal open and run:",
-                f"llm-recipes jobs resume {job.id} --revision {job.revision} --foreground",
             )
         )
     if job.started_at is not None:

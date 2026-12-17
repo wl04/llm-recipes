@@ -53,6 +53,7 @@ class Context:
     prepare: bool = False
     build: bool = False
     instance_rows: bool = False
+    quit_blocked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +82,8 @@ class Action:
 
     def availability(self, current: Context) -> bool | None:
         if self.owner != current.owner:
+            return False
+        if self.command == "exit" and current.quit_blocked:
             return False
         if self.context == "row" and (
             current.instance_rows or (self.destination == "job") != current.job_rows
@@ -508,7 +511,17 @@ ACTIONS = (
     _endpoint("release", "Release endpoint…", "l"),
     _endpoint("rebind", "Rebind…", "b"),
     _endpoint("reconcile", "Reconcile…", "e"),
-    Action("job.steps", "job", "Steps", "s", Placement.PRIMARY, "eligible job", command="steps"),
+    Action(
+        "job.run_here",
+        "job",
+        "Run in this session",
+        "x",
+        Placement.PRIMARY,
+        "eligible job",
+        command="run_here",
+        recovery="Inspect job",
+    ),
+    Action("job.steps", "job", "Steps", "s", Placement.SECONDARY, "eligible job", command="steps"),
     Action(
         "job.resume_queued",
         "job",
@@ -522,9 +535,9 @@ ACTIONS = (
     Action(
         "job.reauthenticate",
         "job",
-        "Reauthenticate and resume",
+        "Authenticate Docker",
         "g",
-        Placement.SECONDARY,
+        Placement.PRIMARY,
         "eligible job",
         command="reauthenticate",
         recovery="Inspect job",
@@ -775,7 +788,7 @@ def _validate_route(item: Action) -> None:
             **{decision: (f"{decision}.confirm", "dialog", "origin") for decision in DECISIONS},
             **{
                 key: (f"job.{key}", "eligible job", "stay")
-                for key in ("steps", "resume_queued", "reauthenticate")
+                for key in ("steps", "run_here", "resume_queued", "reauthenticate")
             },
         }
         if commands.get(item.command) != (item.id, item.context, item.returns):

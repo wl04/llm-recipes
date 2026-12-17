@@ -1,5 +1,6 @@
 """Details, local filter, action choosers and confirmation decisions."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -47,6 +48,9 @@ def help_options(context: Context) -> tuple[Option, ...]:
     )
 
 
+SESSION_QUIT_BLOCKED = "Keep the launcher open while the Job runs. Go Back and check Jobs."
+
+
 class Dialog(ModalScreen[Result]):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding(lookup("details.back").binding, "back", show=False)
@@ -60,6 +64,7 @@ class Dialog(ModalScreen[Result]):
         choices: tuple[Option, ...] = (),
         compact_quit: bool = False,
         screen_id: str | None = None,
+        quit_blocked: Callable[[], bool] | None = None,
     ) -> None:
         # A compact confirmation may cover an existing quit decision.
         super().__init__(id="compact-quit" if compact_quit else screen_id or view)
@@ -67,6 +72,8 @@ class Dialog(ModalScreen[Result]):
         self.text = text
         self.choices = choices
         self.compact_quit = compact_quit
+        self.quit_blocked = quit_blocked
+        self.quit_refused = bool(view == "quit" and quit_blocked and quit_blocked())
         self.bar = ActionBar(view)
         self.body = Static(Text(text))
 
@@ -81,10 +88,14 @@ class Dialog(ModalScreen[Result]):
                 yield Static("Match name, state or summary. Clear the field to see all rows.")
                 yield Input(value=self.text, placeholder="Filter this workspace")
             elif self.view == "quit":
-                yield Static(
-                    "Quit the launcher? Unsaved input will be lost. "
-                    "Detached jobs continue. Check Jobs after reopening."
-                )
+                if self.quit_refused:
+                    self.body.update(SESSION_QUIT_BLOCKED)
+                else:
+                    self.body.update(
+                        "Quit the launcher? Unsaved input will be lost. "
+                        "Detached jobs continue. Check Jobs after reopening."
+                    )
+                yield self.body
             else:
                 with VerticalScroll():
                     yield self.body
@@ -96,7 +107,9 @@ class Dialog(ModalScreen[Result]):
 
     def present_bar(self) -> None:
         blocked = confirmation_blocked(self.app.size)
-        self.bar.present(Context(self.view, blocked=blocked), "Esc: Back")
+        self.bar.present(
+            Context(self.view, blocked=blocked, quit_blocked=self.quit_refused), "Esc: Back"
+        )
 
     def action_back(self) -> None:
         self.dispatch(lookup(f"{self.view}.back"))
@@ -134,7 +147,13 @@ class Dialog(ModalScreen[Result]):
             elif item.command in DECISIONS:
                 self.dismiss(Result(item))
             elif item.command == "exit":
-                self.app.exit()
+                if self.quit_blocked and self.quit_blocked():
+                    self.quit_refused = True
+                    self.body.update(SESSION_QUIT_BLOCKED)
+                    self.present_bar()
+                    self.set_focus(self.bar.buttons[0], scroll_visible=False)
+                else:
+                    self.app.exit()
 
 
 class Decision(Dialog):
@@ -147,8 +166,9 @@ class ResizeGuard(ModalScreen[None]):
     ]
     AUTO_FOCUS = ""
 
-    def __init__(self) -> None:
+    def __init__(self, *, quit_blocked: Callable[[], bool] | None = None) -> None:
         super().__init__(id="guard")
+        self.quit_blocked = quit_blocked
         self.message = Static()
         self.bar = ActionBar("guard")
 
@@ -179,4 +199,4 @@ class ResizeGuard(ModalScreen[None]):
             and undersized(self.app.size)
             and lookup("guard.quit").availability(self.bar.context)
         ):
-            self.app.push_screen(Dialog("quit", compact_quit=True))
+            self.app.push_screen(Dialog("quit", compact_quit=True, quit_blocked=self.quit_blocked))

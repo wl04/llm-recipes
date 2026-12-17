@@ -1,5 +1,6 @@
 """Job commands remain bound to the selected store, job and observed revision."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from llm_recipes.application.benchmarking.workspace import Performance
@@ -50,6 +51,9 @@ class JobCommands:
     cleared: dict[tuple[str, str], Receipt] = field(default_factory=dict)
     launches: tuple[Observations, Instances] | None = None
     performance: Performance | None = None
+    run_here: Callable[[Job], Job] | None = None
+    running_here: tuple[str, str] | None = None
+    session_failure: tuple[Job, Problem] | None = None
 
     def inspect(self, target: Target) -> Job:
         return checked(self.operations.inspect_job(target.key), target)
