@@ -1,0 +1,229 @@
+"""Review exact local GGUF imports without reading the weights."""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from llm_recipes.application.contracts import Job, Request
+from llm_recipes.application.models import ModelFile
+from llm_recipes.application.models.local import selection_key
+from llm_recipes.application.models.naming import Discovery
+from llm_recipes.application.models.naming import display_name as validate_display_name
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
+from llm_recipes.domain.json_input import decode
+
+IMPORT = "models.import"
+TRANSFER = "transfer-import-file"
+REGISTER = "register-import"
+MODES = frozenset({"move", "copy", "symlink", "hard-link"})
+type Stamp = tuple[int, int, int, int, int]
+type Members = tuple[tuple[str, str], ...]
+
+
+def import_request(
+    paths: tuple[Path, ...],
+    mode: str = "move",
+    *,
+    selected: str = "",
+    name: str = "",
+    offline: bool = False,
+) -> Request:
+    """Build the shared CLI and terminal request for an explicitly scoped input set."""
+    if not paths:
+        raise Problem(Reason.INVALID, "Select a GGUF folder or files")
+    sources = tuple(sorted(str(path.absolute()) for path in paths))
+    return Request(
+        IMPORT,
+        sources[0],
+        (("paths", canonical(sources)), ("mode", mode), ("variant", selected), ("name", name)),
+        offline,
+    )
+
+
+def _json(raw: object) -> object:
+    if not isinstance(raw, str):
+        raise Problem(Reason.INVALID, "Missing local import evidence")
+    return decode(raw.encode())
+
+
+def _path(raw: object) -> Path:
+    if not isinstance(raw, str) or not raw.isprintable():
+        raise Problem(Reason.INVALID, "Expected an absolute local import path")
+    path = Path(raw)
+    if not path.is_absolute() or ".." in path.parts or path == Path("/") or str(path) != raw:
+        raise Problem(Reason.INVALID, "Expected an absolute local import path")
+    return path
+
+
+def read_stamp(raw: object) -> Stamp:
+    value = _json(raw)
+    if not isinstance(value, list) or len(value) != 5:
+        raise Problem(Reason.INVALID, "Invalid local import file identity")
+    device, inode, size, modified, changed = value
+    if not all(type(item) is int for item in (device, inode, size, modified, changed)):
+        raise Problem(Reason.INVALID, "Invalid local import file identity")
+    return device, inode, size, modified, changed
+
+
+def read_members(value: object) -> Members:
+    if not isinstance(value, list) or not 0 < len(value) <= 4096:
+        raise Problem(Reason.INVALID, "Invalid local import members")
+    result = []
+    seen = set()
+    for item in value:
+        if not isinstance(item, list) or len(item) != 2:
+            raise Problem(Reason.INVALID, "Invalid local import member")
+        name, target = item
+        if not isinstance(name, str) or not _safe_name(name) or name in seen:
+            raise Problem(Reason.INVALID, "Invalid local import filename")
+        seen.add(name)
+        result.append((name, str(_path(target)) if target else ""))
+    return tuple(result)
+
+
+def _safe_name(name: str) -> bool:
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,249}\.gguf", name) is not None
+
+
+def _matches(file: ModelFile, identity: Stamp) -> bool:
+    return (file.device, file.inode, file.size, file.changed_ns) == (
+        identity[0],
+        identity[1],
+        identity[2],
+        identity[4],
+    )
+
+
+class Library(Protocol):
+    def discover(self, paths: tuple[Path, ...]) -> Discovery: ...
+    def preview(self, directory: Path, sources: tuple[Path, ...], mode: str, size: int) -> None: ...
+    def stamp(self, path: Path) -> Stamp: ...
+    def move_file(self, step: Step, intent: str, *, recover: bool) -> Options: ...
+    def observed(self, directory: Path, members: Members) -> Discovery: ...
+    def check_receipts(self, directory: Path, job: Job, members: Members) -> None: ...
+    def verify_remaining(self, job: Job) -> None: ...
+
+
+@dataclass(frozen=True)
+class Imports:
+    store: str
+    root: Path
+    library: Library
+    job: Callable[[], Job]
+    register: Callable[[Step, str, Discovery, str, str], Options]
+    recover_registration: Callable[[str], Options]
+
+    def plan(self, request: Request) -> Review:
+        options = dict(request.options)
+        raw = _json(options.get("paths"))
+        mode, selected, name = (options.get(key) for key in ("mode", "variant", "name"))
+        if (
+            set(options) != {"paths", "mode", "variant", "name"}
+            or len(request.options) != len(options)
+            or not isinstance(raw, list)
+            or not raw
+            or len(raw) > 4096
+            or not isinstance(mode, str)
+            or mode not in MODES
+            or not isinstance(selected, str)
+            or not isinstance(name, str)
+        ):
+            raise Problem(Reason.INVALID, "Invalid local import options")
+        sources = tuple(_path(value) for value in raw)
+        if str(sources[0]) != request.target or len(set(sources)) != len(sources):
+            raise Problem(Reason.INVALID, "Expected distinct local import paths")
+        result = self.library.discover(sources)
+        facts: Options = (("request", canonical(options)), ("mode", mode))
+        keys = tuple(selection_key(variant) for variant in result.scan.variants)
+        chosen = tuple(index for index, key in enumerate(keys) if not selected or key == selected)
+        if len(chosen) != 1 or (result.scan.blockers and len(sources) > 1):
+            blockers = result.scan.blockers or (
+                "Selected GGUF variant changed" if selected else "Select one complete GGUF variant",
+            )
+            choices = [
+                [key, info.variant.name] for key, info in zip(keys, result.names, strict=True)
+            ]
+            return Review(
+                self.store,
+                IMPORT,
+                request.target,
+                (),
+                (*facts, ("variants", canonical(choices))),
+                offline=request.offline,
+                blockers=blockers,
+            )
+        index = chosen[0]
+        variant = result.scan.variants[index]
+        if len(sources) > 1 and {file.path for file in variant.files} != set(map(str, sources)):
+            raise Problem(Reason.INVALID, "Explicit files must form exactly one complete model")
+        label = validate_display_name(name) if name else result.display_name((index,))
+        paths = tuple(Path(file.path) for file in variant.files)
+        first = re.sub(r"-[0-9]{5}-of-[0-9]{5}$", "", paths[0].stem)
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", first).strip(".-")[:80] or "model"
+        directory = self.root / f"{slug}-{digest(tuple(map(str, paths)))[:12]}"
+        size = sum(file.size for file in variant.files) if mode == "copy" else 0
+        try:
+            self.library.preview(directory, paths, mode, size)
+        except Problem as error:
+            return Review(
+                self.store,
+                IMPORT,
+                request.target,
+                (),
+                (*facts, ("destination", str(directory)), ("bytes_to_copy", size)),
+                offline=request.offline,
+                blockers=(error.detail,),
+            )
+        claims = {f"import:{directory}"}
+        transfers = []
+        members = []
+        for file, source in zip(variant.files, paths, strict=True):
+            if not _safe_name(file.name) or source.name != file.name:
+                raise Problem(Reason.INVALID, "Unsupported local import filename")
+            identity = self.library.stamp(source)
+            if not _matches(file, identity):
+                raise Problem(Reason.CHANGED, "GGUF source changed after inspection")
+            claims.add(f"file:{file.device}:{file.inode}")
+            transfers.append(
+                Step(
+                    TRANSFER,
+                    str(directory / file.name),
+                    (("source", str(source)), ("mode", mode), ("stamp", canonical(identity))),
+                    size=file.size if mode == "copy" else 0,
+                )
+            )
+            members.append((file.name, str(source) if mode == "symlink" else ""))
+        pins = canonical({"import": 1, "members": members})
+        registration = Step(REGISTER, str(directory), (("pins", pins), ("name", label)))
+        return Review(
+            self.store,
+            IMPORT,
+            request.target,
+            (*transfers, registration),
+            (*facts, ("destination", str(directory)), ("bytes_to_copy", size), ("model", label)),
+            tuple(sorted(claims)),
+            request.offline,
+            warnings=result.scan.blockers,
+        )
+
+    def execute(self, step: Step, intent: str, *, recover: bool = False) -> Options:
+        if step.kind == TRANSFER:
+            return self.library.move_file(step, intent, recover=recover)
+        if step.kind != REGISTER:
+            raise Problem(Reason.INVALID, "Invalid local import step")
+        if recover:
+            return self.recover_registration(intent)
+        pins, name = (dict(step.inputs).get(key) for key in ("pins", "name"))
+        descriptor = _json(pins)
+        if not (isinstance(pins, str) and isinstance(name, str) and isinstance(descriptor, dict)):
+            raise Problem(Reason.INVALID, "Invalid local import registration")
+        directory = _path(step.target)
+        members = read_members(descriptor.get("members"))
+        self.library.check_receipts(directory, self.job(), members)
+        observed = self.library.observed(directory, members)
+        self.library.check_receipts(directory, self.job(), members)
+        if observed.scan.blockers or len(observed.scan.variants) != 1:
+            raise Problem(Reason.UNCERTAIN, "Imported GGUF set is incomplete; inspect the job")
+        return self.register(step, intent, observed, pins, name)

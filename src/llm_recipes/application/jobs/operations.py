@@ -17,7 +17,9 @@ from llm_recipes.application.jobs import (
     completed,
     no_effect,
     unpublished_bundle,
+    verify_resumed_import,
 )
+from llm_recipes.application.models.importing import IMPORT
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.application.preparation.planner import Planner, original
 from llm_recipes.application.removal import CLEANUP
@@ -29,6 +31,7 @@ from llm_recipes.domain.json_input import document
 
 class Repository(Submissions, Journal, Protocol):
     def cancel(self, job_id: str, revision: int) -> Job: ...
+    def queue_import(self, job_id: str, revision: int) -> Job: ...
     def reconcile(
         self, job_id: str, revision: int, probe: Callable[[Step, str], Progress | None]
     ) -> Job: ...
@@ -44,6 +47,7 @@ class Controls:
     perform: Callable[[Step, str], Options]
     recover_effect: Callable[[Step, str], Options]
     preparation: Planner | None = None
+    verify_import: Callable[[Job], None] | None = None
 
     def _planner(self) -> Planner:
         if not self.preparation:
@@ -64,7 +68,8 @@ class Controls:
         if review.operation in INTENTS:
             return replace(original(review), offline=self.offline or review.offline)
         if review.operation in (*OPERATIONS, *CLIENTS, *BENCHMARKS, CLEANUP) or (
-            review.operation in ("models.add", "models.copy") and "request" in dict(review.facts)
+            review.operation in (IMPORT, "models.add", "models.copy")
+            and "request" in dict(review.facts)
         ):
             raw = dict(review.facts).get("request")
             if not isinstance(raw, str):
@@ -109,7 +114,7 @@ class Controls:
 
     @property
     def admission(self) -> Admission:
-        return Admission(self.jobs, self._revalidate, self.spawn)
+        return Admission(self.jobs, self._revalidate, self.spawn, verify_import=self.verify_import)
 
     def approve(self, review: Review, submission_id: str) -> Receipt | Review:
         return self.admission.approve(review, submission_id)
@@ -128,7 +133,9 @@ class Controls:
         return self.jobs.cancel(job_id, revision)
 
     def resume(self, job_id: str, revision: int) -> Job:
-        self.inspect_job(job_id)
+        job = self.inspect_job(job_id)
+        if job.review.operation == IMPORT and job.state == JobState.BLOCKED:
+            revision = self.jobs.queue_import(job_id, revision).revision
         return self.admission.resume(job_id, revision)
 
     def retry_failed(self, job_id: str, revision: int) -> Review:
@@ -193,6 +200,10 @@ class Controls:
                 else:
                     evidence = self.recover_effect(step, intent)
             except Problem as exc:
+                if job.review.operation == IMPORT and exc.reason == Reason.MISSING:
+                    if job.cancel_requested:
+                        return Progress("cancelled", exc.detail)
+                    return Progress("unstarted")
                 if (
                     job.review.operation in (*INTENTS, *OPERATIONS, *CLIENTS, *BENCHMARKS, CLEANUP)
                     and exc.reason == Reason.FAILED
@@ -205,7 +216,10 @@ class Controls:
                 ):
                     return Progress("cancelled" if job.cancel_requested else "failed", exc.detail)
                 return None
+            if job.review.operation == IMPORT and "capture" in dict(evidence):
+                return None if job.cancel_requested else Progress("unstarted", outputs=evidence)
             cancelled = job.cancel_requested and job.review.operation not in (
+                IMPORT,
                 START,
                 STOP,
                 *CLIENTS,
@@ -221,6 +235,13 @@ class Controls:
     def run(self, job_id: str, revision: int) -> Job:
         def revalidate(approved: Review) -> Review:
             job = self.inspect_job(job_id)
+            if approved.operation == IMPORT:
+                if job.state != JobState.QUEUED:
+                    # Approved source paths may have moved. Each effect checks its own evidence.
+                    return approved
+                if job.started_at is not None:
+                    verify_resumed_import(job, self.verify_import)
+                    return approved
             if job.state == JobState.QUEUED or approved.operation not in (
                 "models.acquire",
                 "models.copy",

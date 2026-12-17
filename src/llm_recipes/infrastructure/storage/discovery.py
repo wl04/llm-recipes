@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from llm_recipes.application.models import ModelFile, Scan, Variant
-from llm_recipes.application.models.naming import Discovery, Reported, candidate_name
+from llm_recipes.application.models.naming import CandidateName, Discovery, Reported, candidate_name
 from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Problem, Reason, Scalar
 from llm_recipes.domain.json_input import document
@@ -65,7 +65,12 @@ def _target(path: Path) -> Path:
 
 
 def _read(
-    path: Path, name: str, *, external: bool, mtp_files: dict[str, bytes] | None = None
+    path: Path,
+    name: str,
+    *,
+    external: bool,
+    mtp_files: dict[str, bytes] | None = None,
+    checksum: bool = True,
 ) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
     target = _target(path)
     before = target.lstat()
@@ -102,8 +107,10 @@ def _read(
                 if Path(name).suffix in (".safetensors", ".gguf"):
                     raise invalid()
                 return None
-        stream.seek(0)
-        sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        sha = ""
+        if checksum:
+            stream.seek(0)
+            sha = hashlib.file_digest(stream, "sha256").hexdigest()
         after = os.fstat(fd)
         if (
             _target(path) != target
@@ -211,6 +218,7 @@ def _assemble(
     *,
     external: bool = True,
     mtp: MTPReader | None = None,
+    checksum: bool = True,
 ) -> Discovery:
     variants: list[Variant] = []
     reports: dict[ModelFile, Reported] = {}
@@ -233,7 +241,13 @@ def _assemble(
         if path.is_dir() and not path.is_symlink():
             continue
         tensor = has_mtp and (name in _MTP or (name.startswith("mtp.") and name.endswith(".bin")))
-        result = _read(path, name, external=external, mtp_files=mtp_bytes if tensor else None)
+        result = _read(
+            path,
+            name,
+            external=external,
+            mtp_files=mtp_bytes if tensor else None,
+            checksum=checksum,
+        )
         if not result:
             continue
         file, header, info = result
@@ -242,9 +256,10 @@ def _assemble(
         if (file.device, file.inode) in identities:
             raise Problem(Reason.INVALID, "Aliased model files")
         identities.add((file.device, file.inode))
-        if file.sha256 in seen:
-            duplicates += file.size
-        seen.add(file.sha256)
+        if file.sha256:
+            if file.sha256 in seen:
+                duplicates += file.size
+            seen.add(file.sha256)
         if tensor:
             if name in mtp_files:
                 raise Problem(Reason.INVALID, "Duplicate tensor basename")
@@ -372,6 +387,86 @@ def discover_local(source: Path, *, mtp: MTPReader | None = None) -> Discovery:
     except OSError as exc:
         raise Problem(Reason.UNAVAILABLE, "Could not inspect local model") from exc
     return scan
+
+
+def discover_import(paths: tuple[Path, ...]) -> Discovery:
+    """Observe complete, explicitly scoped GGUF sets without hashing weights."""
+    if not paths or len(paths) > 4096:
+        raise Problem(Reason.INVALID, "Select a GGUF folder or up to 4096 files")
+    source = paths[0] if len(paths) == 1 else paths[0].parent
+    try:
+        for path in paths:
+            if not path.is_absolute() or path.resolve(strict=True) != path or path == Path("/"):
+                raise Problem(Reason.INVALID, "Select a canonical local model path")
+        folder = len(paths) == 1 and source.is_dir()
+        before = source.stat() if folder else None
+        groups: dict[str, list[tuple[Path, str]]] = {}
+        blockers: list[str] = []
+        seen: set[Path] = set()
+        for index, path in enumerate(source.iterdir() if folder else paths):
+            if index >= 4096:
+                raise Problem(Reason.BLOCKED, "Select a smaller model directory")
+            if path.suffix != ".gguf" and folder:
+                continue
+            if path.is_symlink():
+                blockers.append(f"Symbolic link excluded: {path.name}")
+                continue
+            if path in seen or path.suffix != ".gguf" or path.is_dir():
+                raise Problem(Reason.INVALID, "Select distinct GGUF files")
+            seen.add(path)
+            split = re.fullmatch(r"(.+)-[0-9]{5}-of-[0-9]{5}\.gguf", path.name)
+            key = split[1] if split else path.name
+            groups.setdefault(key, []).append((path, path.name))
+        variants: list[Variant] = []
+        names: list[CandidateName] = []
+        identities: set[tuple[int, int]] = set()
+        for _, members in sorted(groups.items()):
+            result = _assemble(source, members, checksum=False)
+            member_paths = {str(path) for path, _ in members}
+            for variant in result.scan.variants:
+                if variant.format != "gguf":
+                    raise Problem(Reason.INVALID, "Expected a GGUF header")
+                for file in variant.files:
+                    if file.path not in member_paths:
+                        raise Problem(Reason.CHANGED, "GGUF source left the selected directory")
+                    identity = (file.device, file.inode)
+                    if identity in identities:
+                        raise Problem(Reason.INVALID, "Aliased model files")
+                    identities.add(identity)
+                if len(variant.files) > 1:
+                    shard = re.fullmatch(r"(.+)-[0-9]{5}-of-[0-9]{5}\.gguf", variant.files[0].name)
+                    if shard is None or any(
+                        file.name != f"{shard[1]}-{index:05}-of-{len(variant.files):05}.gguf"
+                        for index, file in enumerate(variant.files, 1)
+                    ):
+                        raise Problem(
+                            Reason.INVALID, "GGUF shard filenames disagree with their headers"
+                        )
+            variants.extend(result.scan.variants)
+            names.extend(result.names)
+            blockers.extend(result.scan.blockers)
+        if before is not None:
+            after = source.stat()
+            if before.st_ctime_ns != after.st_ctime_ns or not os.path.samestat(before, after):
+                raise Problem(Reason.CHANGED, "Directory changed during inspection")
+        if not groups:
+            blockers.append("No GGUF files found; use the existing workflow for other formats")
+        return Discovery(Scan(str(source), tuple(variants), 0, tuple(blockers)), tuple(names))
+    except FileNotFoundError as exc:
+        raise Problem(Reason.MISSING, "Model source missing") from exc
+    except PermissionError as exc:
+        raise Problem(Reason.DENIED, "Model source inaccessible") from exc
+    except OSError as exc:
+        raise Problem(Reason.UNAVAILABLE, "Could not inspect local model") from exc
+
+
+def discover_imported(directory: Path, members: tuple[tuple[str, str], ...]) -> Discovery:
+    """Read the exact library members; the library separately verifies link targets."""
+    return _assemble(
+        directory,
+        [(Path(link) if link else directory / name, name) for name, link in members],
+        checksum=False,
+    )
 
 
 def manifest(path: Path) -> tuple[PinnedFile, ...]:

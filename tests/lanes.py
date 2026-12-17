@@ -69,6 +69,7 @@ def purpose(item: pytest.Item) -> str:
             "adapters"
             | "benchmarks"
             | "clients"
+            | "cli"
             | "contracts"
             | "database"
             | "execution"

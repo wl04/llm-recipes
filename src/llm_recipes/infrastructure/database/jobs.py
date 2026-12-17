@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
+from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER, Stamp, read_stamp
 from llm_recipes.application.removal import CLEANUP, INSTALLATION, STORAGE, dispatched
 from llm_recipes.domain.contracts import (
     Options,
@@ -143,7 +144,9 @@ def _validate_progress(step: Progress) -> None:
         raise Problem(Reason.INVALID, "Progress exceeds total")
 
 
-def _validate_execution(row: sqlite3.Row, steps: list[sqlite3.Row], state: JobState) -> None:
+def _validate_execution(
+    row: sqlite3.Row, steps: list[sqlite3.Row], state: JobState, operation: str
+) -> None:
     if row["pending_terminal"] is not None:
         pending = JobState(row["pending_terminal"])
         if state != JobState.UNCERTAIN or not pending.terminal or row["active_intent"] is not None:
@@ -173,7 +176,11 @@ def _validate_execution(row: sqlite3.Row, steps: list[sqlite3.Row], state: JobSt
     if (
         expected != [s["state"] for s in steps]
         or (verified == len(steps)) != (state == JobState.SUCCEEDED)
-        or (state == JobState.QUEUED and verified != 0)
+        or (
+            state == JobState.QUEUED
+            and verified != 0
+            and (operation != IMPORT or row["started"] is None)
+        )
         or (
             not state.terminal
             and state != JobState.QUEUED
@@ -191,6 +198,34 @@ def _record_outcome(db: sqlite3.Connection, job_id: str, result: str) -> None:
             "UPDATE jobs SET active_intent=NULL,verified=verified+? WHERE id=?",
             (int(result == "succeeded"), job_id),
         )
+
+
+def _move_capture(step: Step, evidence: Options) -> bool:
+    fields = dict(evidence)
+    raw, directory = fields.get("capture"), fields.get("directory")
+    inputs = dict(step.inputs)
+    if (
+        step.kind != TRANSFER
+        or inputs.get("mode") != "move"
+        or not isinstance(raw, str)
+        or not isinstance(directory, str)
+        or evidence != (("capture", raw), ("directory", directory))
+        or re.fullmatch(r"\[[0-9]+,[1-9][0-9]*\]", directory) is None
+    ):
+        return False
+    try:
+        captured, expected = read_stamp(raw), read_stamp(inputs.get("stamp"))
+    except Problem:
+        return False
+    return canonical(captured) == raw and captured[:4] == expected[:4]
+
+
+def _import_reset(step: Step, previous: Options, outcome: Progress) -> bool:
+    if outcome != Progress("unstarted", outputs=outcome.outputs):
+        return False
+    if not outcome.outputs:
+        return True
+    return _move_capture(step, outcome.outputs) and previous == outcome.outputs
 
 
 def _load(db: sqlite3.Connection, job_id: str) -> Job:
@@ -222,7 +257,7 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
         state = JobState(row["state"])
         for step in progress:
             _validate_progress(step)
-        _validate_execution(row, steps, state)
+        _validate_execution(row, steps, state, review.operation)
     except (TypeError, ValueError, RecursionError) as exc:
         raise Problem(Reason.UNCERTAIN, "Invalid step evidence") from exc
     claims = {r[0] for r in db.execute("SELECT key FROM claims WHERE job=?", (job_id,))}
@@ -234,12 +269,19 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
         raise Problem(Reason.UNCERTAIN, "Contradictory submission status")
     if state != JobState.QUEUED and not state.terminal and claims != set(review.claims):
         raise Problem(Reason.UNCERTAIN, "Missing reservations for active work")
-    for item in steps:
+    captured = False
+    for position, item in enumerate(steps):
         unstarted = item["state"] == "unstarted"
+        capture = (
+            review.operation == IMPORT
+            and position == row["verified"]
+            and _move_capture(review.steps[position], progress[position].outputs)
+        )
+        captured |= capture
         if unstarted != (item["intent"] is None) or (
             unstarted
             and (
-                item["outputs"] != "[]"
+                (item["outputs"] != "[]" and not capture)
                 or item["completed"] is not None
                 or item["total"] is not None
             )
@@ -249,13 +291,9 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
     if state == JobState.QUEUED:
         eligible = (
             row["owner"] is None
-            and row["started"] is None
+            and (row["started"] is None or review.operation == IMPORT)
             and not row["cancel_requested"]
             and claims == set(review.claims)
-            and all(
-                s["intent"] is None and s["state"] == "unstarted" and s["outputs"] == "[]"
-                for s in steps
-            )
         )
         actions = ("resume_queued", "cancel") if eligible else ()
     elif state == JobState.RUNNING:
@@ -263,9 +301,15 @@ def _load(db: sqlite3.Connection, job_id: str) -> Job:
     elif state in (JobState.UNCERTAIN, JobState.CANCELLING):
         actions = ("reconcile",)
     elif state == JobState.BLOCKED:
-        actions = ("cancel",)
+        actions = (
+            ("resume_queued", "cancel")
+            if review.operation == IMPORT and not row["cancel_requested"]
+            else ("cancel",)
+        )
     elif state == JobState.FAILED and review.operation != CLEANUP:
         actions = ("retry_failed",)
+    if captured:
+        actions = tuple(action for action in actions if action != "cancel")
     return Job(
         job_id,
         review,
@@ -380,10 +424,32 @@ class Jobs:
                     position, token = intents[0]
                     previous = job.progress[position]
                     outcome = evidence or Progress("uncertain", "External outcome unknown")
+                    if outcome.state == "unstarted":
+                        if (
+                            job.review.operation != IMPORT
+                            or job.cancel_requested
+                            or not _import_reset(
+                                job.review.steps[position], previous.outputs, outcome
+                            )
+                        ):
+                            raise Problem(Reason.INVALID, "Invalid import reset evidence")
+                        db.execute(
+                            "UPDATE steps SET state='unstarted',intent=NULL,outputs=?,detail='',"
+                            "completed=NULL,total=NULL WHERE intent=? AND job=?",
+                            (canonical(outcome.outputs), token, job_id),
+                        )
+                        _record_outcome(db, job_id, outcome.state)
+                        _state(db, job_id, JobState.BLOCKED)
+                        return _load(db, job_id)
                     _validate_progress(outcome)
                     outcome = transfer(db, job, token, outcome)
                     transferred = job.review.operation in LIFECYCLE and outcome.state == "succeeded"
-                    if job.cancel_requested and outcome.state != "cancelled" and not transferred:
+                    import_proven = job.review.operation == IMPORT and outcome.state == "succeeded"
+                    if (
+                        job.cancel_requested
+                        and outcome.state != "cancelled"
+                        and not (transferred or import_proven)
+                    ):
                         outcome = Progress(
                             "uncertain",
                             "Confirm termination before cancellation",
@@ -506,6 +572,23 @@ class Jobs:
             )
             return receipt, True
 
+    def queue_import(self, job_id: str, revision: int) -> Job:
+        with self.worker_lock(job_id) as acquired:
+            if not acquired:
+                raise Problem(Reason.BLOCKED, "Worker still owns this operation")
+            with self.store.transaction(journal=True) as db:
+                job = _load(db, job_id)
+                if (
+                    job.revision != revision
+                    or job.state != JobState.BLOCKED
+                    or job.review.operation != IMPORT
+                    or "resume_queued" not in job.actions
+                ):
+                    raise Problem(Reason.CHANGED, "Blocked import no longer eligible")
+                db.execute("UPDATE jobs SET owner=NULL WHERE id=?", (job_id,))
+                _state(db, job_id, JobState.QUEUED)
+                return _load(db, job_id)
+
     def claim(self, job_id: str, revision: int, owner: str, digest: str) -> bool:
         with self.store.transaction(journal=True) as db:
             job = _load(db, job_id)
@@ -514,7 +597,8 @@ class Jobs:
             if not owner or "resume_queued" not in job.actions or digest != job.review.digest:
                 raise Problem(Reason.UNCERTAIN, "Approval, owner or claims changed")
             db.execute(
-                "UPDATE jobs SET owner=?, started=? WHERE id=?", (owner, time.time(), job_id)
+                "UPDATE jobs SET owner=?, started=COALESCE(started,?) WHERE id=?",
+                (owner, time.time(), job_id),
             )
             _state(db, job_id, JobState.RUNNING)
             return True
@@ -662,8 +746,100 @@ class Jobs:
         evidence: Options = (("sha256", sha256), ("device", device), ("inode", inode))
         self._bind(intent, "copy" if copy else "download", sha256, evidence)
 
+    def record_import_stage(
+        self, intent: str, step: Step, stamp: Stamp, directory: tuple[int, int]
+    ) -> None:
+        if step.kind != TRANSFER:
+            raise Problem(Reason.INVALID, "Not a local import transfer")
+        self._bind(
+            intent,
+            step.kind,
+            step.target,
+            (
+                ("stage", canonical(stamp)),
+                ("directory", canonical(directory)),
+            ),
+        )
+
+    def record_import_capture(
+        self, intent: str, step: Step, stamp: Stamp, directory: tuple[int, int]
+    ) -> None:
+        """Seal the exact stamp of an approved file in durable Move quarantine."""
+        identity = canonical(directory)
+        captured = (("capture", canonical(stamp)), ("directory", identity))
+        if not _move_capture(step, captured):
+            raise Problem(Reason.CHANGED, "Move capture differs from the approved file")
+        self._bind(
+            intent,
+            step.kind,
+            step.target,
+            captured,
+            previous=(("stage", dict(step.inputs)["stamp"]), ("directory", identity)),
+            allow_cancelling=True,
+        )
+
+    def record_import_publication(self, intent: str, step: Step, stamp: Stamp) -> None:
+        """Extend the active stage only after its file was published."""
+        with self.store.transaction(journal=True) as db:
+            row = db.execute(
+                "SELECT job,position FROM steps WHERE intent=? AND state='running'", (intent,)
+            ).fetchone()
+            if not row:
+                raise Problem(Reason.CONFLICT, "Missing active import intent")
+            job = _load(db, row["job"])
+            position = row["position"]
+            if (
+                job.review.operation != IMPORT
+                or step.kind != TRANSFER
+                or job.review.steps[position] != step
+                or job.state not in (JobState.RUNNING, JobState.CANCELLING)
+            ):
+                raise Problem(Reason.CHANGED, "Import publication no longer authorized")
+            previous = job.progress[position].outputs
+            fields = dict(previous)
+            raw, directory = fields.get("stage"), fields.get("directory")
+            if _move_capture(step, previous):
+                raw = fields.get("capture")
+            elif dict(step.inputs).get("mode") == "move":
+                raise Problem(Reason.CONFLICT, "Move capture receipt is missing")
+            elif not isinstance(directory, str) or previous != (
+                ("stage", raw),
+                ("directory", directory),
+            ):
+                raise Problem(Reason.CONFLICT, "Missing or reused import stage")
+            if not isinstance(raw, str):
+                raise Problem(Reason.CONFLICT, "Missing or reused import stage")
+            staged = read_stamp(raw)
+            # Publication can update ctime without changing the staged file identity.
+            if raw != canonical(staged) or staged[:4] != stamp[:4]:
+                raise Problem(Reason.CHANGED, "Import publication differs from the staged file")
+            db.execute(
+                "UPDATE steps SET outputs=? WHERE intent=?",
+                (canonical((*previous, ("published", canonical(stamp)))), intent),
+            )
+            _state(db, job.id, job.state)
+
+    def import_job(self, intent: str) -> Job:
+        with self.store.read() as db:
+            row = db.execute("SELECT job FROM steps WHERE intent=?", (intent,)).fetchone()
+            if row is None:
+                raise Problem(Reason.UNCERTAIN, "Import intent unavailable")
+            return _load(db, row["job"])
+
+    def import_evidence(self, intent: str) -> Options:
+        return self._pending(intent)
+
+    def report_import(self, intent: str, step: Step, count: int) -> None:
+        if step.kind != TRANSFER or step.size is None or not 0 <= count <= step.size:
+            raise Problem(Reason.INVALID, "Invalid local import progress")
+        with self.store.transaction(journal=True) as db:
+            db.execute(
+                "UPDATE steps SET completed=?,total=? WHERE intent=? AND state='running'",
+                (count, step.size, intent),
+            )
+
     def record_registration(self, intent: str, step: Step, key: str, fingerprint: str) -> None:
-        if step.kind not in ("register-cache", "register-external"):
+        if step.kind not in ("register-cache", "register-external", REGISTER):
             raise Problem(Reason.INVALID, "Not a model registration")
         self._bind(intent, step.kind, step.target, (("model", key), ("proof", fingerprint)))
 
@@ -738,7 +914,8 @@ class Jobs:
                     "Confirm termination before cancellation",
                     progress.completed,
                     progress.total,
-                    progress.outputs,
+                    # Import recovery needs the bound evidence until it can verify the effect.
+                    () if job.review.operation == IMPORT else progress.outputs,
                 )
             changed = db.execute(
                 "UPDATE steps SET state=?,detail=?,outputs=COALESCE(?,outputs),completed=?,total=? "

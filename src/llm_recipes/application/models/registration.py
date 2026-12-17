@@ -8,6 +8,7 @@ from uuid import UUID, uuid5
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.models import ModelFile, Scan, Variant
+from llm_recipes.application.models.importing import Members, read_members
 from llm_recipes.application.models.local import (
     SelectionChanged,
     copy_blockers,
@@ -30,6 +31,10 @@ from llm_recipes.domain.json_input import document
 
 _NAME_CONFLICT = "Model already registered under a different display name. Use Rename in Models."
 type VariantFiles = tuple[tuple[str, str], ...]
+
+
+def _no_import(_paths: tuple[Path, ...]) -> Discovery:
+    raise Problem(Reason.UNSUPPORTED, "Local GGUF import is unavailable")
 
 
 def _key(store: str, *values: str) -> str:
@@ -196,6 +201,8 @@ class Models:
     partial_size: Callable[[PinnedFile], int]
     discover: Callable[[Path], Discovery]
     copy_blob: Callable[[ModelFile, str, bool], tuple[ModelFile, bool]] | None = None
+    discover_import: Callable[[tuple[Path, ...]], Discovery] = _no_import
+    read_import: Callable[[Path, Members], Discovery] | None = None
 
     def pin_projector(self, source: Path, *, expected: tuple[PinnedFile, ...] | None = None) -> str:
         """Save metadata only. A profile must separately select and approve acquisition."""
@@ -388,6 +395,10 @@ class Models:
         files: tuple[PinnedFile | ModelFile, ...]
         if pins.startswith("{"):
             local = document(pins.encode())
+            if local.keys() == {"import", "members"} and local["import"] == 1:
+                if self.read_import is None:
+                    raise Problem(Reason.UNSUPPORTED, "Local GGUF import is unavailable")
+                return proof, self.read_import(source, read_members(local["members"])).scan
             if local.keys() == {"variants"}:
                 keys = read_selection(local["variants"])
                 return proof, select(self.inspect(source), keys)
@@ -451,26 +462,46 @@ class Models:
             ("reused", not created),
         )
 
+    def register_import(
+        self, step: Step, intent: str, discovery: Discovery, pins: str, name: str
+    ) -> Options:
+        """Publish the observed local variant after all import effects are verified."""
+        names = {
+            _variant_files(variant): entry.variant
+            for variant, entry in zip(discovery.scan.variants, discovery.names, strict=True)
+        }
+        records = _records(self.store, discovery.scan, pins, self.catalog, name, names)
+        return self._publish_registration(step, intent, records, name)
+
+    def _publish_registration(
+        self, step: Step, intent: str, records: tuple[Resource, ...], name: str | None
+    ) -> Options:
+        model = records[-1]
+        proof = _registration_proof(model)
+        self.record_registration(intent, step, model.id, proof)
+        publish_missing(self.catalog, records, model_name=name)
+        return (("model", model.id), ("proof", proof))
+
+    def recover_registration(self, intent: str) -> Options:
+        """Match recorded registration evidence without publishing new resources."""
+        key, proof = self.registration(intent)
+        model = self.catalog.get(key)
+        if model.kind != Kind.MODEL or _registration_proof(model) != proof:
+            raise Problem(Reason.CHANGED, "Model registration changed")
+        return (("model", key), ("proof", proof))
+
     def perform(self, step: Step, intent: str, *, recover: bool = False) -> Options:
         if step.kind in ("download", "copy"):
             return self._transfer(step, intent, recover)
         if step.kind not in ("register-cache", "register-external"):
             raise Problem(Reason.UNSUPPORTED, "Unsupported model operation")
         if recover:
-            key, proof = self.registration(intent)
-            model = self.catalog.get(key)
-            if model.kind != Kind.MODEL or _registration_proof(model) != proof:
-                raise Problem(Reason.CHANGED, "Model registration changed")
-        else:
-            try:
-                raw_name = dict(step.inputs).get("display_name")
-                name = validate_display_name(raw_name) if raw_name is not None else None
-                scan, names = self._registration_scan(step, name)
-                records = _records(self.store, scan, _pins(step), self.catalog, name, names)
-            except Problem as exc:
-                raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
-            model = records[-1]
-            proof = _registration_proof(model)
-            self.record_registration(intent, step, model.id, proof)
-            publish_missing(self.catalog, records, model_name=name)
-        return (("model", model.id), ("proof", proof))
+            return self.recover_registration(intent)
+        try:
+            raw_name = dict(step.inputs).get("display_name")
+            name = validate_display_name(raw_name) if raw_name is not None else None
+            scan, names = self._registration_scan(step, name)
+            records = _records(self.store, scan, _pins(step), self.catalog, name, names)
+        except Problem as exc:
+            raise Problem(Reason.FAILED, exc.detail, exc.resource, exc.remedy) from exc
+        return self._publish_registration(step, intent, records, name)

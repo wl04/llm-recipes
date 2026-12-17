@@ -34,16 +34,21 @@ class Registration:
     failure: Problem | None = None
 
 
-def _file(catalog: Resources, name: str, key: str) -> ModelFile:
+def _file(catalog: Resources, name: str, key: str, *, imported: bool) -> ModelFile:
     artifact = catalog.get(key)
     if artifact.kind != Kind.ARTIFACT:
         raise Problem(Reason.INVALID, "Expected a registered model file")
     payload = document(artifact.payload.encode())
-    file = local_file({**payload, "name": name, "ownership": "external"})
+    file = local_file(
+        {**payload, "name": name, "ownership": "external"},
+        require_hash=not imported or bool(artifact.ownership),
+    )
     return replace(file, ownership="managed") if artifact.ownership else file
 
 
-def _variant(catalog: Resources, key: str, presentation: object) -> RegisteredVariant:
+def _variant(
+    catalog: Resources, key: str, presentation: object, *, imported: bool
+) -> RegisteredVariant:
     variant = catalog.get(key)
     payload = document(variant.payload.encode())
     format_name = payload.get("format")
@@ -66,7 +71,7 @@ def _variant(catalog: Resources, key: str, presentation: object) -> RegisteredVa
         format_name,
         architecture,
         tuple(quantization),
-        tuple(_file(catalog, name, target) for name, target in variant.inputs),
+        tuple(_file(catalog, name, target, imported=imported) for name, target in variant.inputs),
         catalog.consumers(key),
     )
 
@@ -86,8 +91,10 @@ def registration(models: Models, key: str, *, verify: bool = False) -> Registrat
     remote: tuple[PinnedFile, ...] = ()
     if pins is not None and not pins.startswith("{"):
         remote = read_manifest(('{"schema":1,"files":' + pins + "}").encode())
+    imported = bool(pins and pins.startswith("{") and document(pins.encode()).get("import") == 1)
     variants = tuple(
-        _variant(models.catalog, target, payload.get("presentation")) for _, target in model.inputs
+        _variant(models.catalog, target, payload.get("presentation"), imported=imported)
+        for _, target in model.inputs
     )
     result = Registration(source, proof, remote, variants)
     if not verify:

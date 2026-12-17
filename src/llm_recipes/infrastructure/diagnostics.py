@@ -8,6 +8,7 @@ from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU
 from llm_recipes.application.diagnostics import Check
 from llm_recipes.application.materials import Materials
+from llm_recipes.application.models import local_identity
 from llm_recipes.application.models.pins import projector_pin
 from llm_recipes.application.profiles import Profile
 from llm_recipes.application.runtimes.bundles import Bundle, check_sha256
@@ -54,16 +55,17 @@ def _artifact(materials: Materials, subject: str, key: str | None) -> Check:
                 return pin.sha256
 
             return Check(subject, inspect_pin, pin.sha256)
-        hashes = [
-            check_sha256(document(models.catalog.get(file).payload.encode()).get("sha256"))
-            for _, file in record.inputs
-        ]
+        hashes = []
+        for _, file in record.inputs:
+            payload = document(models.catalog.get(file).payload.encode())
+            value = payload.get("sha256")
+            hashes.append(local_identity(payload) if value == "" else check_sha256(value))
     except Problem as error:
         return _failure(subject, error)
 
     def inspect_variant() -> str:
         files = materials.variant(key).files
-        return canonical(sorted(file.sha256 for file in files))
+        return canonical(sorted(file.sha256 or local_identity(asdict(file)) for file in files))
 
     return Check(subject, inspect_variant, canonical(sorted(hashes)))
 

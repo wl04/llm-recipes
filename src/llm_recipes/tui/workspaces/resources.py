@@ -15,6 +15,7 @@ from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.manage import Manage
 from llm_recipes.tui.workspaces.models import Artifacts, Discover
+from llm_recipes.tui.workspaces.models.import_gguf import ImportGGUF
 from llm_recipes.tui.workspaces.models.rename import RenameModel
 from llm_recipes.tui.workspaces.profiles.documents import Duplicate, ImportProfile, Remove
 from llm_recipes.tui.workspaces.profiles.editor import Editor
@@ -67,6 +68,8 @@ class Resources:
     def register(self, snapshot: Snapshot, action: str) -> Dialog:
         if action == "install":
             return RegisterBundle(self.reads, self.commands, self.runtimes, snapshot)
+        if action == "import_gguf":
+            return ImportGGUF(self.reads, self.commands, self.profiles.materials.models, snapshot)
         return Discover(
             self.reads,
             self.commands,
@@ -128,6 +131,6 @@ class Resources:
             return Artifacts(
                 self.reads, self.commands, self.profiles.materials.models, snapshot, row, editor
             )
-        if item.destination in ("discover", "bundle"):
+        if item.destination in ("discover", "bundle", "import_gguf"):
             return self.register(snapshot, key)
         return None

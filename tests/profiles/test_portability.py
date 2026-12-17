@@ -14,7 +14,9 @@ from tests.database.test_catalog import catalog as catalog
 from tests.profiles.test_profiles import GPU_A, SETTINGS
 
 
-def register(catalog: Catalog, prefix: str, *, bundle: str = "b" * 64) -> Profiles:
+def register(
+    catalog: Catalog, prefix: str, *, bundle: str = "b" * 64, checksum: str = "a" * 64
+) -> Profiles:
     catalog.publish(
         (
             Resource(
@@ -24,7 +26,7 @@ def register(catalog: Catalog, prefix: str, *, bundle: str = "b" * 64) -> Profil
                 canonical(
                     {
                         "path": "/private/location",
-                        "sha256": "a" * 64,
+                        "sha256": checksum,
                         "size": 140,
                     }
                 ),
@@ -106,6 +108,24 @@ def test_export_only_includes_content_and_release_requirements(catalog: Catalog)
         assert forbidden not in raw
 
 
+def test_export_requires_a_content_pin_for_a_local_observation(catalog: Catalog) -> None:
+    profiles = register(catalog, "local-", checksum="")
+    saved = profiles.create(
+        Draft(
+            "Example",
+            "local-variant",
+            "local-release",
+            GPU_A.claim,
+            5211,
+            "example-api",
+            installation="local-install",
+        )
+    )
+
+    with pytest.raises(Problem, match="checksum-pinned"):
+        export_profile(profiles, saved.id)
+
+
 def test_import_lists_missing_requirements_then_resolves_locally_without_saving(
     catalog: Catalog,
     tmp_path_factory: pytest.TempPathFactory,
@@ -120,6 +140,7 @@ def test_import_lists_missing_requirements_then_resolves_locally_without_saving(
 
     missing = import_profile(empty, raw)
     installed = register(other, "local-")
+    register(other, "hashless-", bundle="c" * 64, checksum="")
     resolved = import_profile(installed, raw)
 
     assert missing.draft is None

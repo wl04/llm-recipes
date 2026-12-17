@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from llm_recipes.application.benchmarking import RUN as BENCHMARK
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
+from llm_recipes.application.models.importing import IMPORT, TRANSFER
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 
@@ -20,7 +21,15 @@ def completed(step: Step, outputs: Options) -> Progress:
             return Progress("cancelled", "Benchmark cancelled", outputs=outputs)
         if outcome != "complete":
             return Progress("failed", f"Benchmark evidence: {outcome}", outputs=outputs)
+    if step.kind == TRANSFER and step.size:
+        return Progress("succeeded", completed=step.size, total=step.size, outputs=outputs)
     return Progress("succeeded", outputs=outputs)
+
+
+def verify_resumed_import(job: Job, verify: Callable[[Job], None] | None) -> None:
+    if verify is None:
+        raise Problem(Reason.UNSUPPORTED, "No local import recovery provider")
+    verify(job)
 
 
 class Submissions(Protocol):
@@ -34,6 +43,7 @@ class Admission:
     journal: Submissions
     revalidate: Callable[[Review], Review]
     spawn: Callable[[str, int], None]
+    verify_import: Callable[[Job], None] | None = None
 
     def _existing(self, review: Review, submission_id: str) -> Receipt | None:
         previous = self.journal.inspect_submission(submission_id)
@@ -69,7 +79,10 @@ class Admission:
         if job.revision != revision or "resume_queued" not in job.actions:
             raise Problem(Reason.CHANGED, "Queued operation no longer eligible")
         try:
-            self.revalidate(job.review).require(job.review.store, job.review.digest)
+            if job.review.operation == IMPORT and job.started_at is not None:
+                verify_resumed_import(job, self.verify_import)
+            else:
+                self.revalidate(job.review).require(job.review.store, job.review.digest)
         except Problem:
             if (latest := self.journal.inspect_job(job_id)).revision != revision:
                 return latest
@@ -136,6 +149,8 @@ class Worker:
             return self.journal.inspect_job(job_id)
         job = self.journal.inspect_job(job_id)
         for position, step in enumerate(approved.steps):
+            if approved.operation == IMPORT and job.progress[position].state == "succeeded":
+                continue
             try:
                 self.revalidate(approved).require(approved.store, approved.digest)
             except Problem as exc:

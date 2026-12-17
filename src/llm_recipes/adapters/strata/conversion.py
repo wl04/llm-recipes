@@ -1,11 +1,11 @@
 """Bind each conversion only to its own immutable sources and native options."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from llm_recipes.application.models import ModelFile, Variant
+from llm_recipes.application.models import ModelFile, Variant, local_identity
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.runtimes.bundles import Bundle, check_sha256
 from llm_recipes.domain.contracts import Options, Problem, Reason, Scalar, digest
@@ -248,9 +248,10 @@ def _conversion(
             or not 0 < file.size < 2**63
         ):
             raise Problem(Reason.INVALID, "Invalid Strata source file")
-        check_sha256(file.sha256)
+        if file.sha256 or isinstance(file, PinnedFile):
+            check_sha256(file.sha256)
     argv = ("/runtime/convert", "--model", "/model", "--output", "/output", *tokens)
-    sources = [(Path(f.name).name, f.sha256, f.size) for f in files]
+    sources = [(Path(f.name).name, f.sha256 or local_identity(asdict(f)), f.size) for f in files]
     identity = ("strata-v1", bundle.sha256, bundle.architecture, sources, argv, settings, outputs)
     key = digest((*identity, layout) if tokens[0] == "pack" else identity)
     return Conversion(tokens[0], key, files, argv, outputs, settings, size, scratch, layout)

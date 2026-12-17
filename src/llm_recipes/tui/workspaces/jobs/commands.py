@@ -20,7 +20,7 @@ def eligible(job: Job, offline: bool) -> tuple[str, ...]:
     allowed = {
         JobState.QUEUED: ("resume_queued", "cancel"),
         JobState.RUNNING: ("cancel", "reconcile"),
-        JobState.BLOCKED: ("cancel",),
+        JobState.BLOCKED: ("resume_queued", "cancel"),
         JobState.CANCELLING: ("reconcile",),
         JobState.UNCERTAIN: ("reconcile",),
         JobState.FAILED: ("retry_failed",),
