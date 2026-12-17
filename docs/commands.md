@@ -216,4 +216,8 @@ The Jobs list includes all active Jobs and the 100 most recently completed Jobs.
 
 If a detached worker cannot use a terminal-scoped Docker grant, check `jobs show ID`. For a queued Job, run `jobs resume ID --revision N --foreground` in the authorized terminal. Keep it open until the worker returns. This uses the same approval, worker lock and conditional claim. It neither prompts for credentials nor repeats an uncertain effect.
 
-In Job details, **Resume queued job** checks the original approval. If that check requests interactive access, use **Reauthenticate and resume** (`g`) to authorize the challenge and repeat the check. A changed Job or cancelled challenge does not start work. **Authenticate and inspect** repeats only a read.
+In Job details, wait while a normal worker can claim the Job. **Resume queued job** (`u`) requests another detached worker. For an eligible Docker Job, **Run in this session** (`x`) uses the same approval and claim in the launcher's terminal. A queue delay alone does not establish an access problem.
+
+If the in-session check requires a grant, use **Authenticate Docker** (`g`). The terminal handles authentication; the launcher then checks the same Job. Choose **Run in this session** to start it. **Authenticate and inspect** repeats only a read. A cancelled challenge does not run work.
+
+**Back** closes the Job view without stopping the worker. **Quit** leaves detached work running but is unavailable while an in-session worker is active. **Cancel job** requests cancellation. A running Docker command can continue until it returns or times out. Wait for confirmed termination. Reconcile uncertain effects before considering a retry.

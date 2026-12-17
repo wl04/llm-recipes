@@ -14,6 +14,20 @@ from llm_recipes.application.preparation import INTENTS
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 
 
+def can_run_docker_job_here(job: Job, offline: bool) -> bool:
+    return (
+        job.state == JobState.QUEUED
+        and job.started_at is None
+        and not job.cancel_requested
+        and "resume_queued" in job.actions
+        and any("docker" in step.access for step in job.review.steps)
+        and not (
+            (offline or job.review.offline)
+            and any("network" in step.access for step in job.review.steps)
+        )
+    )
+
+
 def completed(step: Step, outputs: Options) -> Progress:
     if step.kind == BENCHMARK:
         outcome = dict(outputs).get("outcome")

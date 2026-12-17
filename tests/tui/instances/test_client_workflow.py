@@ -6,10 +6,12 @@ from pathlib import Path
 import pytest
 from textual.widgets import Static
 
+from llm_recipes import bootstrap
 from llm_recipes.application.contracts import JobState, Request, Workspace
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.processes import Result
+from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External
 from tests.instances.test_clients import bound
 from tests.instances.test_lifecycle import prepared, start
@@ -19,8 +21,9 @@ from tests.tui.instances.test_managed import activate, interface, settle
 from tests.tui.shell.test_shell import rendered
 
 
-def test_jobs_shows_foreground_command_when_queued_pi_edit_lacks_detached_access(
+def test_jobs_resume_same_pi_edit_when_detached_access_fails(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run = EngineHost(cached=True)
     backend, profile = prepared(tmp_path, run)
@@ -40,17 +43,27 @@ def test_jobs_shows_foreground_command_when_queued_pi_edit_lacks_detached_access
         detached.run_worker(key, 1)
     assert refusal.value.reason == Reason.INTERACTIVE
     assert backend.jobs.inspect_job(key).state == JobState.QUEUED
-    ui = interface(backend)
+    monkeypatch.setattr(bootstrap, "require_foreground_terminal", lambda: None)
+    ui = LauncherApp(backend, operations=backend.operations(), run_here=backend.run_docker_job_here)
 
     async def exercise() -> None:
         async with ui.run_test(size=(120, 30)) as pilot:
             await activate(pilot, False, "", "alt+5")
             await activate(pilot, False, "", "enter")
-            assert f"jobs resume {key} --revision 1 --foreground" in rendered(ui)
+            assert "Run in this session" in rendered(ui)
+            assert "--foreground" not in rendered(ui)
+            assert not path.exists()
+            await activate(pilot, True, "#job-run_here")
+            assert "Succeeded" in rendered(ui)
 
     asyncio.run(exercise())
     assert "docker" in review.steps[0].access
-    assert not path.exists()
+    assert set(json.loads(path.read_bytes())["providers"]) == {"llm-recipes-5190"}
+    (finished,) = [job for job in backend.jobs.recent() if job.review.operation == "clients.pi"]
+    assert (finished.id, finished.state) == (key, JobState.SUCCEEDED)
+    receipt = backend.jobs.inspect_submission("pi")
+    assert receipt is not None
+    assert (receipt.job_id, receipt.digest) == (key, review.digest)
 
 
 def finish(app: Launcher, operation: str) -> None:

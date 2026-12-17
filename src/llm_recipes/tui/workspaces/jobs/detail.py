@@ -2,9 +2,14 @@
 
 import asyncio
 import time
+from collections.abc import Callable
 
-from llm_recipes.application.contracts import Job
+from textual.widget import Widget
+
+from llm_recipes.application.contracts import Job, JobState
+from llm_recipes.application.jobs import can_run_docker_job_here
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.tui.components.bar import ActionButton
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.logs.view import Logs
 from llm_recipes.tui.navigation.dialogs import Decision, Result
@@ -38,9 +43,8 @@ class JobDetail(Inspection[Job]):
         self.identity = (target.store, target.key)
         self.expected_digest = expected_digest
         self.job: Job | None = None
-        self.challenge_for: Job | None = None
         self.expanded = False
-        self.outcome = ""
+        self.outcome: tuple[Job, str] | None = None
 
     def inspect_job(self) -> Job:
         job = self.commands.inspect(self.target)
@@ -64,18 +68,55 @@ class JobDetail(Inspection[Job]):
             actions += ("instance",)
         if self.commands.performance and report_target(job):
             actions += ("results",)
-        resumable = "resume_queued" in actions
-        if self.challenge_for != job or not resumable:
-            self.challenge_for = None
-        if self.challenge_for and self.reads.authenticate:
-            actions = tuple("reauthenticate" if a == "resume_queued" else a for a in actions)
+        status = STATUS[job.state]
+        guidance = ""
+        failure = self.session_problem(job)
+        if self.commands.running_here == self.identity:
+            actions = tuple(action for action in actions if action == "cancel")
+            guidance = (
+                "Keep the launcher open. Back only closes this view. "
+                "Cancel job requests cancellation; a running Docker command may continue."
+            )
+            if job.state == JobState.QUEUED:
+                status = "Starting in this session / checking the approval"
+        elif "resume_queued" in actions:
+            guidance = "Wait for normal execution. Detached work can continue after Quit."
+            if self.commands.run_here and can_run_docker_job_here(job, self.offline):
+                if self.commands.running_here is not None:
+                    guidance += " Another in-session job is active."
+                elif self.can_authenticate(job):
+                    actions += ("reauthenticate",)
+                    guidance = "Authenticate Docker, then choose Run in this session."
+                else:
+                    actions += ("run_here",)
+                    guidance += "\nRun here for terminal-only access. Keep the launcher open."
+        if self.outcome and self.outcome[0] == job:
+            outcome = self.outcome[1]
+        else:
+            outcome = explain(failure) if failure else ""
+        if outcome:
+            guidance = f"{outcome}\n{guidance}" if guidance else outcome
         self.present(
-            job_text(job, time.time(), expanded=self.expanded, resumable=resumable),
-            self.outcome or STATUS[job.state],
-            "warning" if self.outcome else "normal",
+            job_text(job, time.time(), expanded=self.expanded, guidance=guidance),
+            outcome or status,
+            "warning" if outcome else "normal",
             actions=("steps", *actions),
         )
         self.reads.schedule(self.polling)
+
+    def session_problem(self, job: Job) -> Problem | None:
+        failure = self.commands.session_failure
+        return failure[1] if failure and failure[0] == job else None
+
+    def can_authenticate(self, job: Job) -> bool:
+        failure = self.session_problem(job)
+        return (
+            self.reads.authenticate is not None
+            and self.commands.running_here is None
+            and can_run_docker_job_here(job, self.offline)
+            and failure is not None
+            and failure.reason == Reason.INTERACTIVE
+        )
 
     def dispatch(self, item: Action) -> None:
         if not self.active or not item.availability(self.context):
@@ -97,19 +138,15 @@ class JobDetail(Inspection[Job]):
             return
         if item.context != "eligible job" or job is None:
             if item.command == "refresh":
-                self.outcome = ""
+                self.outcome = None
+                if job is not None and self.session_problem(job):
+                    self.commands.session_failure = None
             super().dispatch(item)
         elif item.command == "steps":
             self.expanded = not self.expanded
             self.show_job(job)
-        elif item.command == "reauthenticate" and self.challenge_for == job:
-            self.reads.stop()
-            error = self.reads.challenge()
-            if self.active and error:
-                self.outcome = error
-                self.show_job(job)
-            elif self.active and item.availability(self.context):
-                self.request_command("resume_queued", job)
+        elif item.command == "run_here":
+            self.start_in_session(job)
         elif item.destination == "review":
             self.reads.stop()
             review = ReviewScreen(
@@ -128,6 +165,8 @@ class JobDetail(Inspection[Job]):
                 if item.destination == "cancel"
                 else "Check ownership and record confirmed effects? This does not retry work."
             )
+            if item.destination == "cancel" and self.commands.running_here == self.identity:
+                warning += " A running Docker command may continue until it returns or times out."
             text = "\n".join(
                 (
                     warning,
@@ -160,39 +199,97 @@ class JobDetail(Inspection[Job]):
         else:
             self.reload()
 
+    def start_in_session(self, job: Job) -> None:
+        run = self.commands.run_here
+        if (
+            not self.active
+            or self.identity in self.commands.pending
+            or self.commands.running_here is not None
+            or not can_run_docker_job_here(job, self.offline)
+            or run is None
+        ):
+            return
+        self.reads.stop()
+        self.commands.running_here = self.identity
+        self.commands.session_failure = None
+        self.outcome = None
+        self.show_job(job)
+        self.app.run_worker(self.run_in_session(run, job), group="job-session")
+
+    async def run_in_session(self, run: Callable[[Job], Job], job: Job) -> None:
+        work = asyncio.create_task(asyncio.to_thread(run, job))
+        try:
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError:
+                # Cancelling the UI task does not stop the journaled execution.
+                await work
+                raise
+        except Problem as error:
+            self.commands.session_failure = (job, error)
+        finally:
+            self.commands.running_here = None
+        screen = self.app.screen
+        if isinstance(screen, JobDetail) and screen.identity == self.identity:
+            screen.reload()
+
+    async def authenticate_job(self, expected: Job) -> Job:
+        latest = await asyncio.to_thread(self.inspect_job)
+        if not self.active or latest != expected or not self.can_authenticate(latest):
+            return latest
+        error = self.reads.challenge()
+        latest = await asyncio.to_thread(self.inspect_job)
+        if latest == expected:
+            if not error:
+                self.commands.session_failure = None
+            self.outcome = (latest, error or "Docker access checked. Choose Run in this session.")
+        return latest
+
     def request_command(self, action: str, job: Job) -> None:
         if (
             not self.active
             or self.identity in self.commands.pending
-            or action not in eligible(job, self.offline)
+            or (action != "reauthenticate" and action not in eligible(job, self.offline))
+            or (action == "reauthenticate" and not self.can_authenticate(job))
+            or (self.commands.running_here == self.identity and action != "cancel")
         ):
             return
+        focus = self.focused if action == "reauthenticate" else None
         self.reads.stop()
         self.pending = True
         self.commands.pending.add(self.identity)
-        self.outcome = ""
-        self.challenge_for = None
+        self.outcome = None
         self.present(job_text(job, time.time(), expanded=self.expanded), "Request in progress…")
-        self.app.run_worker(self.run_command(action, job), group="job-commands")
+        self.app.run_worker(self.run_command(action, job, focus), group="job-commands")
 
-    async def run_command(self, action: str, job: Job) -> None:
+    async def run_command(self, action: str, job: Job, focus: Widget | None) -> None:
         try:
-            result: Job | Problem = await asyncio.to_thread(
-                self.commands.execute, action, self.target, job, self.offline
-            )
+            result: Job | Problem
+            if action == "reauthenticate":
+                result = await self.authenticate_job(job)
+            else:
+                result = await asyncio.to_thread(
+                    self.commands.execute, action, self.target, job, self.offline
+                )
         except Problem as error:
             result = error
         finally:
             self.pending = False
             self.commands.pending.discard(self.identity)
-        if isinstance(result, Problem):
-            self.outcome = explain(result)
-            if action == "resume_queued" and result.reason == Reason.INTERACTIVE:
-                self.challenge_for = job
         if not self.is_mounted or not self.active:
             return
         if isinstance(result, Problem):
-            self.present(self.outcome, "Checking current job…", "warning")
+            message = explain(result)
+            self.outcome = (job, message)
+            self.present(message, "Checking current job…", "warning")
             self.reload()
         else:
             self.show_job(result)
+            if (
+                isinstance(focus, ActionButton)
+                and focus.item.id == "job.reauthenticate"
+                and focus.display
+                and not focus.disabled
+                and self.focused is self.bar.buttons[0]
+            ):
+                self.set_focus(focus, scroll_visible=False)

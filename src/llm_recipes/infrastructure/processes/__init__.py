@@ -28,6 +28,21 @@ class Runner(Protocol):
     def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result: ...
 
 
+def require_foreground_terminal() -> None:
+    """Refuse when the launcher does not own the controlling terminal's foreground."""
+    detail = "Run in this session requires a foreground terminal"
+    try:
+        terminal = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
+        try:
+            if os.tcgetpgrp(terminal) == os.getpgrp():
+                return
+        finally:
+            os.close(terminal)
+    except OSError as error:
+        raise Problem(Reason.UNSUPPORTED, detail) from error
+    raise Problem(Reason.UNSUPPORTED, detail)
+
+
 def _stop(child: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(child.pid, signal.SIGTERM)

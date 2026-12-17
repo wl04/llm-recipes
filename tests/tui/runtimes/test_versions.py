@@ -8,11 +8,14 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import OptionList
 
-from llm_recipes.application.contracts import Workspace
+from llm_recipes import bootstrap
+from llm_recipes.application.contracts import JobState, Workspace
 from llm_recipes.application.runtimes.workspace import Family, RuntimeWorkspace
 from llm_recipes.bootstrap import Launcher, launcher
-from llm_recipes.infrastructure.processes import Result
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.processes import Result, Runner
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.runtimes import Versions
 from tests.instances.external import External, Hardware
 from tests.instances.test_prepare import selected
@@ -151,6 +154,97 @@ def test_build_reviews_packaged_release_from_a_fresh_runtime_list(
     asyncio.run(run_ui())
     assert not run.effects
     assert not backend.store.roots.data.joinpath("bundles").exists()
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True])
+@pytest.mark.parametrize("sudo_rs", [False, True], ids=["sudo", "sudo-rs"])
+def test_build_resumes_same_packaged_job_when_detached_access_fails(
+    tmp_path: Path,
+    size: tuple[int, int],
+    pointer: bool,
+    sudo_rs: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = External(base=True)
+    prefix = ("/usr/bin/sudo", "-n", "--") if sudo_rs else ("/usr/bin/sudo", "-n", "-N", "--")
+    version = "sudo-rs 0.2.14" if sudo_rs else "Sudo version 1.9.17p2"
+    prompt = "interactive authentication is required" if sudo_rs else "a password is required"
+
+    def docker(granted: bool) -> Runner:
+        def invoke(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            assert not foreground
+            if argv[0] == "/usr/bin/docker":
+                return Result(1, err="permission denied")
+            if argv == ("/usr/bin/sudo", "-V"):
+                return Result(0, version)
+            assert argv[: len(prefix)] == prefix
+            if not granted:
+                return Result(1, err=f"sudo: {prompt}")
+            return run(argv[len(prefix) :])
+
+        return invoke
+
+    backend = launcher(None, False, authority=tmp_path / "authority", run=docker(True))
+    backend.store.initialize()
+    denied = docker(False)
+    detached = replace(backend, docker=replace(backend.docker, run=denied, long_run=denied))
+    refusals: list[str] = []
+
+    def spawn(key: str, revision: int) -> None:
+        with pytest.raises(Problem) as refused:
+            detached.run_worker(key, revision)
+        assert refused.value.reason == Reason.INTERACTIVE
+        refusals.append(key)
+
+    monkeypatch.setattr(bootstrap, "require_foreground_terminal", lambda: None)
+    ui = LauncherApp(
+        backend, operations=backend.operations(spawn=spawn), run_here=backend.run_docker_job_here
+    )
+    ui.theme = "textual-light" if pointer else "textual-dark"
+
+    async def exercise() -> None:
+        async with asyncio.timeout(15), ui.run_test(size=size) as pilot:
+            await ui.workers.wait_for_complete()
+            await pilot.press("alt+3")
+            await ui.workers.wait_for_complete()
+            await pilot.press("b", "enter")
+            await ui.workers.wait_for_complete()
+            assert "Approve build only" in rendered(ui)
+            screen = ui.screen
+            assert isinstance(screen, ReviewScreen)
+            assert screen.submission is not None
+            submission_id = screen.submission.id
+            assert await pilot.click("#review-build")
+            await ui.workers.wait_for_complete()
+            assert await pilot.click("#review-job")
+            await ui.workers.wait_for_complete()
+            (queued,) = backend.jobs.recent()
+            assert (queued.state, queued.revision) == (JobState.QUEUED, 1)
+            assert refusals == [queued.id]
+            assert not run.effects
+            assert not backend.store.roots.data.joinpath("bundles").exists()
+
+            assert "Run in this session" in check_bar(ui)
+            assert "--foreground" not in rendered(ui)
+            if pointer:
+                assert await pilot.click("#job-run_here", times=2)
+            else:
+                await pilot.press("x", "x")
+            await ui.workers.wait_for_complete()
+
+            (finished,) = backend.jobs.recent()
+            assert (finished.id, finished.review.digest) == (queued.id, queued.review.digest)
+            assert finished.state == JobState.SUCCEEDED
+            assert "Succeeded" in rendered(ui)
+            assert refusals == [queued.id]
+            assert run.effects == ["build"]
+            receipt = backend.jobs.inspect_submission(submission_id)
+            assert receipt is not None
+            assert (receipt.job_id, receipt.disposition) == (queued.id, "succeeded")
+            assert receipt.digest == queued.review.digest
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)

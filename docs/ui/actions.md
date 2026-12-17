@@ -107,13 +107,14 @@
 | job.cancel | Cancel job… | job | eligible job | c | secondary | cancel | origin | Back |
 | job.help | ? Help | job | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | job.instance | View instance | job | form | v | primary | logs | origin | Check selection |
-| job.reauthenticate | Reauthenticate and resume | job | eligible job | g | secondary | reauthenticate | stay | Inspect job |
+| job.reauthenticate | Authenticate Docker | job | eligible job | g | primary | reauthenticate | stay | Inspect job |
 | job.reconcile | Reconcile… | job | eligible job | e | secondary | reconcile | origin | Back |
 | job.refresh | Refresh | job | dialog | r | help | refresh | stay | Retry refresh |
 | job.results | Results… | job | form | t | primary | results | origin | Check selection |
 | job.resume_queued | Resume queued job | job | eligible job | u | secondary | resume_queued | stay | Inspect job |
 | job.retry_failed | Review failed… | job | eligible job | f | secondary | review | origin | Inspect job |
-| job.steps | Steps | job | eligible job | s | primary | steps | stay | Back |
+| job.run_here | Run in this session | job | eligible job | x | primary | run_here | stay | Inspect job |
+| job.steps | Steps | job | eligible job | s | secondary | steps | stay | Back |
 | logs.authenticate | Authenticate and inspect | logs | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | logs.back | Back | logs | dialog | escape | back | back | origin | Restore focus |
 | logs.follow | Follow | logs | reader state | f | primary | follow | stay | Back |
