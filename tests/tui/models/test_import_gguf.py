@@ -432,6 +432,52 @@ def test_import_requires_explicit_replacement_when_selected_variant_changes(
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
+def test_import_does_not_reuse_name_when_cleared_selection_changes_identity(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "models"
+    source.mkdir()
+    alpha, beta = source / "Alpha.gguf", source / "Beta.gguf"
+    alpha.write_bytes(gguf("Alpha"))
+    beta.write_bytes(gguf("Beta"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = str(source)
+            choice = screen.query_one(Select)
+            await wait_for_text(pilot, "2 complete model variants")
+            await pilot.press("tab", "enter", "end", "enter")
+            await wait_for_text(pilot, "Source: Beta.gguf")
+            screen.query_one("#import-model-name", Input).value = "Production Beta"
+            await wait_for_text(pilot, "Model: Production Beta")
+
+            assert choice.has_focus
+            await pilot.press("enter", "home", "enter")
+            await wait_for_text(pilot, "2 complete model variants")
+            beta.unlink()
+            beta.write_bytes(gguf("Replacement"))
+            await pilot.press("r")
+            await wait_for_text(pilot, "2 complete model variants")
+            await pilot.press("enter", "end", "enter")
+            await wait_for_text(pilot, "Source: Beta.gguf")
+
+            assert "Production Beta" not in rendered(ui)
+            assert not backend.jobs.recent()
+            assert await pilot.click("#import_gguf-approve")
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+            assert dict(job.review.facts)["model"] != "Production Beta"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
 def test_import_inspects_new_path_when_edit_is_covered_by_help(
     tmp_path: Path, size: tuple[int, int]
 ) -> None:

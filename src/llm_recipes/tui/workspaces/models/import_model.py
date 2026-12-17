@@ -125,6 +125,7 @@ class ImportModel(Inspection[Discovery]):
         self.paths: tuple[Path, ...] = ()
         self.keys: tuple[str, ...] = ()
         self.variant_lost = False
+        self.name_variant = ""
         self.mode = "move"
         self.previews: tuple[Review | Problem, ...] = ()
         self.reviewed: dict[str, Review] = {}
@@ -152,7 +153,14 @@ class ImportModel(Inspection[Discovery]):
         return selected if isinstance(selected, str) and selected in self.keys else ""
 
     def review_input(self) -> tuple[tuple[Path, ...], str, str]:
-        return self.paths, self.selected, self.display_name.value
+        key = self.selected
+        return self.paths, key, self.display_name.value if key == self.name_variant else ""
+
+    def bind_name(self, key: str) -> None:
+        if key != self.name_variant:
+            with self.prevent(Input.Changed):
+                self.display_name.value = ""
+            self.name_variant = key
 
     def set_paths(self, paths: tuple[Path, ...]) -> None:
         """Set a folder or explicit file set without going through the text input."""
@@ -168,8 +176,7 @@ class ImportModel(Inspection[Discovery]):
         if paths != self.paths:
             self.paths = paths
             self.invalidate(reset_source=True)
-            with self.prevent(Input.Changed):
-                self.display_name.value = ""
+            self.bind_name("")
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if not self.active or event.input.disabled or event.value != event.input.value:
@@ -275,8 +282,8 @@ class ImportModel(Inspection[Discovery]):
             return
         if selected and selected not in keys:
             self.variant_lost = True
-            with self.prevent(Input.Changed):
-                self.display_name.value = ""
+        if self.name_variant not in keys:
+            self.bind_name("")
         if keys != self.keys:
             with self.prevent(Select.Changed):
                 self.choice.set_options(
@@ -305,6 +312,8 @@ class ImportModel(Inspection[Discovery]):
         self.previews = ()
         self.reviewed.clear()
         self.reviewed_input = None
+        if key := self.selected:
+            self.bind_name(key)
         paths, key, name = inputs = self.review_input()
         self.display_name.display = bool(key)
         if not key:
