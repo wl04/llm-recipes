@@ -11,6 +11,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
+from typing import BinaryIO
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Finding, StorageLocation, StoreEvidence, StoreStatus
@@ -49,6 +50,30 @@ def _identity(path: Path, *, directory: bool = True) -> list[int]:
     ):
         raise Problem(Reason.CHANGED, "Unsafe resource identity or permissions")
     return [info.st_dev, info.st_ino]
+
+
+def _read_registration(stream: BinaryIO) -> dict[str, object]:
+    try:
+        record = document(stream.read(8193), limit=8192)
+        for key in ("database", "data_path", "store"):
+            value = record.get(key)
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"Missing or invalid {key}")
+        for key in ("file", "state", "data", "authority"):
+            identity = record.get(key)
+            if (
+                not isinstance(identity, list)
+                or len(identity) != 2
+                or not all(isinstance(number, int) for number in identity)
+            ):
+                raise ValueError(f"Missing or invalid {key}")
+    except (Problem, ValueError) as exc:
+        raise Problem(
+            Reason.UNAVAILABLE,
+            "Authority registration is incomplete or malformed",
+            remedy="Keep the state intact. Inspect the registration and configured storage.",
+        ) from exc
+    return record
 
 
 @contextmanager
@@ -159,7 +184,7 @@ class Store:
         try:
             _identity(self.registration, directory=False)
             with self.registration.open("rb") as stream:
-                record = document(stream.read(8193), limit=8192)
+                record = _read_registration(stream)
             if record.get("database") != str(self.path):
                 raise Problem(Reason.CONFLICT, "Another database manages this workstation")
             if record.get("data_path") != str(self.roots.data):

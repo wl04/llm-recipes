@@ -15,6 +15,7 @@ from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Options, Review, Step
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionButton
+from llm_recipes.tui.navigation.registry import ACTIONS
 from llm_recipes.tui.workspaces.models.import_model import ImportModel
 from tests.models.fixtures import gguf, split_gguf
 from tests.tui.instances.test_managed import settle
@@ -345,6 +346,45 @@ def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_import_inspects_new_path_when_edit_is_covered_by_help(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    first = tmp_path / "first.gguf"
+    second = tmp_path / "second.gguf"
+    first.write_bytes(gguf("First model"))
+    second.write_bytes(gguf("Second model"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            assert isinstance(screen, ImportModel)
+            field = screen.query_one(Input)
+            field.value = str(first)
+            await wait_for_text(pilot, "Review import")
+
+            field.value = str(second)
+            screen.dispatch(next(action for action in ACTIONS if action.id == "import_gguf.help"))
+            await wait_for_text(pilot, "Help")
+            assert ui.screen.id == "help"
+            await pilot.press("escape")
+            await wait_for_text(pilot, "Review import")
+
+            assert ui.screen is screen
+            assert second.name in rendered(ui)
+            assert first.name not in rendered(ui)
+            assert not backend.jobs.recent()
+            assert first.exists()
+            assert second.exists()
+
+    asyncio.run(exercise())
+
+
 def test_import_gguf_refuses_approval_when_a_reviewed_explicit_shard_changes(
     tmp_path: Path,
 ) -> None:
@@ -513,8 +553,9 @@ def test_import_gguf_presents_the_original_job_when_reopened_during_approval(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("from_detail", [False, True])
 def test_import_gguf_shows_the_original_disposition_when_finished_job_history_is_cleared(
-    tmp_path: Path,
+    tmp_path: Path, from_detail: bool
 ) -> None:
     backend, ui = setup_import(tmp_path)
     path = tmp_path / "tiny.gguf"
@@ -535,11 +576,17 @@ def test_import_gguf_shows_the_original_disposition_when_finished_job_history_is
             await wait_for_text(pilot, "Queued")
             (job,) = backend.jobs.recent()
 
-            await pilot.press("ctrl+p")
-            assert ui.screen.id == "help"
+            if not from_detail:
+                await pilot.press("ctrl+p")
+                assert ui.screen.id == "help"
             operations = backend.operations(job_id=job.id)
             finished = await asyncio.to_thread(operations.run, job.id, job.revision)
             assert finished.state == JobState.SUCCEEDED
+            if from_detail:
+                await wait_for_text(pilot, "Succeeded")
+                assert await pilot.click("#import_gguf-job")
+                await wait_for_text(pilot, job.id)
+                assert ui.screen is not screen
             backend.jobs.clear(finished.id, finished.revision)
             await pilot.press("escape")
             await wait_for_text(pilot, "History cleared")
@@ -549,6 +596,7 @@ def test_import_gguf_shows_the_original_disposition_when_finished_job_history_is
             assert job.id in text
             assert "succeeded" in text
             assert "Open Jobs" not in text
+            assert "View job" not in text
             assert not backend.jobs.recent()
 
     asyncio.run(exercise())

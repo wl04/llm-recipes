@@ -179,7 +179,8 @@ os._exit(0)
     with pytest.raises(Problem) as refused:
         access()
     assert {path: path.read_bytes() for path in prior} == prior
-    assert refused.value.reason in {Reason.UNAVAILABLE, Reason.UNSUPPORTED, Reason.UNCERTAIN}
+    assert refused.value.reason == Reason.UNCERTAIN
+    assert "Keep the database and journal together" in refused.value.remedy
     assert set(case.store.authority.iterdir()) == authority_files
     assert not case.entry.exists()
 

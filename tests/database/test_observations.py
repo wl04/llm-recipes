@@ -83,6 +83,30 @@ def test_diagnose_store_distinguishes_missing_database_from_conflicting_registra
     assert app.store.registration.read_bytes() == registration
 
 
+@pytest.mark.parametrize(
+    "record", [b"{}", b"{", b'{"database":"/different.sqlite3","data_path":"/data"}']
+)
+def test_diagnose_store_reports_incomplete_authority_when_registration_is_invalid(
+    tmp_path: Path, record: bytes
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    app.store.initialize()
+    app.store.registration.write_bytes(record)
+    database = app.store.path.read_bytes()
+
+    (finding,) = app.diagnose("store")
+
+    assert finding.reason == Reason.UNAVAILABLE
+    assert not finding.fresh
+    assert finding.storage is not None
+    assert finding.storage.status == "unavailable"
+    assert finding.storage.schema is None
+    assert "registration" in finding.detail.lower()
+    assert "Keep the state intact" in finding.remedy
+    assert app.store.registration.read_bytes() == record
+    assert app.store.path.read_bytes() == database
+
+
 def test_diagnose_store_does_not_infer_schema_when_database_cannot_be_opened(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

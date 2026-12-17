@@ -163,6 +163,7 @@ class ImportModel(Inspection[Discovery]):
         with self.prevent(Input.Changed):
             self.path.value = ""
         self.update_paths(paths)
+        self.reload()
 
     def update_paths(self, paths: tuple[Path, ...]) -> None:
         if paths != self.paths:
@@ -170,20 +171,12 @@ class ImportModel(Inspection[Discovery]):
             self.invalidate(reset_source=True)
             with self.prevent(Input.Changed):
                 self.display_name.value = ""
-        self.reload()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if not self.active or event.input.disabled or event.value != event.input.value:
             return
         if event.input is self.path and self.path.value != self.path_text:
-            self.path_text = self.path.value
-            try:
-                paths = _paths(self.path_text) if self.path_text.strip() else ()
-            except Problem as error:
-                self.update_paths(())
-                self.present(explain(error), "Check the paths", "warning")
-            else:
-                self.update_paths(paths)
+            self.reload()
         elif event.input is self.display_name and self.result is not None:
             self.reads.stop()
             self.reviewed_input = None
@@ -223,7 +216,18 @@ class ImportModel(Inspection[Discovery]):
             self.invalidate()
             if self.models.store != self.snapshot.store:
                 self.present("Store changed. Return and refresh.", "Import unavailable", "failed")
-            elif self.paths:
+                return
+            # Reconcile text edits that arrived while this screen was covered.
+            if self.path.value or self.path_text:
+                self.path_text = self.path.value
+                try:
+                    paths = _paths(self.path_text) if self.path_text.strip() else ()
+                except Problem as error:
+                    self.update_paths(())
+                    self.present(explain(error), "Check the paths", "warning")
+                    return
+                self.update_paths(paths)
+            if self.paths:
                 self.present("Read metadata and check required pins.", "Waiting to inspect…")
                 self.debounce = self.set_timer(DEBOUNCE_SECONDS, self.inspect_paths)
             else:
@@ -423,7 +427,7 @@ class ImportModel(Inspection[Discovery]):
 
     def restore(self, result: Result | None) -> None:
         # Help and More can select a method but cannot approve an import.
-        if result and result.action.id == f"{VIEW}.approve":
+        if self.path.value != self.path_text or (result and result.action.id == f"{VIEW}.approve"):
             result = None
         super().restore(result)
 
@@ -460,7 +464,7 @@ class ImportModel(Inspection[Discovery]):
                     self.offline,
                     expected_digest=receipt.digest,
                 ),
-                self.restore,
+                lambda _: self.reload(manual=True),
             )
         elif item.command == "check":
             attempt = self.commands.unanswered.get(self.intent)
