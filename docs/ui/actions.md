@@ -41,12 +41,10 @@
 | diagnostics.refresh | Refresh | diagnostics | dialog | r | help | refresh | stay | Retry refresh |
 | discover.authenticate | Authenticate and inspect | discover | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | discover.back | Back | discover | dialog | escape | back | back | origin | Restore focus |
-| discover.copy | Copy into managed storage… | discover | form | ctrl+y | secondary | review | origin | Check selection |
 | discover.download | Review download… | discover | form | ctrl+d | secondary | review | origin | Check selection |
 | discover.help | ? Help | discover | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | discover.more | More… | discover | dialog | ctrl+o | more | more | origin | Back |
 | discover.pin | Save projector pin | discover | form | ctrl+k | secondary | pin | stay | Check selection |
-| discover.reference | Register in place… | discover | form | ctrl+e | secondary | review | origin | Check selection |
 | discover.refresh | Refresh | discover | dialog | r | help | refresh | stay | Retry refresh |
 | discover.scan | Inspect | discover | form | ctrl+s | primary | scan | stay | Check selection |
 | duplicate.authenticate | Authenticate and inspect | duplicate | interactive-required | a | secondary | authenticate | stay | Retry inspection |
@@ -55,14 +53,13 @@
 | duplicate.help | ? Help | duplicate | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | duplicate.more | More… | duplicate | dialog | ctrl+o | more | more | origin | Back |
 | duplicate.refresh | Refresh | duplicate | dialog | r | help | refresh | stay | Retry refresh |
-| editor.add | Add model… | editor | form | ctrl+l | secondary | discover | origin | Check selection |
 | editor.authenticate | Authenticate and inspect | editor | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | editor.back | Back | editor | dialog | escape | back | back | origin | Restore focus |
 | editor.device | Device… | editor | form | f4 | secondary | picker | origin | Check selection |
 | editor.discard | Discard edits | editor | form | — | primary | discard | stay | Check selection |
 | editor.draft | Draft model… | editor | form | f9 | secondary | picker | origin | Check selection |
 | editor.help | ? Help | editor | dialog | question_mark,ctrl+p | hint | help | origin | Back |
-| editor.import_gguf | Import GGUF | editor | form | alt+i | secondary | import_gguf | origin | Check selection |
+| editor.import_gguf | Import Model | editor | form | alt+i | secondary | import_gguf | origin | Check selection |
 | editor.install | Install runtime… | editor | form | ctrl+t | secondary | bundle | origin | Check selection |
 | editor.model | Model… | editor | form | f2 | secondary | picker | origin | Check selection |
 | editor.more | More… | editor | dialog | ctrl+o | more | more | origin | Back |
@@ -93,16 +90,18 @@
 | filter.back | Back | filter | dialog | escape | back | back | origin | Restore focus |
 | guard.quit | Quit… | guard | resize | ctrl+q | primary | quit | origin | Back |
 | help.back | Back | help | dialog | escape | back | back | origin | Restore focus |
+| import_gguf.approve | Approve import | import_gguf | form | ctrl+s | primary | approve | stay | Check selection |
 | import_gguf.authenticate | Authenticate and inspect | import_gguf | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | import_gguf.back | Back | import_gguf | dialog | escape | back | back | origin | Restore focus |
 | import_gguf.check | Check submission | import_gguf | form | ctrl+k | secondary | check | stay | Check selection |
-| import_gguf.copy | Copy | import_gguf | import mode | — | primary | copy | stay | Inspect GGUF paths |
-| import_gguf.hard_link | Hard link | import_gguf | import mode | — | primary | hard-link | stay | Inspect GGUF paths |
+| import_gguf.copy | Copy | import_gguf | import mode | — | primary | copy | stay | Inspect local model paths |
+| import_gguf.hard_link | Hard link | import_gguf | import mode | — | primary | hard-link | stay | Inspect local model paths |
 | import_gguf.help | ? Help | import_gguf | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| import_gguf.job | View job | import_gguf | form | j | primary | job | origin | Check selection |
 | import_gguf.more | More… | import_gguf | dialog | ctrl+o | more | more | origin | Back |
-| import_gguf.move | Move | import_gguf | import mode | — | primary | move | stay | Inspect GGUF paths |
+| import_gguf.move | Move | import_gguf | import mode | — | primary | move | stay | Inspect local model paths |
 | import_gguf.refresh | Refresh | import_gguf | dialog | r | help | refresh | stay | Retry refresh |
-| import_gguf.symlink | Symlink | import_gguf | import mode | — | primary | symlink | stay | Inspect GGUF paths |
+| import_gguf.symlink | Symlink | import_gguf | import mode | — | primary | symlink | stay | Inspect local model paths |
 | job.authenticate | Authenticate and inspect | job | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | job.back | Back | job | dialog | escape | back | back | origin | Restore focus |
 | job.cancel | Cancel job… | job | eligible job | c | secondary | cancel | origin | Back |
@@ -172,7 +171,6 @@
 | review.changes | View changes | review | review state | v | secondary | changes | stay | Back |
 | review.check | Check submission | review | review state | k | primary | check | stay | Check submission |
 | review.cleanup | Remove selected items | review | review state | — | primary | cleanup | stay | Check submission |
-| review.copy | Copy into managed storage | review | review state | — | primary | copy | stay | Check submission |
 | review.download | Download files | review | review state | — | primary | download | stay | Check submission |
 | review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
 | review.help | ? Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
@@ -182,7 +180,6 @@
 | review.prepare | Approve preparation | review | review state | — | primary | prepare | stay | Check submission |
 | review.rebind | Rebind endpoint | review | review state | — | primary | rebind | stay | Check submission |
 | review.reconcile | Reconcile endpoint | review | review state | — | primary | reconcile | stay | Check submission |
-| review.reference | Reference files | review | review state | — | primary | reference | stay | Check submission |
 | review.refresh | Refresh | review | dialog | r | help | refresh | stay | Retry refresh |
 | review.register_bundle | Register bundle | review | review state | — | primary | register_bundle | stay | Check submission |
 | review.release | Release endpoint | review | review state | — | primary | release | stay | Check submission |
@@ -192,7 +189,6 @@
 | review.verify | Verify inference | review | review state | — | primary | verify | stay | Check submission |
 | review.verify_image | Verify image | review | review state | — | primary | verify_image | stay | Check submission |
 | shell.acquire | Download… | shell | collection | w | secondary | discover | origin | Refresh inventory |
-| shell.add | Add existing model… | shell | collection | l | secondary | discover | origin | Refresh inventory |
 | shell.authenticate | Authenticate and inspect | shell | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | shell.benchmark | Benchmark… | shell | selection | k | secondary | benchmark | origin | Refresh inventory |
 | shell.build | Build only… | shell | buildable runtime | b | primary | picker | origin | Refresh runtimes |
@@ -206,7 +202,7 @@
 | shell.filter | Filter… | shell | workspace | / | secondary | filter | origin | Back |
 | shell.help | ? Help | shell | workspace | question_mark,ctrl+p | hint | help | origin | Back |
 | shell.import | Import profile… | shell | collection | o | secondary | portable | origin | Refresh inventory |
-| shell.import_gguf | Import GGUF | shell | collection | alt+i | primary | import_gguf | origin | Refresh inventory |
+| shell.import_gguf | Import Model | shell | collection | alt+i | primary | import_gguf | origin | Refresh inventory |
 | shell.install | Install runtime… | shell | collection | t | secondary | bundle | origin | Refresh inventory |
 | shell.instance_details | Details | shell | instance | i | secondary | details | origin | Refresh instances |
 | shell.instances | Instances | shell | workspace | alt+4 | tab | instances | retain selection | Choose tab |

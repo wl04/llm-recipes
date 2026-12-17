@@ -22,7 +22,7 @@ def test_import_preserves_missing_roles_without_creating_data_on_empty_offline_s
     denied: bool,
 ) -> None:
     path = tmp_path / "portable.json"
-    source, profile = selected(tmp_path, External())
+    source, profile = selected(tmp_path, External(), pinned=True)
     source.editor().export(profile.id, 1, path)
     for kind in ("STATE", "CACHE", "CONFIG", "DATA"):
         monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path / "second" / kind))

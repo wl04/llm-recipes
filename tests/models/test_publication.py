@@ -8,13 +8,14 @@ import pytest
 
 from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Request, Workspace
+from llm_recipes.application.models.importing import import_request
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.jobs import Jobs
 from tests.models.fixtures import gguf
-from tests.models.legacy import admit_legacy_job, legacy_review
+from tests.models.import_fixture import queue_import
 from tests.models.test_downloads import URL, Transfer
 
 
@@ -153,7 +154,7 @@ def test_acquire_refuses_aliased_destinations_before_transfer(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("directory_scan", [False, True])
-def test_add_rejects_managed_partial_when_interrupted_prefix_is_valid_gguf(
+def test_import_rejects_managed_partial_when_interrupted_prefix_is_valid_gguf(
     tmp_path: Path, directory_scan: bool
 ) -> None:
     transfer = Transfer()
@@ -171,10 +172,14 @@ def test_add_rejects_managed_partial_when_interrupted_prefix_is_valid_gguf(
     source = partial.parent if directory_scan else partial
     ops = app.operations(spawn=lambda *_: None)
 
-    with pytest.raises(Problem) as error:
-        ops.preview(Request("models.add", str(source)), app.observe(Workspace.MODELS))
-
-    assert error.value.reason == Reason.BLOCKED
+    if directory_scan:
+        review = ops.preview(import_request((source,)), app.observe(Workspace.MODELS))
+        assert review.blockers
+        assert not review.steps
+    else:
+        with pytest.raises(Problem) as error:
+            ops.preview(import_request((source,)), app.observe(Workspace.MODELS))
+        assert error.value.reason == Reason.INVALID
     assert not catalog.list(Kind.ARTIFACT)
     transfer.body = complete
     resumed = submit(app, manifest, "resume")
@@ -182,34 +187,6 @@ def test_add_rejects_managed_partial_when_interrupted_prefix_is_valid_gguf(
     assert transfer.offsets == [0, len(complete) - 16]
     assert not partial.exists()
     assert catalog.list(Kind.ARTIFACT)[0].ownership
-
-
-@pytest.mark.parametrize("matching", [True, False])
-def test_acquire_keeps_registered_external_partial_unmodified(
-    tmp_path: Path, matching: bool
-) -> None:
-    transfer = Transfer()
-    path, pin = source_for(tmp_path, transfer)
-    app = launcher(None, False, authority=tmp_path / "authority", fetch=transfer)
-    catalog = Catalog(app.store, app.store.initialize())
-    directory = app.store.roots.data / "blobs"
-    directory.mkdir(mode=0o700)
-    foreign = directory / (pin.sha256 + ".part")
-    content = transfer.body if matching else gguf("same")
-    assert len(content) == pin.size
-    foreign.write_bytes(content)
-    foreign.chmod(0o600)
-    job_id = admit_legacy_job(app, Request("models.add", str(foreign)), "external")
-    assert app.run_worker(job_id, 1).state == JobState.SUCCEEDED
-
-    receipt = submit(app, path, "download")
-    result = app.run_worker(receipt.job_id, 1)
-
-    assert result.state != JobState.SUCCEEDED
-    assert foreign.read_bytes() == content
-    assert not transfer.offsets
-    (record,) = catalog.list(Kind.ARTIFACT)
-    assert record.ownership is None
 
 
 def test_reconcile_confirms_download_when_cancelled_between_publication_and_finish(
@@ -256,11 +233,9 @@ def test_reconcile_confirms_committed_registration_after_rename_and_source_loss(
         receipt = submit(app, path, "acquire")
         selected = app.store.roots.data / "blobs" / pin.sha256
     else:
-        selected = tmp_path / "model"
+        selected = tmp_path / "model.gguf"
         selected.write_bytes(transfer.body)
-        options = (("display_name", name),) if name is not None else ()
-        review = legacy_review(app, Request("models.add", str(selected), options))
-        receipt = app.jobs.admit(review, "register")
+        receipt = queue_import(app, selected, "register", name=name or "")
     publish = Catalog.publish
 
     def interrupt(destination: Catalog, records: tuple[Resource, ...]) -> None:
@@ -273,8 +248,6 @@ def test_reconcile_confirms_committed_registration_after_rename_and_source_loss(
         uncertain = app.run_worker(receipt.job_id, 1)
     assert uncertain.state == JobState.UNCERTAIN
     (model,) = catalog.list(Kind.MODEL)
-    if name is None:
-        assert dict(uncertain.progress[-1].outputs)["proof"] == model.fingerprint
     app.materials(catalog.identity).models.rename(model.id, "After", expected=model.fingerprint)
     selected.unlink()
     path.unlink()

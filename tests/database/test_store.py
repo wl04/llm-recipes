@@ -129,6 +129,21 @@ def test_write_rolls_back_on_exception_and_enforces_foreign_keys(tmp_path: Path)
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("version", [1, 2])
+def test_initialize_refuses_legacy_store_without_writes(tmp_path: Path, version: int) -> None:
+    store = Store(Roots.resolve(), tmp_path / "authority")
+    store.initialize()
+    with closing(sqlite3.connect(store.path, autocommit=True)) as db:
+        db.execute(f"PRAGMA user_version={version}")
+        db.execute("UPDATE store SET min_writer=?", (version,))
+    before = store.path.read_bytes(), store.registration.read_bytes()
+
+    with pytest.raises(Problem, match="This launcher requires a fresh store"):
+        store.initialize()
+
+    assert (store.path.read_bytes(), store.registration.read_bytes()) == before
+
+
 def test_open_rejects_incompatible_schema_without_writes(tmp_path: Path) -> None:
     store = Store(Roots.resolve(), tmp_path / "fixed")
     store.initialize()
@@ -163,22 +178,19 @@ def test_transaction_exposes_contention_without_partial_writes(tmp_path: Path) -
     assert failure.value.reason == Reason.BLOCKED
 
 
-def test_migrate_preserves_verified_backup_and_is_restartable(tmp_path: Path) -> None:
+def test_activation_backup_preserves_live_store_when_verified(tmp_path: Path) -> None:
     store = Store(Roots.resolve(), tmp_path / "fixed")
     identity = store.initialize()
+    before = store.path.read_bytes()
 
-    backup = store.migrate()
+    with store.maintenance() as window:
+        backup = window.apply(window.version)
 
-    assert backup is not None
     with closing(sqlite3.connect(backup, autocommit=True)) as db:
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
         assert db.execute("SELECT uuid FROM store").fetchone()[0] == identity
-    with store.read() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
-    assert store.migrate() is None
-    assert store.identity() == identity
-    assert not store.path.is_symlink()
+    assert store.path.read_bytes() == before
 
 
 def test_open_rejects_cache_overlapping_existing_state(tmp_path: Path) -> None:
@@ -224,26 +236,24 @@ def test_backup_stops_on_busy_deadline_and_preserves_live_schema(
 
     with monkeypatch.context() as patch:
         patch.setattr(sqlite3, "connect", partial(connect, factory=Contended))
-        with pytest.raises(Problem) as failure:
-            store.migrate()
+        with store.maintenance() as window, pytest.raises(Problem) as failure:
+            window.apply(window.version)
 
     assert failure.value.reason == Reason.BLOCKED
     with store.read() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
-def test_migrate_rolls_back_ddl_when_index_name_conflicts(tmp_path: Path) -> None:
+def test_activation_backup_refuses_schema_change_without_creating_backup(tmp_path: Path) -> None:
     store = Store(Roots.resolve(), tmp_path / "fixed")
     store.initialize()
-    with store.transaction() as db:
-        db.execute("CREATE INDEX jobs_by_state ON jobs(ended)")
+    before = store.path.read_bytes()
 
-    with pytest.raises(Problem):
-        store.migrate()
+    with (
+        store.maintenance() as window,
+        pytest.raises(Problem, match="Incompatible database schema"),
+    ):
+        window.apply(window.version + 1)
 
-    with store.read() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
-        assert (
-            db.execute("SELECT 1 FROM sqlite_master WHERE name='recent_receipts'").fetchone()
-            is None
-        )
+    assert store.path.read_bytes() == before
+    assert not list(store.authority.glob("backup-*.sqlite3"))

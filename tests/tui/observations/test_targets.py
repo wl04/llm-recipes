@@ -1,4 +1,6 @@
 import asyncio
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,7 +21,7 @@ from tests.instances.test_prepare import selected
 from tests.instances.test_verification import API
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import ui
-from tests.tui.shell.test_shell import check_bar
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 
 
 class Unavailable(Hardware):
@@ -47,6 +49,59 @@ async def inspect_selected(app: LauncherApp, pilot: Pilot[None]) -> str:
     assert app.focused is app.table
     assert app.table.selected == selection
     return text
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_store_diagnostics_agrees_with_cli_without_modifying_legacy_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    run = External()
+    backend = bootstrap.launcher(None, True, authority=tmp_path / "fixed", run=run)
+    backend.store.initialize()
+    with closing(sqlite3.connect(backend.store.path, autocommit=True)) as db:
+        db.execute("PRAGMA user_version=2")
+    monkeypatch.setattr(bootstrap, "launcher", lambda *args, **kwargs: backend)
+    stored = (backend.store.path, backend.store.registration)
+    before = tuple(path.read_bytes() for path in stored)
+    app = LauncherApp(backend)
+
+    (finding,) = call(tmp_path, "doctor", "--store")["findings"]
+
+    assert finding["reason"] == "unsupported"
+    assert finding["storage"] == {
+        "status": "legacy-schema",
+        "schema": 2,
+        "min_schema": 3,
+        "max_schema": 3,
+    }
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            assert not app.table.selected
+            await pilot.press("ctrl+p")
+            menu = app.screen.query_one(OptionList)
+            item_index = menu.get_option_index("shell.diagnostics")
+            menu.highlighted = item_index
+            if size == (80, 24):
+                assert await pilot.click(menu, offset=(2, item_index))
+            else:
+                await pilot.press("enter")
+            await settle(pilot)
+            assert isinstance(app.screen, Diagnostics)
+            assert "fresh store" in rendered(app)
+            assert "Observed: Launcher schema 2" in rendered(app)
+            assert "Expected: Launcher schema 3 to 3" in rendered(app)
+            assert "not migrated or deleted" in rendered(app)
+            assert "Initialize" not in rendered(app)
+            await pilot.press("r")
+            await settle(pilot)
+            assert "Observed: Launcher schema 2" in rendered(app)
+
+    asyncio.run(exercise())
+
+    assert not run.effects
+    assert tuple(path.read_bytes() for path in stored) == before
 
 
 @pytest.mark.integration

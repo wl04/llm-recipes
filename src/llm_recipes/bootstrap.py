@@ -8,7 +8,9 @@ from functools import partial
 from pathlib import Path
 
 from llm_recipes.adapters import radiance, strata, tabbyapi
+from llm_recipes.adapters.radiance import adapter as radiance_adapter
 from llm_recipes.adapters.starters import STARTERS
+from llm_recipes.adapters.strata import assessment as strata_assessment
 from llm_recipes.adapters.strata.assessment import supports_projector
 from llm_recipes.adapters.strata.conversion import draft_conversion, pack, projector_conversion
 from llm_recipes.application.benchmarking import INSTALL, RUN
@@ -86,9 +88,8 @@ from llm_recipes.infrastructure.reports import Reports
 from llm_recipes.infrastructure.serving import Serving
 from llm_recipes.infrastructure.storage.blobs import Blobs, Fetch
 from llm_recipes.infrastructure.storage.discovery import (
-    discover_local,
+    AssetPins,
     inspect_blobs,
-    inspect_local,
     manifest,
 )
 from llm_recipes.infrastructure.storage.import_library import ImportLibrary
@@ -199,22 +200,15 @@ class Launcher:
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)
 
-        def publish(
-            file: PinnedFile | ModelFile, intent: str, recover: bool
-        ) -> tuple[ModelFile, bool]:
+        def publish(file: PinnedFile, intent: str, recover: bool) -> tuple[ModelFile, bool]:
             def cancelled() -> bool:
                 return self.jobs.inspect_job(job_id).cancel_requested
 
             def stage(device: int, inode: int) -> None:
-                self.jobs.record_staging(
-                    intent, file.sha256, device, inode, copy=isinstance(file, ModelFile)
-                )
+                self.jobs.record_staging(intent, file.sha256, device, inode)
 
             if not recover:
-                if isinstance(file, ModelFile):
-                    blobs.copy(file, cancelled=cancelled, staging=stage)
-                else:
-                    blobs.acquire(file, offline=self.offline, cancelled=cancelled, staging=stage)
+                blobs.acquire(file, offline=self.offline, cancelled=cancelled, staging=stage)
             expected = self.jobs.staging(intent, file.sha256)
             verified = blobs.inspect(file, expected, reconcile=recover)
             return verified, expected == (verified.device, verified.inode)
@@ -246,11 +240,12 @@ class Launcher:
             self.jobs.import_evidence,
             self.jobs.report_import,
             registered,
+            AssetPins(radiance_adapter.MODEL_PIN, strata_assessment.PROJECTOR_SOURCE),
+            strata.mtp_variant,
         )
         models = Models(
             store,
             catalog,
-            partial(inspect_local, mtp=strata.mtp_variant),
             manifest,
             blobs.available,
             lambda path, files: inspect_blobs(path, blobs.directory, files, mtp=strata.mtp_variant),
@@ -258,9 +253,6 @@ class Launcher:
             self.jobs.record_registration,
             self.jobs.registration,
             partial_size=blobs.partial_size,
-            copy_blob=publish,
-            discover=partial(discover_local, mtp=strata.mtp_variant),
-            discover_non_gguf=partial(discover_local, mtp=strata.mtp_variant, allow_gguf=False),
             discover_import=library.discover,
             read_import=library.observed,
         )
@@ -272,6 +264,7 @@ class Launcher:
             current_job,
             models.register_import,
             models.recover_registration,
+            models.validate_import_registration,
         )
 
         bundles = LocalBundles(
@@ -452,7 +445,6 @@ class Launcher:
             verify_import=(
                 materials.imports.library.verify_remaining if materials.imports else None
             ),
-            replan_local_models=partial(materials.plan, allow_legacy_gguf=True),
         )
 
     def authenticate(self) -> None:
@@ -467,7 +459,6 @@ class Launcher:
 
     def _host_checks(self) -> tuple[Check, ...]:
         return (
-            Check("store", self.store.identity),
             *self.host.checks(self.store.roots.data, optional_tools=("pi", "betterbench")),
             self.docker.check(),
         )
@@ -499,7 +490,10 @@ class Launcher:
         return self._host_checks()
 
     def diagnose(self, scope: str, target: str = "") -> tuple[Finding, ...]:
-        return Doctor(self._checks).diagnose(scope, target)
+        if scope == "store":
+            return (self.store.compatibility(),)
+        store = (self.store.compatibility(),) if scope in ("host", "profile") else ()
+        return (*store, *Doctor(self._checks).diagnose(scope, target))
 
     def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
         store = ""

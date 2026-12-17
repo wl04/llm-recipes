@@ -259,7 +259,7 @@ def test_edit_binds_reselected_gpu_at_same_pci_address_through_save(
 def test_compare_refuses_ranking_after_selected_gpu_is_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, imported: bool
 ) -> None:
-    backend, profile = selected(tmp_path, External())
+    backend, profile = selected(tmp_path, External(), pinned=imported)
     current = DEVICE
     monkeypatch.setattr(Hardware, "gpus", lambda _host: (current,))
     path = tmp_path / "portable.json"

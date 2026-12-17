@@ -23,7 +23,7 @@ flowchart LR
     v_filter["Filter"]
     v_guard["Guard"]
     v_help["Help"]
-    v_import_gguf["Import_Gguf"]
+    v_import_gguf["Import Model"]
     v_instances["Instances"]
     v_job["Job"]
     v_jobs["Jobs"]
@@ -59,18 +59,15 @@ flowchart LR
     v_connect -->|"? Help"| v_help
     v_connect -->|"Configure Pi…"| v_review
     v_diagnostics -->|"? Help"| v_help
-    v_discover -->|"Copy into managed storage…"| v_review
     v_discover -->|"Review download…"| v_review
     v_discover -->|"? Help"| v_help
     v_discover -->|"More…"| v_more
-    v_discover -->|"Register in place…"| v_review
     v_duplicate -->|"? Help"| v_help
     v_duplicate -->|"More…"| v_more
-    v_editor -->|"Add model…"| v_discover
     v_editor -->|"Device…"| v_picker
     v_editor -->|"Draft model…"| v_picker
     v_editor -->|"? Help"| v_help
-    v_editor -->|"Import GGUF"| v_import_gguf
+    v_editor -->|"Import Model"| v_import_gguf
     v_editor -->|"Install runtime…"| v_bundle
     v_editor -->|"Model…"| v_picker
     v_editor -->|"More…"| v_more
@@ -86,6 +83,7 @@ flowchart LR
     v_export -->|"More…"| v_more
     v_guard -->|"Quit…"| v_quit
     v_import_gguf -->|"? Help"| v_help
+    v_import_gguf -->|"View job"| v_job
     v_import_gguf -->|"More…"| v_more
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"? Help"| v_help
@@ -113,7 +111,6 @@ flowchart LR
     v_review -->|"? Help"| v_help
     v_review -->|"View job"| v_job
     v_models -->|"Download…"| v_discover
-    v_shell -->|"Add existing model…"| v_discover
     v_shell -->|"Benchmark…"| v_benchmark
     v_runtimes -->|"Build only…"| v_picker
     v_instances -->|"Connect…"| v_connect
@@ -126,7 +123,7 @@ flowchart LR
     v_shell -->|"Filter…"| v_filter
     v_shell -->|"? Help"| v_help
     v_profiles -->|"Import profile…"| v_portable
-    v_models -->|"Import GGUF"| v_import_gguf
+    v_models -->|"Import Model"| v_import_gguf
     v_shell -->|"Install runtime…"| v_bundle
     v_instances -->|"Details"| v_details
     v_shell -->|"Instances"| v_instances
@@ -208,20 +205,15 @@ flowchart LR
 | diagnostics | diagnostics.help | help |
 | diagnostics | resize | guard |
 | discover | discover.back | artifacts |
-| discover | discover.back | editor |
 | discover | discover.back | models |
-| discover | discover.back | profiles |
-| discover | discover.copy | review |
 | discover | discover.download | review |
 | discover | discover.help | help |
 | discover | discover.more | more |
-| discover | discover.reference | review |
 | discover | resize | guard |
 | duplicate | duplicate.back | profiles |
 | duplicate | duplicate.help | help |
 | duplicate | duplicate.more | more |
 | duplicate | resize | guard |
-| editor | editor.add | discover |
 | editor | editor.back | artifacts |
 | editor | editor.back | portable |
 | editor | editor.back | profiles |
@@ -325,6 +317,7 @@ flowchart LR
 | import_gguf | import_gguf.back | editor |
 | import_gguf | import_gguf.back | models |
 | import_gguf | import_gguf.help | help |
+| import_gguf | import_gguf.job | job |
 | import_gguf | import_gguf.more | more |
 | import_gguf | resize | guard |
 | instances | resize | guard |
@@ -352,6 +345,7 @@ flowchart LR
 | job | job.back | connect |
 | job | job.back | discover |
 | job | job.back | endpoints |
+| job | job.back | import_gguf |
 | job | job.back | instances |
 | job | job.back | job |
 | job | job.back | jobs |
@@ -392,7 +386,6 @@ flowchart LR
 | manage | resize | guard |
 | models | resize | guard |
 | models | shell.acquire | discover |
-| models | shell.add | discover |
 | models | shell.details | details |
 | models | shell.diagnostics | diagnostics |
 | models | shell.filter | filter |
@@ -446,7 +439,6 @@ flowchart LR
 | portable | portable.open | editor |
 | portable | resize | guard |
 | profiles | resize | guard |
-| profiles | shell.add | discover |
 | profiles | shell.benchmark | benchmark |
 | profiles | shell.details | details |
 | profiles | shell.diagnostics | diagnostics |

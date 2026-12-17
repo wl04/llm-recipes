@@ -18,7 +18,6 @@ from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.infrastructure.downloads import Response
 
 type Fetch = Callable[[PinnedFile, int], AbstractContextManager[Response]]
-type Blob = PinnedFile | ModelFile
 _FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 _STAGE = "user.llm-recipes.stage"
 
@@ -45,51 +44,6 @@ def _regular(fd: int, path: Path) -> os.stat_result:
     ):
         raise Problem(Reason.CHANGED, "Unsafe file in managed storage")
     return info
-
-
-def _check_source(file: ModelFile, fd: int | None = None) -> None:
-    path = Path(file.path)
-    try:
-        entry = path.lstat()
-        info = os.fstat(fd) if fd is not None else entry
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or (info.st_dev, info.st_ino) != (file.device, file.inode)
-            or info.st_ctime_ns != file.changed_ns
-            or info.st_size != file.size
-            or not os.path.samestat(info, entry)
-            or path.resolve(strict=True) != path
-        ):
-            raise Problem(Reason.CHANGED, "Local copy source changed", file.name)
-        if fd is not None:
-            require_external(fd)
-    except FileNotFoundError as exc:
-        raise Problem(Reason.MISSING, "Local copy source missing", file.name) from exc
-    except PermissionError as exc:
-        raise Problem(Reason.DENIED, "Local copy source inaccessible", file.name) from exc
-
-
-def _copy_bytes(
-    file: ModelFile,
-    source: BinaryIO,
-    destination: BinaryIO | None,
-    cancelled: Callable[[], bool],
-) -> None:
-    checksum = hashlib.sha256()
-    remaining = file.size
-    while remaining:
-        if cancelled():
-            raise Problem(Reason.BLOCKED, "Copy cancelled", file.name)
-        chunk = source.read(min(1 << 20, remaining))
-        if not chunk:
-            raise Problem(Reason.CHANGED, "Local copy source shortened", file.name)
-        checksum.update(chunk)
-        remaining -= len(chunk)
-        if destination is not None:
-            destination.write(chunk)
-    if source.read(1) or checksum.hexdigest() != file.sha256:
-        raise Problem(Reason.CHANGED, "Local copy source checksum changed", file.name)
-    _check_source(file, source.fileno())
 
 
 @contextmanager
@@ -126,10 +80,10 @@ class Blobs:
             ):
                 raise Problem(Reason.CHANGED, "Artifact directory changed")
 
-    def _marker(self, file: Blob, info: os.stat_result) -> bytes:
+    def _marker(self, file: PinnedFile | ModelFile, info: os.stat_result) -> bytes:
         return canonical((self.store, file.sha256, file.size, info.st_dev, info.st_ino)).encode()
 
-    def _require_marker(self, fd: int, file: Blob, info: os.stat_result) -> None:
+    def _require_marker(self, fd: int, file: PinnedFile | ModelFile, info: os.stat_result) -> None:
         try:
             marker = os.getxattr(fd, _STAGE)
         except OSError as exc:
@@ -187,9 +141,7 @@ class Blobs:
             finally:
                 os.close(directory)
 
-    def available(self, file: Blob) -> bool:
-        if isinstance(file, ModelFile):
-            validate_local(file)
+    def available(self, file: PinnedFile) -> bool:
         path = self.directory / file.sha256
         with _storage_errors():
             self._check()
@@ -205,11 +157,6 @@ class Blobs:
                     return False
                 with os.fdopen(fd, "rb") as stream:
                     before = _regular(fd, path)
-                    if isinstance(file, ModelFile) and (before.st_dev, before.st_ino) == (
-                        file.device,
-                        file.inode,
-                    ):
-                        raise Problem(Reason.CHANGED, "Source aliases managed storage", file.name)
                     if (
                         before.st_size != file.size
                         or hashlib.file_digest(stream, "sha256").hexdigest() != file.sha256
@@ -241,34 +188,8 @@ class Blobs:
             raise Problem(Reason.UNCERTAIN, "Published file unavailable", file.name)
         return path
 
-    def copy(
-        self,
-        file: ModelFile,
-        *,
-        cancelled: Callable[[], bool],
-        staging: Callable[[int, int], None],
-    ) -> Path:
-        """Verify the reviewed external inode even when another writer wins publication."""
-        validate_local(file)
-        with _storage_errors():
-            self._check()
-            _check_source(file)
-            fd = os.open(file.path, os.O_RDONLY | _FLAGS)
-            with os.fdopen(fd, "rb") as source:
-                _check_source(file, fd)
-                with self._writer(file) as directory:
-                    if self.available(file):
-                        _copy_bytes(file, source, None, cancelled)
-                    else:
-                        self._publish(directory, file, cancelled, staging, source=source)
-        if not self.available(file):
-            raise Problem(Reason.UNCERTAIN, "Published file unavailable", file.name)
-        return self.directory / file.sha256
-
     @contextmanager
-    def _writer(self, file: Blob) -> Iterator[int]:
-        if isinstance(file, ModelFile):
-            validate_local(file)
+    def _writer(self, file: PinnedFile) -> Iterator[int]:
         with _storage_errors():
             self._check()
             self.directory.mkdir(mode=0o700, exist_ok=True)
@@ -288,10 +209,8 @@ class Blobs:
                 os.close(directory)
 
     def inspect(
-        self, file: Blob, expected: tuple[int, int] | None, *, reconcile: bool
+        self, file: PinnedFile, expected: tuple[int, int] | None, *, reconcile: bool
     ) -> ModelFile:
-        if isinstance(file, ModelFile):
-            validate_local(file)
         path = self.directory / file.sha256
         with _storage_errors():
             self._check()
@@ -322,7 +241,7 @@ class Blobs:
                 changed_ns=info.st_ctime_ns,
             )
 
-    def recover(self, file: Blob, expected: tuple[int, int] | None = None) -> None:
+    def recover(self, file: PinnedFile, expected: tuple[int, int] | None = None) -> None:
         """Complete the link-to-unlink gap only for two names of the verified inode."""
         partial = file.sha256 + ".part"
         with self._writer(file) as directory:
@@ -357,11 +276,9 @@ class Blobs:
     def _publish(
         self,
         directory: int,
-        file: Blob,
+        file: PinnedFile,
         cancelled: Callable[[], bool],
         staging: Callable[[int, int], None] | None,
-        *,
-        source: BinaryIO | None = None,
     ) -> None:
         partial = file.sha256 + ".part"
         path = self.directory / partial
@@ -380,12 +297,7 @@ class Blobs:
                 os.fsync(fd)
                 os.fsync(directory)
             self._require_marker(fd, file, info)
-            if isinstance(file, ModelFile):
-                if source is None or info.st_size > file.size:
-                    raise Problem(Reason.CHANGED, "Invalid local staging input", file.name)
-                _copy_bytes(file, source, stream, cancelled)
-            else:
-                self._transfer(stream, file, cancelled)
+            self._transfer(stream, file, cancelled)
             stream.flush()
             stream.seek(0)
             before = _regular(fd, path)
@@ -406,8 +318,6 @@ class Blobs:
             self._require_marker(fd, file, before)
             if _regular(fd, path).st_ctime_ns != before.st_ctime_ns or cancelled():
                 raise Problem(Reason.UNCERTAIN, "Staging interrupted", file.name)
-            if isinstance(file, ModelFile):
-                _check_source(file, source.fileno() if source is not None else None)
             try:
                 os.link(
                     partial,

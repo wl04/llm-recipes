@@ -69,6 +69,25 @@ def stage_bundle(root: Path) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def import_local(invoke: Callable[..., dict[str, Any]], key: str, source: Path) -> None:
+    args = ("models", "import", str(source), "--symlink")
+    review = invoke(*args, "--dry-run")
+    assert not review["blockers"]
+    assert review["steps"]
+    operations = Launcher.operations
+
+    def with_inline_worker(backend: Launcher) -> Controls:
+        def run_job(job_id: str, revision: int) -> None:
+            operations(backend, job_id=job_id).run(job_id, revision)
+
+        return operations(backend, spawn=run_job)
+
+    with patch.object(Launcher, "operations", with_inline_worker):
+        receipt = invoke(*args, "--approve", review["digest"], "--submission-id", key)
+    assert receipt["disposition"] == "succeeded"
+    assert invoke("jobs", "submission", key) == receipt
+
+
 def exercise(home: Path) -> None:
     authority = home / "test-authority"
     app = launcher(None, True, authority=authority)
@@ -95,10 +114,14 @@ def exercise(home: Path) -> None:
         assert worker.main([store, "1", job_id, "1"], authority=authority) == 0
         assert invoke("jobs", "show", job_id)["state"] == "succeeded"
 
-    model = home / "tiny.safetensors"
+    model = home / "tiny"
+    model.mkdir()
     header = b'{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}'
-    model.write_bytes(struct.pack("<Q", len(header)) + header + bytes(4))
-    approve("reference", "models", "add", str(model))
+    (model / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header + bytes(4))
+    (model / "config.json").write_text('{"model_type":"llama"}')
+    (model / "tokenizer_config.json").write_text("{}")
+    (model / "tokenizer.json").write_text("{}")
+    import_local(invoke, "reference", model)
     (variant,) = catalog.list(Kind.VARIANT)
     assert app.materials(store).variant(variant.id).format == "safetensors"
     assert not catalog.list(Kind.ARTIFACT)[0].ownership
@@ -268,24 +291,7 @@ def workflow(home: Path, phase: str, family: str) -> None:
         else:
             model = home / "selected.rad"
         prior = catalog.list(Kind.VARIANT)
-        if family == "strata":
-            invoke("models", "add", str(model), refused=True)
-            args = ("models", "import", str(model), "--symlink")
-            review = invoke(*args, "--dry-run")
-            operations = Launcher.operations
-
-            def with_inline_worker(backend: Launcher) -> Controls:
-                def run_job(key: str, revision: int) -> None:
-                    operations(backend, job_id=key).run(key, revision)
-
-                return operations(backend, spawn=run_job)
-
-            with patch.object(Launcher, "operations", with_inline_worker):
-                receipt = invoke(*args, "--approve", review["digest"], "--submission-id", "model")
-            assert receipt["disposition"] == "succeeded"
-        else:
-            (candidate,) = invoke("models", "scan", str(model))["variants"]
-            finish(submit("model", "models", "add", str(model), "--variant", candidate["key"]))
+        import_local(invoke, "model", model)
         (variant,) = [v for v in catalog.list(Kind.VARIANT) if v not in prior]
         install = ("runtimes", "install", str(source), "--digest")
         sha = sys.argv[4]

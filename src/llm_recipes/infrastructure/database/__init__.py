@@ -11,16 +11,16 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from typing import BinaryIO
 from uuid import uuid4
 
-from llm_recipes.application.contracts import StorageLocation
+from llm_recipes.application.contracts import Finding, StorageLocation, StoreEvidence, StoreStatus
 from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.paths import Roots
 
 from .reservations import require_available
-from .schema import MAX_SCHEMA, initialize_schema, validate_schema
+from .schema import MAX_SCHEMA, MIN_SCHEMA, StoreRefusal, initialize_schema, validate_schema
 
 
 def host_authority() -> Path:
@@ -52,6 +52,33 @@ def _identity(path: Path, *, directory: bool = True) -> list[int]:
     return [info.st_dev, info.st_ino]
 
 
+def _read_registration(stream: BinaryIO) -> dict[str, object]:
+    try:
+        record = document(stream.read(8193), limit=8192)
+        store = record.get("store")
+        if not isinstance(store, str) or not store:
+            raise ValueError("Missing or invalid store identity")
+        for key in ("database", "data_path"):
+            path = record.get(key)
+            if not isinstance(path, str) or "\0" in path or not Path(path).is_absolute():
+                raise ValueError(f"Invalid {key}")
+        for key in ("file", "state", "data", "authority"):
+            identity = record.get(key)
+            if (
+                not isinstance(identity, list)
+                or len(identity) != 2
+                or not all(type(number) is int for number in identity)
+            ):
+                raise ValueError(f"Missing or invalid {key}")
+    except (Problem, ValueError) as exc:
+        raise Problem(
+            Reason.UNAVAILABLE,
+            "Authority registration is incomplete or malformed",
+            remedy="Keep the state intact. Inspect the registration and configured storage.",
+        ) from exc
+    return record
+
+
 @contextmanager
 def _errors() -> Iterator[None]:
     try:
@@ -59,6 +86,13 @@ def _errors() -> Iterator[None]:
     except (sqlite3.Error, OSError) as exc:
         if isinstance(exc, sqlite3.IntegrityError):
             raise Problem(Reason.CONFLICT, "Conflicting resource or reference") from exc
+        if getattr(exc, "sqlite_errorcode", 0) == sqlite3.SQLITE_READONLY_ROLLBACK:
+            raise StoreRefusal(
+                StoreStatus.INTERRUPTED,
+                Reason.UNCERTAIN,
+                "An interrupted database operation prevents read-only validation",
+                "No recovery was attempted. Keep the database and journal together for inspection.",
+            ) from exc
         if isinstance(exc, BlockingIOError) or getattr(exc, "sqlite_errorcode", 0) & 255 in (
             sqlite3.SQLITE_BUSY,
             sqlite3.SQLITE_LOCKED,
@@ -115,6 +149,16 @@ def _require_location(location: StorageLocation, path: Path, *, created: bool = 
         raise Problem(Reason.CHANGED, "Storage changed; check the location again")
 
 
+def _compatibility_status(reason: Reason) -> StoreStatus:
+    if reason == Reason.MISSING:
+        return StoreStatus.MISSING
+    if reason == Reason.BLOCKED:
+        return StoreStatus.BUSY
+    if reason in (Reason.CONFLICT, Reason.CHANGED):
+        return StoreStatus.AUTHORITY_CONFLICT
+    return StoreStatus.UNAVAILABLE
+
+
 @dataclass(frozen=True)
 class Store:
     roots: Roots
@@ -143,7 +187,7 @@ class Store:
         try:
             _identity(self.registration, directory=False)
             with self.registration.open("rb") as stream:
-                record = document(stream.read(8193), limit=8192)
+                record = _read_registration(stream)
             if record.get("database") != str(self.path):
                 raise Problem(Reason.CONFLICT, "Another database manages this workstation")
             if record.get("data_path") != str(self.roots.data):
@@ -152,7 +196,18 @@ class Store:
             if not isinstance(store, str) or not store or record != self._scope():
                 raise Problem(Reason.CHANGED, "Registered store or storage identity changed")
         except FileNotFoundError as exc:
-            raise Problem(Reason.UNAVAILABLE, "Incomplete authority; inspect storage") from exc
+            if exc.filename == str(self.path):
+                raise StoreRefusal(
+                    StoreStatus.MISSING,
+                    Reason.MISSING,
+                    "Registered database is missing",
+                    "Check the registered mount. Do not initialize over the authority.",
+                ) from exc
+            raise Problem(
+                Reason.UNAVAILABLE,
+                "Incomplete authority; inspect storage",
+                remedy="Registration may be incomplete or storage missing. Keep the state intact.",
+            ) from exc
         return store
 
     @contextmanager
@@ -180,7 +235,7 @@ class Store:
         if not job_id or any(c not in "0123456789abcdef-" for c in job_id) or len(job_id) != 36:
             raise Problem(Reason.INVALID, "Invalid job identity")
         with self._guard(False):
-            self._registered()
+            self._require_compatible_store(self._registered())
             path = self.authority / f"worker-{job_id}.lock"
             fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o600)
             try:
@@ -214,6 +269,12 @@ class Store:
             if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                 raise Problem(Reason.UNSUPPORTED, "Unsupported database journal mode")
             yield db
+
+    def _require_compatible_store(self, store: str) -> int:
+        # A read-write connection can recover a hot journal before it checks the schema.
+        with self._connect(write=False) as db:
+            db.execute("BEGIN")
+            return validate_schema(db, store)
 
     def _validate_roots(self) -> None:
         roots = (
@@ -321,31 +382,58 @@ class Store:
     def transaction(self, *, journal: bool = False) -> Iterator[sqlite3.Connection]:
         with self._guard(False):
             store = self._registered()
-            with self._connect(write=True) as db:
+            self._require_compatible_store(store)
+            with self._connect(write=True) as db, _atomic(db):
                 validate_schema(db, store)
-                with _atomic(db):
-                    validate_schema(db, store)
-                    if not journal:
-                        require_available(db)
-                    yield db
-                    if self._registered() != store:
-                        raise Problem(Reason.CHANGED, "Authority changed during operation")
-
-    def migrate(self) -> Path | None:
-        """Back up and apply compatible migrations under exclusive admission control."""
-        with self.maintenance() as window:
-            if window.version == MAX_SCHEMA:
-                return None
-            return window.apply(MAX_SCHEMA)
+                if not journal:
+                    require_available(db)
+                yield db
+                if self._registered() != store:
+                    raise Problem(Reason.CHANGED, "Authority changed during operation")
 
     def identity(self) -> str:
         with self.read() as db:
             return str(db.execute("SELECT uuid FROM store").fetchone()[0])
 
+    def compatibility(self) -> Finding:
+        """Observe compatibility without opening a writer or recovering a journal."""
+        observed_at = time.time()
+        expected = f"Launcher schema {MIN_SCHEMA} to {MAX_SCHEMA}"
+        try:
+            with self._guard(False):
+                schema = self._require_compatible_store(self._registered())
+        except Problem as error:
+            if isinstance(error, StoreRefusal):
+                observed, status = error.schema, error.status
+            else:
+                observed, status = None, _compatibility_status(error.reason)
+            return Finding(
+                "store",
+                "error",
+                error.detail,
+                observed_at,
+                error.reason,
+                expected,
+                f"Launcher schema {observed}" if observed is not None else "Schema not verified",
+                error.remedy or "Keep the state intact. Check the registered paths and authority.",
+                fresh=status
+                not in (StoreStatus.UNAVAILABLE, StoreStatus.BUSY, StoreStatus.INTERRUPTED),
+                storage=StoreEvidence(status, observed, MIN_SCHEMA, MAX_SCHEMA),
+            )
+        return Finding(
+            "store",
+            "info",
+            "Registered launcher store is compatible",
+            observed_at,
+            expected=expected,
+            observed=f"Launcher schema {schema}",
+            storage=StoreEvidence(StoreStatus.COMPATIBLE, schema, MIN_SCHEMA, MAX_SCHEMA),
+        )
+
     @contextmanager
     def maintenance(self) -> Iterator[Maintenance]:
         """Hold exclusive client and worker admission through validation and activation."""
-        with self.upgrade_lock() as store, self._connect(write=True) as db:
+        with self.upgrade_lock() as store, self._connect(write=False) as db:
             validate_schema(db, store)
             if db.execute(
                 "SELECT 1 FROM jobs WHERE ended IS NULL UNION ALL SELECT 1 FROM claims "
@@ -355,7 +443,7 @@ class Store:
 
             def check() -> None:
                 if self._registered() != store:
-                    raise Problem(Reason.CHANGED, "Authority changed during migration")
+                    raise Problem(Reason.CHANGED, "Authority changed during activation")
                 validate_schema(db, store)
 
             yield Maintenance(self, store, db, check)
@@ -374,6 +462,10 @@ class Maintenance:
     @property
     def version(self) -> int:
         return int(self.db.execute("PRAGMA user_version").fetchone()[0])
+
+    @property
+    def min_writer(self) -> int:
+        return int(self.db.execute("SELECT min_writer FROM store").fetchone()[0])
 
     def _backup(self) -> Path:
         backup = self.store.authority / f"backup-{uuid4()}.sqlite3"
@@ -403,36 +495,13 @@ class Maintenance:
         ).fetchone():
             raise Problem(Reason.UNAVAILABLE, "Database failed integrity check")
 
-    def _migrate(self, db: sqlite3.Connection) -> None:
-        with _atomic(db):
-            db.execute("CREATE INDEX recent_receipts ON receipts(admitted DESC)")
-            db.execute("CREATE INDEX jobs_by_state ON jobs(state)")
-            db.execute("PRAGMA user_version=2")
-            self._verify(db)
-            self.check()
-
     def apply(self, target: int, probe: Callable[[Path], None] | None = None) -> Path:
-        """Run both clients on a copy before committing additive DDL to the live store."""
+        """Verify both clients against a backup without changing the live schema."""
         self.check()
-        if not self.version <= target <= MAX_SCHEMA:
-            raise Problem(Reason.UNSUPPORTED, "Incompatible database migration")
+        if target != self.version:
+            raise Problem(Reason.UNSUPPORTED, "Incompatible database schema for activation")
         backup = self._backup()
-        migrate = self.version < target
         if probe:
             probe(backup)
-        if migrate:
-            with TemporaryDirectory(dir=self.store.authority) as trial:
-                path = Path(trial) / "trial.sqlite3"
-                with (
-                    closing(sqlite3.connect(backup, autocommit=True)) as original,
-                    closing(sqlite3.connect(path, autocommit=True)) as copy,
-                ):
-                    copy.execute("PRAGMA trusted_schema=OFF")
-                    copy.execute("PRAGMA foreign_keys=ON")
-                    original.backup(copy)
-                    self._migrate(copy)
-                if probe:
-                    probe(path)
-            self._migrate(self.db)
         self.check()
         return backup

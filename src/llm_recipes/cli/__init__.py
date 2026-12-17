@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Never
 
 from llm_recipes.application import removal
 from llm_recipes.cli import profiles
+from llm_recipes.cli.presentation import terminal_line
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canonical
 
 if TYPE_CHECKING:
@@ -84,7 +85,11 @@ def parser() -> Parser:
     uninstall.add_argument("--current", required=True)
     commands.add_parser("tui", help="Open the interactive launcher")
     doctor = commands.add_parser("doctor", help="Inspect store, storage, devices and Docker")
-    doctor.add_argument("--profile", metavar="ID")
+    doctor_scope = doctor.add_mutually_exclusive_group()
+    doctor_scope.add_argument("--profile", metavar="ID")
+    doctor_scope.add_argument(
+        "--store", action="store_true", help="Inspect store compatibility only"
+    )
     prepare = commands.add_parser("prepare", help="Review missing profile prerequisites")
     prepare.add_argument("id", metavar="PROFILE")
     prepare.add_argument("--verify", metavar="PROFILE", action="append", default=[])
@@ -136,15 +141,13 @@ def parser() -> Parser:
             endpoint.add_argument("--profile", required=True)
             endpoint.add_argument("--profile-revision", required=True)
         _approval(endpoint)
-    for group, actions in (("models", ("add", "copy", "acquire")), ("runtimes", ("install",))):
+    for group, actions in (("models", ("acquire",)), ("runtimes", ("install",))):
         resources = commands.add_parser(group).add_subparsers(dest="action", required=True)
         resources.add_parser("list")
         for action in actions:
             operation = resources.add_parser(
                 action,
                 help={
-                    "add": "Register existing non-GGUF files by reference",
-                    "copy": "Copy existing non-GGUF files into managed storage",
                     "acquire": "Download files from a pinned manifest",
                     "install": "Register a pinned runtime release",
                 }[action],
@@ -152,13 +155,9 @@ def parser() -> Parser:
             operation.add_argument("path", type=Path)
             if group == "runtimes":
                 operation.add_argument("--digest", required=True, help="Trusted manifest SHA-256")
-            elif action != "acquire":
-                operation.add_argument(
-                    "--variant", action="append", default=[], metavar="FINGERPRINT"
-                )
             _approval(operation)
         if group == "models":
-            local = resources.add_parser("import", help="Review and import local GGUF files")
+            local = resources.add_parser("import", help="Review and import local model files")
             local.add_argument("paths", type=Path, metavar="PATH", nargs="+")
             transfer = local.add_mutually_exclusive_group()
             for mode, help_text in (
@@ -171,7 +170,8 @@ def parser() -> Parser:
                 )
             local.set_defaults(mode="move")
             local.description = (
-                "Move files into managed storage by default. Review before approval."
+                "Import a complete GGUF, SafeTensors, RAD, or Strata MTP set. "
+                "Move is the default. Use --copy or --symlink for pinned Hugging Face snapshots."
             )
             local.add_argument("--variant", default="", metavar="FINGERPRINT")
             local.add_argument("--display-name", default="", metavar="NAME")
@@ -179,9 +179,6 @@ def parser() -> Parser:
             resources.add_parser(
                 "pin-projector", help="Save one public GGUF pin without downloading"
             ).add_argument("path", type=Path, metavar="MANIFEST")
-            resources.add_parser("scan", help="Inspect a local non-GGUF source").add_argument(
-                "path", type=Path
-            )
         if group == "runtimes":
             build = resources.add_parser("build", help="Build an exact release without GPU tests")
             build.add_argument("id", metavar="RELEASE")
@@ -294,7 +291,7 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             )
         )
     if options.command == "doctor":
-        scope = "profile" if options.profile else "host"
+        scope = "store" if options.store else "profile" if options.profile else "host"
         findings = app.diagnose(scope, options.profile or "")
         return {"findings": [asdict(item) for item in findings]}
     if options.command == "cleanup":
@@ -402,26 +399,6 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
     if options.command == "models" and options.action == "pin-projector":
         models = app.materials(app.store.identity()).models
         return {"id": models.pin_projector(options.path.absolute())}
-    if options.command == "models" and options.action == "scan":
-        from llm_recipes.application.models.registration import selection_key
-
-        models = app.materials(app.store.identity()).models
-        scan = models.discover_non_gguf(options.path.absolute()).scan
-        return {
-            "source": scan.source,
-            "duplicate_bytes": scan.duplicate_bytes,
-            "blockers": scan.blockers,
-            "variants": [
-                {
-                    "key": selection_key(v),
-                    "format": v.format,
-                    "architecture": v.architecture,
-                    "quantization": v.quantization,
-                    "files": [asdict(f) for f in v.files],
-                }
-                for v in scan.variants
-            ],
-        }
     if options.command in ("models", "runtimes", "prepare"):
         if options.command == "prepare":
             scope = Workspace.PROFILES
@@ -437,13 +414,7 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
                 request = Request(
                     f"{scope}.{options.action}",
                     str(options.path.absolute()),
-                    (("digest", options.digest),)
-                    if scope == Workspace.RUNTIMES
-                    else (
-                        (("variants", canonical(sorted(options.variant))),)
-                        if getattr(options, "variant", ())
-                        else ()
-                    ),
+                    (("digest", options.digest),) if scope == Workspace.RUNTIMES else (),
                     options.offline,
                 )
         ops = app.operations()
@@ -502,7 +473,8 @@ def main(argv: list[str] | None = None, *, authority: Path | None = None) -> int
             }
             print(canonical({"schema": 1, "error": error}))
         else:
-            print(f"{exc.reason}: {exc.detail}. {exc.remedy}".rstrip(), file=sys.stderr)
+            message = f"{exc.reason}: {exc.detail}. {exc.remedy}".rstrip()
+            print(terminal_line(message), file=sys.stderr)
         return {Reason.INVALID: 2, Reason.UNCERTAIN: 4, Reason.FAILED: 5}.get(exc.reason, 3)
     if machine:
         print(canonical({"schema": 1, "result": result}))

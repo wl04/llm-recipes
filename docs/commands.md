@@ -16,8 +16,8 @@ Reviewed Jobs default to preview. To submit, repeat the same arguments with `--a
 
 | Intent | Syntax |
 | --- | --- |
-| Storage and inspection | `init [--data PATH]`, `doctor [--profile ID]`, `tui` |
-| Models | `models list`, `models import PATH [PATH ...] [--dry-run]`, `models scan PATH`, `models add PATH [--variant FINGERPRINT]`, `models copy PATH [--variant FINGERPRINT]`, `models acquire MANIFEST.json`, `models pin-projector MANIFEST.json` |
+| Storage and inspection | `init [--data PATH]`, `doctor [--store \| --profile ID]`, `tui` |
+| Models | `models list`, `models import PATH [PATH ...] [--dry-run]`, `models acquire MANIFEST.json`, `models pin-projector MANIFEST.json` |
 | Runtimes | `runtimes list`, `runtimes install BUNDLE --digest SHA256`, `runtimes versions FAMILY`, `runtimes compare RELEASE`, `runtimes build RELEASE`, `runtimes provision RELEASE`, `runtimes verify RELEASE --installation ID --profile PROFILE` |
 | Profiles | `profiles list`, `profiles devices`, `profiles show ID`, `profiles create`, `profiles edit ID --revision N`, `profiles duplicate ID --revision N --name NAME`, `profiles remove ID --revision N`, `profiles export ID --output FILE`, `profiles import FILE` |
 | Lifecycle | `prepare PROFILE [--verify PROFILE ...]`, `start PROFILE [--dry-run]`, `instances list`, `logs INSTANCE [--limit N]`, `connect INSTANCE`, `stop INSTANCE` |
@@ -34,25 +34,33 @@ IDs are stable resource keys, never display names. A new review is required for 
 
 `doctor --profile ID --json` adds checks for the saved selection to the host report. Inspect each finding's `reason`, `expected`, `observed`, `fresh` and `remedy` fields. A successful command means the report is available, not that every check passed. Missing resources, denied access, changed identities and port conflicts require different actions. Diagnosis neither prepares resources nor repairs them.
 
-## Local registration and acquisition
+Use `doctor --store` for store compatibility without hardware or Docker probes. The `storage` field of the store finding identifies the status, supported schema range and observed schema when verified. When the store cannot be read safely, the observed schema is unknown. In the TUI, open **Ctrl+P → Diagnostics** with no inventory row selected for the same Store check.
 
-Use `models import PATH [PATH ...] --dry-run` to plan a local GGUF import. Supply one folder or one complete set of GGUF files. A folder scan does not recurse, follow symbolic links or read tensor payloads. If it lists several complete variants, select one with `--variant FINGERPRINT`. The plan lists the file mappings under the data directory’s `models/` library. The import never overwrites a destination.
+## Local import and acquisition
+
+Use `models import PATH [PATH ...] --dry-run` to plan a local import. Supply one folder or explicitly list one complete model set. If a folder contains several complete variants, select one with `--variant FINGERPRINT`. The plan lists the file mappings under the data directory’s `models/` library. The import never overwrites a destination.
+
+In **Models** or the profile editor, open **Import Model** (`Alt+I`). Select a complete variant and edit the suggested display name if needed (`--display-name` in the CLI). Selecting a transfer method only changes the preview. Check the selected method, source and destination paths, disk requirement and restrictions, then select **Approve import** (`Ctrl+S`). Follow progress on the same screen or use **View job** (`j`) to inspect and recover the exact admitted Job. Back does not cancel it.
 
 - **Move** (default) renames each selected file on the same filesystem. The source names disappear. Use `--copy` or `--symlink` if the source and destination are on different filesystems.
-- `--copy` keeps the originals and checks source identity during the copy. Follow shard and byte progress in the terminal or in **Jobs**.
+- `--copy` keeps the originals, writes independent library files and checks source identity during the copy. Follow shard and byte progress in the terminal or in **Jobs**.
 - `--symlink` requires the source paths to remain accessible. `--hard-link` requires the same filesystem and creates another name for the same inode. Neither creates an independent backup.
 
 Copy and Hard link require access to `/proc/self/fd`. Copy also requires the library filesystem to support Linux anonymous temporary files (`O_TMPFILE`). Unsupported operations fail without switching transfer modes.
 
-A local import records file identity and change times, not a checksum for the weights. Existing checksum-pinned models and downloads still use full verification. Removing a catalog entry does not delete imported files.
+Ordinary GGUF imports use headers and file identity, not a checksum of the weights. A GGUF folder scan does not recurse, follow symbolic links, or read ordinary tensor payloads.
+
+For a TabbyAPI import, supply the complete SafeTensors directory or explicitly list all weights and sidecars. Include the model config, tokenizer config and tokenizer. Use the shard index for split weights. The launcher hashes tokenizer sidecars for draft compatibility and limits each tokenizer sidecar to 64 MiB. It does not hash the weights.
+
+Radiance RAD files and Strata BF16 projectors must match the adapter’s exact size and SHA-256 pins before transfer. For a Strata MTP draft, include both inventory records and every listed tensor. The importer accepts the tensors next to the records or in their `tensors/` subdirectory. It verifies the inventory and tensor digests and preserves their basenames in the library. The Strata conversion checks the image’s own tensor pins.
+
+For a Hugging Face cache snapshot, provide the path under `snapshots/<commit>` rather than a moving reference. Only **Copy** and **Symlink** are available. The importer preserves the snapshot filenames and validates links to regular blobs in that cache. **Symlink** points directly to those blobs, so keep the blobs available. Import does not move or hard-link cache files.
+
+Import from outside the managed data directory. Forgetting a catalog reference does not remove a library entry or delete external files. A successful import or a path under `models/` is not a physical removal receipt. Model details show recorded external link targets; the retained Job records the transfer method and its effects.
 
 The terminal prints the Job ID when the import is admitted. Interrupting the progress display does not cancel the Job. If execution was interrupted, use `jobs show ID` to inspect the source, destination and step receipts. `jobs reconcile ID` confirms the interrupted effect without moving the remaining files. When reconciliation confirms the outcome and the remaining files are unchanged, use `jobs resume ID` to continue the same import. If a step remains uncertain, preserve its source, destination and any reported quarantine path. Do not rerun the command against a partially moved folder.
 
 If a Move stops before it records its quarantine receipt, or a transfer changes file metadata before it records its publication receipt, reconciliation may leave the Job uncertain. A matching filename, size or inode does not prove that the approved file is unchanged.
-
-For non-GGUF sources, use `models scan PATH` to inspect a local file or directory. Pass a returned `key` to `models add PATH --variant FINGERPRINT` to register external references. Repeat `--variant` to select several complete variants. Without `--variant`, `add` requires a scan without blockers and registers all complete non-GGUF variants in the review. Keep the original files available. A pinned Hugging Face snapshot may reference its adjacent blob directory. Do not pass a moving branch name.
-
-Use `models copy PATH` with the same selection to store verified non-GGUF bytes in managed storage. Without `--variant`, the review covers the complete scan and refuses any blockers. A fingerprint selects inspected files; it is not the registered variant ID used by a profile. Neither operation authorizes a source deletion. These commands skip GGUF files in mixed directories. Use `models import` to register the GGUF files separately.
 
 For `models acquire MANIFEST.json`, supply an independently verified set of public HTTPS files. Each name is a single filename, not a relative path. Each size is an exact byte count. Supply the SHA-256 of the file body, not an ETag. This example illustrates the schema; it is not a downloadable model:
 
@@ -66,7 +74,9 @@ For Strata vision, `models pin-projector MANIFEST.json` saves one `.gguf` entry 
 
 Strata vision requires the pinned BF16 CLIP projector of **907543008 bytes**, SHA-256 `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0`. Verify the source independently. The launcher checks the complete file and GGUF metadata before conversion. A filename is not evidence of compatibility.
 
-Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. External registration rejects marked downloads, including incomplete transfers and aliases. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
+Managed downloads require a private local filesystem with hard links, advisory locks and Linux `user.*` extended attributes. The launcher binds each partial to its store, device, inode, expected hash and size. A replaced or unmarked partial blocks reuse. Inspect the storage; do not delete or rename files that have an active or uncertain writer.
+
+## Runtime registration and provisioning
 
 `runtimes install BUNDLE --digest SHA256` is the advanced import command for a separately staged directory and a trusted SHA-256 of its exact `manifest.json` bytes. This command verifies and materializes a bundle. It does not build an image, pull a base, execute helpers, switch a profile or start a service. The bundle digest is distinct from the review digest, registry digest and daemon-local image ID.
 
@@ -114,7 +124,7 @@ The CLI exports to a new file only. Portable export requires checksum-pinned mod
 
 ### Profiles in the terminal
 
-1. On **Profiles**, press `n` for a new draft or `o` to import a portable document. Use `Ctrl+L` to register an existing model and `Ctrl+T` to register a trusted bundle without discarding the draft. Review each Job and return with Esc.
+1. On **Profiles**, press `n` for a new draft or `o` to import a portable document. Use `Alt+I` to import an existing model and `Ctrl+T` to register a trusted bundle without discarding the draft. Review each Job and return with Esc.
 2. Choose a model (`F2`), runtime release (`F3`) and device (`F4`). Set the name, API ID, port and context. Use `F5` for runtime settings. `F6` applies Compact where supported and preserves explicit overrides. For supported releases, `F7` selects a projector variant or source pin, `F8` selects MTP and `F9` selects a draft. Enable the corresponding setting separately. `F11` compares registered variants against this draft. It can read large files. Choosing a different model requires an explicit selection.
 3. `Ctrl+S` saves references and settings. If the selected GPU changes, choose the device again. `p` reviews preparation. While it runs, `j` opens its Job. A successful retry covers only the failed steps; check preparation again for any remaining work. In Details, `v` previews the launch without granting authority.
 4. `g` reviews Start separately. Start rechecks the saved revision and inputs. Use **View job** and then **View instance** to inspect the exact launch. Container creation does not prove inference readiness.
@@ -203,8 +213,6 @@ The Jobs list includes all active Jobs and the 100 most recently completed Jobs.
 2. To approve, replace `--dry-run` with `--approve DIGEST --submission-id KEY`. Use the preview digest and a fresh key for this operation. Admission does not mean execution succeeded.
 3. If the response is lost, run `llm-recipes --json jobs submission KEY`. Keep the same key and digest. Do not resubmit if the store cannot confirm absence.
 4. Use `jobs show ID` or open the Job from the Jobs tab. `jobs resume ID` rechecks an eligible unclaimed operation. It cannot restart an uncertain effect. `jobs retry ID` previews only confirmed failures. `jobs reconcile ID` checks external evidence and can complete an interrupted publication. Cancelling a Job never deletes the registered source.
-
-Use these recovery commands for admitted checksum-based GGUF Jobs. An import is a separate operation and cannot resume a legacy copy.
 
 If a detached worker cannot use a terminal-scoped Docker grant, check `jobs show ID`. For a queued Job, run `jobs resume ID --revision N --foreground` in the authorized terminal. Keep it open until the worker returns. This uses the same approval, worker lock and conditional claim. It neither prompts for credentials nor repeats an uncertain effect.
 

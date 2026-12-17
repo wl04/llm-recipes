@@ -28,13 +28,11 @@ The supported bundles target Linux x86-64 and one `gfx1201` GPU. Compare [manife
 | TabbyAPI with ExLlamaV3 v1.7.4 and v1.6.7 | TabbyAPI serves; ExLlamaV3 supplies inference. Check dense Qwen3 or Llama text layouts, safetensors spans, EXL3 quantization evidence and tokenizer. Bind any draft to tokenizer and vocabulary. Distinguish native artifacts from reviewed GPU conversion. No vision. |
 | Radiance v2.10.1 and v2.9.0 | Pinned RAD size and SHA-256, not filename recognition. One text slot, i8 KV cache, no draft or vision. Streamed-layer and resident-weight estimates are projections. No latest resolver. |
 
-Use [registration and acquisition](../commands.md#local-registration-and-acquisition) for accepted settings, pins and staging. [Paiton on RDNA4](../research/paiton-rdna4.md) is an unqualified research candidate, not a supported option.
+See [model import and acquisition](../commands.md#local-import-and-acquisition) and [runtime registration](../commands.md#runtime-registration-and-provisioning) for supported inputs and staging. [Paiton on RDNA4](../research/paiton-rdna4.md) is an unqualified research candidate, not a supported option.
 
 ## Models and preparation
 
-1. **Discover.** For non-GGUF formats, inspect only the selected root, file or supported local snapshot. Group a model's variants by representation, architecture, quantization and complete file set. Show missing shards, ambiguous or corrupt metadata, duplicate content and ownership. Use bounded header reads, not weight loading or model code execution. Detect a replaced file or changed content even at a reused path. Register selected external references without copying or taking ownership. A managed copy is a separate decision.
-
-   A local GGUF library import binds exact shard paths and observed filesystem identities to its review. It does not compute content hashes. Move and Hard link require a same-filesystem source. Copy and link publication never overwrite an entry. Register the complete set only after verifying the transfer receipts. Recheck local file identities before preparation and launch; do not treat a filesystem identity as a content pin. A dangling or retargeted symbolic link is not an available model.
+1. **Import.** Inspect one source folder or one complete set of explicit paths. Show metadata, complete variants, exclusions and proposed destinations before approval. Bind the chosen set to file identities and verify all transfer receipts before registration. Ordinary GGUF and SafeTensors weights do not require full-file hashing. Hash tokenizer sidecars for draft compatibility. Verify the exact sizes and content pins of Radiance RAD, Strata BF16 projectors and Strata MTP tensors. Move and Hard link require compatible filesystems. Pinned Hugging Face snapshots allow Copy or Symlink only. Never overwrite a destination. Recheck links and identities before use; a filesystem identity is not a content pin.
 2. **Pin.** Require exact public HTTPS inputs with safe unique filenames, byte counts and SHA-256 values. No credentials, redirects, moving revisions or implicit Hub access. A Git ID, ETag or cache hit does not prove content. Pinning projector metadata does not authorize acquisition. Bind managed partials to the store, physical identity and expected content. Serialize writers by digest, validate resumed ranges and verify complete bytes before no-replace publication. Preserve evidence across a disk-full failure or interrupted publication. Never adopt a partial as an external model.
 3. **Select.** Bind a profile revision to exact model and optional asset roles, release, device, settings and any explicit installation. Validate typed settings, units, ranges, all prerequisites and unsupported combinations. Check engine, layout, context, optional roles, conversion route, device, driver and memory evidence. A compatible source may need conversion; an unknown is not a positive match. Keep explicit choices on refresh and use optimistic revision checks on save.
 4. **Estimate.** Recalculate for context, concurrency, placement, cache, draft and vision. Separate resident weights, KV, buffers, offload, host memory, peak disk and safety margin. Count shared allocations once. Include staging and partials in peak space, not verified content. Label measured, calculated, exact and unknown values with assumptions, confidence and freshness. A predicted overrun is a warning; missing critical evidence blocks approval. Rank only eligible variants. Applying a preset is explicit and shows the effect on overrides.
@@ -68,14 +66,14 @@ These checks apply across interfaces. For release evidence see [release acceptan
 | A5 | Renaming a profile preserves derived artifacts and running snapshots. |
 | A6 | Both clients reject unsupported settings combinations. |
 | A7 | A replaced resource loses readiness without implicit repair. |
-| A8 | Register an external snapshot without copying it or assuming ownership. |
+| A8 | Import a pinned Hugging Face commit via Copy or Symlink, preserving logical filenames and cache blobs. Refuse Move and Hard link. |
 | A9 | Local operations work with upstream access denied. |
 | A10 | Container startup alone cannot establish readiness. |
 | A11 | Two instances cannot silently redirect each other's clients. |
 | A12 | Dry run matches the redacted execution specification and starts nothing. |
-| A13 | Import into a fresh store creates a draft, not a Job. |
+| A13 | Portable profile import into a fresh store creates a draft, not a Job. |
 | A14 | Explicit overrides survive refreshed recommendations. |
 | A15 | Comparison lists affected profiles without switching them. |
-| A16 | A new offline user can register a local model without a mandatory profile wizard. |
+| A16 | A new offline user can import a local model without a mandatory profile wizard. |
 | A17 | Explain a missing optional asset and reuse verified inputs on retry. |
 | A18 | Refuse untrusted images. Gate image publication separately from local builds. |

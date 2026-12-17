@@ -4,13 +4,12 @@ from pathlib import Path
 import pytest
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import Request
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.models.fixtures import gguf
-from tests.models.legacy import admit_legacy_job
+from tests.models.import_fixture import queue_import
 
 
 def test_welcome_requires_authoritative_empty_inventory_before_showing_hardware(
@@ -27,7 +26,7 @@ def test_welcome_requires_authoritative_empty_inventory_before_showing_hardware(
     file.write_bytes(gguf("test"))
 
     welcome = service.welcome()
-    admit_legacy_job(app, Request("models.add", str(file)), "registered")
+    queue_import(app, file, "registered")
 
     assert welcome
     assert welcome.store == store
@@ -94,7 +93,7 @@ def test_preset_binds_selection_and_preserves_explicit_context_override(tmp_path
 
 
 def test_profile_files_preserve_partial_matches_and_reject_stale_export(tmp_path: Path) -> None:
-    app, profile = selected(tmp_path, External())
+    app, profile = selected(tmp_path, External(), pinned=True)
     service = app.editor()
     file = tmp_path / "project.json"
     service.export(profile.id, profile.revision, file)

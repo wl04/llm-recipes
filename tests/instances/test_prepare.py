@@ -12,17 +12,21 @@ from llm_recipes.infrastructure.hardware import LinuxHost
 from tests.adapters.strata.fixture import gguf
 from tests.instances.external import DEVICE, External, Hardware, Process
 from tests.instances.test_runtime import approve, install, preview
-from tests.models.legacy import admit_legacy_job
+from tests.models.import_fixture import cached_manifest, queue_import
 
 
 def selected(
-    tmp_path: Path, run: External, filename: str = "model.gguf"
+    tmp_path: Path, run: External, filename: str = "model.gguf", *, pinned: bool = False
 ) -> tuple[Launcher, Profile]:
     app = launcher(None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run)
     store = app.store.initialize()
     source = tmp_path / filename
     source.write_bytes(gguf())
-    key = admit_legacy_job(app, Request("models.add", str(source)), "register")
+    if pinned:
+        manifest = cached_manifest(app, tmp_path / "model.json", {filename: source.read_bytes()})
+        key = approve(app, preview(app, Request("models.acquire", str(manifest))), "register")
+    else:
+        key = queue_import(app, source, "register").job_id
     assert app.run_worker(key, 1).state == JobState.SUCCEEDED
     (variant,) = app.materials(store).models.catalog.list(Kind.VARIANT)
     release = install(app, tmp_path / "source")
@@ -46,7 +50,7 @@ def test_prepare_mounts_accepted_model_basenames_through_launch(tmp_path: Path, 
 def test_profile_rejects_misaligned_context_on_create_edit_and_import(tmp_path: Path) -> None:
     from llm_recipes.application.profiles.portable import export_profile, import_profile
 
-    app, profile = selected(tmp_path, External())
+    app, profile = selected(tmp_path, External(), pinned=True)
     profiles = app.profiles()
     invalid = replace(profile.draft, name="Misaligned", settings=(("context", 1025),))
     portable = export_profile(profiles, profile.id).replace(b'"context":8192', b'"context":1025')

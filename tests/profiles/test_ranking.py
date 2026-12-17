@@ -5,9 +5,10 @@ import pytest
 
 from llm_recipes.adapters import strata
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import JobState, Request
+from llm_recipes.application.contracts import JobState
 from llm_recipes.application.materials import Materials
-from llm_recipes.application.models import Scan
+from llm_recipes.application.models.importing import Members
+from llm_recipes.application.models.naming import Discovery
 from llm_recipes.application.profiles.ranking import compare
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason
@@ -15,12 +16,12 @@ from tests.adapters.strata.fixture import TENSORS, gguf
 from tests.instances.external import DEVICE, External
 from tests.instances.test_prepare import selected
 from tests.models.fixtures import gguf as other_gguf
-from tests.models.legacy import admit_legacy_job
+from tests.models.import_fixture import queue_import
 
 
 def _register(app: Launcher, path: Path, content: bytes) -> None:
     path.write_bytes(content)
-    job = admit_legacy_job(app, Request("models.add", str(path)), f"add-{path.name}")
+    job = queue_import(app, path, f"add-{path.name}").job_id
     assert app.run_worker(job, 1).state == JobState.SUCCEEDED
 
 
@@ -133,7 +134,7 @@ def test_compare_keeps_missing_and_changed_sources_without_excluding_valid_rows(
     assert valid.key == profile.draft.model
     assert valid.state.startswith("Rank 1")
     assert absent.key == choices[0].key
-    assert "missing" in absent.summary
+    assert "Import file unavailable" in absent.summary
     assert stale.key == choices[1].key
     assert "changed" in stale.summary
     assert all(
@@ -163,7 +164,7 @@ def test_compare_discards_estimates_when_observations_change_during_inspection(
     models = workspace.materials.models
     gpu, memory = DEVICE, 64 << 30
 
-    def inspect(path: Path) -> Scan:
+    def inspect(path: Path, members: Members) -> Discovery:
         nonlocal gpu, memory
         if drift == "catalog":
             (record,) = models.catalog.list(Kind.VARIANT)
@@ -172,13 +173,13 @@ def test_compare_discards_estimates_when_observations_change_during_inspection(
             gpu = replace(gpu, unique_id=43)
         else:
             memory = 32 << 30
-        return models.inspect(path)
+        return models.read_import(path, members)
 
     observing = replace(
         workspace,
         profiles=replace(workspace.profiles, devices=lambda: (gpu,)),
         memory=lambda: memory,
-        materials=replace(workspace.materials, models=replace(models, inspect=inspect)),
+        materials=replace(workspace.materials, models=replace(models, read_import=inspect)),
     )
 
     with pytest.raises(Problem) as failure:
@@ -212,10 +213,10 @@ def test_compare_propagates_store_failures_without_presenting_them_as_incompatib
     workspace = app.editor()
     error = Problem(reason, "Resource store failure")
 
-    def fail(path: Path) -> Scan:
+    def fail(path: Path, members: Members) -> Discovery:
         raise error
 
-    models = replace(workspace.materials.models, inspect=fail)
+    models = replace(workspace.materials.models, read_import=fail)
     broken = replace(workspace, materials=replace(workspace.materials, models=models))
 
     with pytest.raises(Problem) as failure:

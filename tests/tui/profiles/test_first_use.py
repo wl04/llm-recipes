@@ -90,7 +90,7 @@ async def register_model(
     assert dialog.id == "import_gguf"
     dialog.query_one(Input).value = shlex.quote(str(source))
     await pilot.press("enter")
-    await wait_until(pilot, lambda: "Choose a transfer mode" in rendered(app), "GGUF review")
+    await wait_until(pilot, lambda: "Review import" in rendered(app), "model import review")
     assert source.name in rendered(app)
     assert not backend.jobs.recent()
 
@@ -100,10 +100,19 @@ async def register_model(
     else:
         button.focus()
         await pilot.press("enter")
+    await wait_until(pilot, lambda: "Transfer: Symlink" in rendered(app), "symlink preview")
+    assert not backend.jobs.recent()
+    await activate(pilot, pointer, "#import_gguf-approve", "ctrl+s")
     await wait_until(pilot, lambda: "Queued" in rendered(app), "queued import")
     (job,) = backend.jobs.recent()
     assert job.review.operation == "models.import"
     assert dict(job.review.facts)["mode"] == "symlink"
+    await activate(pilot, pointer, "#import_gguf-job", "j")
+    await wait_until(pilot, lambda: job.id in rendered(app), "exact import job detail")
+    assert app.screen.id == "job"
+    await pilot.press("escape")
+    assert app.screen is dialog
+    assert backend.jobs.recent()[0].state == JobState.QUEUED
     finished = await asyncio.to_thread(backend.run_worker, job.id, job.revision)
     assert finished.state == JobState.SUCCEEDED, finished.progress
     await wait_until(pilot, lambda: "Succeeded" in rendered(app), "completed import")

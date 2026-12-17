@@ -5,11 +5,19 @@ import os
 import re
 import stat
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO
 
-from llm_recipes.application.models import ModelFile, Scan, Variant
+from llm_recipes.application.models import (
+    SAFETENSORS_SIDECARS,
+    TOKENIZER_FILES,
+    ModelFile,
+    Scan,
+    Variant,
+    safetensors_shard_prefix,
+    safetensors_shards_complete,
+)
 from llm_recipes.application.models.naming import CandidateName, Discovery, Reported, candidate_name
 from llm_recipes.application.models.sources import PinnedFile, read_manifest
 from llm_recipes.domain.contracts import Problem, Reason, Scalar
@@ -17,24 +25,18 @@ from llm_recipes.domain.json_input import document
 
 from .blobs import require_external
 from .metadata import LIMIT, Header, inspect_header, invalid
+from .snapshots import snapshot_source
 
 type MTPReader = Callable[[tuple[ModelFile, ...], bytes, bytes], Variant]
 _MTP = ("mtp-inventory.json", "mtp-manifest.json")
-_SUPPORT = frozenset(
-    {
-        "config.json",
-        "quantization_config.json",
-        "tokenizer.json",
-        "tokenizer_config.json",
-        "tokenizer.model",
-        "special_tokens_map.json",
-        "chat_template.jinja",
-        "generation_config.json",
-        "vocab.json",
-        "merges.txt",
-        "model.safetensors.index.json",
-    }
-)
+_TOKENIZER_LIMIT = 64 << 20
+_RAD_EXCLUSIONS_SHOWN = 8
+
+
+@dataclass(frozen=True, slots=True)
+class AssetPins:
+    radiance: tuple[int, str]
+    projector: tuple[int, str]
 
 
 @dataclass(frozen=True)
@@ -44,25 +46,36 @@ class _Part:
 
 
 def _target(path: Path) -> Path:
-    if not path.is_symlink():
-        if path.resolve(strict=True) != path:
-            raise Problem(Reason.CHANGED, "Model directory changed")
-        return path
-    snapshot = path.parent
-    if snapshot.parent.name != "snapshots" or not re.fullmatch("[0-9a-f]{40}", snapshot.name):
-        raise Problem(Reason.INVALID, "Only pinned snapshot links are supported")
-    blobs = snapshot.parent.parent / "blobs"
-    link = path.readlink()
-    target = Path(os.path.normpath(snapshot / link))
-    if (
-        target.parent not in (blobs, snapshot)
-        or target.is_symlink()
-        or target.resolve() != target
-        or link not in (target, Path(os.path.relpath(target, snapshot)))
-        or path.resolve(strict=True) != target
-    ):
-        raise Problem(Reason.INVALID, "Snapshot link leaves its approved root")
-    return target
+    if path.is_symlink():
+        raise Problem(Reason.INVALID, "Expected a regular model file")
+    if path.resolve(strict=True) != path:
+        raise Problem(Reason.CHANGED, "Model directory changed")
+    return path
+
+
+def _digest_exact(stream: BinaryIO, size: int) -> str:
+    sha = hashlib.sha256()
+    while size:
+        chunk = stream.read(min(size, 1 << 20))
+        if not chunk:
+            raise Problem(Reason.CHANGED, "Model file changed during inspection")
+        size -= len(chunk)
+        sha.update(chunk)
+    return sha.hexdigest()
+
+
+def _asset_pin(header: Header | None, pins: AssetPins | None) -> tuple[int, str] | None:
+    if header is None:
+        return None
+    if header.format == "rad":
+        if pins is None:
+            raise Problem(Reason.BLOCKED, "Radiance model pin is unavailable")
+        return pins.radiance
+    if header.format == "gguf" and header.architecture == "clip":
+        if pins is None or header.count != 1 or "BF16" not in header.types:
+            raise Problem(Reason.BLOCKED, "Expected the pinned Strata BF16 projector")
+        return pins.projector
+    return None
 
 
 def _read(
@@ -72,11 +85,11 @@ def _read(
     external: bool,
     mtp_files: dict[str, bytes] | None = None,
     checksum: bool = True,
-    allow_gguf: bool = True,
-) -> tuple[ModelFile, Header | None, dict[str, object]] | Literal["gguf"] | None:
-    if not allow_gguf and name.lower().endswith(".gguf"):
-        return "gguf"
-    target = _target(path)
+    tokenizer_checksum: bool = False,
+    import_pins: AssetPins | None = None,
+    snapshot_links: bool = False,
+) -> tuple[ModelFile, Header | None, dict[str, object]] | None:
+    target, link_stamp = snapshot_source(path) if snapshot_links else (_target(path), None)
     before = target.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise Problem(Reason.INVALID, "Expected a regular model file")
@@ -90,10 +103,6 @@ def _read(
             raise Problem(Reason.CHANGED, "Model file changed before opening")
         if external:
             require_external(fd)
-        if not allow_gguf:
-            if stream.read(4) == b"GGUF":
-                return "gguf"
-            stream.seek(0)
         if mtp_files is not None:
             header = None
             if name in _MTP:
@@ -101,7 +110,7 @@ def _read(
                 if len(content) > 1 << 20:
                     raise invalid()
                 mtp_files[name] = content
-        elif name in _SUPPORT:
+        elif name in SAFETENSORS_SIDECARS:
             header = None
             if name in {"config.json", "model.safetensors.index.json", "quantization_config.json"}:
                 meta = document(stream.read(LIMIT + 1), limit=LIMIT)
@@ -119,9 +128,22 @@ def _read(
         if checksum:
             stream.seek(0)
             sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        elif tokenizer_checksum:
+            if before.st_size > _TOKENIZER_LIMIT:
+                raise Problem(Reason.INVALID, "Tokenizer file exceeds 64 MiB")
+            stream.seek(0)
+            sha = _digest_exact(stream, before.st_size)
+        elif pin := _asset_pin(header, import_pins):
+            if before.st_size != pin[0]:
+                raise Problem(Reason.BLOCKED, "Asset size does not match its pin", name)
+            stream.seek(0)
+            sha = _digest_exact(stream, before.st_size)
+            if sha != pin[1]:
+                raise Problem(Reason.BLOCKED, "Asset SHA-256 does not match its pin", name)
         after = os.fstat(fd)
+        current = snapshot_source(path) if snapshot_links else (_target(path), None)
         if (
-            _target(path) != target
+            current != (target, link_stamp)
             or not os.path.samestat(after, target.lstat())
             or after.st_ctime_ns != before.st_ctime_ns
             or after.st_size != before.st_size
@@ -129,7 +151,7 @@ def _read(
             raise Problem(Reason.CHANGED, "Model file changed during inspection")
     file = ModelFile(
         name,
-        str(target),
+        str(path if snapshot_links else target),
         sha,
         before.st_size,
         before.st_dev,
@@ -220,22 +242,6 @@ def _consensus(values: set[str | None]) -> str | None:
     return next(iter(values)) if len(values) == 1 else None
 
 
-def _has_mtp(paths: list[tuple[Path, str]], *, external: bool, allow_gguf: bool) -> bool:
-    for path, name in paths:
-        if name not in _MTP:
-            continue
-        if allow_gguf:
-            return True
-        if path.is_dir() and not path.is_symlink():
-            continue
-        manifest = _read(
-            path, name, external=external, mtp_files={}, checksum=False, allow_gguf=False
-        )
-        if manifest != "gguf":
-            return True
-    return False
-
-
 def _assemble(
     source: Path,
     paths: list[tuple[Path, str]],
@@ -243,7 +249,9 @@ def _assemble(
     external: bool = True,
     mtp: MTPReader | None = None,
     checksum: bool = True,
-    allow_gguf: bool = True,
+    hash_tokenizers: bool = False,
+    import_pins: AssetPins | None = None,
+    snapshot_links: bool = False,
 ) -> Discovery:
     variants: list[Variant] = []
     reports: dict[ModelFile, Reported] = {}
@@ -254,13 +262,12 @@ def _assemble(
     seen: set[str] = set()
     identities: set[tuple[int, int]] = set()
     duplicates = 0
-    excluded_gguf = False
     index: dict[str, object] | None = None
     config: dict[str, object] = {}
     quantization: dict[str, object] | None = None
     mtp_bytes: dict[str, bytes] = {}
     mtp_files: dict[str, ModelFile] = {}
-    has_mtp = _has_mtp(paths, external=external, allow_gguf=allow_gguf)
+    has_mtp = any(name in _MTP for _, name in paths)
     if has_mtp and mtp is None:
         raise Problem(Reason.UNSUPPORTED, "Tensor manifest reader unavailable")
     for path, name in sorted(paths):
@@ -272,12 +279,11 @@ def _assemble(
             name,
             external=external,
             mtp_files=mtp_bytes if tensor else None,
-            checksum=checksum,
-            allow_gguf=allow_gguf,
+            checksum=checksum or tensor,
+            tokenizer_checksum=hash_tokenizers and name in TOKENIZER_FILES,
+            import_pins=import_pins,
+            snapshot_links=snapshot_links,
         )
-        if result == "gguf":
-            excluded_gguf = True
-            continue
         if not result:
             continue
         file, header, info = result
@@ -339,19 +345,17 @@ def _assemble(
         config["quantization_config"] = quantization
     if index is not None:
         mapping = index.get("weight_map")
-        if (
-            not isinstance(mapping, dict)
-            or not mapping
-            or not all(
-                isinstance(name, str)
-                and name not in (".", "..")
-                and Path(name).name == name
-                and name
-                and "\\" not in name
-                for name in mapping.values()
-            )
-        ):
+        if not isinstance(mapping, dict) or not mapping:
             raise invalid()
+        if not all(
+            isinstance(name, str)
+            and name.isprintable()
+            and Path(name).name == name
+            and Path(name).suffix == ".safetensors"
+            and "\\" not in name
+            for name in mapping.values()
+        ):
+            raise Problem(Reason.INVALID, "Invalid SafeTensors shard filename in model index")
         actual = {name: part.file.name for part in safe for name in part.header.tensors}
         missing = set(mapping.values()) - {part.file.name for part in safe}
         if missing:
@@ -365,10 +369,6 @@ def _assemble(
     elif safe:
         variants.append(_variant(safe, support, config))
     if not variants and not blockers:
-        if excluded_gguf:
-            raise Problem(
-                Reason.UNSUPPORTED, "Use Import GGUF or models import for local GGUF files"
-            )
         blockers.append("No supported model data found")
     names = []
     for variant in variants:
@@ -385,14 +385,12 @@ def inspect_local(source: Path, *, mtp: MTPReader | None = None) -> Scan:
     return discover_local(source, mtp=mtp).scan
 
 
-def discover_local(
-    source: Path, *, mtp: MTPReader | None = None, allow_gguf: bool = True
-) -> Discovery:
+def discover_local(source: Path, *, mtp: MTPReader | None = None) -> Discovery:
     try:
         if not source.is_absolute() or source.resolve(strict=True) != source or source == Path("/"):
             raise Problem(Reason.INVALID, "Select a canonical local model path")
         if not source.is_dir():
-            return _assemble(source, [(source, source.name)], allow_gguf=allow_gguf)
+            return _assemble(source, [(source, source.name)])
         before = source.stat()
         paths: list[Path] = []
         for entry in source.iterdir():
@@ -400,9 +398,7 @@ def discover_local(
                 raise Problem(Reason.BLOCKED, "Select a smaller model directory")
             paths.append(entry)
         tensor_root = source / "tensors"
-        nested = tensor_root in paths and _has_mtp(
-            [(p, p.name) for p in paths], external=True, allow_gguf=allow_gguf
-        )
+        nested = tensor_root in paths and any(path.name in _MTP for path in paths)
         tensor_stat = None
         if nested:
             tensor_stat = tensor_root.lstat()
@@ -412,7 +408,7 @@ def discover_local(
                 if len(paths) >= 4096 or not re.fullmatch(r"mtp\.[\w.-]+\.bin", entry.name):
                     raise invalid()
                 paths.append(entry)
-        scan = _assemble(source, [(p, p.name) for p in paths], mtp=mtp, allow_gguf=allow_gguf)
+        scan = _assemble(source, [(p, p.name) for p in paths], mtp=mtp)
         if tensor_stat is not None and tensor_root.lstat().st_ctime_ns != tensor_stat.st_ctime_ns:
             raise Problem(Reason.CHANGED, "Tensor directory changed during inspection")
         after = source.stat()
@@ -427,51 +423,170 @@ def discover_local(
     return scan
 
 
-def discover_import(paths: tuple[Path, ...]) -> Discovery:
-    """Observe complete, explicitly scoped GGUF sets without hashing weights."""
+def _safetensors_blocker(variant: Variant) -> str:
+    filenames = {file.name for file in variant.files}
+    if not ({"config.json", "tokenizer_config.json"} <= filenames) or not (
+        {"tokenizer.json", "tokenizer.model"} & filenames
+    ):
+        return "SafeTensors import requires model config and tokenizer files"
+    for file in variant.files:
+        if not file.size:
+            return f"Empty SafeTensors model member: {file.name}"
+    weights = filenames - SAFETENSORS_SIDECARS
+    if prefix := safetensors_shard_prefix(weights):
+        if "model.safetensors.index.json" not in filenames:
+            return "SafeTensors shards require a model index"
+        if not safetensors_shards_complete(weights, prefix):
+            return "Incomplete or inconsistent SafeTensors shard filenames"
+    return ""
+
+
+def _import_group(path: Path) -> tuple[str, str] | None:
+    if path.suffix == ".gguf":
+        split = re.fullmatch(r"(.+)-[0-9]{5}-of-[0-9]{5}\.gguf", path.name)
+        return ("gguf", split[1] if split else path.name)
+    if path.suffix == ".rad":
+        return ("rad", path.name)
+    if path.suffix == ".safetensors" or path.name in SAFETENSORS_SIDECARS:
+        return ("safetensors", "")
+    if path.name in _MTP or re.fullmatch(r"mtp\.[A-Za-z0-9_.-]{1,240}\.bin", path.name):
+        return ("strata-mtp", "")
+    return None
+
+
+def _is_mtp_record(path: Path) -> bool:
+    if path.name not in _MTP:
+        return False
+    try:
+        target, _ = snapshot_source(path)
+        return stat.S_ISREG(target.lstat().st_mode)
+    except FileNotFoundError:
+        return False
+    except Problem as error:
+        if error.reason != Reason.INVALID:
+            raise
+        return False
+
+
+def _import_folder_files(source: Path) -> tuple[tuple[Path, ...], os.stat_result | None]:
+    files: list[Path] = []
+    for path in source.iterdir():
+        if len(files) >= 4096:
+            raise Problem(Reason.BLOCKED, "Select a smaller model directory")
+        files.append(path)
+    tensor_root = source / "tensors"
+    if tensor_root not in files or not any(_is_mtp_record(path) for path in files):
+        return tuple(files), None
+    tensor_stat = tensor_root.lstat()
+    if not stat.S_ISDIR(tensor_stat.st_mode) or tensor_root.resolve() != tensor_root:
+        raise Problem(Reason.INVALID, "Expected a local tensor directory")
+    for path in tensor_root.iterdir():
+        if len(files) >= 4096:
+            raise Problem(Reason.BLOCKED, "Select a smaller model directory")
+        if _import_group(path) != ("strata-mtp", "") or path.name in _MTP or path.is_dir():
+            raise Problem(Reason.INVALID, "Unexpected entry in Strata tensor directory")
+        files.append(path)
+    return tuple(files), tensor_stat
+
+
+def _check_directory(path: Path, before: os.stat_result) -> None:
+    after = path.lstat()
+    if before.st_ctime_ns != after.st_ctime_ns or not os.path.samestat(before, after):
+        raise Problem(Reason.CHANGED, "Directory changed during inspection")
+
+
+def discover_import(
+    paths: tuple[Path, ...], *, pins: AssetPins | None = None, mtp: MTPReader | None = None
+) -> Discovery:
+    """Inspect complete model sets without hashing ordinary weights."""
     if not paths or len(paths) > 4096:
-        raise Problem(Reason.INVALID, "Select a GGUF folder or up to 4096 files")
+        raise Problem(Reason.INVALID, "Select a model folder or up to 4096 files")
     source = paths[0] if len(paths) == 1 else paths[0].parent
     try:
         for path in paths:
-            if not path.is_absolute() or path.resolve(strict=True) != path or path == Path("/"):
+            if path == Path("/"):
                 raise Problem(Reason.INVALID, "Select a canonical local model path")
+            snapshot_source(path)
         folder = len(paths) == 1 and source.is_dir()
         before = source.stat() if folder else None
-        groups: dict[str, list[tuple[Path, str]]] = {}
+        groups: dict[tuple[str, str], list[tuple[Path, str]]] = {}
         blockers: list[str] = []
+        invalid_rad = 0
         seen: set[Path] = set()
-        for index, path in enumerate(source.iterdir() if folder else paths):
-            if index >= 4096:
-                raise Problem(Reason.BLOCKED, "Select a smaller model directory")
-            if path.suffix != ".gguf" and folder:
+        entries, tensor_stat = _import_folder_files(source) if folder else (paths, None)
+        for path in entries:
+            key = _import_group(path)
+            if folder and (key is None or (key[0] != "gguf" and path.is_dir())):
                 continue
             if path.is_symlink():
-                blockers.append(f"Symbolic link excluded: {path.name}")
-                continue
-            if path in seen or path.suffix != ".gguf" or path.is_dir():
-                raise Problem(Reason.INVALID, "Select distinct GGUF files")
+                try:
+                    snapshot_source(path)
+                except FileNotFoundError:
+                    if not folder:
+                        raise
+                    blockers.append(f"Snapshot link target missing: {path.name}")
+                    continue
+                except Problem as error:
+                    if not folder or error.reason != Reason.INVALID:
+                        raise
+                    blockers.append(f"Symbolic link excluded: {path.name}")
+                    continue
+            if path in seen or key is None or path.is_dir():
+                raise Problem(Reason.INVALID, "Select distinct model files")
             seen.add(path)
-            split = re.fullmatch(r"(.+)-[0-9]{5}-of-[0-9]{5}\.gguf", path.name)
-            key = split[1] if split else path.name
             groups.setdefault(key, []).append((path, path.name))
         variants: list[Variant] = []
         names: list[CandidateName] = []
         identities: set[tuple[int, int]] = set()
-        for _, members in sorted(groups.items()):
-            result = _assemble(source, members, checksum=False)
+        for (expected_format, _), members in sorted(groups.items()):
+            if len({name for _, name in members}) != len(members):
+                raise Problem(Reason.INVALID, "Model member names must be unique")
+            is_safe = expected_format == "safetensors"
+            if is_safe and folder and not any(path.suffix == ".safetensors" for path, _ in members):
+                continue
+            if expected_format == "strata-mtp" and not set(_MTP) <= {name for _, name in members}:
+                blockers.append("Incomplete tensor records")
+                continue
+            try:
+                result = _assemble(
+                    source,
+                    members,
+                    checksum=False,
+                    hash_tokenizers=is_safe,
+                    import_pins=pins,
+                    mtp=mtp,
+                    snapshot_links=True,
+                )
+                if any(variant.format != expected_format for variant in result.scan.variants):
+                    raise Problem(Reason.INVALID, f"Expected a {expected_format} model file")
+            except Problem as error:
+                if error.reason == Reason.BLOCKED:
+                    blockers.append(error.detail)
+                    continue
+                if folder and expected_format == "rad" and error.reason == Reason.INVALID:
+                    if invalid_rad < _RAD_EXCLUSIONS_SHOWN:
+                        basename = members[0][1]
+                        label = basename if basename.isprintable() else ascii(basename)
+                        blockers.append(f"Invalid RAD candidate {label}: {error.detail}")
+                    invalid_rad += 1
+                    continue
+                if not (folder and is_safe and variants and error.reason == Reason.INVALID):
+                    raise
+                blockers.append(f"Invalid SafeTensors candidate: {error.detail}")
+                continue
             member_paths = {str(path) for path, _ in members}
-            for variant in result.scan.variants:
-                if variant.format != "gguf":
-                    raise Problem(Reason.INVALID, "Expected a GGUF header")
+            for variant, name in zip(result.scan.variants, result.names, strict=True):
+                if expected_format == "safetensors" and (blocker := _safetensors_blocker(variant)):
+                    blockers.append(blocker)
+                    continue
                 for file in variant.files:
                     if file.path not in member_paths:
-                        raise Problem(Reason.CHANGED, "GGUF source left the selected directory")
+                        raise Problem(Reason.CHANGED, "Model source left the selected directory")
                     identity = (file.device, file.inode)
                     if identity in identities:
                         raise Problem(Reason.INVALID, "Aliased model files")
                     identities.add(identity)
-                if len(variant.files) > 1:
+                if expected_format == "gguf" and len(variant.files) > 1:
                     shard = re.fullmatch(r"(.+)-[0-9]{5}-of-[0-9]{5}\.gguf", variant.files[0].name)
                     if shard is None or any(
                         file.name != f"{shard[1]}-{index:05}-of-{len(variant.files):05}.gguf"
@@ -480,15 +595,18 @@ def discover_import(paths: tuple[Path, ...]) -> Discovery:
                         raise Problem(
                             Reason.INVALID, "GGUF shard filenames disagree with their headers"
                         )
-            variants.extend(result.scan.variants)
-            names.extend(result.names)
+                variants.append(variant)
+                names.append(name)
             blockers.extend(result.scan.blockers)
+        if invalid_rad > _RAD_EXCLUSIONS_SHOWN:
+            omitted = invalid_rad - _RAD_EXCLUSIONS_SHOWN
+            blockers.append(f"{omitted} more invalid RAD candidates excluded")
         if before is not None:
-            after = source.stat()
-            if before.st_ctime_ns != after.st_ctime_ns or not os.path.samestat(before, after):
-                raise Problem(Reason.CHANGED, "Directory changed during inspection")
-        if not groups:
-            blockers.append("No GGUF files found; use the existing workflow for other formats")
+            _check_directory(source, before)
+        if tensor_stat is not None:
+            _check_directory(source / "tensors", tensor_stat)
+        if not variants and not blockers:
+            blockers.append("No supported model files found")
         return Discovery(Scan(str(source), tuple(variants), 0, tuple(blockers)), tuple(names))
     except FileNotFoundError as exc:
         raise Problem(Reason.MISSING, "Model source missing") from exc
@@ -498,13 +616,27 @@ def discover_import(paths: tuple[Path, ...]) -> Discovery:
         raise Problem(Reason.UNAVAILABLE, "Could not inspect local model") from exc
 
 
-def discover_imported(directory: Path, members: tuple[tuple[str, str], ...]) -> Discovery:
+def discover_imported(
+    directory: Path,
+    members: tuple[tuple[str, str], ...],
+    *,
+    pins: AssetPins | None = None,
+    mtp: MTPReader | None = None,
+) -> Discovery:
     """Read the exact library members; the library separately verifies link targets."""
-    return _assemble(
+    result = _assemble(
         directory,
         [(Path(link) if link else directory / name, name) for name, link in members],
+        hash_tokenizers=True,
+        import_pins=pins,
+        mtp=mtp,
         checksum=False,
     )
+    for variant in result.scan.variants:
+        if variant.format == "safetensors" and (blocker := _safetensors_blocker(variant)):
+            scan = replace(result.scan, variants=(), blockers=(*result.scan.blockers, blocker))
+            return Discovery(scan, ())
+    return result
 
 
 def manifest(path: Path) -> tuple[PinnedFile, ...]:
@@ -523,7 +655,7 @@ def manifest(path: Path) -> tuple[PinnedFile, ...]:
 def inspect_blobs(
     source: Path,
     directory: Path,
-    files: tuple[PinnedFile | ModelFile, ...],
+    files: tuple[PinnedFile, ...],
     *,
     mtp: MTPReader | None = None,
 ) -> Scan:

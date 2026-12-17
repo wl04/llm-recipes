@@ -28,22 +28,25 @@ class JobDetail(Inspection[Job]):
         offline: bool,
         *,
         screen_id: str | None = None,
+        expected_digest: str = "",
     ) -> None:
         super().__init__(
-            "job",
-            reads,
-            offline,
-            lambda: commands.inspect(target),
-            self.show_job,
-            screen_id=screen_id,
+            "job", reads, offline, self.inspect_job, self.show_job, screen_id=screen_id
         )
         self.commands = commands
         self.target = target
         self.identity = (target.store, target.key)
+        self.expected_digest = expected_digest
         self.job: Job | None = None
         self.challenge_for: Job | None = None
         self.expanded = False
         self.outcome = ""
+
+    def inspect_job(self) -> Job:
+        job = self.commands.inspect(self.target)
+        if self.expected_digest and job.review.digest != self.expected_digest:
+            raise Problem(Reason.CHANGED, "Job no longer matches the import receipt")
+        return job
 
     @property
     def polling(self) -> bool:

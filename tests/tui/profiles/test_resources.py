@@ -22,7 +22,7 @@ def test_editor_preserves_draft_across_registration_and_workspace_returns(tmp_pa
             await settle(pilot)
             field = app.screen.query_one("#profile-name", Input)
             field.value = "Not saved"
-            for key, expected in (("ctrl+l", "discover"), ("ctrl+t", "bundle")):
+            for key, expected in (("alt+i", "import_gguf"), ("ctrl+t", "bundle")):
                 await pilot.press(key)
                 await settle(pilot)
                 assert app.screen.id == expected

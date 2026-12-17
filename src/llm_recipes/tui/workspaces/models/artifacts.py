@@ -36,7 +36,7 @@ def _row(variant: RegisteredVariant) -> Row:
     return Row(record.id, record.fingerprint, variant.name, "Registered", summary)
 
 
-def _details(variant: RegisteredVariant) -> list[str]:
+def _details(variant: RegisteredVariant, links: dict[str, str]) -> list[str]:
     key = variant.record.id
     profiles = []
     derived = []
@@ -60,6 +60,8 @@ def _details(variant: RegisteredVariant) -> list[str]:
                 f"SHA-256: {file.sha256 or 'Not computed'}",
             )
         )
+        if link := links.get(file.name):
+            lines.append(f"External link target: {link}")
     return lines
 
 
@@ -121,7 +123,7 @@ class Artifacts(Inspection[Registration]):
             self.selected = Target(self.models.store, record.id, record.fingerprint)
         unit = "variant" if count == 1 else "variants"
         lines = [f"{self.row.label} / {count} {unit} / complete at registration"]
-        local_gguf = not model.pins and any(variant.format == "gguf" for variant in model.variants)
+        local_import = not model.pins
         message, tone = "Not verified / Verify files to check the current bytes", "normal"
         if model.failure:
             message, tone = "Verification failed", "failed"
@@ -130,7 +132,7 @@ class Artifacts(Inspection[Registration]):
             message, tone = "Verified / file identity matches this registration", "success"
         lines.append("New profile compares all choices for a runtime and GPU.")
         actions = ["select", "check"]
-        if not local_gguf:
+        if not local_import:
             actions.append("repair")
         others = []
         for variant in model.variants:
@@ -139,7 +141,7 @@ class Artifacts(Inspection[Registration]):
             if self.selected == Target(self.models.store, row.key, row.revision):
                 actions.append("new")
                 lines.append(f"Selected: {summary}")
-                lines.extend(_details(variant))
+                lines.extend(_details(variant, dict(model.import_links)))
             else:
                 others.append(summary)
         if self.selected and "new" not in actions:
@@ -150,9 +152,9 @@ class Artifacts(Inspection[Registration]):
                 f"Source: {model.source}",
                 f"Source revision: {model.proof}",
                 *(f"{pin.name}: {pin.url}" for pin in model.pins),
-                "For replacement GGUF files, open Import GGUF from Models."
-                if local_gguf
-                else "External files are read-only. Repair reviews a new registration or download.",
+                "For replacement local files, open Import Model from Models."
+                if local_import
+                else "Repair reviews a new download using the recorded pins.",
                 "Verifying files does not change files or profiles.",
             )
         )
@@ -184,8 +186,6 @@ class Artifacts(Inspection[Registration]):
             query = partial(registration, self.models, self.row.key, verify=True)
             self.reads.start(query, self.receive, manual=True)
         elif item.id == "artifacts.repair":
-            discover = Discover(
-                self.reads, self.commands, self.models, self.snapshot, remote=bool(self.model.pins)
-            )
+            discover = Discover(self.reads, self.commands, self.models, self.snapshot)
             discover.path.value = self.model.source
             self.app.push_screen(discover, self.restore)

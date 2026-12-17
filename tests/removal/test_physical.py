@@ -22,7 +22,8 @@ from tests.instances.external import IMAGE, External, Hardware
 from tests.instances.test_lifecycle import prepared
 from tests.instances.test_runtime import approve, preview
 from tests.instances.test_runtime import install as install_runtime
-from tests.models.legacy import admit_legacy_job
+from tests.models.import_fixture import pinned_manifest
+from tests.models.test_downloads import Transfer
 from tests.removal.test_management import selection
 
 
@@ -85,11 +86,17 @@ def execute(app: Launcher, value: Request, key: str) -> None:
 
 
 def blob(path: Path, run: Boundary) -> tuple[Launcher, Resource, Path]:
-    app = application(path, run)
+    transfer = Transfer()
+    transfer.body = gguf()
+    app = launcher(
+        None, False, authority=path / "authority", host=Hardware(path), run=run, fetch=transfer
+    )
+    app.store.initialize()
     source = path / "external.gguf"
-    source.write_bytes(gguf())
-    job_id = admit_legacy_job(app, Request("models.copy", str(source)), "copy")
-    assert app.run_worker(job_id, 1).state == JobState.SUCCEEDED
+    source.write_bytes(transfer.body)
+    manifest = path / "model.json"
+    pinned_manifest(manifest, {source.name: transfer.body})
+    execute(app, Request("models.acquire", str(manifest)), "acquire")
     catalog = app.profiles().catalog
     (artifact,) = catalog.list(Kind.ARTIFACT)
     for kind in (Kind.MODEL, Kind.VARIANT):

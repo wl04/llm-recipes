@@ -24,7 +24,7 @@ from tests.profiles.test_portability import exported
 
 @pytest.fixture
 def workspace(tmp_path: Path) -> tuple[ProfileWorkspace, Profile]:
-    app, profile = selected(tmp_path, External())
+    app, profile = selected(tmp_path, External(), pinned=True)
     return replace(
         app.editor(),
         inspect_file=partial(profile_files.export_destination, app.store),

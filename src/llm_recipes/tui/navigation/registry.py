@@ -302,7 +302,7 @@ def _import_mode(key: str, label: str) -> Action:
         Placement.PRIMARY,
         "import mode",
         command=key,
-        recovery="Inspect GGUF paths",
+        recovery="Inspect local model paths",
     )
 
 
@@ -322,8 +322,7 @@ WORKSPACE_ACTIONS = (
     _form("portable", "open", "Open draft", "ctrl+s", "editor", primary=True),
     _form("duplicate", "confirm", "Duplicate", "ctrl+s", primary=True),
     _form("remove", "confirm", "Remove profile", "ctrl+s", primary=True),
-    _entry("import_gguf", "Import GGUF", "alt+i", "import_gguf", Workspace.MODELS, primary=True),
-    _entry("add", "Add existing model…", "l", "discover", Workspace.PROFILES, Workspace.MODELS),
+    _entry("import_gguf", "Import Model", "alt+i", "import_gguf", Workspace.MODELS, primary=True),
     _entry("acquire", "Download…", "w", "discover", Workspace.MODELS),
     _entry("variants", "Variants…", "f", "artifacts", Workspace.MODELS, row=True),
     _entry("rename", "Rename…", "ctrl+u", "rename", Workspace.MODELS, row=True),
@@ -340,8 +339,7 @@ WORKSPACE_ACTIONS = (
     _form("editor", "mtp", "MTP…", "f8", "picker"),
     _form("editor", "draft", "Draft model…", "f9", "picker"),
     _form("editor", "reset", "Reset options…", "f10"),
-    _form("editor", "import_gguf", "Import GGUF", "alt+i", "import_gguf"),
-    _form("editor", "add", "Add model…", "ctrl+l", "discover"),
+    _form("editor", "import_gguf", "Import Model", "alt+i", "import_gguf"),
     _form("editor", "install", "Install runtime…", "ctrl+t", "bundle"),
     *(
         _import_mode(key, label)
@@ -352,10 +350,10 @@ WORKSPACE_ACTIONS = (
             ("hard-link", "Hard link"),
         )
     ),
+    _form("import_gguf", "approve", "Approve import", "ctrl+s", primary=True),
+    _form("import_gguf", "job", "View job", "j", "job", primary=True),
     _form("import_gguf", "check", "Check submission", "ctrl+k"),
     _form("discover", "scan", "Inspect", "ctrl+s", primary=True),
-    _form("discover", "reference", "Register in place…", "ctrl+e", "review"),
-    _form("discover", "copy", "Copy into managed storage…", "ctrl+y", "review"),
     _form("discover", "download", "Review download…", "ctrl+d", "review"),
     _form("discover", "pin", "Save projector pin", "ctrl+k"),
     _form("artifacts", "select", "Choose variant…", "v", "picker", primary=True),
@@ -549,8 +547,6 @@ ACTIONS = (
     _review("build_verify", "Build and verify"),
     _review("verify_image", "Verify image"),
     _review("register_bundle", "Register bundle"),
-    _review("reference", "Reference files"),
-    _review("copy", "Copy into managed storage"),
     _review("download", "Download files"),
     _review("start", "Start instance"),
     _review("verify", "Verify inference"),
@@ -753,8 +749,6 @@ def _validate_route(item: Action) -> None:
         "verify_image",
         "build_verify",
         "register_bundle",
-        "reference",
-        "copy",
         "download",
         "start",
         "verify",

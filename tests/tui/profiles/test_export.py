@@ -16,7 +16,7 @@ from tests.tui.shell.test_shell import check_bar, rendered
 def test_export_requires_separate_confirmation_bound_to_existing_file(
     tmp_path: Path, changed: bool
 ) -> None:
-    backend, profile = selected(tmp_path, External())
+    backend, profile = selected(tmp_path, External(), pinned=True)
     directory = tmp_path / "private"
     directory.mkdir(mode=0o700)
     target = directory / "export.json"
@@ -56,7 +56,7 @@ def test_export_requires_separate_confirmation_bound_to_existing_file(
 
 
 def test_export_creates_a_portable_document_only_after_submission(tmp_path: Path) -> None:
-    backend, profile = selected(tmp_path, External())
+    backend, profile = selected(tmp_path, External(), pinned=True)
     app = ui(backend)
     path = tmp_path / "portable.json"
 

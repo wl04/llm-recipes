@@ -1,4 +1,4 @@
-"""Store-local GGUF imports, separate from the content-addressed blob store."""
+"""Store-local model imports, separate from the content-addressed blob store."""
 
 import os
 import stat
@@ -9,12 +9,25 @@ from time import monotonic
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job
-from llm_recipes.application.models.importing import MODES, TRANSFER, Members, Stamp, read_stamp
+from llm_recipes.application.models.importing import (
+    MODES,
+    TRANSFER,
+    ImportSource,
+    Members,
+    Stamp,
+    read_stamp,
+)
 from llm_recipes.application.models.naming import Discovery
 from llm_recipes.domain.contracts import Options, Problem, Reason, Scalar, Step, canonical
 from llm_recipes.infrastructure.rename import exclusive
-from llm_recipes.infrastructure.storage.discovery import discover_import, discover_imported
+from llm_recipes.infrastructure.storage.discovery import (
+    AssetPins,
+    MTPReader,
+    discover_import,
+    discover_imported,
+)
 from llm_recipes.infrastructure.storage.import_transfer import staging_path, stamp, transfer
+from llm_recipes.infrastructure.storage.snapshots import snapshot_root, snapshot_source
 
 _MARKER = "user.llm-recipes.import"
 _DIRECTORY_FLAGS = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
@@ -79,14 +92,25 @@ class ImportLibrary:
     evidence: Callable[[str], Options]
     report: Callable[[str, Step, int], None]
     registered: Callable[[Path, Stamp], bool]
+    pins: AssetPins
+    mtp: MTPReader
 
-    @staticmethod
-    def discover(paths: tuple[Path, ...]) -> Discovery:
-        return discover_import(paths)
+    def discover(self, paths: tuple[Path, ...]) -> Discovery:
+        return discover_import(paths, pins=self.pins, mtp=self.mtp)
 
-    @staticmethod
-    def stamp(path: Path) -> Stamp:
-        return stamp(path)
+    def source(self, path: Path, mode: str) -> ImportSource:
+        if snapshot_root(path) is not None and mode not in {"copy", "symlink"}:
+            raise Problem(Reason.BLOCKED, "Pinned snapshot imports require Copy or Symlink")
+        try:
+            target, link_stamp = snapshot_source(path)
+            if target.is_relative_to(self.root.parent):
+                raise Problem(Reason.INVALID, "Import from outside the launcher data directory")
+            identity = stamp(target)
+            if snapshot_source(path) != (target, link_stamp):
+                raise Problem(Reason.CHANGED, "Snapshot link changed during inspection")
+        except OSError as exc:
+            raise Problem(Reason.CHANGED, "Import source changed after inspection") from exc
+        return ImportSource(target, identity, link_stamp)
 
     def _scope(self, directory: Path) -> None:
         self.authorize()
@@ -172,18 +196,51 @@ class ImportLibrary:
         mode, raw = fields.get("mode"), fields.get("source")
         if not isinstance(mode, str) or mode not in MODES or not isinstance(raw, str):
             raise Problem(Reason.INVALID, "Invalid reviewed import file")
-        source, destination = Path(raw), Path(step.target)
+        logical, destination = Path(raw), Path(step.target)
         expected = read_stamp(fields.get("stamp"))
-        if source.name != destination.name or source.is_relative_to(self.root.parent):
+        blob = fields.get("blob")
+        source = logical
+        if blob is not None or "link_stamp" in fields:
+            if not isinstance(blob, str) or snapshot_root(logical) is None:
+                raise Problem(Reason.INVALID, "Invalid reviewed snapshot link")
+            read_stamp(fields.get("link_stamp"))
+            source = Path(blob)
+        if snapshot_root(logical) is not None and mode not in {"copy", "symlink"}:
+            raise Problem(Reason.INVALID, "Pinned snapshot imports require Copy or Symlink")
+        if (
+            logical.name != destination.name
+            or logical.is_relative_to(self.root.parent)
+            or source.is_relative_to(self.root.parent)
+        ):
             raise Problem(Reason.INVALID, "Import file leaves approved scope")
         self._scope(destination.parent)
         return source, destination, expected, mode
 
+    @staticmethod
+    def _verify_snapshot(step: Step, source: Path) -> None:
+        fields = dict(step.inputs)
+        raw = fields.get("link_stamp")
+        if raw is not None:
+            logical = Path(str(fields["source"]))
+            try:
+                observed = snapshot_source(logical)
+            except (OSError, Problem) as exc:
+                raise Problem(Reason.CHANGED, "Snapshot link changed since approval") from exc
+            if observed != (source, read_stamp(raw)):
+                raise Problem(Reason.CHANGED, "Snapshot link changed since approval")
+
     def move_file(self, step: Step, intent: str, *, recover: bool) -> Options:
-        source, destination, expected, mode = self._inputs(step)
-        job = self.job(intent)
+        try:
+            source, destination, expected, mode = self._inputs(step)
+            job = self.job(intent)
+        except Problem as exc:
+            if recover and exc.reason == Reason.MISSING:
+                raise Problem(Reason.UNAVAILABLE, exc.detail, exc.resource, exc.remedy) from exc
+            raise
         try:
             fields = dict(self.evidence(intent))
+            if not recover:
+                self._verify_snapshot(step, source)
             if recover and not _present(destination.parent):
                 proof = self._no_directory_proof(source, destination, expected, fields)
             else:
@@ -254,11 +311,13 @@ class ImportLibrary:
                     last = now
 
             def record_stage(identity: Stamp) -> None:
+                self._verify_snapshot(step, source)
                 if self._confirm_directory(destination.parent, job) != directory:
                     raise Problem(Reason.CHANGED, "Import directory changed before publication")
                 if mode in {"move", "hard-link"}:
                     self._source_guard(source, expected)
                 self.stage(intent, step, identity, directory)
+                self._verify_snapshot(step, source)
 
             def record_capture(identity: Stamp) -> None:
                 if self._confirm_directory(destination.parent, job) != directory:
@@ -371,6 +430,7 @@ class ImportLibrary:
                     if mode == "move" and _present(source):
                         raise Problem(Reason.CHANGED, "Moved source path was reused")
                     continue
+                self._verify_snapshot(step, source)
                 pending = staging_path(destination, mode) if mode in {"move", "copy"} else None
                 if (
                     progress.state != "unstarted"
@@ -389,7 +449,7 @@ class ImportLibrary:
         try:
             before = _directory(directory)
             observed = tuple(_observed(directory / name, target) for name, target in members)
-            result = discover_imported(directory, members)
+            result = discover_imported(directory, members, pins=self.pins, mtp=self.mtp)
             after = _directory(directory)
             if not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns:
                 raise Problem(Reason.CHANGED, "Imported model directory changed")
@@ -414,13 +474,13 @@ class ImportLibrary:
                 if step.kind == TRANSFER
             )
             if tuple(path for path, _ in steps) != expected:
-                raise Problem(Reason.UNCERTAIN, "GGUF file set differs from the approved import")
+                raise Problem(Reason.UNCERTAIN, "Model file set differs from the approved import")
             for (path, progress), (_, link) in zip(steps, members, strict=True):
                 if progress.state != "succeeded" or _observed(path, link) != read_stamp(
                     dict(progress.outputs).get("stamp")
                 ):
                     raise Problem(
-                        Reason.UNCERTAIN, "Imported GGUF file changed before registration"
+                        Reason.UNCERTAIN, "Imported model file changed before registration"
                     )
         except OSError as exc:
             raise Problem(Reason.UNCERTAIN, "Could not confirm import receipts") from exc

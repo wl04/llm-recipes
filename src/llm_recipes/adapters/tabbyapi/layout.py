@@ -4,26 +4,16 @@ import math
 import re
 from dataclasses import dataclass
 
-from llm_recipes.application.models import Variant
+from llm_recipes.application.models import (
+    SAFETENSORS_SIDECARS,
+    TOKENIZER_FILES,
+    Variant,
+    safetensors_shard_prefix,
+    safetensors_shards_complete,
+)
 from llm_recipes.domain.contracts import Scalar, validate_options
 
 _INDEX = "model.safetensors.index.json"
-_TOKENIZER = {
-    "tokenizer.json",
-    "tokenizer_config.json",
-    "tokenizer.model",
-    "special_tokens_map.json",
-    "chat_template.jinja",
-    "vocab.json",
-    "merges.txt",
-}
-_SUPPORT = {
-    *_TOKENIZER,
-    _INDEX,
-    "config.json",
-    "quantization_config.json",
-    "generation_config.json",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,23 +51,25 @@ def _files(model: Variant) -> bool:
     if any(
         type(item.size) is not int
         or not 0 < item.size < 2**63
-        or not re.fullmatch("[0-9a-f]{64}", item.sha256)
+        or (
+            not re.fullmatch("[0-9a-f]{64}", item.sha256)
+            and (
+                item.sha256
+                or item.name in TOKENIZER_FILES
+                or min(item.device, item.inode, item.changed_ns) <= 0
+            )
+        )
         for item in model.files
     ):
         return False
-    weights = names - _SUPPORT
+    weights = names - SAFETENSORS_SIDECARS
     if not weights or (len(weights) > 1 and _INDEX not in names):
         return False
     for name in weights:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,239}\.safetensors", name):
             return False
-        split = re.fullmatch(r"(.+)-[0-9]{5}-of-[0-9]{5}\.safetensors", name)
-        if split:
-            return weights == {
-                f"{split[1]}-{i:05}-of-{len(weights):05}.safetensors"
-                for i in range(1, len(weights) + 1)
-            }
-    return True
+    prefix = safetensors_shard_prefix(weights)
+    return prefix is None or safetensors_shards_complete(weights, prefix)
 
 
 def _geometry(model: Variant, facts: dict[str, Scalar]) -> Geometry | None:
@@ -105,7 +97,7 @@ def _geometry(model: Variant, facts: dict[str, Scalar]) -> Geometry | None:
     head_dim = number("head_dim") if "head_dim" in facts else hidden // heads
     if not head_dim or any(n % 16 for n in (hidden, intermediate, head_dim)):
         return None
-    tokenizer = tuple(sorted((f.name, f.sha256) for f in model.files if f.name in _TOKENIZER))
+    tokenizer = tuple(sorted((f.name, f.sha256) for f in model.files if f.name in TOKENIZER_FILES))
     return Geometry(
         model.architecture,
         layers,
