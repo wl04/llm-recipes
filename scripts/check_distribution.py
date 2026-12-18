@@ -13,9 +13,6 @@ import zipfile
 from importlib.metadata import version
 from pathlib import Path
 
-from llm_recipes.adapters import radiance, strata, tabbyapi
-from llm_recipes.infrastructure.releases import distribution
-
 ROOT = Path(__file__).resolve().parents[1]
 CACHE_NAMES = frozenset({".mypy_cache", ".pytest_cache", ".ruff_cache", "__pycache__"})
 
@@ -124,6 +121,10 @@ def check_prebuilt(work: Path, kit: Path, trusted: str, expected_version: str) -
     work = work.resolve(strict=True)
     assert not work.is_relative_to(ROOT), "Check directory must be outside the checkout"
     assert not any(work.iterdir()), "Check directory must be empty"
+
+    from llm_recipes.adapters import radiance, strata, tabbyapi
+    from llm_recipes.infrastructure.releases import distribution
+
     candidate = distribution.inspect(kit, trusted)
     assert candidate.version == expected_version, "Unexpected release version"
     wheel = _inventory(kit, expected_version)

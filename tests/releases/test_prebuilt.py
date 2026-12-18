@@ -160,6 +160,7 @@ def test_check_prebuilt_refuses_disabled_assertions_when_imported(tmp_path: Path
             sys.executable,
             "-O",
             "-c",
+            "import sys; sys.modules['llm_recipes'] = None; "
             "from scripts.check_distribution import check_prebuilt; "
             "from pathlib import Path; import sys; "
             "check_prebuilt(Path(sys.argv[1]), Path('/missing'), '', '')",
