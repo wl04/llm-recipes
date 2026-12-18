@@ -73,7 +73,7 @@ GGUF discovery uses the embedded model name when available. The Models list and 
 
 ## Recovery
 
-Select a profile or instance and open **Ctrl+P → Diagnostics**. For a profile, compare the saved GPU, model, enabled assets, runtime, conversions and port with current evidence. For an instance, use the launch snapshot, not the latest profile edit. Check the container, image, mounts, advertised model ID and any managed Pi binding. A mount can still be present when the file contents have changed. Inspect the model, runtime bundle, mounted draft and conversion checks separately. The read-only model listing does not test inference. Retry inspection if access is unavailable; do not assume the resource is gone.
+Select a profile or instance and open **Ctrl+O → Diagnostics**. For a profile, compare the saved GPU, model, enabled assets, runtime, conversions and port with current evidence. For an instance, use the launch snapshot, not the latest profile edit. Check the container, image, mounts, advertised model ID and any managed Pi binding. A mount can still be present when the file contents have changed. Inspect the model, runtime bundle, mounted draft and conversion checks separately. The read-only model listing does not test inference. Retry inspection if access is unavailable; do not assume the resource is gone.
 
 Keep the submission ID and review digest. If admission is unclear, **Check submission** before trying again. Resume an eligible queued Job only after inspecting it. Reconcile uncertain effects against their original resources; never replay them to find out whether they ran. A failed-step retry does not complete steps that never started. See [recovery commands](commands.md#recover-an-interrupted-submission).
 
@@ -100,7 +100,7 @@ The schema 3 launcher requires a fresh store. It refuses to open or upgrade a sc
 
 If an interrupted SQLite write prevents read-only validation, the launcher stops without replaying the rollback journal. Keep the database and journal together for inspection.
 
-If startup cannot validate storage, use **Inspect storage** in the TUI or run `doctor --store` from the trusted bootstrap. For an open launcher, use **Ctrl+P → Diagnostics** with no row selected. Check the paths, observed schema, supported range and remedy. An unknown schema does not prove the store is empty.
+If startup cannot validate storage, use **Inspect storage** in the TUI or run `doctor --store` from the trusted bootstrap. For an open launcher, use **Ctrl+O → Diagnostics** with no row selected. Check the paths, observed schema, supported range and remedy. An unknown schema does not prove the store is empty.
 
 After an interruption, check `launcher status` using the stable entry or the trusted bootstrap. Reopen Jobs and compare the active digest. If the old version remains active, repeat the same compatible upgrade with the original expected digests. If the new one is active, do not resubmit. Stop on unverifiable evidence. Keep incomplete stages and backups for inspection.
 
@@ -108,7 +108,7 @@ Uninstall removes only the verified stable command. It does not uninstall Docker
 
 ## Terminal reference
 
-Start at 120×30. The minimum is 80×24. Below that size, enlarge the terminal to resume. Use Tab and Shift+Tab for focus, arrows to select, Enter for the focused control and Esc for Back. Use `Ctrl+P` for Help while typing and `Ctrl+O` for More. The lower bar shows status and actions for the active view. Check the focus marker and words as well as color. See the [action reference](ui/actions.md) and [navigation diagram](ui/navigation.md).
+Start at 120×30. The minimum is 80×24. Below that size, enlarge the terminal to resume. Use Tab and Shift+Tab for focus, arrows to select, Enter for the focused control and Esc for Back. Press `Ctrl+O` for More where available. In storage recovery, use `Alt+I` to inspect storage. Use `Ctrl+P` for read-only Help while typing. Outside a text field, `?` also opens Help where shown. The lower bar shows status and actions for the active view. A `^` in a shortcut means Ctrl. Check the focus marker and words as well as color. See the [action reference](ui/actions.md) and [navigation diagram](ui/navigation.md).
 
 These examples use synthetic data, not workstation results:
 

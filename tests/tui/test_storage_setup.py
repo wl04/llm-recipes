@@ -6,7 +6,8 @@ from typing import Never
 
 import pytest
 from textual.app import App
-from textual.widgets import Input
+from textual.events import MouseDown, MouseUp
+from textual.widgets import Button, Input, OptionList
 
 from llm_recipes import bootstrap
 from llm_recipes.application.contracts import DataOrigin, StorageRecoveryReport, Workspace
@@ -153,6 +154,78 @@ def test_tui_keeps_draft_through_help_and_resize_and_exits_without_writes(
     assert not host.effects
 
 
+def test_help_treats_question_mark_as_text_only_when_the_storage_field_has_focus(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        proposed = tmp_path / "default"
+        ui = StorageApp(proposed, None, None)
+        async with ui.run_test(size=(80, 24)) as pilot:
+            field = ui.query_one(Input)
+            await pilot.press("f2", "end", "question_mark")
+            draft = f"{proposed}?"
+            assert ui.focused is field
+            assert field.value == draft
+            edit = ui.query_one("#storage-edit", Button)
+            edit.focus()
+            await pilot.pause()
+
+            await pilot.press("question_mark")
+            assert ui.screen.id == "help"
+            choices = ui.screen.query_one(OptionList)
+            choices.highlighted = choices.get_option_index("storage.reset")
+            await pilot.press("enter")
+            assert ui.screen.id == "help"
+            await pilot.press("escape")
+
+            assert edit.has_focus
+            assert field.value == draft
+
+    asyncio.run(exercise())
+
+
+def test_more_preserves_storage_draft_when_resize_interrupts_a_pointer_press(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        proposed = tmp_path / "default"
+        draft = tmp_path / "chosen"
+        ui = StorageApp(proposed, None, None)
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await pilot.press("f2")
+            field = ui.query_one(Input)
+            field.value = str(draft)
+            await pilot.press("ctrl+o")
+            menu = ui.screen.query_one(OptionList)
+            row = menu.get_option_index("storage.reset")
+            x, y = menu.region.x + 2, menu.region.y + row
+
+            # Post driver events because Pilot's split helpers bypass Click synthesis.
+            ui.post_message(MouseDown(None, x, y, 0, 0, 1, False, False, False))
+            await pilot.pause()
+            await pilot.resize_terminal(79, 24)
+            assert ui.screen.id == "guard"
+            await pilot.resize_terminal(80, 24)
+            release = MouseUp(None, x, y, 0, 0, 1, False, False, False)
+            ui.post_message(release)
+            await pilot.pause()
+
+            assert ui.screen.id == "more"
+            assert field.value == str(draft)
+
+            # Simulate queued input: the releases are close at the driver, but the
+            # synthesized Click events are dispatched more than a chain timeout apart.
+            await pilot.pause(ui.CLICK_CHAIN_TIME_THRESHOLD + 0.05)
+            ui.post_message(MouseDown(None, x, y, 0, 0, 1, False, False, False))
+            fresh_release = MouseUp(None, x, y, 0, 0, 1, False, False, False)
+            fresh_release.time = release.time + 0.1
+            ui.post_message(fresh_release)
+            await pilot.pause()
+            assert field.value == str(proposed)
+
+    asyncio.run(exercise())
+
+
 def test_tui_rechecks_changed_location_before_saving_and_allows_correction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: External
 ) -> None:
@@ -209,7 +282,7 @@ def test_quit_preserves_the_pending_storage_inspection_when_dismissed() -> None:
         ui = StorageApp(None, None, None, recovery=Recovery(), blocked=error)
         async with ui.run_test(size=(80, 24)) as pilot:
             try:
-                await pilot.press("ctrl+o")
+                await pilot.press("alt+i")
                 assert await asyncio.to_thread(started.wait, 2)
 
                 await pilot.press("ctrl+q", "escape")
@@ -240,7 +313,7 @@ def test_tui_keeps_recovery_read_only_for_incomplete_store(
         assert isinstance(ui, StorageApp)
         async with ui.run_test(size=(80, 24)) as pilot:
             assert "Inspect storage" in rendered(ui)
-            await pilot.press("ctrl+o")
+            await pilot.press("alt+i")
             await settle(pilot)
             text = rendered(ui)
             assert "Recheck" in text
@@ -302,7 +375,7 @@ def test_tui_saves_the_verified_store_after_settings_publication_fails(
             if pointer:
                 assert await pilot.click("#storage-inspect")
             else:
-                await pilot.press("ctrl+o")
+                await pilot.press("alt+i")
             await settle(pilot)
             assert not settings.exists()
             assert "Recheck" in rendered(ui)
@@ -357,7 +430,7 @@ def test_tui_uses_only_the_verified_registered_location_for_this_session(
                 assert ui.observations.data_origin == DataOrigin.SESSION
                 visits.append(ui.observations.store.identity())
                 return
-            await pilot.press("ctrl+o")
+            await pilot.press("alt+i")
             await settle(pilot)
             assert "Use for this session" in rendered(ui)
             if size == (80, 24):
@@ -399,7 +472,7 @@ def test_tui_rechecks_instead_of_opening_profiles_when_override_appears_during_h
         assert isinstance(ui, StorageApp), "A conflicting file must block the session handoff"
         visits.append("inspection")
         async with ui.run_test(size=(80, 24)) as pilot:
-            await pilot.press("ctrl+o")
+            await pilot.press("alt+i")
             await settle(pilot)
             if entering:
                 assert "Correct the conflicting data path from settings.toml" in rendered(ui)
@@ -433,7 +506,7 @@ def test_tui_leaves_settings_untouched_when_review_is_cancelled_after_resize(
     async def inspect(ui: App[None]) -> None:
         assert isinstance(ui, StorageApp)
         async with ui.run_test(size=size) as pilot:
-            await pilot.press("ctrl+o")
+            await pilot.press("alt+i")
             await settle(pilot)
             await pilot.press("ctrl+d")
             await settle(pilot)
@@ -485,7 +558,7 @@ def test_tui_refuses_to_bypass_conflicting_configuration_on_startup(
     async def inspect(ui: App[None]) -> None:
         assert isinstance(ui, StorageApp)
         async with ui.run_test(size=(80, 24)) as pilot:
-            await pilot.press("ctrl+o")
+            await pilot.press("alt+i")
             await settle(pilot)
             text = rendered(ui)
             assert "Registered data:" in text

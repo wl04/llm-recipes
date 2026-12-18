@@ -10,6 +10,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
+from textual.keys import key_to_character
 from textual.widget import Widget
 from textual.widgets import (
     Button,
@@ -46,12 +47,12 @@ from llm_recipes.tui.components.summary import summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
 from llm_recipes.tui.navigation.dialogs import (
     Dialog,
+    More,
     QuitRequested,
     ResizeGuard,
     Result,
     confirmation_blocked,
     help_options,
-    option,
     undersized,
 )
 from llm_recipes.tui.navigation.quit import QuitDialog
@@ -96,9 +97,11 @@ class LauncherApp(App[None], inherit_bindings=False):
     HORIZONTAL_BREAKPOINTS: list[tuple[int, str]] | None = WIDTHS
     VERTICAL_BREAKPOINTS: list[tuple[int, str]] | None = HEIGHTS
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding(item.binding, f"invoke('{item.id}')", item.label, show=False)
-        for item in (*owned("shell"), lookup("filter.back"))
-        if item.binding and item.binding != "enter"
+        Binding(key, f"invoke_key('{key}')", show=False)
+        for key in dict.fromkeys(
+            key for owner in ("shell", "filter") for item in owned(owner) for key in item.keys
+        )
+        if key != "enter"
     ]
 
     def __init__(
@@ -326,16 +329,33 @@ class LauncherApp(App[None], inherit_bindings=False):
         )
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "invoke_key":
+            key = str(parameters[0])
+            if isinstance(self.focused, Input) and key_to_character(key) is not None:
+                return False
+            item = self.bound_action(key)
+            return self.check_action("invoke", (item.id,)) if item else False
         if action == "invoke":
             item = lookup(str(parameters[0]))
-            if (
-                isinstance(self.focused, Input)
-                and item.owner != "filter"
-                and item.id != "shell.job_recent"
-            ):
+            if item.destination == "more" and not self.bar.layout_result.overflow:
                 return False
             return item.availability(self.context)
         return super().check_action(action, parameters)
+
+    def bound_action(self, key: str) -> Action | None:
+        context = self.context
+        return next(
+            (
+                item
+                for item in owned(context.owner)
+                if key in item.keys and item.availability(context) is not False
+            ),
+            None,
+        )
+
+    def action_invoke_key(self, key: str) -> None:
+        if self.check_action("invoke_key", (key,)) and (item := self.bound_action(key)):
+            self.action_invoke(item.id)
 
     def on_resize(self) -> None:
         self.call_later(self.check_size)
@@ -347,6 +367,8 @@ class LauncherApp(App[None], inherit_bindings=False):
                     self.reads.stop()
                     self.screen.dismiss()
             elif not any(isinstance(screen, ResizeGuard) for screen in self.screen_stack):
+                for button in self.screen.query(ActionButton):
+                    button.pointer_press.cancel()
                 self.reads.stop()
                 self.push_screen(ResizeGuard())
             return
@@ -495,9 +517,12 @@ class LauncherApp(App[None], inherit_bindings=False):
         ):
             self.action_invoke(event.option_id)
 
-    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        row = self.table.selected
-        if event.data_table is self.table and row and event.row_key.value == row.key:
+    def on_inventory_table_activated(self, event: InventoryTable.Activated) -> None:
+        if (
+            event.table is self.table
+            and self.focused is self.table
+            and event.target == self.table.target
+        ):
             if (browser := self.browsing_jobs) and browser.destination is None:
                 if browser.selected_attempt:
                     self.action_invoke("shell.job_check")
@@ -562,7 +587,9 @@ class LauncherApp(App[None], inherit_bindings=False):
         if self.check_action("invoke", (identifier,)) is not True:
             return
         item = lookup(identifier)
-        if item.owner == "filter":
+        if item.destination == "help":
+            self.open_dialog(item)
+        elif item.owner == "filter":
             self.finish_filter(apply=item.command == "apply")
         elif item.destination == "quit":
             self.request_quit()
@@ -806,8 +833,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                 guard=lambda review: guard_preparation(target, review),
             )
         elif item.destination == "more":
-            choices = tuple(option(a, self.context) for a in self.bar.layout_result.overflow)
-            dialog = Dialog("more", choices=choices)
+            dialog = More(self.bar.layout_result.overflow, self.context)
         elif item.destination == "help":
             dialog = Dialog("help", choices=help_options(self.context))
         else:
@@ -851,7 +877,7 @@ class LauncherApp(App[None], inherit_bindings=False):
 
     def restore(self, origin: Origin, result: Result | None) -> None:
         table = self.table
-        if table.scope != origin.source or self.context.owner != "shell":
+        if table.scope != origin.source or self.context.owner not in ("shell", "filter"):
             return
         receipt = result.receipt if result and result.action.id == "review.job" else None
         if receipt and self.commands and origin.target and receipt.store == origin.target.store:
@@ -865,7 +891,14 @@ class LauncherApp(App[None], inherit_bindings=False):
             self.locate = Target(table.snapshot.store, result.value, "")
             table.filter_text = ""
         focus = origin.focus
-        self.set_focus(table if focus and focus.disabled else focus, scroll_visible=False)
+        if focus and focus.is_mounted and focus.display and not focus.disabled:
+            self.set_focus(focus, scroll_visible=False)
+        elif self.context.owner == "filter":
+            self.set_focus(self.filters[table.scope], scroll_visible=False)
+        else:
+            self.focus_inventory()
+        if self.context.owner == "filter":
+            return
         table.scroll_to(y=origin.scroll, animate=False)
         if result and result.action.owner == "shell":
             if not result.action.requires_row or origin.target == table.target:

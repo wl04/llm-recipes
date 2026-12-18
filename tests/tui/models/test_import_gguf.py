@@ -21,7 +21,7 @@ from llm_recipes.tui.navigation.registry import ACTIONS
 from llm_recipes.tui.workspaces.models.import_model import ImportModel
 from tests.models.fixtures import gguf, split_gguf
 from tests.tui.instances.test_managed import settle
-from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 
 
 def setup_import(tmp_path: Path) -> tuple[Launcher, LauncherApp]:
@@ -139,16 +139,22 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
 
             target = screen.query_one(f"#import_gguf-{mode.replace('-', '_')}", ActionButton)
             assert target.item.label == button
-            assert target.region.height == 1
-            assert target.region.right <= size[0]
             if pointer:
-                assert await pilot.click(target)
-            else:
+                assert await click_action(pilot, f"#{target.id}")
+            elif target.display:
                 for _ in range(10):
                     if target.has_focus:
                         break
                     await pilot.press("tab")
                 assert target.has_focus
+                await pilot.press("enter")
+            else:
+                await pilot.press("ctrl+o")
+                options = ui.screen.query_one(OptionList)
+                while options.get_option_at_index(options.highlighted or 0).id != target.item.id:
+                    assert options.highlighted is not None
+                    assert options.highlighted < options.option_count - 1
+                    await pilot.press("down")
                 await pilot.press("enter")
             await wait_for_text(pilot, f"Transfer: {button}")
             assert not backend.jobs.recent()
@@ -714,6 +720,8 @@ def test_import_gguf_does_not_approve_move_from_an_overlay(
                 options.highlighted = options.get_option_index("import_gguf.approve")
                 assert "Approve import" in rendered(ui)
                 await pilot.press("enter")
+                assert ui.screen.id == "help"
+                await pilot.press("escape")
             else:
                 assert "Approve import" not in rendered(ui)
                 await pilot.press("ctrl+s", "escape")

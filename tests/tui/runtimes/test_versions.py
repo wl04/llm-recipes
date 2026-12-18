@@ -21,7 +21,7 @@ from tests.instances.external import External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import install
 from tests.runtimes.test_workspace import release_row, workspace
-from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, click_action, rendered
 
 
 @asynccontextmanager
@@ -102,7 +102,7 @@ def test_build_reviews_exact_bundle_without_models(
             await pilot.press("r")
             check_selected_version(app, release.runtime.bundle)
             if pointer:
-                assert await pilot.click("#versions-build")
+                assert await click_action(pilot, "#versions-build")
             else:
                 await pilot.press("b")
             await pilot.pause()
@@ -139,7 +139,7 @@ def test_build_reviews_packaged_release_from_a_fresh_runtime_list(
             await app.workers.wait_for_complete()
             assert "No profiles" in rendered(app)
             if pointer:
-                assert await pilot.click("#versions-build")
+                assert await click_action(pilot, "#versions-build")
             else:
                 await pilot.press("b")
             await app.workers.wait_for_complete()

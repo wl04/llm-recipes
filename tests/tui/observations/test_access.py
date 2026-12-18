@@ -3,7 +3,6 @@ from contextlib import nullcontext
 from threading import Event
 
 import pytest
-from textual.widgets import OptionList
 
 from llm_recipes.application.contracts import Finding, Workspace
 from llm_recipes.domain.contracts import Reason
@@ -40,17 +39,15 @@ def test_authenticate_retries_only_store_diagnostics_from_palette_after_interrup
             await pilot.press("d", "r", "ctrl+p")
             assert checks.inspections == [("store", "")] * 2
             assert not attempts
-            choices = app.screen.query_one(OptionList)
-            choices.highlighted = choices.get_option_index("diagnostics.authenticate")
-            await pilot.press("enter")
+            await pilot.press("escape", "a")
             assert "Authentication cancelled" in rendered(app)
-            assert len(checks.inspections) == 2
+            assert len(checks.inspections) == 3
             check_bar(app)
 
             await pilot.click("#diagnostics-authenticate")
 
             assert "Accessible" in rendered(app)
-            assert checks.inspections == [("store", "")] * 3
+            assert checks.inspections == [("store", "")] * 4
             assert checks.calls == [Workspace.PROFILES]
             assert attempts == ["challenge"] * 2
 

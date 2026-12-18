@@ -10,6 +10,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
+from textual.keys import key_to_character
 from textual.widgets import Button, Input, Static
 
 from llm_recipes.application.contracts import (
@@ -27,6 +28,7 @@ from .components.inventory import plain
 from .diagnostics.view import storage_path_lines
 from .navigation.dialogs import (
     Dialog,
+    More,
     QuitRequested,
     ResizeGuard,
     Result,
@@ -47,14 +49,15 @@ class StorageApp(App[None], inherit_bindings=False):
         files("llm_recipes").joinpath("tui/styles/shell.tcss").read_text(encoding="utf-8")
         + """
         Screen { align: center middle; }
-        #storage { height: 21; width: 96%; max-width: 90; padding: 1 2; }
+        #storage { height: 21; width: 100%; max-width: 90; padding: 1 2; }
         #storage Input { margin: 1 0; }
         #storage-summary { height: 2; }
     """
     )
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding(item.binding, f"invoke('{item.id}')", item.label, show=False)
+        Binding(key, f"invoke('{item.id}', '{key}')", item.label, show=False)
         for item in STORAGE_ACTIONS
+        for key in item.keys
     ]
 
     def __init__(
@@ -127,6 +130,8 @@ class StorageApp(App[None], inherit_bindings=False):
                 if confirmation_blocked(self.size):
                     self.screen.dismiss()
             elif not self.saving and not any(isinstance(s, ResizeGuard) for s in self.screen_stack):
+                for button in self.screen.query(ActionButton):
+                    button.pointer_press.cancel()
                 self.push_screen(ResizeGuard())
             return
         if isinstance(self.screen, QuitDialog) and self.screen.compact:
@@ -184,9 +189,7 @@ class StorageApp(App[None], inherit_bindings=False):
                 )
             )
             self.details.update(Text(f"Storage: {path}\nSpace measured at: {result.ancestor}"))
-            self.bar.present(
-                Context("storage"), "Ctrl+S: Initialize   F2: Edit   Ctrl+P: Help   Esc: Cancel"
-            )
+            self.bar.present(Context("storage"), "Storage location verified")
 
         self.reads.start(lambda: preview(path), present)
 
@@ -364,16 +367,23 @@ class StorageApp(App[None], inherit_bindings=False):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "invoke" and parameters:
+            identifier, *keys = parameters
+            if (
+                keys
+                and isinstance(self.focused, Input)
+                and key_to_character(str(keys[0])) is not None
+            ):
+                return False
             return (
                 not self.saving
                 and len(self.screen_stack) == 1
                 and not undersized(self.size)
-                and lookup(str(parameters[0])).availability(self.bar.context) is True
+                and lookup(str(identifier)).availability(self.bar.context) is True
             )
         return super().check_action(action, parameters)
 
-    def action_invoke(self, identifier: str) -> None:
-        if self.check_action("invoke", (identifier,)) is not True:
+    def action_invoke(self, identifier: str, key: str = "") -> None:
+        if self.check_action("invoke", (identifier, key)) is not True:
             return
         item = lookup(identifier)
         if item.command == "cancel":
@@ -390,6 +400,9 @@ class StorageApp(App[None], inherit_bindings=False):
             self.request_quit()
         elif item.destination == "help":
             self.push_screen(Dialog("help", choices=help_options(self.bar.context)), self.restore)
+        elif item.destination == "more":
+            if overflow := self.bar.layout_result.overflow:
+                self.push_screen(More(overflow, self.bar.context), self.restore)
         elif self.recovering:
             self.recovery_action(item.command)
         elif (

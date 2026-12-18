@@ -44,29 +44,31 @@ flowchart LR
     v_runtimes["Runtimes"]
     v_storage["Storage"]
     v_versions["Versions"]
-    v_artifacts -->|"? Help"| v_help
+    v_artifacts -->|"Help"| v_help
     v_artifacts -->|"More…"| v_more
     v_artifacts -->|"New profile…"| v_editor
     v_artifacts -->|"Review repair…"| v_discover
     v_artifacts -->|"Choose variant…"| v_picker
-    v_benchmark -->|"? Help"| v_help
+    v_benchmark -->|"Help"| v_help
     v_benchmark -->|"Review tool install…"| v_review
     v_benchmark -->|"More…"| v_more
     v_benchmark -->|"Review benchmark…"| v_review
-    v_bundle -->|"? Help"| v_help
+    v_bundle -->|"Help"| v_help
     v_bundle -->|"More…"| v_more
     v_bundle -->|"Review bundle…"| v_review
-    v_connect -->|"? Help"| v_help
+    v_connect -->|"Help"| v_help
+    v_connect -->|"More…"| v_more
     v_connect -->|"Configure Pi…"| v_review
-    v_diagnostics -->|"? Help"| v_help
+    v_diagnostics -->|"Help"| v_help
+    v_diagnostics -->|"More…"| v_more
     v_discover -->|"Review download…"| v_review
-    v_discover -->|"? Help"| v_help
+    v_discover -->|"Help"| v_help
     v_discover -->|"More…"| v_more
-    v_duplicate -->|"? Help"| v_help
+    v_duplicate -->|"Help"| v_help
     v_duplicate -->|"More…"| v_more
     v_editor -->|"Device…"| v_picker
     v_editor -->|"Draft model…"| v_picker
-    v_editor -->|"? Help"| v_help
+    v_editor -->|"Help"| v_help
     v_editor -->|"Import Model"| v_import_gguf
     v_editor -->|"Install runtime…"| v_bundle
     v_editor -->|"Model…"| v_picker
@@ -76,42 +78,48 @@ flowchart LR
     v_editor -->|"Quit…"| v_quit
     v_editor -->|"Compare variants…"| v_picker
     v_editor -->|"Runtime…"| v_picker
-    v_endpoints -->|"? Help"| v_help
+    v_endpoints -->|"Help"| v_help
+    v_endpoints -->|"More…"| v_more
     v_endpoints -->|"Rebind…"| v_picker
     v_endpoints -->|"Reconcile…"| v_review
     v_endpoints -->|"Release endpoint…"| v_review
-    v_export -->|"? Help"| v_help
+    v_export -->|"Help"| v_help
     v_export -->|"More…"| v_more
+    v_filter -->|"Help"| v_help
     v_guard -->|"Quit…"| v_quit
-    v_import_gguf -->|"? Help"| v_help
+    v_import_gguf -->|"Help"| v_help
     v_import_gguf -->|"View job"| v_job
     v_import_gguf -->|"More…"| v_more
     v_import_gguf -->|"Quit…"| v_quit
     v_job -->|"Cancel job…"| v_cancel
-    v_job -->|"? Help"| v_help
+    v_job -->|"Help"| v_help
     v_job -->|"View instance"| v_logs
+    v_job -->|"More…"| v_more
+    v_job -->|"Quit…"| v_quit
     v_job -->|"Reconcile…"| v_reconcile
     v_job -->|"Results…"| v_results
     v_job -->|"Review failed…"| v_review
-    v_logs -->|"? Help"| v_help
-    v_manage -->|"? Help"| v_help
+    v_logs -->|"Help"| v_help
+    v_logs -->|"More…"| v_more
+    v_manage -->|"Help"| v_help
     v_manage -->|"More…"| v_more
     v_manage -->|"Review selection…"| v_review
-    v_monitor -->|"? Help"| v_help
+    v_monitor -->|"Help"| v_help
     v_monitor -->|"More…"| v_more
     v_picker -->|"Choose"| v_review
-    v_portable -->|"? Help"| v_help
+    v_portable -->|"Help"| v_help
     v_portable -->|"More…"| v_more
     v_portable -->|"Open draft"| v_editor
-    v_remove -->|"? Help"| v_help
+    v_remove -->|"Help"| v_help
     v_remove -->|"More…"| v_more
-    v_rename -->|"? Help"| v_help
+    v_rename -->|"Help"| v_help
     v_rename -->|"More…"| v_more
-    v_results -->|"? Help"| v_help
+    v_results -->|"Help"| v_help
     v_results -->|"More…"| v_more
     v_results -->|"Choose report…"| v_picker
-    v_review -->|"? Help"| v_help
+    v_review -->|"Help"| v_help
     v_review -->|"View job"| v_job
+    v_review -->|"More…"| v_more
     v_models -->|"Download…"| v_discover
     v_shell -->|"Benchmark…"| v_benchmark
     v_runtimes -->|"Build only…"| v_picker
@@ -123,7 +131,7 @@ flowchart LR
     v_instances -->|"Manage endpoints…"| v_endpoints
     v_profiles -->|"Export profile…"| v_export
     v_shell -->|"Filter…"| v_filter
-    v_shell -->|"? Help"| v_help
+    v_shell -->|"Help"| v_help
     v_profiles -->|"Import profile…"| v_portable
     v_shell -->|"Import Model"| v_import_gguf
     v_shell -->|"Install runtime…"| v_bundle
@@ -153,11 +161,12 @@ flowchart LR
     v_storage -->|"Continue to Profiles"| v_profiles
     v_storage -->|"Help"| v_help
     v_storage -->|"Initialize"| v_profiles
+    v_storage -->|"More…"| v_more
     v_storage -->|"Quit…"| v_quit
     v_storage -->|"Use for this session"| v_profiles
     v_versions -->|"Build only…"| v_review
     v_versions -->|"Build and verify…"| v_review
-    v_versions -->|"? Help"| v_help
+    v_versions -->|"Help"| v_help
     v_versions -->|"Install…"| v_review
     v_versions -->|"More…"| v_more
     v_versions -->|"Choose version…"| v_picker
@@ -193,6 +202,7 @@ flowchart LR
 | cancel | resize | guard |
 | connect | connect.back | instances |
 | connect | connect.help | help |
+| connect | connect.more | more |
 | connect | connect.pi | review |
 | connect | resize | guard |
 | details | details.back | instances |
@@ -207,6 +217,7 @@ flowchart LR
 | diagnostics | diagnostics.back | profiles |
 | diagnostics | diagnostics.back | runtimes |
 | diagnostics | diagnostics.help | help |
+| diagnostics | diagnostics.more | more |
 | diagnostics | resize | guard |
 | discover | discover.back | artifacts |
 | discover | discover.back | models |
@@ -236,6 +247,7 @@ flowchart LR
 | editor | resize | guard |
 | endpoints | endpoints.back | instances |
 | endpoints | endpoints.help | help |
+| endpoints | endpoints.more | more |
 | endpoints | endpoints.rebind | picker |
 | endpoints | endpoints.reconcile | review |
 | endpoints | endpoints.release | review |
@@ -254,6 +266,7 @@ flowchart LR
 | filter | filter.back | models |
 | filter | filter.back | profiles |
 | filter | filter.back | runtimes |
+| filter | filter.help | help |
 | filter | resize | guard |
 | guard | guard.quit | quit |
 | guard | restore | artifacts |
@@ -301,6 +314,7 @@ flowchart LR
 | help | help.back | editor |
 | help | help.back | endpoints |
 | help | help.back | export |
+| help | help.back | filter |
 | help | help.back | import_gguf |
 | help | help.back | instances |
 | help | help.back | job |
@@ -363,6 +377,8 @@ flowchart LR
 | job | job.cancel | cancel |
 | job | job.help | help |
 | job | job.instance | logs |
+| job | job.more | more |
+| job | job.quit | quit |
 | job | job.reconcile | reconcile |
 | job | job.results | results |
 | job | job.retry_failed | review |
@@ -385,6 +401,7 @@ flowchart LR
 | logs | logs.back | instances |
 | logs | logs.back | job |
 | logs | logs.help | help |
+| logs | logs.more | more |
 | logs | resize | guard |
 | manage | manage.back | jobs |
 | manage | manage.help | help |
@@ -414,13 +431,18 @@ flowchart LR
 | more | more.back | artifacts |
 | more | more.back | benchmark |
 | more | more.back | bundle |
+| more | more.back | connect |
+| more | more.back | diagnostics |
 | more | more.back | discover |
 | more | more.back | duplicate |
 | more | more.back | editor |
+| more | more.back | endpoints |
 | more | more.back | export |
 | more | more.back | import_gguf |
 | more | more.back | instances |
+| more | more.back | job |
 | more | more.back | jobs |
+| more | more.back | logs |
 | more | more.back | manage |
 | more | more.back | models |
 | more | more.back | monitor |
@@ -429,7 +451,9 @@ flowchart LR
 | more | more.back | remove |
 | more | more.back | rename |
 | more | more.back | results |
+| more | more.back | review |
 | more | more.back | runtimes |
+| more | more.back | storage |
 | more | more.back | versions |
 | more | resize | guard |
 | picker | picker.back | artifacts |
@@ -473,6 +497,7 @@ flowchart LR
 | quit | quit.back | guard |
 | quit | quit.back | import_gguf |
 | quit | quit.back | instances |
+| quit | quit.back | job |
 | quit | quit.back | jobs |
 | quit | quit.back | models |
 | quit | quit.back | profiles |
@@ -510,6 +535,7 @@ flowchart LR
 | review | review.back | versions |
 | review | review.help | help |
 | review | review.job | job |
+| review | review.more | more |
 | runtimes | resize | guard |
 | runtimes | shell.build | picker |
 | runtimes | shell.details | details |
@@ -529,6 +555,7 @@ flowchart LR
 | storage | storage.continue | profiles |
 | storage | storage.help | help |
 | storage | storage.initialize | profiles |
+| storage | storage.more | more |
 | storage | storage.quit | quit |
 | storage | storage.session | profiles |
 | versions | resize | guard |

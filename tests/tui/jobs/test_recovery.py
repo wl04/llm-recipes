@@ -115,10 +115,8 @@ def test_resume_requires_a_separate_authentication_and_run_for_the_same_job(
             auth_button = app.screen.query_one("#job-reauthenticate")
             if outcome == "already-claimed":
                 await pilot.press("question_mark")
-                choices = app.screen.query_one(OptionList)
-                choices.highlighted = choices.get_option_index("job.reauthenticate")
                 claim()
-                await pilot.press("enter")
+                await pilot.press("escape", "g")
             elif outcome == "resume":
                 assert await pilot.click("#job-reauthenticate")
             else:
@@ -217,6 +215,17 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
                 await pilot.press("alt+5", "enter", "x", "x")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
                 assert "Keep the launcher open" in rendered(app)
+                await pilot.press("ctrl+o")
+                more = app.screen.query_one(OptionList)
+                assert "Disabled: This Job is already running" in rendered(app)
+                assert "Disabled: Wait for the in-session Job" in rendered(app)
+                more.highlighted = more.get_option_index("job.run_here")
+                await pilot.press("enter")
+                assert app.screen.id == "more"
+                assert await pilot.click(more, offset=(2, more.get_option_index("job.quit")))
+                assert app.screen.id == "more"
+                assert jobs.commands == [("resume", "job1", 7)]
+                await pilot.press("escape")
                 await pilot.resize_terminal(79, 24)
                 await pilot.press("x", "ctrl+q")
                 assert app.screen.id == "compact-quit"
@@ -253,9 +262,11 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
                     await pilot.resize_terminal(80, 24)
                 else:
                     await pilot.press("enter")
+
                 await wait_until(
                     pilot, lambda: "Stop not confirmed" in rendered(app), "uncertain result"
                 )
+                await pilot.press("ctrl+o")
                 assert "Reconcile" in rendered(app)
                 assert "Run in this session" not in rendered(app)
             finally:
@@ -300,17 +311,13 @@ def test_resume_names_exact_upstream_step_and_blocks_offline_launch() -> None:
     asyncio.run(run())
 
 
-def test_resume_shows_external_claim_when_revision_changes_during_palette() -> None:
+def test_resume_shows_external_claim_when_revision_changes_during_more() -> None:
     async def run() -> None:
         jobs = Jobs()
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "ctrl+p")
-            choices = app.screen.query_one(OptionList)
-            choices.highlighted = choices.get_option_index("shell.job")
-            await pilot.press("enter", "question_mark")
-            choices = app.screen.query_one(OptionList)
-            choices.highlighted = choices.get_option_index("job.resume_queued")
+            await pilot.press("alt+5", "enter", "ctrl+o")
+            assert app.screen.id == "more"
             jobs.job = replace(
                 jobs.job,
                 state=JobState.RUNNING,
@@ -319,7 +326,7 @@ def test_resume_shows_external_claim_when_revision_changes_during_palette() -> N
                 progress=(Progress("running", "External claim"),),
             )
 
-            await pilot.press("enter")
+            await pilot.press("escape", "u")
 
             assert "External claim" in rendered(app)
             assert "Resume queued job" not in rendered(app)
@@ -327,6 +334,47 @@ def test_resume_shows_external_claim_when_revision_changes_during_palette() -> N
             check_bar(app)
 
     asyncio.run(run())
+
+
+def test_more_enables_quit_and_removes_cancel_when_the_worker_finishes() -> None:
+    jobs = Jobs()
+    build = Step("build", "image", access=("docker",))
+    jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
+    finish = Event()
+
+    def run_here(expected: Job) -> Job:
+        jobs.resume(expected.id, expected.revision)
+        assert finish.wait(10)
+        jobs.job = replace(jobs.job, state=JobState.SUCCEEDED, revision=9, actions=())
+        return jobs.job
+
+    async def exercise() -> None:
+        app = LauncherApp(jobs, operations=jobs, run_here=run_here)
+        async with app.run_test(size=(80, 24)) as pilot:
+            try:
+                await pilot.press("alt+5", "enter", "x")
+                await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
+                await pilot.press("ctrl+o")
+                assert "Cancel job" in rendered(app)
+                assert "Disabled: Wait for the in-session Job" in rendered(app)
+
+                finish.set()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                assert app.screen.id == "more"
+                assert "Cancel job" not in rendered(app)
+                assert "Disabled: Wait for the in-session Job" not in rendered(app)
+                menu = app.screen.query_one(OptionList)
+                menu.highlighted = menu.get_option_index("job.quit")
+                await pilot.press("enter")
+                assert app.screen.id == "quit"
+                assert app.screen.query_one("#quit-confirm").display
+                assert jobs.commands == [("resume", "job1", 7)]
+            finally:
+                finish.set()
+
+    asyncio.run(exercise())
 
 
 def test_cancel_rejects_lost_revision_when_confirmation_resizes() -> None:
@@ -347,6 +395,7 @@ def test_cancel_rejects_lost_revision_when_confirmation_resizes() -> None:
 
             assert not jobs.commands
             assert "Effects uncertain" in rendered(app)
+            await pilot.press("ctrl+o")
             assert "Reconcile…" in rendered(app)
             assert "Cancel job" not in rendered(app)
 

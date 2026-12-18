@@ -4,12 +4,13 @@ from xml.etree import ElementTree
 import pytest
 from rich.cells import cell_len
 from textual.app import App
-from textual.widgets import DataTable, Input, TabbedContent
+from textual.pilot import Pilot
+from textual.widgets import DataTable, Input, OptionList, TabbedContent
 
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
-from llm_recipes.tui.navigation.registry import lookup
+from llm_recipes.tui.navigation.registry import Placement, lookup
 from tests.contracts.test_interfaces import Inventory
 
 PRINCIPAL = [(120, 30), (80, 24)]
@@ -48,12 +49,29 @@ def check_bar(app: App[None], *, snapshot: str | None = None) -> str:
     for button in bar.buttons:
         if button.display:
             assert button.region.height == 1
-            assert button.content_size.width >= cell_len(button.item.label) + 2
+            assert button.content_size.width >= cell_len(button.item.caption) + 2
             assert bar.content_region.contains_region(button.region)
             x, y = button.region.center
             assert app.get_widget_at(int(x), int(y))[0] is button
-            assert button.item.label in screen
+            assert button.item.caption in screen
     return screen
+
+
+async def click_action(pilot: Pilot[None], selector: str) -> bool:
+    screen = pilot.app.screen
+    button = screen.query_one(selector, ActionButton)
+    if button.display:
+        return await pilot.click(button)
+
+    bar = screen.query_one(ActionBar)
+    assert button.item in bar.layout_result.overflow
+    more = next(button for button in bar.buttons if button.item.placement == Placement.MORE)
+    assert await pilot.click(more)
+    menu = pilot.app.screen.query_one(OptionList)
+    index = menu.get_option_index(button.item.id)
+    menu.highlighted = index
+    await pilot.pause()
+    return await pilot.click(menu, offset=(2, index - int(menu.scroll_y)))
 
 
 @pytest.mark.layout

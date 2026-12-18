@@ -190,9 +190,9 @@ def test_render_exposes_untrusted_diagnostics_and_focus_without_color(
             await pilot.press("r")
             assert "Offline / Blocked" in check_bar(app)
             await pilot.click(app.table, offset=(3, 2))
-            await pilot.click(app.table, offset=(3, 2))
+            await pilot.press("enter")
             assert "exact" in rendered(app)
             await pilot.press("escape", "ctrl+q")
-            assert "> Back" in check_bar(app)
+            assert "> Esc Back" in check_bar(app)
 
     asyncio.run(run())

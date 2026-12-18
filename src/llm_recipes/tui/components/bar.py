@@ -4,8 +4,10 @@ from dataclasses import dataclass
 
 from rich.cells import cell_len
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.geometry import Offset
 from textual.widgets import Button, Static
 
 from llm_recipes.tui.navigation.registry import Action, Context, Placement, owned
@@ -18,35 +20,93 @@ class Layout:
     blocked: bool = False
 
 
+BAR_ORDER = (Placement.BACK, Placement.PRIMARY, Placement.SECONDARY, Placement.MORE, Placement.HINT)
+
+
 def button_width(item: Action) -> int:
-    return cell_len(item.label) + 4  # Focus marker and one cell of padding on each side.
+    return cell_len(item.caption) + 4  # Focus marker and Button's two text cells.
 
 
-def arrange(actions: tuple[Action, ...], width: int) -> Layout:
-    visible = [item for item in actions if item.placement != Placement.OVERFLOW]
-    for placement in (Placement.HINT, Placement.SECONDARY):
-        for item in reversed(visible.copy()):
-            if sum(map(button_width, visible)) <= width:
-                break
-            if item.placement == placement:
-                visible.remove(item)
-    if sum(map(button_width, visible)) > width:
-        return Layout(tuple(item for item in actions if item.placement == Placement.BACK), (), True)
+def arrange(
+    actions: tuple[Action, ...], width: int, *, unavailable: tuple[str, ...] = ()
+) -> Layout:
+    has_more = any(item.placement == Placement.MORE for item in actions)
+    visible = [
+        item
+        for item in actions
+        if item.placement != Placement.OVERFLOW and (not has_more or item.id not in unavailable)
+    ]
+    cells = sum(map(button_width, visible))
+    if has_more:
+        for placement in (Placement.SECONDARY, Placement.HINT):
+            for item in reversed(visible.copy()):
+                if cells <= width:
+                    break
+                if item.placement == placement:
+                    visible.remove(item)
+                    cells -= button_width(item)
+    if cells > width:
+        back = tuple(
+            item
+            for item in actions
+            if item.placement == Placement.BACK and button_width(item) <= width
+        )
+        return Layout(back, (), True)
     return Layout(tuple(visible), tuple(item for item in actions if item not in visible))
+
+
+class PointerPress:
+    def __init__(self) -> None:
+        self._pressed = False
+        self._interrupted = False
+        self._stale_release: tuple[Offset, int] | None = None
+
+    def start(self) -> None:
+        self._pressed = True
+        self._interrupted = False
+
+    def cancel(self) -> None:
+        self._interrupted |= self._pressed
+        self._pressed = False
+        self._stale_release = None
+
+    def filter_click(self, event: events.Click) -> None:
+        offset, link = event.screen_offset, event.chain
+        starts_chain = link == 1 or self._stale_release == (offset, link - 1)
+        if not self._pressed or not starts_chain:
+            event.prevent_default()
+            event.stop()
+        # Textual counts a cancelled release. Use its chain, not the time when
+        # the forwarded Click was constructed.
+        self._stale_release = (offset, link) if self._interrupted and starts_chain else None
+        self._pressed = self._interrupted = False
 
 
 class ActionButton(Button):
     def __init__(self, item: Action) -> None:
         super().__init__(id=item.id.replace(".", "-"), compact=True, flat=True)
         self.item = item
+        self.pointer_press = PointerPress()
         self.styles.width = button_width(item)
         self.on_blur()
 
+    def on_mouse_down(self) -> None:
+        self.pointer_press.start()
+
+    def on_click(self, event: events.Click) -> None:
+        self.pointer_press.filter_click(event)
+
+    def on_resize(self) -> None:
+        self.pointer_press.cancel()
+
+    def on_leave(self) -> None:
+        self.pointer_press.cancel()
+
     def on_focus(self) -> None:
-        self.label = Text(f"> {self.item.label}")
+        self.label = Text(f"> {self.item.caption}")
 
     def on_blur(self) -> None:
-        self.label = Text(f"  {self.item.label}")
+        self.label = Text(f"  {self.item.caption}")
 
 
 class ActionBar(Vertical):
@@ -55,9 +115,10 @@ class ActionBar(Vertical):
         self.context = Context(owner)
         self.actions = tuple(
             item
+            for placement in (*BAR_ORDER, Placement.OVERFLOW)
             for view in (owner, *alternate_owners)
             for item in owned(view)
-            if item.placement not in (Placement.HELP, Placement.TAB)
+            if item.placement == placement
         )
         self.layout_result = Layout((), ())
         self.status = Static("", classes="status")
@@ -78,19 +139,36 @@ class ActionBar(Vertical):
         self.context = context
         self.message = message
         self.status.set_classes(f"status {tone}")
-        self.on_resize()
+        self.update_layout()
 
     def on_resize(self) -> None:
+        for button in self.buttons:
+            button.pointer_press.cancel()
+        self.update_layout()
+
+    def update_layout(self) -> None:
         applicable = tuple(
             item
             for item in self.actions
             if item.id not in self.context.inline_actions
             and item.availability(self.context) is not False
         )
-        self.layout_result = arrange(applicable, self.row.content_size.width)
+        self.layout_result = arrange(
+            applicable,
+            self.row.content_size.width,
+            unavailable=tuple(key for key, _ in self.context.disabled_reasons),
+        )
         for button in self.buttons:
             button.display = button.item in self.layout_result.visible
             button.disabled = button.item.availability(self.context) is not True
             button.tooltip = Text(reason) if (reason := button.item.reason(self.context)) else None
-        message = "Resize to continue" if self.layout_result.blocked else self.message
+        reason = next(
+            (
+                button.item.reason(self.context)
+                for button in self.buttons
+                if button.display and button.disabled and button.item.placement == Placement.PRIMARY
+            ),
+            "",
+        )
+        message = "Resize to continue" if self.layout_result.blocked else self.message or reason
         self.status.update(Text(message, no_wrap=True, overflow="ellipsis"))

@@ -17,7 +17,7 @@ from tests.models.fixtures import gguf
 from tests.models.import_fixture import cached_manifest
 from tests.tui.instances.test_managed import settle
 from tests.tui.models.test_discover import setup_models
-from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_until
 
 
@@ -124,7 +124,7 @@ def test_artifacts_returns_to_exact_chosen_variant_after_new_profile(
             assert target.key in str(dialog.body.content)
             assert "F32" in check_bar(ui)
             if pointer:
-                assert await pilot.click("#artifacts-new")
+                assert await click_action(pilot, "#artifacts-new")
             else:
                 await pilot.press("n")
             await settle(pilot)

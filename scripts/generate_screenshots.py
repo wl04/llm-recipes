@@ -268,7 +268,7 @@ async def capture(root: Path) -> dict[str, bytes]:
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.press("alt+5", "enter")
             await settle(pilot, wait_for_idle=True)
-            images["running-job"] = screenshot(app, "Elapsed: 125s", "Building image", "Cancel")
+            images["running-job"] = screenshot(app, "Elapsed: 125s", "Building image", "More…")
     app = LauncherApp(services, instances=services)
     app.theme = "textual-light"
     async with app.run_test(size=(80, 24)) as pilot:

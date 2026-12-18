@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from rich.text import Text
+from textual.message import Message
 from textual.widgets import DataTable
 
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
@@ -36,6 +37,12 @@ class Target:
 
 
 class InventoryTable(DataTable[Text]):
+    class Activated(Message):
+        def __init__(self, table: InventoryTable, target: Target) -> None:
+            super().__init__()
+            self.table = table
+            self.target = target
+
     def __init__(self, scope: Workspace, *, subject: str = "") -> None:
         super().__init__(id=f"{subject or scope}-table", cursor_type="row")
         self.scope = scope
@@ -119,6 +126,10 @@ class InventoryTable(DataTable[Text]):
                 index = match
         visible = (None, *rows) if self.missing and rows else rows
         self.populate(visible, index)
+
+    def action_select_cursor(self) -> None:
+        if self.show_cursor and self.selected and (target := self.target):
+            self.post_message(self.Activated(self, target))
 
     def on_resize(self) -> None:
         if self.size.width:

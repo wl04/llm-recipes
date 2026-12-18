@@ -9,6 +9,7 @@ from textual.widgets import Input
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.components.bar import ActionButton
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.models import Discover
 from tests.instances.external import External, Hardware
@@ -18,7 +19,7 @@ from tests.models.test_downloads import Transfer
 from tests.tui.instances.test_managed import settle
 from tests.tui.models.test_discover import discovery
 from tests.tui.profiles.test_editor import ui
-from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 
 
 @pytest.fixture
@@ -66,11 +67,12 @@ def test_pin_projector_saves_only_inspected_metadata_on_explicit_action(
             dialog = await inspect_manifest(backend, app, pilot, source)
             assert PIN.sha256 in str(dialog.body.content)
             assert backend.editor().choices("projector") == choices
-            assert "Save projector pin" in rendered(app)
+            pin_button = dialog.query_one("#discover-pin", ActionButton)
+            assert pin_button.display or pin_button.item in dialog.bar.layout_result.overflow
             check_bar(app)
 
             if pointer:
-                assert await pilot.click("#discover-pin")
+                assert await click_action(pilot, "#discover-pin")
             else:
                 await pilot.press("ctrl+k")
             await settle(pilot)
