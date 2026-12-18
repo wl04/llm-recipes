@@ -60,7 +60,7 @@ class QuitDialog(Dialog):
         reads: Reads,
         store: str = "",
         jobs: Callable[[], Snapshot] | None = None,
-        blocked: Callable[[], bool] | None = None,
+        blocker: Callable[[], str] | None = None,
     ) -> None:
         super().__init__("quit", screen_id="compact-quit" if compact else "quit")
         self.compact = compact
@@ -68,7 +68,7 @@ class QuitDialog(Dialog):
         self.reads = reads
         self.store = store
         self.jobs = jobs
-        self.blocked = blocked
+        self.blocker = blocker
         self.effects: Effects | None = None
         self.notice = ""
         self.description = ""
@@ -87,8 +87,8 @@ class QuitDialog(Dialog):
         previous, self.effects = self.effects, None
         size = self.app.size
         self.set_focus(self.bar.buttons[0], scroll_visible=False)
-        if self.blocked and self.blocked():
-            self.refuse()
+        if self.blocker and (reason := self.blocker()):
+            self.refuse(reason)
             return
         self.description = "Checking jobs…"
         self.present_bar()
@@ -96,8 +96,8 @@ class QuitDialog(Dialog):
         def apply(snapshot: Snapshot | Problem | None) -> None:
             if self.app.screen is not self:
                 return
-            if self.blocked and self.blocked():
-                self.refuse()
+            if self.blocker and (reason := self.blocker()):
+                self.refuse(reason)
                 return
             jobs = unfinished(snapshot, self.store) if snapshot else None
             self.effects = Effects(self.edits(), jobs)
@@ -115,9 +115,9 @@ class QuitDialog(Dialog):
         else:
             apply(None)
 
-    def refuse(self) -> None:
+    def refuse(self, reason: str) -> None:
         self.effects = None
-        self.description = "Keep the launcher open while the job runs. Go Back and check Jobs."
+        self.description = reason
         self.notice = "Using this session"
         self.present_bar()
 
@@ -140,9 +140,8 @@ class QuitDialog(Dialog):
         if item.command == "back":
             if self.jobs and self.store:
                 self.reads.stop()
+            self.dismiss()
             if not self.compact and undersized(self.app.size):
                 self.app.push_screen(ResizeGuard())
-            else:
-                self.dismiss()
         elif item.command == "exit" and self.effects and self.fits():
             self.review(confirm=True)

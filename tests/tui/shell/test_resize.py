@@ -1,8 +1,11 @@
 import asyncio
 from threading import Event
 
+import pytest
+
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.storage import StorageApp
 from tests.tui.shell.test_shell import Catalog, check_bar, rendered
 
 
@@ -95,6 +98,28 @@ def test_quit_keeps_safe_confirmation_when_guard_covers_existing_quit() -> None:
             assert app.is_running
             await pilot.press("escape")
             assert len(app.screen_stack) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("storage", [False, True])
+def test_quit_back_dismisses_confirmation_before_restoring_size(storage: bool) -> None:
+    async def run() -> None:
+        app = StorageApp(None, None, None) if storage else LauncherApp(Catalog())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            origin = app.screen
+            await pilot.press("ctrl+q")
+            await pilot.resize_terminal(60, 20)
+            await pilot.press("ctrl+q")
+            assert app.screen.id == "quit"
+
+            await pilot.press("escape")
+            assert app.screen.id == "guard"
+            await pilot.resize_terminal(80, 24)
+
+            assert app.screen is origin
+            assert app.is_running
 
     asyncio.run(run())
 

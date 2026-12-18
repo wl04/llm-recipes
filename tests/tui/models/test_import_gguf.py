@@ -783,6 +783,51 @@ def test_import_gguf_presents_the_original_job_when_reopened_during_approval(
     asyncio.run(exercise())
 
 
+def test_quit_refuses_exit_while_import_admission_is_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    path = tmp_path / "tiny.gguf"
+    path.write_bytes(gguf("tiny"))
+    approve = Controls.approve
+    started, release = Event(), Event()
+    submissions: list[str] = []
+
+    def approve_later(controls: Controls, review: Review, submission_id: str) -> Receipt | Review:
+        submissions.append(submission_id)
+        started.set()
+        assert release.wait(5)
+        return approve(controls, review, submission_id)
+
+    monkeypatch.setattr(Controls, "approve", approve_later)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=PRINCIPAL[0]) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+2", "alt+i")
+            ui.screen.query_one(Input).value = str(path)
+            await wait_for_text(pilot, "Review import")
+            try:
+                assert await pilot.click("#import_gguf-approve")
+                assert await asyncio.to_thread(started.wait, 2)
+
+                await pilot.press("ctrl+q")
+                await wait_for_text(pilot, "Close the launcher?")
+                assert "submission is in progress" in rendered(ui)
+                assert not ui.screen.query_one("#quit-confirm").display
+                assert not backend.jobs.recent()
+                await pilot.press("escape")
+            finally:
+                release.set()
+
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+            assert job.id in rendered(ui)
+            assert len(submissions) == 1
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("from_detail", [False, True])
 def test_import_gguf_shows_the_original_disposition_when_finished_job_history_is_cleared(
     tmp_path: Path, from_detail: bool
