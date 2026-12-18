@@ -83,6 +83,15 @@ def test_render_rejects_ambiguous_or_clipped_screens_with_context(
         render(sheet, 80, 24)
 
 
+def test_matrix_reports_partial_coverage_without_a_design_gate(preview: Path) -> None:
+    packet = json.loads((preview / "matrix.json").read_text())
+    matrix = (preview / "matrix.html").read_text()
+
+    assert packet["status"] == "Implementation baseline"
+    assert "Partial" in matrix
+    assert "Resolve missing MVP states before design approval" not in matrix
+
+
 def test_gallery_orders_foundation_screens_by_feature_without_duplicate_pins(preview: Path) -> None:
     gallery = (preview / "index.html").read_text()
     packet = json.loads((preview / "matrix.json").read_text())

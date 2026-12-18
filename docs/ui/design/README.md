@@ -24,11 +24,11 @@ Add `--export` to the same command to render `overview.png` with `google-chrome`
 
 Both MVP journeys require the redesigned interface: complete a coding task with a local agent and run BetterBench on the same service. The matrix distinguishes application capabilities from proposed controls. A feature on the MVP route can also contain optional enhancements. For example, typed paths suffice for import; a native browser can wait.
 
-Review scope first, then the screens for each essential workflow, then delivery order. **Review** means the row is ready for discussion. **Hold** lists missing designs or decisions. Neither authorizes implementation. Cite a screen such as `index.html#L01-120-dark` and the packet ID in `matrix.html`. For implementation, pin the approved repository commit as well. The audited source revision identifies existing behavior, not approval of the design.
+Proposal C is the implementation baseline for #43. **Illustrated** and **Partial** describe example coverage, not approval gates. The manifest uses `Review` and `Hold` for these coverage values. Implement unpictured states with the shared controls and test their behavior in the working launcher. Keep the pinned screen IDs and design revision in each assignment. The audited source revision identifies existing behavior, not the design revision.
 
 For the [shared foundation review](foundation.md), open `index.html?foundation`. The four sections follow the Foundation rows and their screen order in the matrix. The full gallery remains available from **All screens**.
 
-## Proposed Textual acceptance plan
+## Textual acceptance plan
 
 Use three reference layouts for Proposal C. Run the primary keyboard and pointer journeys at 80×24 and 120×30. Check wide layouts at 160×45. Keep dark, light and monochrome coverage. Intermediate sizes must reflow without a separate test suite for each one.
 

@@ -30,4 +30,4 @@ Open **Shared foundation** in the gallery. Use the four section buttons to jump 
 - **I08 → I09 / I10.** Back restores the actual origin. Neither background progress nor completion moves focus to a new command. A lost reply leads to I12 and a check by store and submission ID, never a second submission. I13 requires a matching receipt.
 - **L01 / L01D / L10.** Check the saved revision and exact launch resources again at approval. A conflict blocks Start. Do not change the port, image or device to make a stale review pass.
 
-The [feature matrix](matrix.toml) defines screen references and acceptance checks. Review of these shared patterns does not approve the remaining workflow-specific states.
+The [feature matrix](matrix.toml) defines screen references and acceptance checks. For states without a mockup, apply these patterns and test the working interaction. Ask before changing the scope, service contract or approval boundary.

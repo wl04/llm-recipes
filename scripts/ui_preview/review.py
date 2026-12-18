@@ -1,4 +1,4 @@
-"""Bind the draft matrix and roadmap to the screens and audited source revision."""
+"""Bind the matrix and roadmap to the screens and audited source revision."""
 
 import json
 import tomllib
@@ -153,7 +153,7 @@ def row(feature: Feature, deck: dict[str, Sheet], source: str) -> str:
         </p></details></td>
       <td class="required">{escape(feature.mvp) or "—"}</td>
       <td class="later">{escape(feature.post_mvp) or "—"}</td>
-      <td><b class="gate">{feature.gate}</b>
+      <td><b class="gate">{"Partial" if feature.gate == "Hold" else "Illustrated"}</b>
         <div class="pins">{pins or "No design yet"}</div>{missing}
         <details><summary>Acceptance tests</summary>
         <p>{escape(feature.proof)}</p><b>Test anchors</b><p>{links(feature.tests, "tests")}</p>
@@ -193,7 +193,7 @@ def add_review(
     pages["matrix.html"] = matrix.replace("%PACKET%", revision)
     hashes["matrix.html"] = sha256(pages["matrix.html"].encode()).hexdigest()
     manifest = {
-        "status": "Draft",
+        "status": "Implementation baseline",
         "source": source,
         "packet": revision,
         "sha256": hashes,
