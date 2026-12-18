@@ -70,64 +70,39 @@ def _present(path: Path) -> bool:
     return True
 
 
-def _registered_data(authority: Path, database: Path, default: Path, requested: str) -> Path:
-    raw = _read_optional(authority / "registration.json", 8192)
+def _data_hint(path: Path, *, warn: bool, database: Path | None = None) -> Path | None:
+    raw = _read_optional(path, 8192 if database is not None else 65536)
     if raw is None:
-        if _present(authority) or _present(database):
-            raise ValueError("Authority registration is missing for an existing store.")
-        if requested:
-            raise ValueError("No custom data directory is registered; omit the argument.")
-        return default
-    invalid = "Authority registration is incomplete or malformed."
+        return None
+    registered_database = None
     try:
-        record = json.loads(raw)
-    except (ValueError, RecursionError) as exc:
-        raise ValueError(invalid) from exc
-    if not isinstance(record, dict):
-        raise ValueError(invalid)
-    store = record.get("store")
-    if not isinstance(store, str) or not store:
-        raise ValueError(invalid)
-    for field in ("database", "data_path"):
-        value = record.get(field)
-        if not isinstance(value, str) or not Path(value).is_absolute() or "\0" in value:
-            raise ValueError(invalid)
-    if Path(record["database"]) != database:
-        raise ValueError("XDG_STATE_HOME does not match the registered store.")
-    data = Path(record["data_path"])
-    if data != default and requested != str(data):
-        raise ValueError(f"Review the custom data directory and pass it explicitly: {str(data)!r}")
-    if data == default and requested:
-        raise ValueError("No custom data directory is registered; omit the argument.")
-    paths = (
-        ("file", database),
-        ("state", database.parent),
-        ("data", data),
-        ("authority", authority),
-    )
-    for field, path in paths:
-        identity = record.get(field)
-        if (
-            not isinstance(identity, list)
-            or len(identity) != 2
-            or not all(type(number) is int for number in identity)
-        ):
-            raise ValueError(invalid)
-        info = path.lstat()
-        correct_type = (
-            stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-            if field == "file"
-            else stat.S_ISDIR(info.st_mode)
-        )
-        if (
-            not correct_type
-            or path.resolve() != path
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o022
-            or identity != list(_identity(info))
-        ):
-            raise ValueError(f"Registered {field} identity changed or is unsafe: {str(path)!r}")
-    return data
+        if database is not None:
+            record = json.loads(raw)
+            if not isinstance(record, dict):
+                raise ValueError("Expected a registration object")
+            saved_database = record.get("database")
+            if isinstance(saved_database, str) and "\0" not in saved_database:
+                saved_path = Path(saved_database)
+                if saved_path.is_absolute():
+                    registered_database = saved_path
+            data_path = record["data_path"]
+        else:
+            data_path = tomllib.loads(raw.decode()).get("data")
+            if data_path is None:
+                return None
+        if not isinstance(data_path, str) or not Path(data_path).is_absolute() or "\0" in data_path:
+            raise ValueError("Expected an absolute data path")
+    except (KeyError, ValueError, RecursionError) as exc:
+        if warn:
+            print(
+                f"Cannot read a data path from {str(path)!r} ({type(exc).__name__}); "
+                "pass any custom paths explicitly.",
+                file=sys.stderr,
+            )
+        data_path = None
+    if registered_database is not None and registered_database != database:
+        raise ValueError("Set XDG_STATE_HOME to match the registered store before purging.")
+    return Path(data_path) if data_path is not None else None
 
 
 def _xdg_path(variable: str, fallback: Path) -> Path:
@@ -150,7 +125,9 @@ def _mount_at(path: Path, mounts: list[Path]) -> Path:
     )
 
 
-def _plan(repo: Path, home: Path, requested: str) -> dict[Path, DirectorySnapshot]:
+def _plan(
+    repo: Path, home: Path, requested: tuple[str, ...], *, warn: bool = False
+) -> dict[Path, DirectorySnapshot]:
     authority = home / ".llm-recipes-authority"
     config = _xdg_path("XDG_CONFIG_HOME", home / ".config")
     state = _xdg_path("XDG_STATE_HOME", home / ".local/state")
@@ -158,15 +135,17 @@ def _plan(repo: Path, home: Path, requested: str) -> dict[Path, DirectorySnapsho
     cache = _xdg_path("XDG_CACHE_HOME", home / ".cache")
     if _present(authority / "activation.json"):
         raise ValueError("Managed release kits are not supported by this script.")
-    registered = _registered_data(authority, state / "launcher.sqlite3", data, requested)
-    settings = _read_optional(config / "settings.toml", 65536)
-    if settings is not None:
-        saved = tomllib.loads(settings.decode()).get("data", str(data))
-        if not isinstance(saved, str) or Path(saved) not in (data, registered):
-            raise ValueError("Configured data does not match the registered store.")
-    roots = [config, state, data, cache]
-    if registered != data:
-        roots.append(registered)
+    custom = tuple(dict.fromkeys(Path(path) for path in requested))
+    known = (
+        _data_hint(config / "settings.toml", warn=warn),
+        _data_hint(authority / "registration.json", warn=warn, database=state / "launcher.sqlite3"),
+    )
+    for path in known:
+        if path is not None and path != data and path not in custom:
+            raise ValueError(
+                f"Review the custom data directory and pass it explicitly: {str(path)!r}"
+            )
+    roots = [config, state, data, cache, *(path for path in custom if path != data)]
     roots.append(authority)
     mounts = _mounts()
     with _inspect_directory(repo) as (checkout, _), _inspect_directory(home) as (account, _):
@@ -216,6 +195,26 @@ def _plan(repo: Path, home: Path, requested: str) -> dict[Path, DirectorySnapsho
     return plan
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def _unseal_directories(path: Path, parent: int, expected: Identity) -> None:
+    root = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        if _identity(os.fstat(root)) != expected:
+            raise ValueError(f"Deletion target changed: {str(path)!r}")
+        for _, _, _, fd in os.fwalk(".", dir_fd=root, onerror=_raise_walk_error):
+            info = os.fstat(fd)
+            if info.st_dev != expected[0]:
+                raise ValueError(f"Directory crosses a filesystem boundary: {str(path)!r}")
+            mode = stat.S_IMODE(info.st_mode)
+            if info.st_uid == os.getuid() and not mode & stat.S_IWUSR:
+                os.fchmod(fd, mode | stat.S_IWUSR)
+    finally:
+        os.close(root)
+
+
 def _erase(plan: dict[Path, DirectorySnapshot]) -> None:
     if any(mount.is_relative_to(path) for mount in _mounts() for path in plan):
         raise ValueError("A launcher directory contains a mount; no directories removed.")
@@ -225,6 +224,13 @@ def _erase(plan: dict[Path, DirectorySnapshot]) -> None:
                 raise ValueError(f"Deletion target changed: {str(path)!r}")
             if parent is None or current[1] is None:
                 continue
+            _unseal_directories(path, parent, current[1])
+            try:
+                leaf = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise ValueError(f"Deletion target disappeared: {str(path)!r}") from exc
+            if not stat.S_ISDIR(leaf.st_mode) or _identity(leaf) != current[1]:
+                raise ValueError(f"Deletion target changed: {str(path)!r}")
             # Resolve the leaf relative to the verified physical parent, not the displayed path.
             subprocess.run(
                 ["rm", "-rf", "--one-file-system", "--preserve-root=all", "--", path.name],
@@ -234,12 +240,14 @@ def _erase(plan: dict[Path, DirectorySnapshot]) -> None:
             )
 
 
-def _reset(repo: Path, commit: str, requested: str) -> None:
+def _reset(repo: Path, commit: str, requested: tuple[str, ...]) -> None:
     home = Path(os.environ["HOME"])
-    plan = _plan(repo, home, requested)
-    bin_dir = Path(subprocess.check_output(["uv", "tool", "dir", "--bin"], text=True).rstrip("\n"))
+    plan = _plan(repo, home, requested, warn=True)
     installed = subprocess.check_output(["uv", "tool", "list"], text=True)
-    print(f"Install main at {commit} after permanently deleting:")
+    if commit:
+        print(f"Install main at {commit} after permanently deleting:")
+    else:
+        print("Permanently delete launcher files without reinstalling:")
     for path in plan:
         print(f"  {shlex.quote(str(path))}")
     if input("Type DELETE to continue: ") != "DELETE":
@@ -249,6 +257,9 @@ def _reset(repo: Path, commit: str, requested: str) -> None:
     if re.search(r"^llm-recipes(?:\s|$)", installed, re.MULTILINE):
         subprocess.run(["uv", "tool", "uninstall", "llm-recipes"], check=True)
     _erase(plan)
+    if not commit:
+        return
+    bin_dir = Path(subprocess.check_output(["uv", "tool", "dir", "--bin"], text=True).rstrip("\n"))
     source = f"git+https://github.com/wl04/llm-recipes.git@{commit}"
     subprocess.run(["uv", "tool", "install", "--python", "3.14", source], check=True)
     subprocess.run([bin_dir / "llm-recipes", "--version"], check=True)
@@ -256,9 +267,9 @@ def _reset(repo: Path, commit: str, requested: str) -> None:
 
 
 if __name__ == "__main__":
-    repo, commit, requested = sys.argv[1:]
+    repo, commit, *requested = sys.argv[1:]
     try:
-        _reset(Path(repo).resolve(), commit, requested)
+        _reset(Path(repo).resolve(), commit, tuple(requested))
     except EOFError:
         sys.exit("Aborted. No changes made.")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
