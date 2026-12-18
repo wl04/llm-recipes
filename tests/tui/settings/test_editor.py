@@ -2,13 +2,17 @@ import asyncio
 from dataclasses import replace
 
 import pytest
-from textual.widgets import Checkbox, Collapsible, Input, Select
+from textual.widget import Widget
+from textual.widgets import Button, Checkbox, Collapsible, Input, Select
 
+from llm_recipes.adapters.tabbyapi.commands import SETTINGS as TABBYAPI_SETTINGS
 from llm_recipes.application.contracts import Setting
 from llm_recipes.domain.contracts import Options, Problem, Reason
+from llm_recipes.domain.settings import resolve
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.settings.editor import SettingsEditor
 from tests.tui.shell.test_shell import PRINCIPAL, Catalog, rendered
+from tests.tui.waits import wait_until
 
 CONTEXT = Setting("context", "Context", "int", 8, "Tokens per slot", ("restart",), "tokens", 1, 32)
 VISION = Setting("vision", "Vision", "bool", False, "Enable projector", ("prepare",))
@@ -157,8 +161,163 @@ def test_apply_returns_typed_choice_when_labels_match() -> None:
     asyncio.run(run())
 
 
-def test_apply_keeps_explicit_correction_after_disabling_prerequisite() -> None:
-    from llm_recipes.domain.settings import resolve
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_apply_keeps_explicit_correction_after_disabling_prerequisite(
+    size: tuple[int, int],
+) -> None:
+    async def run() -> None:
+        fields = (VISION, PROJECTOR)
+        draft: Options = (("vision", True), ("projector", "old"))
+        results: list[Options | None] = []
+
+        def validate(options: Options) -> None:
+            resolve(fields, options)
+
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=size) as pilot:
+            await app.push_screen(SettingsEditor(fields, draft, validate), results.append)
+            await pilot.pause()
+            await pilot.click(Input)
+            await pilot.press("end", "backspace", "backspace", "backspace")
+            await pilot.click(Checkbox)
+            assert "Model path" not in rendered(app)
+            await pilot.press("ctrl+enter")
+
+            assert results == [(("vision", False), ("projector", ""))]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_apply_focuses_kept_child_after_disabling_prerequisite(size: tuple[int, int]) -> None:
+    async def run() -> None:
+        fields = (VISION, PROJECTOR)
+        draft: Options = (("vision", True), ("projector", "old"))
+        results: list[Options | None] = []
+
+        def validate(options: Options) -> None:
+            resolve(fields, options)
+
+        app = LauncherApp(Catalog())
+        editor = SettingsEditor(fields, draft, validate)
+        async with app.run_test(size=size) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            assert await pilot.click(Checkbox)
+            await pilot.press("ctrl+enter")
+
+            assert not results
+            assert app.focused is editor.query_one(Input)
+            screen = rendered(app)
+            for text in ("Projector", "Requires Vision: Enabled", "Reset this value"):
+                assert text in screen
+
+            assert await pilot.click(Checkbox)
+            assert await pilot.click("#settings-apply")
+            assert results == [draft]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_apply_keeps_invalid_child_editable_when_prerequisite_is_off(size: tuple[int, int]) -> None:
+    async def run() -> None:
+        fields = (VISION, replace(CONTEXT, requires=(("vision", True),)))
+        draft: Options = (("vision", True), ("context", 16))
+        results: list[Options | None] = []
+
+        def validate(options: Options) -> None:
+            resolve(fields, options)
+
+        app = LauncherApp(Catalog())
+        editor = SettingsEditor(fields, draft, validate)
+        async with app.run_test(size=size) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            assert await pilot.click(Input)
+            await pilot.press("end", "9")
+            assert await pilot.click(Checkbox)
+            assert await pilot.click("#settings-apply")
+
+            control = editor.query_one(Input)
+            assert not results
+            assert app.focused is control
+            assert control.value == "169"
+            assert "Maximum: 32" in rendered(app)
+            assert "Requires Vision: Enabled" in rendered(app)
+
+            await pilot.press("end", "backspace", "backspace", "backspace", "8", "ctrl+enter")
+            assert results == [(("vision", False), ("context", 8))]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("use_pointer", [False, True], ids=["keyboard", "pointer"])
+def test_apply_resets_only_conflicting_tabbyapi_precision(
+    size: tuple[int, int], use_pointer: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    async def run() -> None:
+        draft: Options = (("draft", True), ("draft_bits", 5), ("context", 8192), ("cache_bits", 6))
+        results: list[Options | None] = []
+        attempts: list[Options] = []
+
+        def validate(options: Options) -> None:
+            attempts.append(options)
+            resolve(TABBYAPI_SETTINGS, options)
+
+        app = LauncherApp(Catalog())
+        app.theme = "textual-light" if use_pointer else "textual-dark"
+        editor = SettingsEditor(TABBYAPI_SETTINGS, draft, validate)
+        async with app.run_test(size=size) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            advanced = editor.query_one(Collapsible)
+            assert advanced.collapsed
+            if use_pointer:
+                assert await pilot.click(Checkbox)
+                assert await pilot.click("#settings-apply")
+            else:
+                await pilot.press("tab", "tab", "space", "ctrl+enter")
+
+            assert not results
+            assert attempts == [
+                (("draft", False), ("draft_bits", 5), ("context", 8192), ("cache_bits", 6))
+            ]
+            precision = editor.fields["draft_bits"]
+            await wait_until(
+                pilot,
+                lambda: (
+                    app.focused is precision.query_one(Select)
+                    and "Reset this value" in rendered(app)
+                ),
+                "focused precision and visible reset action",
+            )
+            assert not advanced.collapsed
+            screen = rendered(app)
+            assert "Draft conversion precision" in screen
+            assert "Requires Draft model: Enabled" in screen
+            assert "Reset this value" in screen
+
+            if use_pointer:
+                assert await pilot.click(precision.query_one(".setting-reset"))
+                assert await pilot.click("#settings-apply")
+            else:
+                await pilot.press("tab", "enter", "ctrl+enter")
+            assert results == [
+                (("draft", False), ("draft_bits", 4), ("context", 8192), ("cache_bits", 6))
+            ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_back_discards_unresolved_dependent_edit_after_resize(
+    size: tuple[int, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
 
     async def run() -> None:
         fields = (VISION, PROJECTOR)
@@ -169,15 +328,132 @@ def test_apply_keeps_explicit_correction_after_disabling_prerequisite() -> None:
             resolve(fields, options)
 
         app = LauncherApp(Catalog())
-        async with app.run_test(size=(80, 24)) as pilot:
-            await app.push_screen(SettingsEditor(fields, draft, validate), results.append)
+        editor = SettingsEditor(fields, draft, validate)
+        async with app.run_test(size=size) as pilot:
+            await app.push_screen(editor, results.append)
             await pilot.pause()
-            await pilot.click(Input)
-            await pilot.press("end", "backspace", "backspace", "backspace")
-            await pilot.click(Checkbox)
-            assert "Model path" not in rendered(app)
+            assert await pilot.click(Checkbox)
+            await pilot.press("ctrl+enter")
+            control = editor.query_one(Input)
+            assert app.focused is control
+            assert app.no_color
+            reset = editor.fields["projector"].query_one(".setting-reset")
+            await pilot.press("tab")
+            assert app.focused is reset
+            assert reset.styles.text_style.reverse
+            assert reset.styles.text_style.underline
+            await pilot.press("shift+tab")
+            assert app.focused is control
+
+            for undersized in ((79, 24), (80, 23)):
+                await pilot.resize_terminal(*undersized)
+                await pilot.press("tab", "enter", "ctrl+enter", "escape")
+                assert not results
+                await pilot.resize_terminal(*size)
+                assert app.focused is control
+                assert "Requires Vision: Enabled" in rendered(app)
+                assert control.value == "old"
+
+            assert await pilot.click("#settings-back")
+            assert "Discard edits" in rendered(app)
+            assert not results
+            assert await pilot.click("#settings-discard")
+            assert results == [None]
+
+    asyncio.run(run())
+
+
+def test_apply_focuses_reset_when_retained_child_has_no_editable_control() -> None:
+    async def run() -> None:
+        fields = (VISION, replace(CONTEXT, requires=(("vision", True),)))
+        draft: Options = (("vision", False), ("context", "legacy"))
+        results: list[Options | None] = []
+
+        def validate(options: Options) -> None:
+            resolve(fields, options)
+
+        app = LauncherApp(Catalog())
+        editor = SettingsEditor(fields, draft, validate)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
             await pilot.press("ctrl+enter")
 
-            assert results == [(("vision", False), ("projector", ""))]
+            assert not results
+            assert app.focused is editor.fields["context"].query_one(".setting-reset")
+            screen = rendered(app)
+            assert 'Unsupported / retained: "legacy"' in screen
+            assert "Invalid setting type or choice" in screen
+
+            await pilot.press("enter", "ctrl+enter")
+            assert results == [(("vision", False), ("context", 8))]
+
+    asyncio.run(run())
+
+
+def test_reset_leaves_override_unchanged_when_advanced_collapses_before_dispatch() -> None:
+    async def run() -> None:
+        fields = (VISION, replace(PROJECTOR, advanced=True))
+        draft: Options = (("vision", True), ("projector", "old"))
+        results: list[Options | None] = []
+
+        def validate(options: Options) -> None:
+            resolve(fields, options)
+
+        app = LauncherApp(Catalog())
+        editor = SettingsEditor(fields, draft, validate)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            assert await pilot.click(Checkbox)
+            await pilot.press("ctrl+enter")
+            await wait_until(pilot, lambda: "Reset this value" in rendered(app), "visible reset")
+            advanced = editor.query_one(Collapsible)
+            reset = editor.fields["projector"].query_one(".setting-reset", Button)
+
+            reset.press()
+            advanced.collapsed = True
+            await pilot.pause()
+
+            assert "Reset this value" not in rendered(app)
+            assert not results
+            assert await pilot.click(Checkbox)
+            await pilot.press("ctrl+enter")
+            assert results == [draft]
+
+    asyncio.run(run())
+
+
+def test_apply_skips_focus_when_advanced_collapses(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        fields = (VISION, replace(PROJECTOR, advanced=True))
+        draft: Options = (("vision", True), ("projector", "old"))
+
+        def validate(options: Options) -> None:
+            resolve(fields, options)
+
+        app = LauncherApp(Catalog())
+        editor = SettingsEditor(fields, draft, validate)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(editor)
+            await pilot.pause()
+            assert await pilot.click(Checkbox)
+            advanced = editor.query_one(Collapsible)
+            child = advanced.query_one(Input)
+            hidden_focus: list[Widget] = []
+            set_focus = editor.set_focus
+
+            def track_focus(widget: Widget | None, scroll_visible: bool = True) -> None:
+                if widget is child and advanced.collapsed:
+                    hidden_focus.append(child)
+                set_focus(widget, scroll_visible=scroll_visible)
+
+            monkeypatch.setattr(editor, "set_focus", track_focus)
+            editor.action_apply()
+            advanced.call_after_refresh(setattr, advanced, "collapsed", True)
+            await pilot.pause()
+
+            assert advanced.collapsed
+            assert not hidden_focus
 
     asyncio.run(run())
