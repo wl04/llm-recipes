@@ -18,6 +18,7 @@ from llm_recipes.application.benchmarking.workspace import Performance
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.clients.pi import OPERATIONS as CLIENTS
 from llm_recipes.application.contracts import (
+    DataOrigin,
     Finding,
     Job,
     Request,
@@ -196,6 +197,7 @@ class Launcher:
     verifier: Verifier = field(default_factory=lambda: Verifier(_request))
     benchmark_process: Process | None = None
     tool_runner: Runner | None = None
+    data_origin: DataOrigin = DataOrigin.DEFAULT
 
     def storage_setup(self) -> StorageSetup:
         return StorageSetup(self.store)
@@ -508,8 +510,10 @@ class Launcher:
 
     def diagnose(self, scope: str, target: str = "") -> tuple[Finding, ...]:
         if scope == "store":
-            return (self.store.compatibility(),)
-        store = (self.store.compatibility(),) if scope in ("host", "profile") else ()
+            return (self.store.compatibility(self.data_origin),)
+        store = (
+            (self.store.compatibility(self.data_origin),) if scope in ("host", "profile") else ()
+        )
         return (*store, *Doctor(self._checks).diagnose(scope, target))
 
     def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
@@ -608,6 +612,13 @@ class Launcher:
         )
 
 
+def inspect_storage(data: Path | None, authority: Path | None = None) -> Finding:
+    """Inspect storage even when configuration prevents opening a launcher."""
+    selection = Roots.inspect(data)
+    store = Store(selection.roots, authority if authority is not None else host_authority())
+    return store.compatibility(selection.origin, resolution_problem=selection.problem)
+
+
 def launcher(
     data: Path | None,
     offline: bool,
@@ -618,7 +629,10 @@ def launcher(
     fetch: Fetch = https,
     preparation: Provider | None = None,
 ) -> Launcher:
-    roots = Roots.resolve(data)
+    selection = Roots.inspect(data)
+    if selection.problem is not None:
+        raise selection.problem
+    roots = selection.roots
     store = Store(roots, authority if authority is not None else host_authority())
     host = host if host is not None else LinuxHost()
     docker = Docker(
@@ -626,4 +640,6 @@ def launcher(
         gpus=host.gpus,
         long_run=run if run is not None else LocalRunner(timeout=6 * 3600),
     )
-    return Launcher(store, Jobs(store), offline, host, docker, fetch, preparation)
+    return Launcher(
+        store, Jobs(store), offline, host, docker, fetch, preparation, data_origin=selection.origin
+    )

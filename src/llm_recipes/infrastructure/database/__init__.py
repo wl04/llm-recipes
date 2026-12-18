@@ -8,13 +8,21 @@ import stat
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
-from llm_recipes.application.contracts import Finding, StorageLocation, StoreEvidence, StoreStatus
+from llm_recipes.application.contracts import (
+    DataOrigin,
+    Finding,
+    RegistrationStatus,
+    StorageLocation,
+    StoragePaths,
+    StoreEvidence,
+    StoreStatus,
+)
 from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.paths import Roots
@@ -52,15 +60,33 @@ def _identity(path: Path, *, directory: bool = True) -> list[int]:
     return [info.st_dev, info.st_ino]
 
 
+class RegistrationRefusal(Problem):
+    def __init__(self, status: RegistrationStatus, detail: str) -> None:
+        super().__init__(
+            Reason.UNAVAILABLE,
+            detail,
+            remedy="Keep the state intact. Restore access to the registered storage and recheck.",
+        )
+        self.status = status
+
+
 def _read_registration(stream: BinaryIO) -> dict[str, object]:
     try:
         record = document(stream.read(8193), limit=8192)
+        fields = {"store", "database", "data_path", "file", "state", "data", "authority"}
+        if record.keys() != fields:
+            raise ValueError("Invalid registration fields")
         store = record.get("store")
         if not isinstance(store, str) or not store:
             raise ValueError("Missing or invalid store identity")
         for key in ("database", "data_path"):
             path = record.get(key)
-            if not isinstance(path, str) or "\0" in path or not Path(path).is_absolute():
+            if (
+                not isinstance(path, str)
+                or "\0" in path
+                or not Path(path).is_absolute()
+                or ".." in Path(path).parts
+            ):
                 raise ValueError(f"Invalid {key}")
         for key in ("file", "state", "data", "authority"):
             identity = record.get(key)
@@ -71,10 +97,8 @@ def _read_registration(stream: BinaryIO) -> dict[str, object]:
             ):
                 raise ValueError(f"Missing or invalid {key}")
     except (Problem, ValueError) as exc:
-        raise Problem(
-            Reason.UNAVAILABLE,
-            "Authority registration is incomplete or malformed",
-            remedy="Keep the state intact. Inspect the registration and configured storage.",
+        raise RegistrationRefusal(
+            RegistrationStatus.MALFORMED, "Authority registration is incomplete or malformed"
         ) from exc
     return record
 
@@ -149,6 +173,19 @@ def _require_location(location: StorageLocation, path: Path, *, created: bool = 
         raise Problem(Reason.CHANGED, "Storage changed; check the location again")
 
 
+def _path_remedy(paths: StoragePaths) -> str:
+    registered_db = paths.registered_database
+    if registered_db is not None and registered_db != paths.effective_database:
+        return "Restore the registered database or correct the state directory, then recheck."
+    registered_data = paths.registered_data
+    if registered_data is not None and registered_data != paths.effective_data:
+        return (
+            "Restore the registered location or correct the data choice "
+            f"from {paths.data_origin} before rechecking."
+        )
+    return ""
+
+
 def _compatibility_status(reason: Reason) -> StoreStatus:
     if reason == Reason.MISSING:
         return StoreStatus.MISSING
@@ -183,36 +220,57 @@ class Store:
             "authority": _identity(self.authority),
         }
 
-    def _registered(self) -> str:
+    def _registration_record(self) -> dict[str, object]:
         try:
-            _identity(self.registration, directory=False)
-            with self.registration.open("rb") as stream:
-                record = _read_registration(stream)
-            if record.get("database") != str(self.path):
-                raise Problem(Reason.CONFLICT, "Another database manages this workstation")
-            if record.get("data_path") != str(self.roots.data):
-                raise Problem(Reason.CHANGED, "Configured data path differs from registration")
-            store = record.pop("store", None)
-            if not isinstance(store, str) or not store or record != self._scope():
-                raise Problem(Reason.CHANGED, "Registered store or storage identity changed")
+            expected = _identity(self.registration, directory=False)
+            fd = os.open(self.registration, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or [info.st_dev, info.st_ino] != expected
+                    or not os.path.samestat(info, self.registration.lstat())
+                ):
+                    raise Problem(Reason.CHANGED, "Registration replaced")
+                return _read_registration(stream)
         except FileNotFoundError as exc:
-            if exc.filename == str(self.path):
-                raise StoreRefusal(
-                    StoreStatus.MISSING,
-                    Reason.MISSING,
-                    "Registered database is missing",
-                    "Check the registered mount. Do not initialize over the authority.",
-                ) from exc
-            raise Problem(
-                Reason.UNAVAILABLE,
-                "Incomplete authority; inspect storage",
-                remedy="Registration may be incomplete or storage missing. Keep the state intact.",
+            raise RegistrationRefusal(
+                RegistrationStatus.MISSING, "Authority registration is missing"
             ) from exc
+        except RegistrationRefusal:
+            raise
+        except (OSError, Problem) as exc:
+            raise RegistrationRefusal(
+                RegistrationStatus.INACCESSIBLE, "Cannot safely read authority registration"
+            ) from exc
+
+    def _registered(self) -> str:
+        return self._match_registration(self._registration_record())
+
+    def _match_registration(self, record: dict[str, object]) -> str:
+        if record["database"] != str(self.path):
+            raise Problem(Reason.CONFLICT, "Another database manages this workstation")
+        if record["data_path"] != str(self.roots.data):
+            raise Problem(Reason.CHANGED, "Configured data path differs from registration")
+        try:
+            scope = self._scope()
+        except FileNotFoundError as exc:
+            subject = "database" if exc.filename == str(self.path) else "storage location"
+            raise StoreRefusal(
+                StoreStatus.MISSING,
+                Reason.MISSING,
+                f"Registered {subject} is missing",
+                "Restore the registered mount or location and recheck. Keep the state intact.",
+            ) from exc
+        store = str(record["store"])
+        if record != {**scope, "store": store}:
+            raise Problem(Reason.CHANGED, "Registered store or storage identity changed")
         return store
 
     @contextmanager
-    def _guard(self, exclusive: bool) -> Iterator[int]:
-        self._validate_roots()
+    def _guard(self, exclusive: bool, *, validate_roots: bool = True) -> Iterator[int]:
+        if validate_roots:
+            self._validate_roots()
         with _errors():
             try:
                 fd = os.open(self.authority, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -401,30 +459,64 @@ class Store:
         with self.read() as db:
             return str(db.execute("SELECT uuid FROM store").fetchone()[0])
 
-    def compatibility(self) -> Finding:
-        """Observe compatibility without opening a writer or recovering a journal."""
+    def compatibility(
+        self, origin: DataOrigin = DataOrigin.DEFAULT, *, resolution_problem: Problem | None = None
+    ) -> Finding:
+        """Observe paths before validating SQLite, without opening a writer."""
         observed_at = time.time()
         expected = f"Launcher schema {MIN_SCHEMA} to {MAX_SCHEMA}"
+        paths = StoragePaths(
+            str(self.roots.data) if resolution_problem is None else None,
+            origin,
+            str(self.path),
+            RegistrationStatus.INACCESSIBLE,
+        )
         try:
-            with self._guard(False):
-                schema = self._require_compatible_store(self._registered())
+            with self._guard(False, validate_roots=False):
+                record = self._registration_record()
+                paths = replace(
+                    paths,
+                    registration=RegistrationStatus.REGISTERED,
+                    registered_data=str(record["data_path"]),
+                    registered_database=str(record["database"]),
+                )
+                if resolution_problem is not None:
+                    raise resolution_problem
+                self._validate_roots()
+                schema = self._require_compatible_store(self._match_registration(record))
         except Problem as error:
-            if isinstance(error, StoreRefusal):
-                observed, status = error.schema, error.status
+            if isinstance(error, RegistrationRefusal):
+                paths = replace(paths, registration=error.status)
+            elif (
+                paths.registration == RegistrationStatus.INACCESSIBLE
+                and error.reason == Reason.MISSING
+            ):
+                paths = replace(paths, registration=RegistrationStatus.MISSING)
+            observed, status = (
+                (error.schema, error.status)
+                if isinstance(error, StoreRefusal)
+                else (None, _compatibility_status(error.reason))
+            )
+            detail, reason, remedy = error.detail, error.reason, error.remedy
+            if resolution_problem is not None:
+                detail, reason = resolution_problem.detail, resolution_problem.reason
+                remedy = f"Correct the data path from {origin} and recheck. Keep the state intact."
+                status = StoreStatus.UNAVAILABLE
             else:
-                observed, status = None, _compatibility_status(error.reason)
+                remedy = _path_remedy(paths) or remedy
             return Finding(
                 "store",
                 "error",
-                error.detail,
+                detail,
                 observed_at,
-                error.reason,
+                reason,
                 expected,
                 f"Launcher schema {observed}" if observed is not None else "Schema not verified",
-                error.remedy or "Keep the state intact. Check the registered paths and authority.",
+                remedy or "Keep the state intact. Check the registered paths and authority.",
                 fresh=status
                 not in (StoreStatus.UNAVAILABLE, StoreStatus.BUSY, StoreStatus.INTERRUPTED),
                 storage=StoreEvidence(status, observed, MIN_SCHEMA, MAX_SCHEMA),
+                storage_paths=paths,
             )
         return Finding(
             "store",
@@ -434,6 +526,7 @@ class Store:
             expected=expected,
             observed=f"Launcher schema {schema}",
             storage=StoreEvidence(StoreStatus.COMPATIBLE, schema, MIN_SCHEMA, MAX_SCHEMA),
+            storage_paths=paths,
         )
 
     @contextmanager

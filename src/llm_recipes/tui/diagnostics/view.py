@@ -1,10 +1,20 @@
 """Read-only Doctor evidence for one selected resource or store."""
 
-from llm_recipes.application.contracts import Finding, Observations
+from llm_recipes.application.contracts import Finding, Observations, StoragePaths
 from llm_recipes.domain.contracts import Reason
 from llm_recipes.tui.components.inventory import InventoryTable, plain
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads
+
+
+def storage_path_lines(paths: StoragePaths) -> tuple[str, ...]:
+    return (
+        f"Registration: {paths.registration}",
+        f"Registered data: {paths.registered_data or 'unavailable'}",
+        f"Effective data ({paths.data_origin}): {paths.effective_data or 'unavailable'}",
+        f"Registered database: {paths.registered_database or 'unavailable'}",
+        f"Effective database: {paths.effective_database}",
+    )
 
 
 def evidence(finding: Finding) -> str:
@@ -14,6 +24,12 @@ def evidence(finding: Finding) -> str:
         f"{finding.subject} / {finding.severity}{reason} / {freshness} @ {finding.observed_at:g}",
         finding.detail,
     ]
+    paths = finding.storage_paths
+    if paths is not None and (
+        paths.effective_data != paths.registered_data
+        or paths.effective_database != paths.registered_database
+    ):
+        lines.extend(storage_path_lines(paths))
     if finding.expected or finding.observed:
         lines.append(
             f"Expected: {finding.expected or 'unspecified'} / "

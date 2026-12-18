@@ -75,6 +75,30 @@ class StoreEvidence:
     max_schema: int
 
 
+class DataOrigin(StrEnum):
+    ARGUMENT = "--data"
+    ENVIRONMENT = "LLM_RECIPES_DATA"
+    SETTINGS = "settings.toml"
+    DEFAULT = "platform default"
+
+
+class RegistrationStatus(StrEnum):
+    REGISTERED = "registered"
+    MISSING = "missing"
+    MALFORMED = "malformed"
+    INACCESSIBLE = "inaccessible"
+
+
+@dataclass(frozen=True, slots=True)
+class StoragePaths:
+    effective_data: str | None
+    data_origin: DataOrigin
+    effective_database: str
+    registration: RegistrationStatus
+    registered_data: str | None = None
+    registered_database: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class Finding:
     subject: str
@@ -87,6 +111,7 @@ class Finding:
     remedy: str = ""
     fresh: bool = True
     storage: StoreEvidence | None = None
+    storage_paths: StoragePaths | None = None
 
 
 class JobState(StrEnum):

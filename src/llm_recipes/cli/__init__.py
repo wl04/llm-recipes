@@ -225,12 +225,17 @@ def parser() -> Parser:
 
 def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, object]:
     from llm_recipes.application.contracts import Request, Workspace
-    from llm_recipes.bootstrap import launcher
+    from llm_recipes.bootstrap import inspect_storage, launcher
 
     save_data = options.save_data if options.command == "init" else None
     if save_data is not None and options.data is not None:
         raise Problem(Reason.INVALID, "Specify --data only once, after init to save the location")
-    app = launcher(save_data or options.data, options.offline, authority=authority)
+    try:
+        app = launcher(save_data or options.data, options.offline, authority=authority)
+    except Problem:
+        if options.command == "doctor":
+            return {"findings": [asdict(inspect_storage(options.data, authority))]}
+        raise
     if options.command == "tui":
         if options.json:
             raise Problem(Reason.INVALID, "Interactive mode does not produce JSON")
@@ -295,7 +300,16 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
     if options.command == "doctor":
         scope = "store" if options.store else "profile" if options.profile else "host"
         findings = app.diagnose(scope, options.profile or "")
-        return {"findings": [asdict(item) for item in findings]}
+        return {
+            "findings": [
+                {
+                    key: value
+                    for key, value in asdict(item).items()
+                    if key != "storage_paths" or value is not None
+                }
+                for item in findings
+            ]
+        }
     if options.command == "cleanup":
         if options.action == "list":
             return {"rows": [asdict(row) for row in app.cleanup().list(options.category)]}
