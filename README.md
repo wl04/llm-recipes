@@ -52,12 +52,13 @@ For development and tests only, use CPython 3.14 and uv 0.11.20. Make Python 3.1
 export UV_PROJECT_ENVIRONMENT=.venv-launcher
 uv sync --locked
 .venv-launcher/bin/llm-recipes --help
-bash scripts/check.sh
 ```
+
+Start with [focused local checks](docs/project-instructions.md#checks) for the files and behavior you change. CI runs the full CPU matrix on every pull request.
 
 The CPU gate builds and installs a wheel outside the checkout. Set `LLM_RECIPES_WHEELHOUSE` to a directory of locked runtime wheels for offline kit assembly. Otherwise the builder fetches those specific wheels. Docker, hardware, client writes and workload execution are simulated in the tests.
 
-Start with the [architecture](docs/architecture/launcher.md), [runtime contracts](docs/architecture/runtimes.md) and [terminal interaction](docs/architecture/terminal.md). See the [project instructions](docs/project-instructions.md) for checks and [GitHub Issues](https://github.com/wl04/llm-recipes/issues) for open work. The [legacy-final tag](https://github.com/wl04/llm-recipes/tree/legacy-final) preserves the pre-redesign source for reference only.
+Start with the [architecture](docs/architecture/launcher.md), [runtime contracts](docs/architecture/runtimes.md) and [terminal interaction](docs/architecture/terminal.md). See [GitHub Issues](https://github.com/wl04/llm-recipes/issues) for open work. The [legacy-final tag](https://github.com/wl04/llm-recipes/tree/legacy-final) preserves the pre-redesign source for reference only.
 
 Use the [launcher redesign agent cheatsheet](docs/ui/agent-cheatsheet.md) to start a task, request a review or hand off work to a fresh session.
 
