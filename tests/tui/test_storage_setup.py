@@ -235,6 +235,7 @@ def test_tui_saves_the_verified_store_after_settings_publication_fails(
 
     authority = tmp_path / "fixed"
     selected = tmp_path / "selected-storage"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ("config-" * 18)))
     settings = Roots.resolve().config / "settings.toml"
     visits: list[str] = []
 
@@ -276,7 +277,8 @@ def test_tui_saves_the_verified_store_after_settings_publication_fails(
             await settle(pilot)
             text = rendered(ui)
             assert "Save registered location" in text
-            assert "settings.toml" in text
+            assert "Setting: settings.toml" in text
+            assert "Configuration directory:" in text
             assert not settings.exists()
             if pointer:
                 assert await pilot.click("#storage-save-registered")

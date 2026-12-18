@@ -253,7 +253,8 @@ class StorageApp(App[None], inherit_bindings=False):
     def review_save(self, review: StorageRecoveryReview) -> None:
         self.summary.update("Review storage setting")
         lines = (
-            f"Setting: {review.settings}",
+            f"Setting: {review.settings.name}",
+            f"Configuration directory: {review.settings.parent}",
             "Current data setting: not saved",
             f"Save data location: {review.data}",
             "Keep the existing database and registration. Do not move any data.",
