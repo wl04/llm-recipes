@@ -5,7 +5,7 @@ import math
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.widgets import Checkbox, Input, Select, Static
+from textual.widgets import Button, Checkbox, Input, Select, Static
 
 from llm_recipes.application.contracts import Setting
 from llm_recipes.domain.contracts import Problem, Reason, Scalar, canonical
@@ -35,6 +35,9 @@ class Field(Vertical):
         self.choices = setting.choices
         self.control: Input | Checkbox | Select[int] | None = None
         self.caption = Static()
+        self.reset_button = Button("Reset this value", classes="setting-reset", compact=True)
+        self.reset_button.display = False
+        self._use_default = False
         self.source = "draft" if setting.key in draft else "default"
         self.unsupported = bool(bounds(setting, self.initial))
         if self.choices and setting.kind in ("choice", "str", "int", "float", "bool"):
@@ -67,8 +70,26 @@ class Field(Vertical):
         yield self.caption
         if self.control is not None:
             yield self.control
+        yield self.reset_button
+
+    def set_default(self) -> None:
+        control = self.control
+        default = self.setting.default
+        if isinstance(control, Checkbox) and isinstance(default, bool):
+            control.value = default
+        elif isinstance(control, Input):
+            control.value = str(default)
+        elif isinstance(control, Select):
+            for index, choice in enumerate(self.choices):
+                if same(choice, default):
+                    control.value = index
+                    break
+        elif control is None:
+            self._use_default = True
 
     def value(self) -> Scalar:
+        if self._use_default:
+            return self.setting.default
         control = self.control
         if isinstance(control, Checkbox):
             return control.value
@@ -90,7 +111,7 @@ class Field(Vertical):
             raise Problem(Reason.INVALID, f"{self.setting.label}: {reason}")
         return number
 
-    def describe(self, edited: bool) -> None:
+    def describe(self, edited: bool, problems: list[str]) -> None:
         setting = self.setting
         source = "edited" if edited else self.source
         labels = [
@@ -105,4 +126,6 @@ class Field(Vertical):
             labels.append(", ".join(setting.effects))
         if self.unsupported and not edited:
             labels.append(f"Unsupported / retained: {canonical(self.initial)}")
-        self.caption.update(Text(plain(" / ".join(labels)) + "\n" + plain(setting.description)))
+        lines = (" / ".join(labels), *problems, setting.description)
+        self.caption.update(Text("\n".join(plain(line) for line in lines)))
+        self.reset_button.display = bool(problems)

@@ -34,6 +34,7 @@ Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; back
 #logs .dialog { width: 100%; max-width: 100%; height: 100%; }
 #logs RichLog { height: 1fr; color: $text; background: $surface; }
 SettingsEditor Field { height: auto; margin-bottom: 1; }
+SettingsEditor .setting-reset:focus { text-style: reverse underline; }
 .draft-actions { height: 1; }
 .draft-actions Button { height: 1; border: none; }
 .draft-actions Button:focus { text-style: reverse underline; }

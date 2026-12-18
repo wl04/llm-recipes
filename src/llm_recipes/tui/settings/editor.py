@@ -11,11 +11,26 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Collapsible, Static
 
 from llm_recipes.application.contracts import Setting
-from llm_recipes.domain.contracts import Options, Problem, Reason, canonical, validate_options
+from llm_recipes.domain.contracts import (
+    Options,
+    Problem,
+    Reason,
+    Scalar,
+    canonical,
+    validate_options,
+)
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.navigation.dialogs import undersized
 from llm_recipes.tui.observations.reads import explain
 from llm_recipes.tui.settings.fields import Field, same
+
+
+def unmet_requirements(setting: Setting, values: dict[str, Scalar]) -> Options:
+    return tuple(
+        (key, required)
+        for key, required in setting.requires
+        if key not in values or not same(values[key], required)
+    )
 
 
 class SettingsEditor(ModalScreen[Options]):
@@ -77,17 +92,38 @@ class SettingsEditor(ModalScreen[Options]):
     def refresh_fields(self) -> None:
         self.discard.display = False
         self.status.update("Esc: Back / Ctrl+Enter: Apply draft")
-        values = self.draft.copy()
+        self.render_fields(*self.read_fields())
+
+    def read_fields(self) -> tuple[dict[str, Scalar], dict[str, Problem]]:
+        values: dict[str, Scalar] = {}
+        errors: dict[str, Problem] = {}
         for key, field in self.fields.items():
             try:
                 values[key] = field.value()
-            except Problem:
-                values.pop(key, None)
-            field.describe(key not in values or not same(values[key], field.initial))
-        for field in self.fields.values():
-            field.display = all(
-                key in values and same(values[key], value) for key, value in field.setting.requires
-            )
+            except Problem as error:
+                errors[key] = error
+        return values, errors
+
+    def render_fields(self, values: dict[str, Scalar], errors: dict[str, Problem]) -> None:
+        for key, field in self.fields.items():
+            missing = unmet_requirements(field.setting, values)
+            value = values.get(key)
+            non_default = key not in values or not same(value, field.setting.default)
+            blocked = bool(missing) and non_default
+            problems = [self.requirement_label(*item) for item in missing] if blocked else []
+            if (error := errors.get(key)) is not None:
+                problems.append(explain(error))
+            field.display = not missing or bool(problems)
+            field.describe(key not in values or not same(value, field.initial), problems)
+
+    def requirement_label(self, key: str, required: Scalar) -> str:
+        controller = self.fields.get(key)
+        label = controller.setting.label if controller else key
+        if isinstance(required, bool):
+            value = "Enabled" if required else "Disabled"
+        else:
+            value = canonical(required)
+        return f"Requires {label}: {value}"
 
     @property
     def active(self) -> bool:
@@ -96,18 +132,62 @@ class SettingsEditor(ModalScreen[Options]):
     def action_apply(self) -> None:
         if not self.active:
             return
-        values = self.draft.copy()
+        values, errors = self.read_fields()
+        if errors:
+            self.show_problem(self.fields[next(iter(errors))], values, errors)
+            return
+
+        overrides = self.draft.copy()
+        for key, field in self.fields.items():
+            value = values[key]
+            if not unmet_requirements(field.setting, values) or not same(value, field.initial):
+                overrides[key] = value
+        options = tuple(overrides.items())
         try:
-            for key, field in self.fields.items():
-                value = field.value()
-                if field.display or not same(value, field.initial):
-                    values[key] = value
-            options = tuple(values.items())
             self.validate_draft(options)
         except Problem as error:
-            self.status.update(Text(explain(error), no_wrap=True, overflow="ellipsis"))
+            if (failed_field := self.fields.get(error.resource)) is not None:
+                self.show_problem(failed_field, values, {error.resource: error})
+            else:
+                self.status.update(Text(explain(error), no_wrap=True, overflow="ellipsis"))
             return
         self.dismiss(options)
+
+    def show_problem(
+        self, field: Field, values: dict[str, Scalar], errors: dict[str, Problem]
+    ) -> None:
+        self.render_fields(values, errors)
+        self.status.update("Fix the indicated setting, then Apply draft.")
+        if field.setting.advanced:
+            advanced = self.query_one(Collapsible)
+            advanced.collapsed = False
+            # Queue field focus after the section's own scroll request.
+            advanced.call_after_refresh(self.focus_problem, field)
+        else:
+            self.call_after_refresh(self.focus_problem, field)
+
+    def problem_action_available(self, field: Field) -> bool:
+        return (
+            self.active
+            and field.display
+            and field.reset_button.display
+            and (not field.setting.advanced or not self.query_one(Collapsible).collapsed)
+        )
+
+    def focus_problem(self, field: Field) -> None:
+        if self.problem_action_available(field):
+            self.set_focus(field.control or field.reset_button, scroll_visible=False)
+            field.scroll_visible(animate=False, top=True)
+
+    def reset_field(self, field: Field) -> None:
+        if not self.problem_action_available(field):
+            return
+        field.set_default()
+        self.refresh_fields()
+        if field.display and field.control is not None:
+            self.set_focus(field.control)
+        else:
+            self.set_focus(self.query_one("#settings-apply", Button))
 
     def action_back(self) -> None:
         if not self.active:
@@ -130,3 +210,5 @@ class SettingsEditor(ModalScreen[Options]):
             self.action_apply()
         elif self.active and event.button is self.discard and self.discard.display:
             self.dismiss()
+        elif isinstance(field := event.button.parent, Field) and event.button is field.reset_button:
+            self.reset_field(field)
