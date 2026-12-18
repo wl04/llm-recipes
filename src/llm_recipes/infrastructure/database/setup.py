@@ -23,7 +23,7 @@ from llm_recipes.domain.contracts import Problem, Reason, digest
 from llm_recipes.infrastructure.paths import Roots, RootSelection, configured_data
 from llm_recipes.infrastructure.rename import exclusive, exclusive_between
 
-from . import Store, _create_parents, _errors, _identity
+from . import Store, _errors, _identity
 
 type SettingsAncestor = tuple[str, int, int]
 type SettingsStamp = tuple[SettingsAncestor, tuple[int, ...] | None]
@@ -118,23 +118,17 @@ def _stage_settings(
     """Prepare a private file and publish only to the verified directory."""
     config = store.roots.config
     settings = config / "settings.toml"
-    if reviewed is not None and _settings_stamp(settings) != reviewed:
+    stamp = _settings_stamp(settings)
+    if reviewed is not None and stamp != reviewed:
         raise Problem(Reason.CHANGED, "Configuration changed. Inspect storage again.")
+    ancestor, file = stamp
     publish = _check_settings(store)
-    if reviewed is not None and publish != (reviewed[1] is None):
+    if publish != (file is None):
         raise Problem(Reason.CHANGED, "Settings changed. Inspect storage again.")
     if not publish:
         yield
-        if reviewed is not None and _settings_stamp(settings) != reviewed:
+        if _settings_stamp(settings) != stamp:
             raise Problem(Reason.CHANGED, "Configuration changed. Inspect storage again.")
-    if reviewed is None:
-        if publish:
-            _create_parents(config)
-            config.mkdir(mode=0o700, exist_ok=True)
-        device, inode = _identity(config)
-        ancestor = (str(config), device, inode)
-    else:
-        ancestor = reviewed[0]
     with _settings_directory(config, ancestor) as directory:
         if not publish:
             os.fsync(directory)

@@ -525,13 +525,14 @@ def test_storage_publishes_settings_under_installed_launcher_admission(
     assert store.identity() == identity
 
 
-def test_storage_recovery_refuses_replacement_configuration_when_directory_is_published(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("via_cli", [False, True], ids=["recovery", "init"])
+def test_storage_publication_refuses_replacement_configuration_when_directory_appears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via_cli: bool
 ) -> None:
     authority = tmp_path / "authority"
-    store = launcher(tmp_path / "registered", True, authority=authority).store
-    store.initialize()
-    config = store.roots.config
+    backend = launcher(tmp_path / "registered", True, authority=authority)
+    backend.store.initialize()
+    config = backend.store.roots.config
     config.parent.mkdir(parents=True, mode=0o700)
     recovery = storage_recovery(None, authority)
     review = recovery.inspect(None).review
@@ -543,9 +544,11 @@ def test_storage_recovery_refuses_replacement_configuration_when_directory_is_pu
         config.rename(previous)
         mkdir(config, mode=0o700)
 
-    def swap_after_mkdir(path: str | bytes | os.PathLike[str], mode: int, *, dir_fd: int) -> None:
+    def swap_after_mkdir(
+        path: str | bytes | os.PathLike[str], mode: int, *, dir_fd: int | None = None
+    ) -> None:
         mkdir(path, mode, dir_fd=dir_fd)
-        if path == config.name:
+        if path in (config.name, config):
             replace_config()
 
     def swap_after_rename(parent: int, name: str, target: int, destination: str) -> None:
@@ -557,8 +560,12 @@ def test_storage_recovery_refuses_replacement_configuration_when_directory_is_pu
         change.setattr(os, "mkdir", swap_after_mkdir)
         change.setattr(storage_setup, "exclusive_between", swap_after_rename)
 
-        with pytest.raises(Problem) as error:
-            recovery.resolve(review, StorageDecision.SAVE)
+        if via_cli:
+            with pytest.raises(Problem) as error:
+                backend.storage_setup().initialize()
+        else:
+            with pytest.raises(Problem) as error:
+                recovery.resolve(review, StorageDecision.SAVE)
 
     assert error.value.reason == Reason.CHANGED
     assert not list(config.iterdir())
