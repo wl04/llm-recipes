@@ -1,0 +1,467 @@
+# Action IDs and evidence refer to this audited revision, not the proposed shortcuts.
+source = "c92671e57377c69a53ca03953a220948f3044edd"
+
+[features.HOME]
+issue = 47
+title = "Five workspaces"
+kind = "UI gap"
+current = "Tabs, inventories, details, filter and selection restoration exist."
+target = "Show the selected item, state and next action. Distinguish an empty library, no matches and a failed read."
+pins = "B00 W01 W01F W02 W03 W04 W05 X04"
+cli = "tui · profiles/models/runtimes/instances/jobs list"
+actions = "shell.profiles shell.models shell.runtimes shell.instances shell.jobs shell.details shell.filter filter.apply filter.back details.back"
+code = "tui/app.py:134 tui/components/inventory.py"
+tests = "tui/shell/test_shell.py tui/shell/test_dispatch.py"
+proof = "Navigate all five roots, filter to zero, return, then remove the selected ID. No fallback selection or initialization."
+
+[features.SHELL]
+issue = 47
+title = "Resize, refresh and exit"
+kind = "Keep"
+current = "The shell guards small terminals, polls visible work and protects exit."
+target = "Preserve the guard, stale-read rejection, unsaved edits and session-worker quit rules while restyling."
+pins = "W01 B07 X06"
+cli = "tui"
+actions = "guard.quit shell.quit quit.back quit.confirm shell.refresh"
+code = "tui/app.py:246 tui/navigation/dialogs.py:165 tui/observations/inspection.py"
+tests = "tui/shell/test_resize.py tui/shell/test_recovery.py tui/observations/test_visibility.py"
+proof = "Cross both size limits with an edit and a worker. Deliver reads out of order. Assert one guard and no replay."
+missing = "Resize guard, dirty exit and detached-work confirmation."
+
+[features.STORE]
+issue = 47
+title = "First use and storage recovery"
+kind = "Keep"
+current = "First-run preview, registered-store inspection, session use and reviewed settings repair exist. No relocation."
+target = "Protect verified recovery. Never offer initialization because an existing store is inaccessible."
+pins = "X04 B00"
+cli = "paths · init · tui"
+actions = "storage.back storage.cancel storage.continue storage.edit storage.help storage.initialize storage.inspect storage.quit storage.recheck storage.reset storage.review storage.save-registered storage.session"
+code = "tui/storage.py:131 tui/storage.py:216 cli/__init__.py"
+tests = "tui/test_storage_setup.py database/test_storage_setup.py"
+proof = "Simulate publication failure, changed configuration and cancel. Assert session use writes nothing and retries cannot reinitialize."
+missing = "New store, inspect, use for session, review save, successful handoff and conflicting configuration."
+
+[features.BAR]
+issue = 48
+title = "Actions, More and Help"
+kind = "UI gap"
+current = "A shared registry supplies commands. The bar measures labels; Help can invoke actions."
+target = "One status line and one action row. Keep Back, primary and overflow reachable. More executes; Help only explains."
+pins = "W01 X01 X02 I03 I04 I05M X08"
+cli = "tui"
+actions = "shell.help shell.more help.back more.back picker.back picker.choose"
+code = "tui/components/bar.py:21 tui/navigation/dialogs.py:45 tui/navigation/registry.py"
+tests = "tui/shell/test_registry.py tui/shell/test_dispatch.py"
+proof = "Measure key plus label in cells. Exercise every overflow command and disabled reason. Help, typing and covered actions must not dispatch."
+
+[features.REVIEW]
+issue = 49
+title = "Review and admission"
+kind = "UI gap"
+current = "Shared review, changes, expanded evidence, stable submission and receipts exist."
+target = "Lead with intent, exact effects and blockers. Keep the approved task visible through admission and progress."
+pins = "B02 B03 B12 B12A I05 I05D I06 I07 I08 I09 L01 L01D L10"
+cli = "Reviewed commands · jobs show"
+actions = "review.authenticate review.back review.changes review.expand review.help review.refresh review.job job.steps job.back job.help job.refresh shell.job"
+code = "tui/reviews/view.py:163 tui/reviews/view.py:370 tui/workspaces/jobs/presentation.py"
+tests = "tui/reviews/test_evidence.py tui/reviews/test_submission.py tui/jobs/test_detail.py"
+proof = "Hold Enter, double-click and mutate inputs. Submit once for the exact review or not at all. Match the receipt and restore focus on return."
+
+[features.ACCESS]
+issue = 49
+title = "Queued work and authorization"
+kind = "UI gap"
+current = "Run in this session already executes a queued Job. The separate Check session access step is proposed, not a registered command."
+target = "Show ordinary waiting, check access, request OS authentication only if needed, then offer an explicit run on the same Job."
+pins = "B04 B04A B05 X05 B06 B07 B07D B08"
+cli = "jobs show · jobs resume"
+actions = "shell.authenticate job.authenticate job.reauthenticate job.resume_queued job.run_here"
+code = "tui/workspaces/jobs/commands.py:21 tui/workspaces/jobs/detail.py:157 tui/observations/inspection.py"
+tests = "tui/jobs/test_recovery.py tui/observations/test_access.py"
+proof = "Race a normal claim with Run here. Check denial and cancellation send no credentials, start no second worker and preserve the receipt."
+
+[features.RECEIPT]
+issue = 49
+title = "Recover lost replies"
+kind = "Keep"
+current = "Submission checks, retained receipts and cleared-history outcomes exist."
+target = "Offer only Check submission while admission is unknown. Keep the original store and attempt visible."
+pins = "W05 J01 I12 I13 I14 I15"
+cli = "jobs submission · jobs show"
+actions = "shell.job_attention shell.job_check review.check"
+code = "application/jobs/recovery.py:28 application/jobs/recovery.py:153 tui/workspaces/jobs/browser.py:197"
+tests = "tui/jobs/test_submission_recovery.py tui/reviews/test_submission.py"
+proof = "Lose a reply, reopen, then clear history. Assert one effect, no matching by name and no View job without retained detail."
+
+[features.HISTORY]
+issue = 49
+title = "Search Jobs and resolve attempts"
+kind = "Keep"
+current = "Recent, attention, history, exact receipt lookup, paging, abandon and dismiss are implemented."
+target = "Keep recovery accessible without the original editor. Dismiss is not cancellation. Abandon only proven absence."
+pins = "W05 J01"
+cli = "jobs list · jobs show · jobs submission"
+actions = "shell.job_recent shell.job_history shell.job_lookup shell.job_query shell.job_next shell.job_previous shell.job_abandon shell.job_acknowledge"
+code = "tui/workspaces/jobs/browser.py:197 application/jobs/recovery.py"
+tests = "tui/jobs/test_submission_recovery.py"
+proof = "Page through retained history, check foreign and missing IDs, refuse abandonment during a read failure."
+missing = "History query, paging, exact lookup, proven absence, abandon and dismiss."
+
+[features.CANCEL]
+issue = 49
+title = "Request cancellation"
+kind = "Keep"
+current = "Job eligibility and a confirmation control cancellation. A request is not a stopped worker."
+target = "Keep Back safe. Distinguish requested, confirmed and already finished. Show surviving effects."
+pins = "X01 X08 X06 X09 B08"
+cli = "jobs cancel"
+actions = "job.cancel cancel.back cancel.confirm"
+code = "tui/workspaces/jobs/commands.py:21 tui/workspaces/jobs/detail.py"
+tests = "tui/jobs/test_detail.py tui/jobs/test_recovery.py"
+proof = "Close without cancelling, confirm once, complete the active step and check that unstarted steps stay unstarted."
+
+[features.RETRY]
+issue = 49
+title = "Retry or reconcile"
+kind = "Keep"
+current = "Confirmed failures can have a narrower retry. Uncertain effects require reconciliation."
+target = "Review only eligible failed work. Keep unknown outcomes reserved until there is sufficient evidence."
+pins = "B09 B10 B11 B13 B14 L11"
+cli = "jobs retry · jobs reconcile"
+actions = "job.retry_failed job.reconcile reconcile.back reconcile.confirm review.retry"
+code = "application/jobs/operations.py:151 tui/workspaces/jobs/commands.py"
+tests = "tui/jobs/test_recovery.py instances/test_recovery.py"
+proof = "Inject a failed pull, unavailable daemon and uncertain launch. Check exact retry subset, no replay and retained claims."
+missing = "Reconciliation confirmation and import-specific continuation or safe reset."
+
+[features.BUILD]
+issue = 50
+title = "Packaged release → build"
+kind = "UI gap"
+current = "Starters, build-only and release views exist. Install can lead to a staged bundle form instead of the starter list."
+target = "Open exact packaged releases first. Review only actual steps, cached inputs, network and disk. No model or GPU test required."
+pins = "B00 W03 B01 B02 B03 R01 B12 B12A B04 B07 B08"
+cli = "runtimes list · versions · build"
+actions = "shell.versions shell.build versions.authenticate versions.back versions.help versions.more versions.refresh versions.select versions.build review.build"
+code = "tui/workspaces/runtimes/versions.py:142 application/runtimes/workspace.py:169 application/runtimes/starters.py:38"
+tests = "tui/runtimes/test_versions.py runtimes/test_acquisition.py"
+proof = "With zero models compare cached, uncached, changed and offline plans. Assert exact release and no implicit verification."
+
+[features.PROVISION]
+issue = 50
+title = "Install, compare and verify"
+kind = "Keep"
+current = "Bundle registration, release comparison, strategy selection, Build and verify, and Verify image exist."
+target = "Keep staged bundle registration distinct from provisioning. Preserve strategy, image and explicitly checked profiles across reads."
+pins = "W03 B01 R01"
+cli = "runtimes install · compare · provision · verify"
+actions = "shell.install editor.install bundle.authenticate bundle.back bundle.help bundle.more bundle.refresh bundle.register versions.install versions.compare versions.build_verify versions.verify review.register_bundle review.build_verify review.verify_image"
+code = "tui/workspaces/runtimes/bundle.py tui/workspaces/runtimes/controls.py:101 application/runtimes/acquisition.py:144"
+tests = "tui/runtimes/test_bundle.py tui/runtimes/test_verification.py tui/runtimes/test_comparison_access.py"
+proof = "Refuse unavailable strategies without fallback. Compare without switching. Verify two checked profiles sequentially against the reviewed image."
+missing = "Staging, strategy, comparison, missing release, multi-target review, skips and teardown."
+
+[features.PATH]
+issue = 51
+title = "Choose a source"
+kind = "UI gap"
+current = "The unified importer accepts typed paths. A native folder and multi-file browser is missing."
+target = "Offer Browse or literal input. One folder or one complete set, never a mixture. Reuse the existing importer."
+pins = "I01 X03 I02 I11"
+cli = "models import"
+actions = "shell.import_gguf editor.import_gguf import_gguf.check"
+code = "tui/workspaces/models/import_model.py:145 application/models/importing.py:140"
+tests = "tui/models/test_import_gguf.py models/test_import_discovery.py"
+proof = "Exercise spaces, hidden files, missing shards, denied folders and cancelled browsing. Assert inspection makes no transfer."
+missing = "Directory navigation, denied path, cancel/return and reuse in other path fields."
+
+[features.IMPORT]
+issue = 51
+title = "Inspect and import a variant"
+kind = "UI gap"
+current = "One importer already supports editable names, method previews, approval, progress and return to the same draft."
+target = "Separate focus from method selection. Keep ordinary-file Move distinct from snapshot Copy or Symlink. Review source and destination before approval."
+pins = "I02 I03 I04A I04 I04S I05 I05M I05D I06 I07 I08 I09 I10 I11 I12 X02"
+cli = "models import"
+actions = "import_gguf.approve import_gguf.authenticate import_gguf.back import_gguf.copy import_gguf.hard_link import_gguf.help import_gguf.job import_gguf.more import_gguf.move import_gguf.refresh import_gguf.symlink"
+code = "tui/workspaces/models/import_model.py:348 application/models/importing.py:224 infrastructure/storage/import_transfer.py:360"
+tests = "tui/models/test_import_gguf.py models/test_import_transfer.py models/test_import_continuation.py"
+proof = "Use each supported method. Check the exact bytes, links, names and ownership. Invalidate a changed selection; View job → Back restores the draft."
+missing = "Hard-link review, duplicate/conflict and return to an existing profile draft."
+
+[features.LIBRARY]
+issue = 51
+title = "Manage registered variants"
+kind = "Keep"
+current = "Variants, rename, file checks, repair review and creating a profile from a variant exist."
+target = "Keep inspection and repair distinct from import. Expose files, consumers and ownership before any change."
+pins = "W02 I10 P00"
+cli = "models list · TUI resource actions"
+actions = "shell.variants shell.rename artifacts.authenticate artifacts.back artifacts.check artifacts.help artifacts.more artifacts.new artifacts.refresh artifacts.repair artifacts.select rename.authenticate rename.back rename.confirm rename.help rename.more rename.refresh"
+code = "tui/workspaces/models/artifacts.py:169 tui/workspaces/models/rename.py"
+tests = "tui/models/test_artifacts.py tui/models/test_artifacts_profile.py"
+proof = "Select a variant, change its files, check stale repair refusal and verify the exact profile handoff."
+missing = "File and derived-asset details, consumers, rename, repair review and outcome."
+
+[features.EDIT]
+issue = 52
+title = "Configure a saved profile"
+kind = "UI gap"
+current = "The editor uses separate pickers, settings and a common draft. Start takes a saved profile."
+target = "Allow either model or release first. Show name, API ID, port and effective options in one editor. Save does not prepare or launch."
+pins = "W01 P00 P01 P02 P04 P05 L00 L10"
+cli = "profiles show · create · edit"
+actions = "shell.new shell.edit editor.authenticate editor.back editor.discard editor.help editor.model editor.more editor.refresh editor.release editor.save"
+code = "tui/workspaces/profiles/editor.py:163 application/profiles/__init__.py cli/profiles.py:36"
+tests = "tui/profiles/test_editor.py tui/profiles/test_first_use.py profiles/test_profiles.py"
+proof = "Edit in both orders, reject invalid IDs and occupied ports, cancel and return. Check the saved draft and absence of a Job."
+missing = "Release-first selection, editable name, field errors, dirty discard and draft restoration after resource registration."
+
+[features.DEVICE]
+issue = 52
+title = "Bind one physical GPU"
+kind = "UI gap"
+current = "An explicit device picker and physical identity checks exist. The common case still asks for a choice."
+target = "Show the only compatible device beside VRAM. Offer a choice for multiple GPUs. Block saving without one. Never silently replace a missing device."
+pins = "P02 G01 G02 G03 G04 P12 L01D"
+cli = "profiles devices · profiles create/edit"
+actions = "editor.device"
+code = "tui/workspaces/profiles/editor.py:342 infrastructure/docker/policy.py:137"
+tests = "tui/profiles/test_editor.py profiles/test_workspace.py planning/test_capacity.py"
+proof = "Simulate zero, one, two, identical names and replacement. Assert focus order, preserved edits, explicit reassignment and exact device claim."
+
+[features.PIN]
+issue = 52
+title = "Pin an installed image"
+kind = "UI gap"
+current = "Saved drafts can carry an installation pin. The editor lacks a dedicated pin or unpin choice."
+target = "Offer matching installations and No pin. Keep missing pins visible; do not reset unrelated settings."
+pins = "P01 P10 P10A P10B P04"
+cli = "profiles create/edit --installation"
+actions = ""
+code = "tui/workspaces/profiles/editor.py:228 cli/profiles.py:40 application/runtimes/workspace.py:36"
+tests = "tui/profiles/test_editor.py profiles/test_profiles.py"
+proof = "Pin, remove the image, change daemon and unpin. Check refusal on mismatch and an unchanged device, context and assets."
+
+[features.NATIVE]
+issue = 52
+title = "Runtime options and assets"
+kind = "UI gap"
+current = "Adapters define settings, prerequisites and validation. Dependent overrides already remain repairable."
+target = "Strata: context, CPU vision, MTP. TabbyAPI: context, KV precision, draft. Radiance: context, fixed text/i8. Assigning an asset never enables it."
+pins = "P02 P03 P04 P08 P09 P11 P12"
+cli = "profiles create/edit · settings and assets"
+actions = "editor.settings editor.mtp editor.draft editor.projector editor.reset editor.rank editor.preset"
+code = "tui/settings/editor.py:132 adapters/strata/adapter.py:19 adapters/tabbyapi/commands.py:13 adapters/radiance/adapter.py:28"
+tests = "tui/settings/test_editor.py tui/profiles/test_asset_review.py planning/test_settings.py"
+proof = "Validate the full draft including inactive overrides, exact assets and runtime limits. Preserve other fields after a scoped reset."
+missing = "BF16 packing, MTP asset, native vs converted draft, Compare variants, Compact preset and scoped reset."
+
+[features.PREP]
+issue = 52
+title = "Prepare only missing resources"
+kind = "UI gap"
+current = "Preparation resolves image, model and asset evidence. Additional verification is optional."
+target = "Show blockers and reuse before a separate approval. Skip no-op work. Never start the persistent service."
+pins = "P05 P06 P06A P07 L00"
+cli = "prepare"
+actions = "shell.prepare shell.preparation review.prepare"
+code = "infrastructure/preparation.py:53 tui/workspaces/profiles/launch.py"
+tests = "instances/test_prepare.py tui/profiles/test_asset_review.py"
+proof = "Test cached, missing, disabled and changed assets plus a mixed outcome. Assert exact steps and no automatic Start."
+missing = "Optional verification targets, temporary service effects, partial failure and unknown capacity."
+
+[features.START]
+issue = 52
+title = "Launch and observe readiness"
+kind = "UI gap"
+current = "Start, revision-bound approval, port/device claims and readiness checks exist. View instance from a Job opens Logs."
+target = "Review the saved settings, exact image and endpoint. Show Ready only for the advertised ID. Open the exact instance summary, not Logs. Inference is separate."
+pins = "L00 L01 L01D L02 L03 L04 L05 L10 L11"
+cli = "start PROFILE"
+actions = "details.preview shell.start review.start job.instance"
+code = "tui/workspaces/profiles/launch.py:26 application/instances/__init__.py:109 tui/workspaces/jobs/detail.py:142"
+tests = "tui/profiles/test_launch.py instances/test_lifecycle.py instances/test_recovery.py"
+proof = "Change revision, port or identity between review and approval. Delay or change the returned model ID. Assert no false Ready or duplicate launch."
+
+[features.PORTABLE]
+issue = 52
+title = "Portable profiles and management"
+kind = "Keep"
+current = "Import, export, duplicate and remove are available for profiles."
+target = "Resolve imports as unsaved drafts. Keep overwrites, duplicates and removal explicit. Do not move assets or run a service."
+pins = "B00 W01"
+cli = "profiles import · export · duplicate · remove"
+actions = "shell.import shell.export shell.duplicate shell.remove portable.authenticate portable.back portable.help portable.more portable.open portable.refresh export.authenticate export.back export.confirm export.help export.more export.refresh export.replace duplicate.authenticate duplicate.back duplicate.confirm duplicate.help duplicate.more duplicate.refresh remove.authenticate remove.back remove.confirm remove.help remove.more remove.refresh"
+code = "tui/workspaces/profiles/documents.py tui/workspaces/profiles/export.py"
+tests = "tui/profiles/test_documents.py tui/profiles/test_export.py profiles/test_portability.py"
+proof = "Resolve missing references, refuse stale overwrite and verify import does not execute or save. Check removal preserves resources."
+missing = "Portable review, unresolved references, overwrite, duplicate and remove confirmation."
+
+[features.INSTANCE]
+issue = 54
+title = "Inspect, verify and stop"
+kind = "UI gap"
+current = "Instance details, fixed inference verification and reviewed Stop exist."
+target = "Keep service state, launch settings and functional evidence separate. Run a fixed probe only on approval. Confirm Stop on the same daemon and container."
+pins = "W04 L05 L06 L07 L09 L09A N06"
+cli = "instances list · verify · stop"
+actions = "shell.instance_details shell.verify shell.stop review.verify review.stop"
+code = "tui/workspaces/instances/review.py:43 application/verification/__init__.py:37"
+tests = "tui/instances/test_lifecycle.py instances/test_verification.py"
+proof = "Inspect the fixed request. Reject a different ID, busy lease or replacement container. Back leaves the instance running."
+missing = "Busy lease, failed probe, verification progress and Stop with a retained endpoint."
+
+[features.CHECKS]
+issue = 54
+title = "Optional verification checks"
+kind = "UI gap"
+current = "The TUI requests basic inference only. CLI options exist, but the service marks tools unknown. The verifier requires confirmed capability."
+target = "Scope decision: expose supported checks as explicit options, not a prompt box. Do not infer success for unrequested checks."
+pins = ""
+cli = "verify --streaming --images --tools"
+actions = ""
+code = "tui/workspaces/instances/review.py:43 application/verification/__init__.py:26 infrastructure/serving.py:30"
+tests = "instances/test_verification.py"
+proof = "Compare submitted options with CLI fixtures. Refuse unsupported capabilities and preserve individual failures."
+missing = "Confirm scope, then draw choices, disabled reasons and per-check results."
+
+[features.OBSERVE]
+issue = 54
+title = "Logs and Monitor"
+kind = "UI gap"
+current = "The reader follows or pauses the last 200 lines. CLI tail length is configurable. Monitor exists separately."
+target = "Keep logs and telemetry bound to the service. Distinguish host data from instance evidence. Back closes only the reader."
+pins = "L08 N00"
+cli = "logs --limit · monitor"
+actions = "shell.logs logs.authenticate logs.back logs.follow logs.help logs.pause logs.refresh shell.monitor monitor.authenticate monitor.back monitor.help monitor.more monitor.refresh"
+code = "tui/logs/view.py:15 tui/workspaces/results/monitor.py cli/__init__.py:104"
+tests = "tui/instances/test_logs.py tui/results/test_monitor.py"
+proof = "Pause, resume, replace the container and inject untrusted log lines. Check redaction, focus and no Stop effect."
+missing = "Paused and denied logs, Monitor, stale telemetry and a decision on adjustable tail length."
+
+[features.CLIENT]
+issue = 54
+title = "Connect and manage Pi"
+kind = "Keep"
+current = "Connection values, examples and a reviewed Pi client edit exist."
+target = "Keep base URL and API ID visible. Collapse examples. Client changes require a fresh preview and their own approval."
+pins = "L05C"
+cli = "connect · clients pi"
+actions = "shell.connect connect.authenticate connect.back connect.help connect.pi connect.refresh review.pi"
+code = "tui/connections/view.py application/clients/pi.py"
+tests = "tui/instances/test_client_workflow.py instances/test_clients.py"
+proof = "Change a client file between preview and approval. Refuse stale writes and check unrelated providers are preserved."
+missing = "Optional examples, Pi diff, managed file conflict and interrupted edit."
+
+[features.ENDPOINT]
+issue = 54
+title = "Manage reservations"
+kind = "Keep"
+current = "Release, rebind and reconcile are separate reviewed endpoint operations."
+target = "Keep management reachable with zero instances. Never infer a free port from a stopped service."
+pins = "W04 N00 L09 L09A"
+cli = "endpoints list · release · rebind · reconcile"
+actions = "shell.endpoints endpoints.authenticate endpoints.back endpoints.help endpoints.rebind endpoints.reconcile endpoints.refresh endpoints.release review.rebind review.reconcile review.release"
+code = "tui/workspaces/instances/endpoints.py:118"
+tests = "tui/instances/test_endpoints.py tui/instances/test_managed.py"
+proof = "Reuse a port, alter a replacement revision and interrupt a write. Check identity, retained reservation and explicit reconciliation."
+missing = "Zero-instance list, reservation detail, replacement picker and three distinct reviews."
+
+[features.BENCH]
+issue = 55
+title = "BetterBench · Quick or Full"
+kind = "UI gap"
+current = "Benchmark runs, setup and reports exist. Profiles also support temporary runs. The install form is not proof the tool is missing."
+target = "Surface Quick and Full under running instance → More. Review, run, show basic results and keep the instance alive. Preserve existing advanced routes."
+pins = "N00 N01 N02 N02D N01F N01FD N03 N04 N06 N07"
+cli = "benchmark run"
+actions = "shell.benchmark benchmark.run review.benchmark"
+code = "tui/workspaces/benchmark/__init__.py:63 benchmarks/betterbench.py:27"
+tests = "tui/benchmark/test_benchmark.py benchmarks/test_betterbench.py benchmarks/test_teardown.py"
+proof = "Compare the two loads, reject an instance swap and cancel a borrowed run without stopping it. Skipped measurements are not zero."
+
+[features.REPORT]
+issue = 55
+title = "Tool setup and retained results"
+kind = "Keep"
+current = "Offline kit review, profile runs, provider-specific results and evidence export exist."
+target = "Keep setup separate from Run and preserve Jobs → Results. Do not silently delete profile-based workflows or add a dashboard."
+pins = "N05 N04 N07"
+cli = "benchmark providers · install · run · reports list/show/export"
+actions = "benchmark.authenticate benchmark.back benchmark.help benchmark.install benchmark.more benchmark.refresh review.install_tool job.results shell.results results.authenticate results.back results.export results.help results.more results.refresh results.select"
+code = "tui/workspaces/benchmark/__init__.py tui/workspaces/results/__init__.py"
+tests = "tui/benchmark/test_install.py tui/results/test_results.py benchmarks/test_workflow.py"
+proof = "Test invalid wheel, temporary teardown, report without HTML and sensitive export. Setup must not start a workload."
+missing = "Tool review, access to existing advanced paths, temporary run, historical results and export."
+
+[features.CLEANUP]
+issue = 56
+title = "Manage resources safely"
+kind = "UI gap"
+current = "Jobs → Manage resources provides history, forget, storage and installation cleanup. Contextual entry is missing."
+target = "Route a selected resource to scoped review. Separate removing metadata, deleting managed bytes, removing images and clearing history."
+pins = ""
+cli = "cleanup list · history · forget · storage · installation"
+actions = "shell.manage manage.authenticate manage.back manage.help manage.more manage.refresh manage.review review.cleanup"
+code = "tui/workspaces/manage/__init__.py:32 application/removal.py:17"
+tests = "tui/manage/test_scope.py tui/manage/test_manage.py removal/test_admission.py"
+proof = "Change references, selection and authority. Assert the exact effects per mode, safe initial focus and refusal of unsafe removal."
+missing = "Entry from each resource, ownership and impact review, blocked removal, confirmation and outcome."
+
+[features.ABOUT]
+issue = 57
+title = "Read-only installation status"
+kind = "UI gap"
+current = "Managed status and maintenance commands are CLI operations. No dedicated TUI installation view is registered."
+target = "Show verified status and diagnostics only. Install, upgrade, rollback and uninstall stay CLI-only."
+pins = "X07 X04"
+cli = "launcher status · maintenance via CLI only"
+actions = ""
+code = "cli/__init__.py:73 tui/diagnostics/view.py tui/navigation/registry.py"
+tests = "tui/shell/test_registry.py tui/observations/test_targets.py"
+proof = "Test managed, unmanaged and unavailable evidence. Inspect dispatched actions and prove no activation or removal is reachable."
+missing = "Unmanaged and unavailable status; confirm a read-only status source without changing the installation."
+
+[features.DOCTOR]
+issue = 58
+title = "Scope diagnostics and remedies"
+kind = "UI gap"
+current = "Diagnostics infers scope from the selected row. Registered and effective storage paths are already reported."
+target = "Choose Store, Host or Selected explicitly. Lead with failed checks and freshness. A remedy navigates; it never repairs on refresh."
+pins = "X04 X05 X07 G02"
+cli = "doctor · doctor --store · doctor --profile"
+actions = "shell.diagnostics diagnostics.authenticate diagnostics.back diagnostics.help diagnostics.refresh"
+code = "tui/diagnostics/view.py application/diagnostics/__init__.py"
+tests = "tui/observations/test_targets.py database/test_observations.py"
+proof = "Select scope without deselecting. Contrast path mismatch, stale evidence and denied reads. Retry only the matching read."
+missing = "Scope selector, findings, path comparison and return from each supported remedy."
+
+[features.NETWORK]
+issue = 58
+title = "Local-only policy"
+kind = "Contract gap"
+current = "The launcher takes --offline and exposes offline state. No registered in-session policy control."
+target = "Keep an enforced offline boundary. Any permitted policy change must invalidate affected reviews and never resume work."
+pins = "R01"
+cli = "--offline"
+actions = ""
+code = "cli/__init__.py:60 application/runtimes/acquisition.py:194 tui/navigation/registry.py"
+tests = "runtimes/test_acquisition.py tui/models/test_acquire.py"
+proof = "Test enforced offline, cached reuse and a changed policy. Assert zero upstream calls when blocked and no reused approval."
+missing = "Decide session policy authority. Draw source, locked state and invalidated review before any change."
+
+[features.SOURCE]
+issue = 59
+title = "Pinned files and projector metadata"
+kind = "Contract gap"
+current = "Trusted manifest inspection, acquisition and saving projector metadata exist. A structured source builder is missing."
+target = "Keep pinning distinct from transfer, assignment and enablement. Reuse public-link resolution from #25 only when available."
+pins = ""
+cli = "models acquire · models pin-projector"
+actions = "shell.acquire discover.authenticate discover.back discover.download discover.help discover.more discover.pin discover.refresh discover.scan review.download"
+code = "tui/workspaces/models/discover.py:53 tui/workspaces/models/discover.py:129"
+tests = "tui/models/test_pin_projector.py tui/models/test_acquire.py tui/models/test_discover.py"
+proof = "Reject wrong size, hash, source, credentials and missing shards. Verify pinning creates no download Job and offline reuse makes no request."
+missing = "Trust and input contract, manifest import, structured entry, reuse, blockers, pin, download review and return to draft."

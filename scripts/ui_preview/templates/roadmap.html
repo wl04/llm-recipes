@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proposal C · MVP roadmap</title>
+<style>
+body {margin:24px auto 60px;max-width:1080px;padding:0 4vw;background:#f1f4f4;color:#172f3c;font:16px/1.52 system-ui,sans-serif}
+a,summary {color:#006454;text-underline-offset:3px;font-weight:600;cursor:pointer}
+header,nav {display:flex;flex-wrap:wrap;align-items:center;gap:5px 14px} header {justify-content:space-between}
+h1,h2,h3 {line-height:1.2;letter-spacing:-.035em;margin-bottom:8px} p {margin:6px 0 12px}
+section,ol {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;padding:0}
+article,li,aside {background:white;padding:18px;border-radius:6px} li {list-style-position:inside} li::marker,small {color:#006454;font-weight:bold}
+nav,small {font:600 13px/1.6 monospace} aside {border-left:4px solid #007260;margin:14px 0} details {margin:12px 0}
+</style>
+<header><b>LLM Recipes · Draft roadmap</b><nav><a href="matrix.html">Feature matrix</a><a href="index.html">Gallery</a></nav></header>
+<main>
+<h1>MVP · Run a local agent and BetterBench</h1>
+<p>Use Proposal C for both workflows. Reuse the application services, not the current interface. Scope, screen designs and the delivery plan each need approval.</p>
+<aside><b>Both outcomes are required on the same workstation.</b>
+<p><b>Agent:</b> In a disposable project, read a fresh value, edit a file and run a deterministic test. Verify the tool calls, the edit and requests to the local GPU service without cloud fallback. Repeat after Stop and Start.</p>
+<p><b>BetterBench:</b> Complete Quick, reopen its verified report from Jobs and confirm the borrowed instance still serves requests. Keep Full available. No throughput target.</p></aside>
+<ol>%STEPS%</ol>
+<details open><summary>What counts as evidence?</summary>
+<p>The <a href="%BLOB%/src/llm_recipes/infrastructure/serving.py#L30">service descriptor</a> marks streaming configured and tools unknown. The <a href="%BLOB%/src/llm_recipes/application/verification/__init__.py#L26">verifier</a> rejects unconfirmed optional checks. Neither proves nor disproves tool use in Pi. Test the client round trip.</p>
+<p><a href="%BLOB%/docs/commands.md#optional-benchmarks-and-reports">BetterBench</a> needs the verified offline wheel kit and streaming with usage counts. Installation does not start a workload. Do not run Verify or Stop during a benchmark. Missing results are not zero.</p>
+<p>Use isolated CPU fixtures for automated checks. Physical validation requires separate authorization. These mockups are not evidence of hardware performance or acceptance under #5.</p>
+<p>Current contracts: <a href="%BLOB%/docs/operator-guide.md#first-profile">Operator guide</a> · <a href="%BLOB%/docs/commands.md#profiles-in-the-terminal">Profile controls</a> · <a href="%BLOB%/docs/clients/pi.md#configure-a-running-instance">Pi setup</a>.</p></details>
+<h2>Proposed delivery order</h2>
+<p>Each link opens the feature and its design gaps. A row can include optional features outside the steps above. Keep existing capabilities available without making every enhancement an MVP requirement.</p>
+<section>%ITERATIONS%</section>
+</main></html>

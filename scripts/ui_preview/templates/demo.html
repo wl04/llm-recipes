@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Try launch · LLM Recipes</title>
+<style>
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0 auto; max-width:1320px; padding:24px 3vw; font:15px/1.45 system-ui,sans-serif; color:#18303b; background:#eff2f3 }
+header, footer, nav, .title, .actions { display:flex; align-items:center; gap:1em; flex-wrap:wrap }
+header { margin-bottom:1.3em }
+header strong { font-size:18px; letter-spacing:-.035em }
+header small { font:13px monospace; color:#405b65; letter-spacing:.05em }
+a { color:#006654; font-weight:600; text-underline-offset:3px }
+header a, footer a { margin-left:auto }
+footer { margin-top:1.2em; font-size:14px; color:#45616c }
+button, select, input { font:inherit; color:inherit; border:none; border-radius:0; padding:.33em .65em; background:transparent; min-width:0 }
+button, select { cursor:pointer }
+button:disabled, select:disabled { opacity:.65; cursor:default }
+button:focus-visible, a:focus-visible { outline:2px solid currentColor; outline-offset:3px }
+#reset { text-decoration:underline; text-underline-offset:3px; color:#006654 }
+main { --bg:#101720; --panel:#1b2735; --bar:#202e3e; --text:#e4edf7; --quiet:#a6b8cc; --focus:#c2d9ff; --ink:#10233c; --accent:#7be2c5; --warn:#ffcd78; --blue:#99c9ff; background:var(--bg); color:var(--text); font:clamp(14px,1.32vw,17px)/1.45 'DejaVu Sans Mono','Liberation Mono',monospace; border-radius:9px; overflow:hidden; font-variant-ligatures:none }
+main.light { --bg:#fff; --panel:#edf2f7; --bar:#e1e8f0; --text:#192f44; --quiet:#485d71; --focus:#183e70; --ink:white; --accent:#006950; --warn:#884700; --blue:#154f91 }
+main.mono { --bg:white; --panel:#f5f5f5; --bar:#eee; --text:#111; --quiet:#111; --focus:#111; --ink:white; --accent:#111; --warn:#111; --blue:#111 }
+nav, .actions { background:var(--bar); gap:.5em; padding:.42em 3% }
+nav { color:var(--quiet); gap:2.5ch; padding-block:.65em }
+nav [aria-current] { color:var(--accent); font-weight:bold; text-decoration:underline }
+.title { padding:1.4em 3% 1em; justify-content:space-between }
+h1, h2 { font-size:1em; margin:0; overflow-wrap:anywhere }
+h2 { color:var(--blue); margin-bottom:1em }
+#status { font-weight:bold; background:var(--bar); padding:.12em .7ch; color:var(--accent) }
+#editor, #summary { margin:0 3%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2.5ch; min-height:21em }
+section { background:var(--panel); padding:1.3em 2ch; overflow-wrap:anywhere }
+label, .fact { display:grid; align-items:baseline; grid-template-columns:16ch 1fr; gap:.45ch; color:var(--quiet); margin-bottom:.38em }
+.fact { margin-bottom:.85em }
+.fact span:last-child { color:var(--text); min-width:0 }
+input, main select { width:100%; background:var(--bg); color:var(--text); padding-inline:.55ch }
+label:focus-within, main button:not(:disabled):focus { color:var(--ink); background:var(--focus) }
+label:focus-within { padding-left:.5ch; margin-left:-.5ch }
+input:focus, main select:focus { outline:1px solid var(--focus); color:inherit; background:inherit }
+option { color:var(--text); background:var(--bg) }
+main button:hover:enabled { text-decoration:underline }
+main button.primary { background:var(--accent); color:var(--ink); font-weight:bold }
+main button:focus-visible { outline-color:var(--focus) }
+main button.stop { color:var(--warn) }
+#hint { margin:1.2em 3% .45em; min-height:1.5em; overflow-wrap:anywhere }
+.warn { color:var(--warn) }
+.mono .warn, .mono h2 { text-decoration:underline }
+p { margin:.5em 0; overflow-wrap:anywhere }
+.quiet { color:var(--quiet) }
+#capacity { margin-top:1.3em }
+#capacity:focus-visible { outline:2px solid var(--focus); outline-offset:3px }
+#theme, #hardware { background:white; border-radius:6px }
+#simulation summary { cursor:pointer; color:#006654 }
+#simulation select { margin-top:.4em }
+@media (max-width:970px) {
+  body { padding:14px 2vw }
+  #editor, #summary { grid-template-columns:minmax(0,1fr); gap:.85em; min-height:0 }
+  section { padding:.8em 1.2ch }
+  .title { padding-block:.8em }
+  h2 { margin-bottom:.65em }
+  header, footer { gap:.65em }
+  nav { gap:1.5ch }
+}
+@media (max-width:540px) {
+  label,.fact { grid-template-columns:1fr; margin-bottom:.65em }
+  header a, footer a { margin-left:0 }
+  header small { width:100% }
+  nav { font-size:12px; gap:1ch }
+}
+</style>
+<body>
+<header><strong>LLM Recipes &nbsp; / &nbsp; Try launch</strong><small>OFFLINE SIMULATION · NO REAL SERVICE</small>
+<a href="index.html">Design gallery</a>
+<select id="theme" aria-label="Theme"><option value="dark">Dark</option><option value="light">Light</option><option value="mono">Mono</option></select>
+<button id="reset">Restart demo</button></header>
+<main>
+<nav aria-label="Workspace indicator"><span id="profiles" aria-current="page">Profiles</span><span>Models</span><span>Runtimes</span><span id="instances">Instances</span><span>Jobs</span></nav>
+<div class="title"><h1 id="title" tabindex="-1">Configure launch</h1><span id="status" role="status">Draft</span></div>
+<div id="editor">
+  <section><h2>Profile</h2>
+    <label>Model<select id="model"><option value="">Choose a local model…</option><option value="strata">Atlas Desk · GGUF Q6_K</option><option value="tabby">Qwen3 8B · EXL3</option><option value="radiance">Qwen4 35B-A3B · RAD IQ4R v4</option></select></label>
+    <label>Runtime<select id="release" disabled><option value="">Choose a model first</option></select></label>
+    <label>Profile name<input id="name" value="Desk" maxlength="128" autocomplete="off" spellcheck="false"></label>
+    <label>API model ID<input id="api" value="local-model" maxlength="96" autocomplete="off" spellcheck="false"></label>
+    <label>Host port<input id="port" value="8080" inputmode="numeric" autocomplete="off"></label>
+  </section>
+  <section><h2 id="settings">Local library</h2>
+    <div id="library">
+      <div class="fact">GGUF Q6_K<span>Strata</span></div>
+      <div class="fact">EXL3<span>TabbyAPI</span></div>
+      <div class="fact">Pinned RAD<span>Radiance</span></div>
+      <p class="quiet">Three compatible examples. Only matching releases appear for each model.</p>
+    </div>
+    <p id="compatibility" class="quiet" hidden></p>
+    <div id="native" hidden>
+      <label>Context<select id="context"></select></label>
+      <div id="strata" hidden>
+        <label>CPU vision<select id="vision"><option>Off</option><option>On</option></select></label>
+        <label hidden>Projector<select id="projector"><option value="">Choose a source…</option><option value="BF16">Qwen3.8 BF16 · verified</option></select></label>
+        <label>MTP drafting<select id="mtp"><option>Off</option><option>On</option></select></label>
+        <label hidden>MTP source<select id="tensors"><option value="">Choose tensors…</option><option value="BF16">Pinned BF16 tensors</option></select></label>
+      </div>
+      <div id="tabby" hidden>
+        <label>KV cache precision<select id="cache"><option value="4">4 bits</option><option value="6">6 bits</option><option value="8">8 bits</option></select></label>
+        <label>Draft model<select id="draft"><option>Off</option><option>On</option></select></label>
+        <label hidden>Draft source<select id="source"><option value="">Choose a draft…</option><option value="native">Qwen3 · native EXL3</option></select></label>
+      </div>
+      <p id="radiance" hidden>Fixed i8 cache · One text slot</p>
+    </div>
+    <label hidden>GPU<select id="gpu"></select></label>
+    <p id="capacity" tabindex="-1"></p><p id="endpoint" class="quiet"></p>
+  </section>
+</div>
+<div id="summary" hidden></div>
+<div id="hint" aria-live="polite"></div>
+<div class="actions" id="actions"></div>
+</main>
+<noscript>Enable JavaScript for this local simulation.</noscript>
+<footer><span>Tab moves focus. Arrows select. Enter activates a button. Esc goes back.</span>
+<details id="simulation"><summary>Demo hardware</summary>
+  <select id="hardware" aria-label="Simulated compatible GPUs">
+    <option value="rx">RX 9070 XT only</option><option value="pro">AI PRO R9700 only</option>
+    <option value="both">Both GPUs</option><option value="none">No compatible GPU</option>
+  </select>
+</details>
+<a href="index.html#L10-120-dark">See launch recovery</a></footer>
+<script>/* DEMO_JS */</script>
+</body></html>

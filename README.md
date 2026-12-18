@@ -60,7 +60,7 @@ The CPU gate builds and installs a wheel outside the checkout. Set `LLM_RECIPES_
 
 Start with the [architecture](docs/architecture/launcher.md), [runtime contracts](docs/architecture/runtimes.md) and [terminal interaction](docs/architecture/terminal.md). See [GitHub Issues](https://github.com/wl04/llm-recipes/issues) for open work. The [legacy-final tag](https://github.com/wl04/llm-recipes/tree/legacy-final) preserves the pre-redesign source for reference only.
 
-Use the [launcher redesign agent cheatsheet](docs/ui/agent-cheatsheet.md) to start a task, request a review or hand off work to a fresh session.
+Use the [launcher redesign agent cheatsheet](docs/ui/agent-cheatsheet.md) to start a task, request a review or hand off work to a fresh session. To inspect proposed screens without running the launcher, build the [offline design preview](docs/ui/design/README.md).
 
 ### Reset a development installation
 

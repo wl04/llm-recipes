@@ -1,0 +1,53 @@
+# Draft scope. Steps describe the essential parts of each matrix row, not every enhancement.
+[[mvp]]
+title = "Open the launcher"
+rows = ["HOME", "SHELL", "BAR", "STORE", "DOCTOR"]
+route = "Use five workspaces with consistent focus, actions, More and read-only Help. Check storage and show actionable blockers for GPU, Docker and permissions. Never initialize over an inaccessible store."
+
+[[mvp]]
+title = "Prepare one runtime and model"
+rows = ["BUILD", "IMPORT", "REVIEW", "ACCESS"]
+route = "Reuse verified resources or review a build for an exact packaged release. Type a local folder or complete set of file paths. Inspect the variant, choose a transfer method and approve its effects. Keep progress visible. Native browsing can wait."
+
+[[mvp]]
+title = "Save and prepare a profile"
+rows = ["EDIT", "DEVICE", "NATIVE", "PREP"]
+route = "Show only matching runtime settings. Show the sole compatible GPU beside estimated VRAM. Ask when there is a choice or a saved device disappears. Save the profile, then review only missing resources. Preparation must not start the service."
+
+[[mvp]]
+title = "Start and verify"
+rows = ["START", "INSTANCE", "OBSERVE"]
+route = "Review Start separately. Wait for the exact API model ID, then run Verify inference. Ready does not prove inference or tool support. Inspect logs on failure. Advanced monitoring is separate."
+
+[[mvp]]
+title = "Complete a local agent task"
+rows = ["CLIENT", "ENDPOINT"]
+route = "Connect to the running instance. Review Pi setup separately if needed. Select the served model under llm-recipes-PORT. Confirm real local tool calls, not just a text response. Preserve the managed reservation across restarts."
+
+[[mvp]]
+title = "Run BetterBench"
+rows = ["BENCH", "REPORT"]
+route = "Pause the agent. Open BetterBench from the running instance. Review offline tool installation separately if needed. Choose Quick or Full, review and explicitly run the workload. Follow progress in Jobs and reopen the verified report in Results."
+
+[[mvp]]
+title = "Recover and reuse safely"
+rows = ["RECEIPT", "HISTORY", "CANCEL", "RETRY", "INSTANCE"]
+route = "Check lost replies by submission ID. Distinguish cancellation requests, confirmed failures and uncertain effects. Never replay an uncertain start. Stop the exact instance, restart the saved profile and reconnect without a rebuild or duplicate binding."
+
+[[iterations]]
+phase = "Foundation"
+title = "Agree on shared controls"
+rows = ["HOME", "SHELL", "BAR", "REVIEW"]
+goal = "Pin the shell, focus, action bar, review and progress behavior before workspace teams use them. Preserve the completed recovery, import, storage and settings contracts."
+
+[[iterations]]
+phase = "MVP"
+title = "Build both journeys in parallel"
+rows = ["STORE", "ACCESS", "RECEIPT", "HISTORY", "CANCEL", "RETRY", "BUILD", "IMPORT", "EDIT", "DEVICE", "NATIVE", "PREP", "START", "INSTANCE", "OBSERVE", "CLIENT", "ENDPOINT", "BENCH", "REPORT", "DOCTOR"]
+goal = "Assign separate owners for Models, Runtimes, Profiles, Instances and Pi, BetterBench and results, and Jobs and diagnostics. Integrate the handoffs and prove both end-to-end journeys before accepting the MVP."
+
+[[iterations]]
+phase = "Later"
+title = "Improve optional workflows"
+rows = ["PROVISION", "PATH", "LIBRARY", "PIN", "PORTABLE", "CHECKS", "CLEANUP", "ABOUT", "NETWORK", "SOURCE"]
+goal = "Defer native browsing, extra provisioning controls, monitoring and history improvements, advanced diagnostics and BetterBench analytics. Preserve existing supported routes. Resolve authority and trust boundaries before extending network or source controls."
