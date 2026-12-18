@@ -212,6 +212,12 @@ async def launch_from_profile(
         assert ui.screen.id == "job"
         await pilot.press("escape")
         await settle()
+        assert isinstance(ui.screen, ReviewScreen)
+        assert ui.screen is review
+        assert review.receipt
+        assert review.receipt.job_id == job.id
+        await pilot.press("escape")
+        await settle()
         assert ui.table.selected
         assert ui.table.selected.key == profile
         assert len(ui.screen_stack) == 1
