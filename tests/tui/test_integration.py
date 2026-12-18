@@ -20,6 +20,7 @@ from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import ACTIONS, edges
 from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.storage import StorageApp
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from tests.models.fixtures import gguf
 from tests.models.import_fixture import queue_import
@@ -60,6 +61,18 @@ def test_tui_blocks_writes_and_management_on_authority_conflict(
                 assert len(ui.screen_stack) == 1
             assert "Remove selected" not in rendered(ui)
 
+    async def inspect_storage(ui: StorageApp) -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await pilot.press("ctrl+o")
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+            assert "Registered database:" in rendered(ui)
+            await pilot.press("ctrl+d", "ctrl+w", "ctrl+u", "ctrl+n")
+            assert "Continue to Profiles" not in rendered(ui)
+            assert ui.recovered is None
+            await pilot.press("escape")
+
+    monkeypatch.setattr(StorageApp, "run", lambda self: asyncio.run(inspect_storage(self)))
     monkeypatch.setattr(LauncherApp, "run", lambda self: asyncio.run(inspect(self)))
 
     assert main(["--offline", "tui"], authority=authority) == 0

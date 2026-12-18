@@ -88,6 +88,11 @@ class Action:
             return False
         if current.recovery_view and self.id in ("shell.details", "shell.filter"):
             return False
+        if self.owner == "storage":
+            if self.context == "first run" and "recovery" in current.actions:
+                return False
+            if self.context == "storage recovery" and self.command not in current.actions:
+                return False
         if self.context == "row" and (
             current.instance_rows or (self.destination == "job") != current.job_rows
         ):
@@ -124,12 +129,6 @@ class Action:
         if self.context == "import mode" and self.command not in current.actions:
             return "No current transfer preview"
         if self.requires_row and current.row_reason:
-            return current.row_reason
-        if (
-            self.owner == "storage"
-            and "recovery" in current.actions
-            and self.command in ("edit", "reset")
-        ):
             return current.row_reason
         if self.id == "storage.initialize":
             return current.row_reason
@@ -424,6 +423,21 @@ WORKSPACE_ACTIONS = (
 )
 
 
+def _storage_recovery(command: str, label: str, binding: str, *, destination: str = "") -> Action:
+    return Action(
+        f"storage.{command}",
+        "storage",
+        label,
+        binding,
+        Placement.PRIMARY,
+        "storage recovery",
+        destination=destination,
+        command=command,
+        returns="enter launcher" if destination == "profiles" else "stay",
+        recovery="Inspect storage again",
+    )
+
+
 STORAGE_ACTIONS = (
     Action(
         "storage.cancel",
@@ -431,7 +445,7 @@ STORAGE_ACTIONS = (
         "Cancel",
         "escape",
         Placement.BACK,
-        "first run",
+        "setup or recovery",
         command="cancel",
         returns="exit",
         recovery="Reopen launcher",
@@ -467,6 +481,13 @@ STORAGE_ACTIONS = (
         command="reset",
         recovery="Restore proposed path",
     ),
+    _storage_recovery("inspect", "Inspect storage", "ctrl+o"),
+    _storage_recovery("review", "Review save", "ctrl+d"),
+    _storage_recovery("save-registered", "Save registered location", "ctrl+w"),
+    _storage_recovery("continue", "Continue to Profiles", "ctrl+n", destination="profiles"),
+    _storage_recovery("session", "Use for this session", "ctrl+u", destination="profiles"),
+    _storage_recovery("recheck", "Recheck", "r"),
+    _storage_recovery("back", "Back to inspection", "ctrl+b"),
     _open("help", "Help", "ctrl+p", Placement.PRIMARY, "storage"),
     _open("quit", "Quit…", "ctrl+q", Placement.HELP, "storage"),
 )

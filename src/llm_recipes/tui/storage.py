@@ -1,4 +1,4 @@
-"""First-run selection before the launcher opens a store or binds any commands."""
+"""Storage selection and recovery before the launcher opens a store or binds any commands."""
 
 import asyncio
 from collections.abc import Callable
@@ -12,17 +12,26 @@ from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Button, Input, Static
 
-from llm_recipes.application.contracts import StorageLocation
+from llm_recipes.application.contracts import (
+    StorageDecision,
+    StorageHandoff,
+    StorageLocation,
+    StorageRecoveryPort,
+    StorageRecoveryReport,
+    StorageRecoveryReview,
+)
 from llm_recipes.domain.contracts import Problem, Reason
 
 from .components.bar import ActionBar, ActionButton
+from .components.inventory import plain
+from .diagnostics.view import storage_path_lines
 from .navigation.dialogs import Dialog, ResizeGuard, Result, help_options, undersized
 from .navigation.registry import STORAGE_ACTIONS, Context, lookup
 from .observations.reads import Reads, explain
 
 
 class StorageApp(App[None], inherit_bindings=False):
-    """Only an explicit, successful initialization hands a path to the main application."""
+    """Hand off only an explicitly initialized or verified store."""
 
     ENABLE_COMMAND_PALETTE = False
     CSS = (
@@ -41,17 +50,29 @@ class StorageApp(App[None], inherit_bindings=False):
 
     def __init__(
         self,
-        proposed: Path,
-        preview: Callable[[Path], StorageLocation],
-        initialize: Callable[[StorageLocation], str],
+        proposed: Path | None,
+        preview: Callable[[Path], StorageLocation] | None,
+        initialize: Callable[[StorageLocation], str] | None,
+        *,
+        recovery: StorageRecoveryPort | None = None,
+        blocked: Problem | None = None,
     ) -> None:
         super().__init__()
-        self.proposed = str(proposed)
+        self.proposed = str(proposed) if proposed is not None else ""
         self.preview = preview
         self.initialize = initialize
         self.reads = Reads(self, None)
         self.selection: StorageLocation | None = None
         self.selected: Path | None = None
+        self.recovery = recovery
+        self.initial_problem = blocked
+        self.recovering = blocked is not None
+        self.recovery_proposed: Path | None = None
+        self.report: StorageRecoveryReport | None = None
+        self.ready: StorageHandoff | None = None
+        self.recovered: StorageHandoff | None = None
+        self.inspect_started = False
+        self.title_label = Static("Welcome to llm-recipes", classes="title")
         self.saving = False
         self.summary = Static(id="storage-summary")
         self.details = Static()
@@ -59,18 +80,31 @@ class StorageApp(App[None], inherit_bindings=False):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="storage", classes="dialog"):
-            yield Static("Welcome to llm-recipes", classes="title")
-            yield Static("Choose storage for models, runtimes, conversions and reports.")
-            yield Static("Use a new or empty directory. Check that your drive is mounted.")
+            yield self.title_label
+            yield Static(
+                "Choose storage for models, runtimes, conversions and reports.",
+                classes="setup-note",
+            )
+            yield Static(
+                "Use a new or empty directory. Check that your drive is mounted.",
+                classes="setup-note",
+            )
             self.field = Input(
                 value=self.proposed, placeholder="Absolute path to an empty directory"
             )
             yield self.field
             yield self.summary
-            with VerticalScroll():
+            with VerticalScroll(id="storage-details"):
                 yield self.details
-            yield Static("Initialize saves this path. The database and settings stay separate.")
+            yield Static(
+                "Initialize saves this path. The database and settings stay separate.",
+                classes="setup-note",
+            )
             yield self.bar
+
+    def on_mount(self) -> None:
+        if self.initial_problem is not None:
+            self.recovery_required(self.initial_problem)
 
     def on_unmount(self) -> None:
         self.reads.close()
@@ -95,7 +129,8 @@ class StorageApp(App[None], inherit_bindings=False):
         self.check_location()
 
     def check_location(self) -> None:
-        if self.saving:
+        preview = self.preview
+        if self.saving or self.recovering or preview is None:
             return
         path = Path(self.field.value)
         self.selection = None
@@ -121,35 +156,194 @@ class StorageApp(App[None], inherit_bindings=False):
                 Context("storage"), "Ctrl+S: Initialize   F2: Edit   Ctrl+P: Help   Esc: Cancel"
             )
 
-        self.reads.start(lambda: self.preview(path), present)
+        self.reads.start(lambda: preview(path), present)
 
     def refused(self, error: Problem) -> None:
         self.selection = None
         self.summary.update("Location unavailable")
         self.details.update(Text(explain(error)))
         if error.reason == Reason.UNCERTAIN:
-            self.field.disabled = True
-            self.summary.update("Check the registered location before reopening")
-            self.bar.present(
-                Context("storage", explain(error), actions=("recovery",)),
-                "Esc: Exit setup",
-                "failed",
-            )
+            self.recovery_proposed = Path(self.field.value)
+            self.recovery_required(error)
             return
         self.bar.present(
             Context("storage", explain(error)), "Edit the path or press Enter to retry", "failed"
         )
 
+    def recovery_required(self, error: Problem) -> None:
+        self.reads.stop()
+        self.recovering = True
+        self.report = None
+        self.ready = None
+        self.field.disabled = True
+        self.field.display = False
+        for note in self.query(".setup-note"):
+            note.display = False
+        self.title_label.update("Storage recovery")
+        self.summary.update("Storage needs inspection")
+        lines = [error.detail]
+        if self.recovery_proposed is not None:
+            lines.append(f"Proposed data: {self.recovery_proposed}")
+        lines.append("Inspect the registered location before continuing. No repair is automatic.")
+        self.details.update(Text("\n".join(map(plain, lines))))
+        action = "recheck" if self.inspect_started else "inspect"
+        self.recovery_controls((action,), "Inspect storage or exit", focus=action)
+
+    def recovery_controls(self, actions: tuple[str, ...], message: str, *, focus: str = "") -> None:
+        self.bar.present(Context("storage", actions=("recovery", *actions)), message)
+        if focus:
+            self.call_after_refresh(self.focus_recovery, focus)
+
+    def focus_recovery(self, command: str) -> None:
+        if len(self.screen_stack) == 1 and not undersized(self.size):
+            for button in self.bar.buttons:
+                if button.item.command == command and button.display and not button.disabled:
+                    button.focus()
+                    break
+
+    def inspect_recovery(self) -> None:
+        if self.recovery is None:
+            return
+        self.inspect_started = True
+        self.report = None
+        self.ready = None
+        self.summary.update("Checking storage…")
+        self.details.update(Text("Inspection does not change storage or settings."))
+        self.recovery_controls((), "Inspecting storage…")
+        recovery, proposed = self.recovery, self.recovery_proposed
+        self.reads.start(lambda: recovery.inspect(proposed), self.show_recovery)
+
+    def show_recovery(self, result: StorageRecoveryReport | Problem) -> None:
+        if isinstance(result, Problem):
+            self.recovery_required(result)
+            return
+        self.report = result
+        finding = result.registered or result.effective
+        review = result.review
+        if review:
+            summary = "Registered store verified"
+        elif result.blocker:
+            summary = "Storage recovery blocked"
+        else:
+            summary = finding.detail
+        self.summary.update(Text(plain(summary)))
+        lines = [result.blocker] if result.blocker else []
+        if review is None:
+            lines.append(finding.remedy or "Recheck the registered storage. Keep the state intact.")
+        elif StorageDecision.SAVE in review.decisions:
+            lines.append("Review saving this location without creating or moving a store.")
+        if finding.expected:
+            lines.append(f"Supported: {finding.expected}")
+        if finding.observed:
+            lines.append(f"Observed: {finding.observed}")
+        if result.effective.storage_paths is not None:
+            lines.extend(storage_path_lines(result.effective.storage_paths))
+        if self.recovery_proposed is not None:
+            lines.append(f"Proposed data: {self.recovery_proposed}")
+        self.details.update(Text("\n".join(map(plain, filter(None, lines)))))
+        actions = ["recheck"]
+        if review:
+            actions.extend(
+                "review" if action == StorageDecision.SAVE else str(action)
+                for action in review.decisions
+            )
+        focus = "review" if "review" in actions else "recheck"
+        self.recovery_controls(tuple(actions), "Read only / Recheck storage", focus=focus)
+
+    def review_save(self, review: StorageRecoveryReview) -> None:
+        self.summary.update("Review storage setting")
+        lines = (
+            f"Setting: {review.settings.name}",
+            f"Configuration directory: {review.settings.parent}",
+            "Current data setting: not saved",
+            f"Save data location: {review.data}",
+            "Keep the existing database and registration. Do not move any data.",
+        )
+        self.details.update(Text("\n".join(map(plain, lines))))
+        self.query_one("#storage-details", VerticalScroll).scroll_home(animate=False)
+        self.recovery_controls(
+            ("back", "save-registered"), "Confirm only this setting", focus="back"
+        )
+
+    def recovery_action(self, command: str) -> None:
+        if command in ("inspect", "recheck"):
+            self.inspect_recovery()
+            return
+        if self.bar.layout_result.blocked or self.recovery is None:
+            return
+        if command == "continue" and self.ready is not None:
+            self.handoff(self.ready)
+            return
+        if self.report is None or self.report.review is None:
+            return
+        review = self.report.review
+        if command == "review":
+            self.review_save(review)
+        elif command == "back":
+            self.show_recovery(self.report)
+        else:
+            decision = {
+                "save-registered": StorageDecision.SAVE,
+                "session": StorageDecision.SESSION,
+                "continue": StorageDecision.CONTINUE,
+            }.get(command)
+            if decision is not None:
+                recovery = self.recovery
+                self.saving = self.bar.disabled = True
+                self.recovery_controls((), "Checking reviewed storage…")
+                self.run_worker(self.resolve_recovery(recovery, review, decision), group="commands")
+
+    async def resolve_recovery(
+        self,
+        recovery: StorageRecoveryPort,
+        review: StorageRecoveryReview,
+        decision: StorageDecision,
+    ) -> None:
+        try:
+            handoff = await asyncio.to_thread(recovery.resolve, review, decision)
+        except Problem as error:
+            self.recovery_required(error)
+        else:
+            if decision == StorageDecision.SAVE:
+                self.ready = handoff
+                self.summary.update("Registered location saved")
+                self.details.update(
+                    Text(plain(f"Data: {handoff.data}") + "\nThe same store is ready.")
+                )
+                self.recovery_controls(
+                    ("continue", "recheck"), "Storage verified", focus="continue"
+                )
+            elif undersized(self.size):
+                self.ready = handoff
+                self.recovery_controls(("continue", "recheck"), "Storage verified")
+            else:
+                self.handoff(handoff)
+        finally:
+            self.saving = self.bar.disabled = False
+            self.check_size()
+
+    def handoff(self, handoff: StorageHandoff) -> None:
+        self.recovered = handoff
+        self.exit()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if isinstance(event.button, ActionButton):
             self.action_invoke(event.button.item.id)
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "invoke" and parameters:
+            return (
+                not self.saving
+                and len(self.screen_stack) == 1
+                and not undersized(self.size)
+                and lookup(str(parameters[0])).availability(self.bar.context) is True
+            )
+        return super().check_action(action, parameters)
+
     def action_invoke(self, identifier: str) -> None:
-        if self.saving or len(self.screen_stack) != 1 or undersized(self.size):
+        if self.check_action("invoke", (identifier,)) is not True:
             return
         item = lookup(identifier)
-        if item.availability(self.bar.context) is not True:
-            return
         if item.command == "cancel":
             self.exit()
         elif item.command == "edit":
@@ -164,6 +358,8 @@ class StorageApp(App[None], inherit_bindings=False):
             self.push_screen(Dialog("quit"))
         elif item.destination == "help":
             self.push_screen(Dialog("help", choices=help_options(self.bar.context)), self.restore)
+        elif self.recovering:
+            self.recovery_action(item.command)
         elif (
             item.destination == "profiles"
             and not self.bar.layout_result.blocked
@@ -181,8 +377,11 @@ class StorageApp(App[None], inherit_bindings=False):
             self.action_invoke(result.action.id)
 
     async def save(self, selection: StorageLocation) -> None:
+        initialize = self.initialize
+        if initialize is None:
+            raise RuntimeError("Storage initialization service is required")
         try:
-            await asyncio.to_thread(self.initialize, selection)
+            await asyncio.to_thread(initialize, selection)
         except Problem as error:
             self.saving = False
             self.bar.disabled = False

@@ -15,6 +15,7 @@ from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canon
 
 if TYPE_CHECKING:
     from llm_recipes.application.contracts import Admissions
+    from llm_recipes.bootstrap import Launcher
 
 
 class Parser(argparse.ArgumentParser):
@@ -223,32 +224,69 @@ def parser() -> Parser:
     return root
 
 
+def _tui_backend(data: Path | None, offline: bool, authority: Path | None) -> Launcher | None:
+    from llm_recipes.bootstrap import launcher, storage_recovery
+    from llm_recipes.tui.storage import StorageApp
+
+    recovery = storage_recovery(data, authority)
+    blocked: Problem | None = None
+    try:
+        app = launcher(data, offline, authority=recovery.authority)
+    except Problem as error:
+        blocked = error
+        app = None
+    if app is not None:
+        try:
+            app.store.require_empty()
+        except Problem:
+            try:
+                app.store.identity()
+                app.store.require_accessible_roots()
+            except Problem as error:
+                blocked = error
+            else:
+                return app
+    if blocked is not None or app is None:
+        chooser = StorageApp(None, None, None, recovery=recovery, blocked=blocked)
+    else:
+        setup = app.storage_setup()
+        chooser = StorageApp(
+            app.store.roots.data, setup.preview, setup.initialize, recovery=recovery
+        )
+
+    while True:
+        chooser.run()
+        handoff = chooser.recovered
+        if handoff is None:
+            if chooser.selected is None:
+                return None
+            return launcher(
+                chooser.selected if data is not None else None,
+                offline,
+                authority=recovery.authority,
+            )
+        try:
+            backend = launcher(data, offline, authority=recovery.authority)
+            return backend.with_recovered_storage(recovery, handoff)
+        except Problem as error:
+            chooser = StorageApp(None, None, None, recovery=recovery, blocked=error)
+
+
 def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, object]:
     from llm_recipes.application.contracts import Request, Workspace
-    from llm_recipes.bootstrap import launcher
+    from llm_recipes.bootstrap import inspect_storage, launcher
 
     save_data = options.save_data if options.command == "init" else None
     if save_data is not None and options.data is not None:
         raise Problem(Reason.INVALID, "Specify --data only once, after init to save the location")
-    app = launcher(save_data or options.data, options.offline, authority=authority)
     if options.command == "tui":
         if options.json:
             raise Problem(Reason.INVALID, "Interactive mode does not produce JSON")
         from llm_recipes.tui.app import LauncherApp
-        from llm_recipes.tui.storage import StorageApp
 
-        try:
-            app.store.require_empty()
-        except Problem:
-            # Registered and ambiguous stores use the normal identity and recovery checks.
-            pass
-        else:
-            setup = app.storage_setup()
-            chooser = StorageApp(app.store.roots.data, setup.preview, setup.initialize)
-            chooser.run()
-            if chooser.selected is None:
-                return {}
-            app = launcher(chooser.selected, options.offline, authority=app.store.authority)
+        app = _tui_backend(options.data, options.offline, authority)
+        if app is None:
+            return {}
 
         try:
             ui = LauncherApp(
@@ -268,6 +306,12 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             ui = LauncherApp(app, authenticate=app.authenticate)
         ui.run()
         return {}
+    try:
+        app = launcher(save_data or options.data, options.offline, authority=authority)
+    except Problem:
+        if options.command == "doctor":
+            return {"findings": [asdict(inspect_storage(options.data, authority))]}
+        raise
     if options.command == "paths":
         return {key: str(path) for key, path in asdict(app.store.roots).items()}
     if options.command == "init":
@@ -295,7 +339,16 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
     if options.command == "doctor":
         scope = "store" if options.store else "profile" if options.profile else "host"
         findings = app.diagnose(scope, options.profile or "")
-        return {"findings": [asdict(item) for item in findings]}
+        return {
+            "findings": [
+                {
+                    key: value
+                    for key, value in asdict(item).items()
+                    if key != "storage_paths" or value is not None
+                }
+                for item in findings
+            ]
+        }
     if options.command == "cleanup":
         if options.action == "list":
             return {"rows": [asdict(row) for row in app.cleanup().list(options.category)]}

@@ -36,6 +36,8 @@ IDs are stable resource keys, never display names. A new review is required for 
 
 Use `doctor --store` for store compatibility without hardware or Docker probes. The `storage` field of the store finding identifies the status, supported schema range and observed schema when verified. When the store cannot be read safely, the observed schema is unknown. In the TUI, open **Ctrl+P → Diagnostics** with no inventory row selected for the same Store check.
 
+`storage_paths` reports registered and effective data and database paths and the source of the effective data path. Missing, malformed and inaccessible registration evidence has no registered paths. A path mismatch does not establish whether the database exists or is readable. Restore the registered location or correct the override or saved setting before rechecking. Diagnosis does not change those paths.
+
 ## Local import and acquisition
 
 Use `models import PATH [PATH ...] --dry-run` to plan a local import. Supply one folder or explicitly list one complete model set. If a folder contains several complete variants, select one with `--variant FINGERPRINT`. The plan lists the file mappings under the data directory’s `models/` library. The import never overwrites a destination.

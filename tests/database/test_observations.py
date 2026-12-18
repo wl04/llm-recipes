@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 
 from llm_recipes.application.contracts import Workspace
 from llm_recipes.bootstrap import launcher
+from llm_recipes.cli import main
 from llm_recipes.domain.contracts import Reason, Review, Step
 from llm_recipes.infrastructure.hardware import LinuxHost
 from llm_recipes.infrastructure.processes import Result
@@ -28,6 +30,130 @@ def test_diagnose_does_not_create_store_or_challenge_on_denial(tmp_path: Path) -
     assert findings["store"].reason == Reason.MISSING
     assert findings["docker"].reason == Reason.INTERACTIVE
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "origin", ["--data", "LLM_RECIPES_DATA", "settings.toml", "platform default"]
+)
+@pytest.mark.parametrize("missing_database", [False, True])
+def test_doctor_reports_registered_and_effective_paths_when_data_differs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    origin: str,
+    missing_database: bool,
+) -> None:
+    authority = tmp_path / "fixed"
+    registered = tmp_path / "registered"
+    store = launcher(registered, True, authority=authority).store
+    store.initialize()
+    if missing_database:
+        store.path.unlink()
+    registration = store.registration.read_bytes()
+    effective = tmp_path / "effective"
+    args = ["--offline", "--json", "doctor", "--store"]
+    if origin == "--data":
+        args[:0] = ["--data", str(effective)]
+    elif origin == "LLM_RECIPES_DATA":
+        monkeypatch.setenv(origin, str(effective))
+    elif origin == "settings.toml":
+        config = store.roots.config
+        config.mkdir(parents=True)
+        (config / origin).write_text(f"data = {json.dumps(str(effective))}\n")
+    else:
+        effective = Path(f"{tmp_path}/data/llm-recipes")
+
+    assert main(args, authority=authority) == 0
+    (finding,) = json.loads(capsys.readouterr().out)["result"]["findings"]
+
+    assert finding["storage_paths"] == {
+        "registered_data": str(registered),
+        "effective_data": str(effective),
+        "data_origin": origin,
+        "registered_database": str(store.path),
+        "effective_database": str(store.path),
+        "registration": "registered",
+    }
+    assert finding["storage"]["schema"] is None
+    assert "Restore the registered location" in finding["remedy"]
+    assert origin in finding["remedy"]
+    assert not effective.exists()
+    assert store.path.exists() != missing_database
+    assert store.registration.read_bytes() == registration
+
+
+def test_doctor_reports_database_paths_when_state_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority = tmp_path / "fixed"
+    store = launcher(None, True, authority=authority).store
+    store.initialize()
+    other = tmp_path / "other-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(other))
+
+    assert main(["--offline", "--json", "doctor", "--store"], authority=authority) == 0
+    (finding,) = json.loads(capsys.readouterr().out)["result"]["findings"]
+
+    assert finding["storage_paths"]["registered_database"] == str(store.path)
+    assert finding["storage_paths"]["effective_database"] == str(
+        other / "llm-recipes/launcher.sqlite3"
+    )
+    assert finding["storage"]["schema"] is None
+    assert not other.exists()
+
+
+def test_doctor_exposes_registration_evidence_when_saved_settings_are_malformed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    authority = tmp_path / "fixed"
+    store = launcher(None, True, authority=authority).store
+    store.initialize()
+    store.roots.config.mkdir(parents=True)
+    settings = store.roots.config / "settings.toml"
+    settings.write_text("[malformed")
+
+    assert main(["--offline", "--json", "doctor", "--store"], authority=authority) == 0
+    (finding,) = json.loads(capsys.readouterr().out)["result"]["findings"]
+
+    assert finding["storage_paths"]["effective_data"] is None
+    assert finding["storage_paths"]["data_origin"] == "settings.toml"
+    assert finding["storage_paths"]["registered_data"] == str(store.roots.data)
+    assert finding["storage"]["schema"] is None
+    assert "settings.toml" in finding["remedy"]
+    assert settings.read_text() == "[malformed"
+
+
+@pytest.mark.parametrize("status", ["missing", "malformed", "inaccessible"])
+def test_doctor_withholds_registered_paths_when_registration_is_unverified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    app = launcher(None, True, authority=tmp_path / "fixed")
+    store = app.store
+    store.initialize()
+    if status == "missing":
+        store.registration.unlink()
+    elif status == "malformed":
+        store.registration.write_text('{"data_path":"/unverified"}')
+    else:
+        open_file = os.open
+
+        def deny(path: Path, flags: int) -> int:
+            if path == store.registration:
+                raise PermissionError("Synthetic registration denial")
+            return open_file(path, flags)
+
+        monkeypatch.setattr(os, "open", deny)
+    database = store.path.read_bytes()
+
+    (finding,) = app.diagnose("store")
+
+    assert finding.storage_paths is not None
+    assert finding.storage_paths.registration == status
+    assert finding.storage_paths.registered_data is None
+    assert finding.storage_paths.registered_database is None
+    assert finding.storage is not None
+    assert finding.storage.schema is None
+    assert store.path.read_bytes() == database
 
 
 @pytest.mark.parametrize(

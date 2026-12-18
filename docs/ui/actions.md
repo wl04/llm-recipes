@@ -239,12 +239,19 @@
 | shell.variants | Variants… | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
 | shell.verify | Verify inference… | shell | selection | h | secondary | review | origin | Refresh inventory |
 | shell.versions | Versions… | shell | selection | v | secondary | versions | origin | Refresh inventory |
-| storage.cancel | Cancel | storage | first run | escape | back | cancel | exit | Reopen launcher |
+| storage.back | Back to inspection | storage | storage recovery | ctrl+b | primary | back | stay | Inspect storage again |
+| storage.cancel | Cancel | storage | setup or recovery | escape | back | cancel | exit | Reopen launcher |
+| storage.continue | Continue to Profiles | storage | storage recovery | ctrl+n | primary | profiles | enter launcher | Inspect storage again |
 | storage.edit | Change location | storage | first run | f2 | primary | edit | stay | Edit the data path |
 | storage.help | Help | storage | dialog | ctrl+p | primary | help | origin | Back |
 | storage.initialize | Initialize | storage | first run | ctrl+s | primary | profiles | enter launcher | Check storage and retry |
+| storage.inspect | Inspect storage | storage | storage recovery | ctrl+o | primary | inspect | stay | Inspect storage again |
 | storage.quit | Quit… | storage | dialog | ctrl+q | help | quit | origin | Back |
+| storage.recheck | Recheck | storage | storage recovery | r | primary | recheck | stay | Inspect storage again |
 | storage.reset | Reset path | storage | first run | ctrl+r | primary | reset | stay | Restore proposed path |
+| storage.review | Review save | storage | storage recovery | ctrl+d | primary | review | stay | Inspect storage again |
+| storage.save-registered | Save registered location | storage | storage recovery | ctrl+w | primary | save-registered | stay | Inspect storage again |
+| storage.session | Use for this session | storage | storage recovery | ctrl+u | primary | profiles | enter launcher | Inspect storage again |
 | versions.authenticate | Authenticate and inspect | versions | interactive-required | a | secondary | authenticate | stay | Retry inspection |
 | versions.back | Back | versions | dialog | escape | back | back | origin | Restore focus |
 | versions.build | Build only… | versions | form | b | secondary | review | origin | Check selection |

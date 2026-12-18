@@ -4,7 +4,7 @@ The terminal is a client of the [launcher services](launcher.md), not a separate
 
 ## Workspaces
 
-Only a demonstrably new store opens storage setup. Preview the chosen path, filesystem and available space without writes. Preserve the draft through Help and resize. Cancel without initializing; enter Profiles only after confirmed initialization. An inaccessible inventory or uncertain registration calls for recovery, not another setup.
+Only a demonstrably new store opens storage setup. Preview the chosen path, filesystem and available space without writes. Preserve the draft through Help and resize. Cancel without initializing; enter Profiles only after confirmed initialization or verification of the registered store. An inaccessible inventory or uncertain registration calls for recovery, not another setup.
 
 | Workspace | What matters first | Safe interaction |
 | --- | --- | --- |

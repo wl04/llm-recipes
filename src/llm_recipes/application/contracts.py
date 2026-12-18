@@ -75,6 +75,31 @@ class StoreEvidence:
     max_schema: int
 
 
+class DataOrigin(StrEnum):
+    ARGUMENT = "--data"
+    ENVIRONMENT = "LLM_RECIPES_DATA"
+    SETTINGS = "settings.toml"
+    DEFAULT = "platform default"
+    SESSION = "this session"
+
+
+class RegistrationStatus(StrEnum):
+    REGISTERED = "registered"
+    MISSING = "missing"
+    MALFORMED = "malformed"
+    INACCESSIBLE = "inaccessible"
+
+
+@dataclass(frozen=True, slots=True)
+class StoragePaths:
+    effective_data: str | None
+    data_origin: DataOrigin
+    effective_database: str
+    registration: RegistrationStatus
+    registered_data: str | None = None
+    registered_database: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class Finding:
     subject: str
@@ -87,6 +112,46 @@ class Finding:
     remedy: str = ""
     fresh: bool = True
     storage: StoreEvidence | None = None
+    storage_paths: StoragePaths | None = None
+
+
+class StorageDecision(StrEnum):
+    SAVE = "save"
+    SESSION = "session"
+    CONTINUE = "continue"
+
+
+@dataclass(frozen=True, slots=True)
+class StorageRecoveryReview:
+    data: Path
+    settings: Path
+    proposed: Path | None
+    revision: str
+    decisions: tuple[StorageDecision, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StorageRecoveryReport:
+    effective: Finding
+    registered: Finding | None = None
+    review: StorageRecoveryReview | None = None
+    blocker: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class StorageHandoff:
+    data: Path
+    store: str
+    registration: str
+    session_only: bool
+
+
+class StorageRecoveryPort(Protocol):
+    def inspect(self, proposed: Path | None) -> StorageRecoveryReport: ...
+
+    def resolve(
+        self, review: StorageRecoveryReview, decision: StorageDecision
+    ) -> StorageHandoff: ...
 
 
 class JobState(StrEnum):

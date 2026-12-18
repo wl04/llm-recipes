@@ -9,7 +9,7 @@ from textual.pilot import Pilot
 from textual.widgets import OptionList
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import GPU
+from llm_recipes.application.contracts import GPU, DataOrigin
 from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
@@ -102,6 +102,80 @@ def test_store_diagnostics_agrees_with_cli_without_modifying_legacy_storage(
 
     assert not run.effects
     assert tuple(path.read_bytes() for path in stored) == before
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_store_diagnostics_shows_read_only_path_evidence_when_data_differs(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    authority = tmp_path / "fixed"
+    registered, effective = tmp_path / "registered", tmp_path / "other"
+    store = bootstrap.launcher(registered, True, authority=authority).store
+    store.initialize()
+    store.path.unlink()
+    registration = store.registration.read_bytes()
+    run = External()
+    app = LauncherApp(bootstrap.launcher(effective, True, authority=authority, run=run))
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("ctrl+p")
+            menu = app.screen.query_one(OptionList)
+            index = menu.get_option_index("shell.diagnostics")
+            menu.highlighted = index
+            if size == (80, 24):
+                assert await pilot.click(menu, offset=(2, index))
+            else:
+                await pilot.press("enter")
+            await settle(pilot)
+            assert isinstance(app.screen, Diagnostics)
+            text = rendered(app)
+            assert "Registered data:" in text
+            assert "Effective data (--data):" in text
+            content = str(app.screen.body.content)
+            assert str(registered) in content
+            assert str(effective) in content
+            assert "Restore the registered location" in content
+            assert "Schema not verified" in content
+            assert "Retry inspection" in text
+            assert "Initialize" not in text
+            await pilot.press("r", "escape")
+            await settle(pilot)
+            assert not isinstance(app.screen, Diagnostics)
+
+    asyncio.run(exercise())
+
+    assert not run.effects
+    assert not store.path.exists()
+    assert not effective.exists()
+    assert store.registration.read_bytes() == registration
+
+
+def test_store_diagnostics_shows_session_origin_when_paths_match(tmp_path: Path) -> None:
+    run = External()
+    backend = bootstrap.launcher(
+        tmp_path / "registered", True, authority=tmp_path / "fixed", run=run
+    )
+    backend.store.initialize()
+    app = LauncherApp(replace(backend, data_origin=DataOrigin.SESSION))
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("ctrl+p")
+            menu = app.screen.query_one(OptionList)
+            menu.highlighted = menu.get_option_index("shell.diagnostics")
+            await pilot.press("enter")
+            await settle(pilot)
+            text = rendered(app)
+            assert "Registration: registered" in text
+            assert "Effective data (this session):" in text
+            await pilot.press("escape")
+
+    asyncio.run(exercise())
+
+    assert not run.effects
 
 
 @pytest.mark.integration

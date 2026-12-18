@@ -1,16 +1,23 @@
+import fcntl
 import json
 import os
+import sqlite3
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from unittest.mock import mock_open, patch
 
 import pytest
 
-from llm_recipes.bootstrap import launcher
+from llm_recipes.application.contracts import DataOrigin, StorageDecision, StoreStatus
+from llm_recipes.bootstrap import launcher, storage_recovery
 from llm_recipes.cli import main
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.database import Store
+from llm_recipes.infrastructure.database import setup as storage_setup
 from llm_recipes.infrastructure.paths import Roots
+from llm_recipes.infrastructure.rename import exclusive_between
 
 
 def test_init_persists_selected_location_across_invocations(
@@ -413,3 +420,290 @@ def test_init_withholds_settings_if_data_directory_changes_during_registration_s
     with pytest.raises(Problem) as changed:
         store.identity()
     assert changed.value.reason == Reason.CHANGED
+
+
+def test_storage_recovery_preserves_matching_setting_when_publication_acknowledgment_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority = tmp_path / "authority"
+    data = tmp_path / "chosen"
+    app = launcher(data, True, authority=authority)
+    storage = app.storage_setup()
+    preview = storage.preview(data)
+    settings = app.store.roots.config / "settings.toml"
+    sync = os.fsync
+
+    def interrupt(fd: int) -> None:
+        if settings.exists() and os.path.samestat(os.fstat(fd), settings.parent.stat()):
+            raise OSError("Fixture: settings published but directory sync interrupted")
+        sync(fd)
+
+    with monkeypatch.context() as changes:
+        changes.setattr(os, "fsync", interrupt)
+        with pytest.raises(Problem, match="Could not confirm"):
+            storage.initialize(preview)
+    identity = app.store.identity()
+    before = settings.stat(), settings.read_bytes()
+    recovery = storage_recovery(None, authority)
+    report = recovery.inspect(data)
+    assert report.review is not None
+    assert report.review.decisions == (StorageDecision.CONTINUE,)
+
+    handoff = recovery.resolve(report.review, StorageDecision.CONTINUE)
+    verified = recovery.verified_store(handoff, Roots.resolve(), DataOrigin.SETTINGS)
+
+    assert verified.identity() == identity
+    assert settings.stat().st_ino == before[0].st_ino
+    assert settings.stat().st_mtime_ns == before[0].st_mtime_ns
+    assert settings.read_bytes() == before[1]
+
+
+@pytest.mark.parametrize("change", ["setting", "config-directory", "override", "data-directory"])
+def test_storage_recovery_refuses_publication_when_reviewed_evidence_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    authority = tmp_path / "authority"
+    data = tmp_path / "chosen"
+    store = launcher(data, True, authority=authority).store
+    store.initialize()
+    store.roots.config.mkdir(mode=0o700, parents=True)
+    settings = store.roots.config / "settings.toml"
+    recovery = storage_recovery(None, authority)
+    review = recovery.inspect(None).review
+    assert review is not None
+    assert StorageDecision.SAVE in review.decisions
+    other = tmp_path / "other"
+    other.mkdir()
+    marker = other / "marker"
+    marker.write_bytes(b"independent storage")
+    before = store.registration.read_bytes(), store.path.read_bytes()
+    if change == "setting":
+        settings.write_text(f"data = {json.dumps(str(other))}\n")
+    elif change == "config-directory":
+        store.roots.config.rename(tmp_path / "old-config")
+        store.roots.config.mkdir(mode=0o700)
+    elif change == "override":
+        monkeypatch.setenv("LLM_RECIPES_DATA", str(other))
+    else:
+        data.rename(tmp_path / "old-data")
+        data.mkdir()
+
+    with pytest.raises(Problem) as refusal:
+        recovery.resolve(review, StorageDecision.SAVE)
+
+    assert refusal.value.reason in (Reason.CHANGED, Reason.CONFLICT)
+    assert settings.exists() == (change == "setting")
+    if settings.exists():
+        assert tomllib.loads(settings.read_text()) == {"data": str(other)}
+    assert (store.registration.read_bytes(), store.path.read_bytes()) == before
+    assert marker.read_bytes() == b"independent storage"
+
+
+@pytest.mark.parametrize("via_cli", [False, True], ids=["recovery", "init"])
+def test_storage_publishes_settings_under_installed_launcher_admission(
+    tmp_path: Path, via_cli: bool
+) -> None:
+    authority = tmp_path / "authority"
+    data = tmp_path / "registered"
+    store = launcher(data, True, authority=authority).store
+    identity = store.initialize()
+    recovery = storage_recovery(None, authority)
+    review = recovery.inspect(None).review
+    assert review is not None
+    fd = os.open(authority, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+        if via_cli:
+            assert main(["init", "--data", str(data)], authority=authority) == 0
+        else:
+            assert recovery.resolve(review, StorageDecision.SAVE).store == identity
+    finally:
+        os.close(fd)
+
+    assert Roots.resolve().data == data
+    assert store.identity() == identity
+
+
+@pytest.mark.parametrize("via_cli", [False, True], ids=["recovery", "init"])
+def test_storage_publication_refuses_replacement_configuration_when_directory_appears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via_cli: bool
+) -> None:
+    authority = tmp_path / "authority"
+    backend = launcher(tmp_path / "registered", True, authority=authority)
+    backend.store.initialize()
+    config = backend.store.roots.config
+    config.parent.mkdir(parents=True, mode=0o700)
+    recovery = storage_recovery(None, authority)
+    review = recovery.inspect(None).review
+    assert review is not None
+    previous = config.with_name("old-config")
+    mkdir = os.mkdir
+
+    def replace_config() -> None:
+        config.rename(previous)
+        mkdir(config, mode=0o700)
+
+    def swap_after_mkdir(
+        path: str | bytes | os.PathLike[str], mode: int, *, dir_fd: int | None = None
+    ) -> None:
+        mkdir(path, mode, dir_fd=dir_fd)
+        if path in (config.name, config):
+            replace_config()
+
+    def swap_after_rename(parent: int, name: str, target: int, destination: str) -> None:
+        exclusive_between(parent, name, target, destination)
+        if destination == config.name:
+            replace_config()
+
+    with monkeypatch.context() as change:
+        change.setattr(os, "mkdir", swap_after_mkdir)
+        change.setattr(storage_setup, "exclusive_between", swap_after_rename)
+
+        if via_cli:
+            with pytest.raises(Problem) as error:
+                backend.storage_setup().initialize()
+        else:
+            with pytest.raises(Problem) as error:
+                recovery.resolve(review, StorageDecision.SAVE)
+
+    assert error.value.reason == Reason.CHANGED
+    assert not list(config.iterdir())
+    assert not list(previous.iterdir())
+
+
+@pytest.mark.parametrize("verification", [1, 2], ids=["before-staging", "before-publication"])
+def test_storage_recovery_refuses_replacement_configuration_during_store_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verification: int
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(tmp_path / "registered", True, authority=authority).store
+    store.initialize()
+    config = store.roots.config
+    config.mkdir(parents=True, mode=0o700)
+    recovery = storage_recovery(None, authority)
+    review = recovery.inspect(None).review
+    assert review is not None
+    previous = tmp_path / "old-config"
+    validate = Store._require_compatible_store
+    checks = 0
+
+    def replace_config(candidate: Store, store_id: str) -> int:
+        nonlocal checks
+        checks += 1
+        if checks == verification:
+            config.rename(previous)
+            config.mkdir(mode=0o700)
+        return validate(candidate, store_id)
+
+    monkeypatch.setattr(Store, "_require_compatible_store", replace_config)
+
+    with pytest.raises(Problem) as error:
+        recovery.resolve(review, StorageDecision.SAVE)
+
+    assert error.value.reason in {Reason.CHANGED, Reason.UNCERTAIN}
+    assert not list(config.iterdir())
+    assert not list(previous.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("condition", "status"),
+    [
+        ("legacy-1", StoreStatus.LEGACY_SCHEMA),
+        ("legacy-2", StoreStatus.LEGACY_SCHEMA),
+        ("newer", StoreStatus.NEWER_SCHEMA),
+        ("unrelated", StoreStatus.UNRELATED_DATABASE),
+        ("database-missing", StoreStatus.MISSING),
+        ("mount-missing", StoreStatus.MISSING),
+        ("missing-registration", StoreStatus.UNAVAILABLE),
+        ("malformed-registration", StoreStatus.UNAVAILABLE),
+    ],
+)
+def test_storage_recovery_withholds_choices_when_registration_or_store_is_unverified(
+    tmp_path: Path, condition: str, status: StoreStatus
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(None, True, authority=authority).store
+    store.initialize()
+    if condition == "missing-registration":
+        store.registration.unlink()
+    elif condition == "malformed-registration":
+        store.registration.write_bytes(b"{")
+    elif condition == "database-missing":
+        store.path.unlink()
+    elif condition == "mount-missing":
+        store.roots.data.rename(tmp_path / "offline-drive")
+    else:
+        pragma = {
+            "legacy-1": "PRAGMA user_version=1",
+            "legacy-2": "PRAGMA user_version=2",
+            "newer": "PRAGMA user_version=4",
+            "unrelated": "PRAGMA application_id=0",
+        }[condition]
+        with sqlite3.connect(store.path, autocommit=True) as db:
+            db.execute(pragma)
+    before = {path: path.read_bytes() for path in (store.path, store.registration) if path.exists()}
+
+    report = storage_recovery(None, authority).inspect(None)
+
+    assert report.review is None
+    assert report.effective.storage is not None
+    assert report.effective.storage.status == status
+    assert {path: path.read_bytes() for path in before} == before
+    assert not (store.roots.config / "settings.toml").exists()
+
+
+def test_storage_recovery_leaves_hot_journal_and_database_intact(tmp_path: Path) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(None, True, authority=authority).store
+    store.initialize()
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import os, sqlite3, sys
+with sqlite3.connect(sys.argv[1], autocommit=True) as db:
+    db.execute('CREATE TABLE fixture (value BLOB)')
+    db.execute('INSERT INTO fixture VALUES (zeroblob(4096))')
+    db.execute('PRAGMA cache_size=2')
+    db.execute('BEGIN IMMEDIATE')
+    db.execute('UPDATE fixture SET value=zeroblob(8192)')
+    db.executemany('INSERT INTO fixture VALUES (zeroblob(4096))', [()] * 30)
+    os._exit(0)
+""",
+            str(store.path),
+        ],
+        check=True,
+        timeout=5,
+    )
+    journal = store.path.with_name("launcher.sqlite3-journal")
+    before = tuple(path.read_bytes() for path in (store.path, journal, store.registration))
+
+    report = storage_recovery(None, authority).inspect(None)
+
+    assert report.review is None
+    assert report.effective.storage is not None
+    assert report.effective.storage.status == StoreStatus.INTERRUPTED
+    assert report.effective.storage.schema is None
+    assert tuple(path.read_bytes() for path in (store.path, journal, store.registration)) == before
+    assert not store.roots.config.exists()
+
+
+def test_storage_recovery_withholds_choices_when_registered_data_is_inaccessible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(None, True, authority=authority).store
+    store.initialize()
+    access = os.access
+
+    def denied(path: Path | str, mode: int) -> bool:
+        return path != store.roots.data and access(path, mode)
+
+    monkeypatch.setattr(os, "access", denied)
+
+    report = storage_recovery(None, authority).inspect(None)
+
+    assert report.review is None
+    assert "Cannot access the registered data location" in report.blocker
+    assert not store.roots.config.exists()
