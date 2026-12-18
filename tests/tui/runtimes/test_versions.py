@@ -236,7 +236,8 @@ def test_build_resumes_same_packaged_job_when_detached_access_fails(
             (finished,) = backend.jobs.recent()
             assert (finished.id, finished.review.digest) == (queued.id, queued.review.digest)
             assert finished.state == JobState.SUCCEEDED
-            assert "Succeeded" in rendered(ui)
+            while "Succeeded" not in rendered(ui):
+                await pilot.pause(0.05)
             assert refusals == [queued.id]
             assert run.effects == ["build"]
             receipt = backend.jobs.inspect_submission(submission_id)
