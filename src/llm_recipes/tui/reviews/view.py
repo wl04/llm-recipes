@@ -9,6 +9,13 @@ from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Static
 
 from llm_recipes.application.contracts import Job, Receipt
+from llm_recipes.application.jobs.recovery import (
+    Attempt,
+    Intent,
+    Recovery,
+    RecoveryResult,
+    RecoveryState,
+)
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import Result
@@ -16,7 +23,7 @@ from llm_recipes.tui.navigation.registry import Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.presentation import details, difference, summary
-from llm_recipes.tui.reviews.submission import Intent, Submission
+from llm_recipes.tui.reviews.submission import REFUSALS, StaleSubmission, Submission, acknowledge
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 
 INTENTS = {
@@ -80,6 +87,8 @@ class ReviewScreen(Inspection[Review]):
         )
         self.submission = commands.unanswered.get(self.intent)
         self.receipt: Receipt | None = None
+        self.saved_attempt: Attempt | None = None
+        self.absent_attempt: Attempt | None = None
         self.changes = ""
         self.changes_seen = False
         self.body = Static(id="review-summary")
@@ -101,7 +110,55 @@ class ReviewScreen(Inspection[Review]):
             return
         self.evidence.display = False
         self.present("Resolving current plan…", "No work submitted")
-        super().reload(manual=manual)
+        if (recovery := self.commands.recovery) is None:
+            super().reload(manual=manual)
+            return
+        if manual and (saved := self.saved_attempt or self.absent_attempt):
+            self.check_saved(recovery, saved)
+            return
+        absent = self.absent_attempt
+
+        def resolve() -> Attempt | Review:
+            saved = recovery.find(self.intent)
+            return saved if saved and saved != absent else self.query_result()
+
+        self.reads.start(resolve, self.receive_review, manual=manual)
+
+    def receive_review(self, result: Attempt | Review | Problem) -> None:
+        if not self.active:
+            return
+        if isinstance(result, Attempt):
+            self.saved_attempt = result
+            self.show_saved()
+        else:
+            self.saved_attempt = None
+            super().receive(result)
+
+    def check_saved(self, recovery: Recovery, saved: Attempt) -> None:
+        self.saved_attempt = saved
+        self.present("Reading the original submission.", "Checking submission…")
+        self.reads.start(lambda: recovery.check(saved), self.show_saved)
+
+    def show_saved(self, result: RecoveryResult | Problem | None = None) -> None:
+        saved = self.saved_attempt
+        if not self.active or not saved:
+            return
+        if isinstance(result, RecoveryResult):
+            if result.state == RecoveryState.STALE:
+                self.saved_attempt = self.absent_attempt = self.submission = None
+                self.reload()
+                return
+            if result.state == RecoveryState.ABSENT:
+                self.absent_attempt = saved
+                self.saved_attempt = None
+                self.reload()
+                return
+            if result.receipt:
+                self.show_receipt(result.job.review if result.job else None, result.receipt)
+                return
+        status = result.state if isinstance(result, RecoveryResult) else "Submission unanswered"
+        detail = explain(result) if isinstance(result, Problem) else "Check before approving again."
+        self.present(f"{plain(saved.operation)}\n{detail}", status, "warning", actions=("check",))
 
     def show_review(self, review: Review) -> None:
         if self.guard:
@@ -124,11 +181,24 @@ class ReviewScreen(Inspection[Review]):
         if receipt := self.commands.cleared.get((review.store, review.digest)):
             self.show_receipt(review, receipt)
             return
+        if self.absent_attempt and self.absent_attempt.digest != review.digest:
+            self.present(
+                "The original attempt was not admitted. The review changed. "
+                "Dismiss the absent attempt in Jobs, then refresh this review.",
+                "Review changed",
+                "warning",
+            )
+            return
         previous = self.submission
         if previous is None or previous.review.digest != review.digest:
             self.changes = difference(previous.review, review) if previous else ""
             self.changes_seen = False
-            self.submission = Submission(review)
+            absent = self.absent_attempt
+            self.submission = (
+                Submission(review, id=absent.submission_id, durable=absent)
+                if absent
+                else Submission(review)
+            )
         else:
             previous.review = review
         self.evidence.update(Text(details(review)))
@@ -175,10 +245,21 @@ class ReviewScreen(Inspection[Review]):
         if not self.active or not item.availability(self.context):
             return
         if item.context != "review state":
+            if item.command == "back" and self.receipt:
+                self.finish_receipt()
             super().dispatch(item)
             return
+        if self.bar.layout_result.blocked:
+            return
+        if item.command == "check" and self.saved_attempt and (recovery := self.commands.recovery):
+            self.check_saved(recovery, self.saved_attempt)
+            return
+        if item.destination == "job" and self.receipt and self.receipt.detail_id:
+            self.finish_receipt()
+            self.dismiss(Result(item, self.receipt.detail_id, self.receipt))
+            return
         attempt = self.submission
-        if not attempt or self.bar.layout_result.blocked:
+        if not attempt:
             return
         if item.command == "expand":
             self.evidence.display = not self.evidence.display
@@ -191,10 +272,19 @@ class ReviewScreen(Inspection[Review]):
         elif item.command == self.action:
             self.approve(attempt)
         elif item.command == "check" and not attempt.sending:
+            if self.commands.unanswered.get(self.intent) is not attempt:
+                self.submission = None
+                self.reload()
+                return
             self.present(f"Submission: {attempt.id}", "Checking submission…")
-            self.reads.start(lambda: attempt.inspect(self.commands.operations), self.checked)
-        elif item.destination == "job" and self.receipt and self.receipt.detail_id:
-            self.dismiss(Result(item, self.receipt.detail_id))
+            self.reads.start(
+                lambda: self.commands.check_submission(attempt),
+                lambda result: self.checked(attempt, result),
+            )
+
+    def finish_receipt(self) -> None:
+        attempt = self.saved_attempt or (self.submission.durable if self.submission else None)
+        acknowledge(self.app, self.commands.recovery, attempt)
 
     def approve(self, attempt: Submission) -> None:
         if self.intent in self.commands.unanswered or self.receipt:
@@ -209,7 +299,7 @@ class ReviewScreen(Inspection[Review]):
     async def submit(self, attempt: Submission) -> None:
         try:
             result: Review | Receipt | Problem = await asyncio.to_thread(
-                self.commands.operations.approve, attempt.review, attempt.id
+                self.commands.submit, self.intent, attempt
             )
         except Problem as error:
             result = error
@@ -218,21 +308,26 @@ class ReviewScreen(Inspection[Review]):
         finally:
             attempt.sending = False
         if not self.is_mounted or not self.active:
+            if (
+                self.commands.recovery
+                and attempt.durable is None
+                and self.commands.unanswered.get(self.intent) is attempt
+            ):
+                del self.commands.unanswered[self.intent]
+            return
+        if self.commands.unanswered.get(self.intent) is not attempt:
+            self.reload()
             return
         if isinstance(result, Review):
+            self.absent_attempt = None
             del self.commands.unanswered[self.intent]
             self.show_review(result)
-        elif isinstance(result, Problem) and result.reason in (
-            Reason.BLOCKED,
-            Reason.INVALID,
-            Reason.DENIED,
-            Reason.CHANGED,
-            Reason.UNSUPPORTED,
-        ):
+        elif isinstance(result, Problem) and result.reason in REFUSALS:
+            self.absent_attempt = self.submission = None
             del self.commands.unanswered[self.intent]
             self.present(explain(result), "Not admitted / refresh to review", "failed")
         else:
-            self.checked(result)
+            self.checked(attempt, result)
 
     def show_unknown(self, error: str = "") -> None:
         attempt = self.commands.unanswered[self.intent]
@@ -246,14 +341,23 @@ class ReviewScreen(Inspection[Review]):
             actions=("check",),
         )
 
-    def checked(self, result: Receipt | Problem | None) -> None:
+    def checked(self, attempt: Submission, result: Receipt | Problem | None) -> None:
         if not self.active:
             return
-        attempt = self.commands.unanswered[self.intent]
-        if isinstance(result, Problem):
+        if self.commands.unanswered.get(self.intent) is not attempt:
+            if self.submission is attempt:
+                self.submission = None
+            self.reload()
+            return
+        if isinstance(result, StaleSubmission):
+            del self.commands.unanswered[self.intent]
+            self.submission = self.absent_attempt = None
+            self.reload()
+        elif isinstance(result, Problem):
             self.show_unknown(explain(result))
         elif result is None:
             del self.commands.unanswered[self.intent]
+            self.absent_attempt = attempt.durable
             self.reload()
         elif not attempt.matches(result):
             self.show_unknown("Receipt identity changed")
@@ -263,10 +367,10 @@ class ReviewScreen(Inspection[Review]):
                 self.commands.cleared[result.store, result.digest] = result
             self.show_receipt(attempt.review, result)
 
-    def show_receipt(self, review: Review, receipt: Receipt) -> None:
+    def show_receipt(self, review: Review | None, receipt: Receipt) -> None:
         self.receipt = receipt
         self.present(
-            plain(f"{review.operation}: {review.target}")
+            plain(f"{review.operation}: {review.target}" if review else "Original submission")
             + f"\nSubmission: {receipt.submission_id}\n"
             + plain(f"Job: {receipt.job_id} / {receipt.disposition}")
             + "\n"

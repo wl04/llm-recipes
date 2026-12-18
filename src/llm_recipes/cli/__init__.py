@@ -254,6 +254,7 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             ui = LauncherApp(
                 app,
                 operations=app.operations(),
+                recovery=app.job_recovery(),
                 authenticate=app.authenticate,
                 run_here=app.run_docker_job_here,
                 instances=app.instances(),

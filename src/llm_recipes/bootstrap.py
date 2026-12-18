@@ -29,6 +29,7 @@ from llm_recipes.application.contracts import (
 from llm_recipes.application.diagnostics import Check, Doctor
 from llm_recipes.application.instances import OPERATIONS, Instances
 from llm_recipes.application.jobs.operations import Controls
+from llm_recipes.application.jobs.recovery import Recovery
 from llm_recipes.application.materials import Materials
 from llm_recipes.application.models import ModelFile, Variant
 from llm_recipes.application.models.importing import Imports, Stamp
@@ -58,6 +59,7 @@ from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.infrastructure.database.setup import StorageSetup
+from llm_recipes.infrastructure.database.submissions import AttemptJournal
 from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.infrastructure.diagnostics import target_checks
 from llm_recipes.infrastructure.docker import Docker
@@ -388,6 +390,9 @@ class Launcher:
             Reports(data, identity, catalog),
         )
         return Cleanup(catalog, self.jobs, physical)
+
+    def job_recovery(self) -> Recovery:
+        return Recovery(AttemptJournal(self.store), self.jobs)
 
     def operations(
         self, *, spawn: Callable[[str, int], None] | None = None, job_id: str = ""

@@ -1,5 +1,6 @@
 """Textual launcher shell for immutable workspace observations."""
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from importlib.resources import files
@@ -23,6 +24,7 @@ from llm_recipes.application.contracts import (
     Snapshot,
     Workspace,
 )
+from llm_recipes.application.jobs.recovery import Recovery, RecoveryResult
 from llm_recipes.application.profiles.workspace import ProfileWorkspace, Welcome
 from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
@@ -43,9 +45,10 @@ from llm_recipes.tui.navigation.dialogs import (
 from llm_recipes.tui.navigation.registry import Action, Context, Placement, lookup, owned, validate
 from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.inventory import Selection
-from llm_recipes.tui.observations.reads import Reads, active_inventory
+from llm_recipes.tui.observations.reads import Reads, active_inventory, explain
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
+from llm_recipes.tui.workspaces.jobs.browser import JobBrowser, Mode, Page, Query
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation
@@ -84,6 +87,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         observations: Observations,
         *,
         operations: Operations | None = None,
+        recovery: Recovery | None = None,
         instances: Instances | None = None,
         profiles: ProfileWorkspace | None = None,
         runtimes: RuntimeWorkspace | None = None,
@@ -104,6 +108,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                 launches=(observations, instances) if instances else None,
                 performance=performance,
                 run_here=run_here,
+                recovery=recovery,
             )
             if operations
             else None
@@ -120,6 +125,8 @@ class LauncherApp(App[None], inherit_bindings=False):
         )
         self.tabs = TabbedContent(initial="profiles")
         self.tables = {scope: InventoryTable(scope) for scope in Workspace}
+        self.job_browser = JobBrowser(recovery) if recovery and self.commands else None
+        self.recent_job_focus: Widget | None = None
         self.summaries = {scope: Static() for scope in Workspace}
         self.bar = ActionBar("shell")
         self.first_read = True
@@ -129,6 +136,9 @@ class LauncherApp(App[None], inherit_bindings=False):
             for scope in Workspace:
                 with TabPane(lookup(f"shell.{scope}").label, id=scope):
                     yield self.tables[scope]
+                    if scope == Workspace.JOBS and self.job_browser:
+                        yield self.job_browser.field
+                        yield self.job_browser.table
                     with VerticalScroll(classes="summary"):
                         yield self.summaries[scope]
         yield self.bar
@@ -147,12 +157,23 @@ class LauncherApp(App[None], inherit_bindings=False):
             return
         if isinstance(self.screen, Inspection) and self.screen.polling:
             self.screen.reload()
-        elif self.context.owner == "shell" and active_inventory(self.table.snapshot):
-            self.refresh_inventory(background=True)
+        elif self.context.owner == "shell":
+            if browser := self.browsing_jobs:
+                if browser.polling and not browser.pending:
+                    self.refresh_job_browser(browser, background=True)
+            elif active_inventory(self.table.snapshot):
+                self.refresh_inventory(background=True)
 
     @property
     def table(self) -> InventoryTable:
+        if browser := self.browsing_jobs:
+            return browser.table
         return self.tables[Workspace(self.tabs.active or "profiles")]
+
+    @property
+    def browsing_jobs(self) -> JobBrowser | None:
+        browser = self.job_browser
+        return browser if browser and browser.mode and self.tabs.active == "jobs" else None
 
     @property
     def context(self) -> Context:
@@ -174,10 +195,28 @@ class LauncherApp(App[None], inherit_bindings=False):
             else ()
         )
         instances = self.instances if table.scope == Workspace.INSTANCES else None
+        browser = self.browsing_jobs
+        modes: tuple[str, ...] = ()
+        if browser:
+            modes = browser.actions()
+        elif (
+            self.job_browser
+            and table.scope == Workspace.JOBS
+            and snapshot
+            and snapshot.store
+            and snapshot.fresh
+            and not snapshot.problem
+        ):
+            modes = ("job_attention", "job_history", "job_lookup")
         return Context(
             "shell",
-            table.reason,
-            job_rows=table.scope == Workspace.JOBS and self.commands is not None,
+            "" if browser and browser.destination else table.reason,
+            job_rows=(
+                browser.destination is not None
+                if browser
+                else table.scope == Workspace.JOBS and self.commands is not None
+            ),
+            recovery_view=browser is not None,
             instance_rows=instances is not None,
             actions=(
                 instances.actions(table)
@@ -185,7 +224,8 @@ class LauncherApp(App[None], inherit_bindings=False):
                 else self.resources.actions(table)
                 if self.resources
                 else ()
-            ),
+            )
+            + modes,
             prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
             build=table.scope == Workspace.RUNTIMES and "runtimes.build" in actions,
             interactive=(
@@ -198,7 +238,7 @@ class LauncherApp(App[None], inherit_bindings=False):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "invoke":
-            if isinstance(self.focused, Input):
+            if isinstance(self.focused, Input) and parameters[0] != "shell.job_recent":
                 return False
             return lookup(str(parameters[0])).availability(self.context)
         return super().check_action(action, parameters)
@@ -226,6 +266,9 @@ class LauncherApp(App[None], inherit_bindings=False):
             self.refresh_inventory()
 
     def refresh_inventory(self, *, manual: bool = False, background: bool = False) -> None:
+        if browser := self.browsing_jobs:
+            self.refresh_job_browser(browser, manual=manual)
+            return
         table = self.table
         screen = self.screen
         selection = Selection.capture(table)
@@ -294,6 +337,10 @@ class LauncherApp(App[None], inherit_bindings=False):
     def present(self) -> None:
         table = self.table
         body, message, tone = summary(table)
+        if browser := self.browsing_jobs:
+            body, message, tone = browser.summary()
+            if browser.origin and browser.origin.offline:
+                message = f"Offline / {message}"
         if self.welcome and table.scope == Workspace.PROFILES and not table.loading:
             body = Text(introductory(self.welcome))
         self.summaries[table.scope].update(body)
@@ -306,10 +353,27 @@ class LauncherApp(App[None], inherit_bindings=False):
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         row = self.table.selected
         if event.data_table is self.table and row and event.row_key.value == row.key:
+            if (browser := self.browsing_jobs) and browser.destination is None:
+                if browser.selected_attempt:
+                    self.action_invoke("shell.job_check")
+                return
             for item in owned("shell"):
                 if item.binding == "enter" and item.availability(self.context):
                     self.action_invoke(item.id)
                     return
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if (browser := self.browsing_jobs) and event.input is browser.field:
+            if self.context.owner == "shell" and "job_query" in browser.actions():
+                self.submit_job_query(browser)
+            event.stop()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if (browser := self.browsing_jobs) and event.input is browser.field and browser.dirty:
+            self.reads.stop()
+            browser.pending = False
+            browser.checked = None
+            self.present()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if isinstance(event.button, ActionButton):
@@ -326,6 +390,8 @@ class LauncherApp(App[None], inherit_bindings=False):
             else:
                 self.set_focus(None)
                 self.tabs.active = item.destination
+        elif item.command.startswith("job_"):
+            self.job_browser_action(item.command)
         elif item.command == "refresh":
             self.refresh_inventory(manual=True)
         elif item.command == "authenticate":
@@ -341,6 +407,149 @@ class LauncherApp(App[None], inherit_bindings=False):
                     self.refresh_inventory()
         else:
             self.open_dialog(item)
+
+    def open_jobs_mode(self, mode: Mode | None) -> None:
+        browser = self.job_browser
+        recent = self.tables[Workspace.JOBS]
+        if not browser or self.tabs.active != "jobs" or self.context.owner != "shell":
+            return
+        origin = browser.origin or recent.snapshot
+        if mode and (not origin or not origin.store or origin.problem):
+            return
+        self.reads.stop()
+        if not browser.mode:
+            self.recent_job_focus = self.focused
+        browser.pending = False
+        browser.show(mode, origin if mode else None)
+        recent.display = mode is None
+        if mode:
+            self.set_focus(browser.field if browser.field.display else browser.table)
+        else:
+            focus = self.recent_job_focus
+            self.set_focus(focus if focus and focus.is_mounted and not focus.disabled else recent)
+        self.refresh_inventory()
+
+    def job_browser_action(self, action: str) -> None:
+        if action == "job_recent":
+            self.open_jobs_mode(None)
+        elif action == "job_attention":
+            self.open_jobs_mode("attention")
+        elif action == "job_history":
+            self.open_jobs_mode("history")
+        elif action == "job_lookup":
+            self.open_jobs_mode("lookup")
+        elif browser := self.browsing_jobs:
+            if action == "job_query":
+                self.submit_job_query(browser)
+            elif action == "job_check":
+                self.check_job_receipt(browser)
+            elif action in ("job_next", "job_previous"):
+                browser.change_page(forward=action == "job_next")
+                self.refresh_job_browser(browser)
+            elif action in ("job_acknowledge", "job_abandon"):
+                self.dismiss_job_attempt(browser, abandon=action == "job_abandon")
+
+    def submit_job_query(self, browser: JobBrowser) -> None:
+        if browser.pending:
+            return
+        self.reads.stop()
+        browser.reset_page()
+        browser.text = browser.field.value.strip()
+        if browser.mode == "history":
+            self.set_focus(browser.table)
+        self.refresh_job_browser(browser)
+
+    def current_job_query(self, browser: JobBrowser, query: Query) -> bool:
+        return (
+            self.browsing_jobs is browser
+            and browser.query == query
+            and self.context.owner == "shell"
+        )
+
+    def refresh_job_browser(
+        self, browser: JobBrowser, *, manual: bool = False, background: bool = False
+    ) -> None:
+        query = browser.query
+        if not query:
+            return
+        if query.mode == "lookup":
+            if query.text and not browser.dirty:
+                self.check_job_receipt(browser)
+            else:
+                self.present()
+            return
+        if browser.dirty:
+            self.present()
+            return
+        if not background:
+            browser.pending = True
+            self.present()
+
+        def apply(result: Page | Problem) -> None:
+            if self.current_job_query(browser, query):
+                browser.present_page(result)
+                self.present()
+                self.reads.schedule(browser.polling)
+
+        self.reads.start(lambda: browser.read(query), apply, manual=manual)
+
+    def check_job_receipt(self, browser: JobBrowser) -> None:
+        query, key, attempt = browser.query, browser.selected_key, browser.selected_attempt
+        if not query or not key or (not attempt and query.mode != "lookup"):
+            return
+        browser.checked = None
+        browser.error = ""
+        browser.pending = True
+        self.present()
+
+        def read() -> RecoveryResult:
+            if attempt:
+                return browser.recovery.check(attempt)
+            return browser.recovery.lookup(query.store, key)
+
+        def apply(result: RecoveryResult | Problem) -> None:
+            if not self.current_job_query(browser, query):
+                return
+            browser.pending = False
+            if not browser.dirty and (browser.selected_key, browser.selected_attempt) == (
+                key,
+                attempt,
+            ):
+                if isinstance(result, Problem):
+                    browser.error = explain(result)
+                else:
+                    browser.checked = (key, attempt, result)
+            self.present()
+            self.reads.schedule(browser.polling)
+
+        self.reads.start(read, apply)
+
+    def dismiss_job_attempt(self, browser: JobBrowser, *, abandon: bool) -> None:
+        attempt, query = browser.selected_attempt, browser.query
+        if not attempt or not query or browser.pending:
+            return
+        result = browser.result
+        command = browser.recovery.abandon_absent if abandon else browser.recovery.acknowledge
+        browser.pending = True
+        self.present()
+
+        async def dismiss() -> None:
+            try:
+                await asyncio.to_thread(command, attempt)
+            except Problem as error:
+                self.notify(explain(error), severity="warning")
+            else:
+                if self.commands:
+                    for intent, item in tuple(self.commands.unanswered.items()):
+                        if item.durable == attempt:
+                            del self.commands.unanswered[intent]
+                    receipt = result.receipt if result else None
+                    if receipt and receipt.history_cleared:
+                        self.commands.cleared[receipt.store, receipt.digest] = receipt
+            if self.current_job_query(browser, query):
+                self.refresh_job_browser(browser)
+
+        self.run_worker(dismiss(), group="admissions")
 
     def open_dialog(self, item: Action) -> None:
         table = self.table
@@ -366,6 +575,18 @@ class LauncherApp(App[None], inherit_bindings=False):
         ):
             dialog = ProfileDetails(
                 self.reads, self.resources.commands, table.snapshot, table.selected
+            )
+        elif item.destination == "job" and self.commands and (browser := self.browsing_jobs):
+            if (destination := browser.destination) is None or not browser.origin:
+                return
+            job_target, digest, receipt = destination
+            dialog = JobDetail(
+                self.reads,
+                self.commands,
+                job_target,
+                browser.origin.offline,
+                expected_digest=digest,
+                receipt=receipt,
             )
         elif item.scopes and self.resources and table.scope != Workspace.INSTANCES:
             dialog = self.resources.dialog(item, table)
@@ -453,10 +674,11 @@ class LauncherApp(App[None], inherit_bindings=False):
         table = self.table
         if table.scope != origin.source or self.context.owner != "shell":
             return
-        if result and result.action.id == "review.job" and self.commands and origin.target:
-            target = Target(origin.target.store, result.value, "")
+        receipt = result.receipt if result and result.action.id == "review.job" else None
+        if receipt and self.commands and origin.target and receipt.store == origin.target.store:
+            target = Target(receipt.store, receipt.job_id, "")
             offline = table.snapshot is None or table.snapshot.offline
-            detail = JobDetail(self.reads, self.commands, target, offline)
+            detail = JobDetail(self.reads, self.commands, target, offline, receipt=receipt)
             self.push_screen(detail, lambda result: self.restore(origin, result))
             return
         locate_actions = {"editor.save", "duplicate.confirm", "rename.confirm"}

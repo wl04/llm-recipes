@@ -78,6 +78,8 @@ Resume only approved queued work with valid reservations, no owner, no cancellat
 
 Keep a store-lifetime receipt keyed by store and submission ID, independent of removable Job details. Record the digest, original Job ID, admission time and disposition. Clearing details and marking `history_cleared` are one transaction. Test lost acknowledgment → completion → purge → lookup and resubmit. The same digest confirms prior admission without spawning, even if inputs changed. A different digest conflicts. An unreadable store yields unknown, never absence.
 
+The terminal records a private, bounded submission handle before dispatch. A handle records correlation, not approval or Job progress. Hold its sender lock until admission returns. Prove absence only under that lock on the same readable store. A check never dispatches or discards a handle. Retain unknown handles; dismiss resolved handles only after verification. Do not store a draft, paths or review inputs in a handle.
+
 ### R6: Independent runtime bundles
 
 Require a separately trusted digest of the exact manifest bytes. Check the interface, platform and complete inventory of build context, locks, templates and helpers: relative paths, file types, modes, sizes and digests. Reject unsafe links, collisions, missing and undeclared inputs. Publish the immutable digest directory without replacement only after complete verification. Resolve helpers relative to that directory. Test the installed launcher with the checkout and staging directory unavailable. [Runtime identities](runtimes.md#runtime-identities) distinguish this proof from an installed image.

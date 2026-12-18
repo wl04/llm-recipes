@@ -1,10 +1,14 @@
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Callable
 from io import BufferedReader
 from pathlib import Path
+from textwrap import dedent
 from types import ModuleType
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -14,9 +18,9 @@ from llm_recipes.adapters.strata import assessment as strata_assessment
 from llm_recipes.adapters.strata import mtp
 from llm_recipes.adapters.tabbyapi.layout import layout
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import JobState, Receipt, Workspace
+from llm_recipes.application.contracts import Job, JobState, Receipt, Workspace
 from llm_recipes.application.models.importing import TRANSFER, import_request, read_stamp
-from llm_recipes.bootstrap import launcher
+from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from tests.adapters.tabbyapi.fixture import write_model
 from tests.models.fixtures import gguf
@@ -751,8 +755,53 @@ def test_import_reconciles_first_move_without_repeating_or_moving_other_members(
     assert len(backend.observe(Workspace.MODELS).rows) == 1
 
 
+def _reconcile_import_in_fresh_process(backend: Launcher, job: Job) -> Job:
+    child = dedent("""\
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from llm_recipes.bootstrap import launcher
+        from llm_recipes.infrastructure.database.catalog import Catalog
+        from llm_recipes.infrastructure.storage import import_library
+
+        authority, data, job_id, revision = sys.argv[1:]
+        backend = launcher(Path(data), True, authority=Path(authority))
+        with (
+            patch.object(
+                import_library, "transfer", side_effect=AssertionError("Repeated transfer")
+            ) as transfer,
+            patch.object(
+                Catalog, "publish", side_effect=AssertionError("Repeated registration")
+            ) as publish,
+        ):
+            backend.operations(spawn=lambda *_: None).reconcile(job_id, int(revision))
+        transfer.assert_not_called()
+        publish.assert_not_called()
+        """)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            child,
+            str(backend.store.authority),
+            str(backend.store.roots.data),
+            job.id,
+            str(job.revision),
+        ],
+        cwd=backend.store.authority.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    return backend.jobs.inspect_job(job.id)
+
+
 @pytest.mark.parametrize("cancel_requested", [False, True])
-@pytest.mark.parametrize("probe", ["scope", "job"])
+@pytest.mark.parametrize("probe", ["scope", "job", "evidence"])
 def test_import_reconcile_preserves_published_move_when_database_is_temporarily_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_requested: bool, probe: str
 ) -> None:
@@ -814,12 +863,16 @@ def test_import_reconcile_preserves_published_move_when_database_is_temporarily_
 
         return unavailable
 
+    transfer = Mock(side_effect=AssertionError("Repeated Move"))
+    monkeypatch.setattr(import_library, "transfer", transfer)
     with monkeypatch.context() as patch:
         if probe == "scope":
             library = import_library.ImportLibrary
             patch.setattr(library, "_scope", interrupt_storage(library._scope))
-        else:
+        elif probe == "job":
             patch.setattr(Jobs, "import_job", interrupt_storage(Jobs.import_job))
+        else:
+            patch.setattr(Jobs, "import_evidence", interrupt_storage(Jobs.import_evidence))
         uncertain = backend.operations().reconcile(running.id, running.revision)
 
     assert uncertain.state == JobState.UNCERTAIN
@@ -827,11 +880,17 @@ def test_import_reconcile_preserves_published_move_when_database_is_temporarily_
     assert uncertain.progress[0].outputs == running.progress[0].outputs
     assert journal() == before
 
-    recovered = ops.reconcile(uncertain.id, uncertain.revision)
+    recovered = _reconcile_import_in_fresh_process(backend, uncertain)
+
     assert recovered.progress[0].state == "succeeded"
+    assert (
+        dict(recovered.progress[0].outputs)["stamp"]
+        == dict(running.progress[0].outputs)["published"]
+    )
+    assert recovered.progress[-1].state == "unstarted"
+    assert not backend.observe(Workspace.MODELS).rows
     if cancel_requested:
         assert recovered.state == JobState.CANCELLED
-        assert not backend.observe(Workspace.MODELS).rows
     else:
         assert recovered.state == JobState.BLOCKED
         queued = ops.resume(recovered.id, recovered.revision)
@@ -841,6 +900,7 @@ def test_import_reconcile_preserves_published_move_when_database_is_temporarily_
     assert not source.exists()
     assert os.path.samestat(destination.stat(), published)
     assert destination.stat().st_ctime_ns == published.st_ctime_ns
+    transfer.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1033,7 +1093,9 @@ def test_import_reconcile_preserves_registration_when_storage_is_temporarily_mis
             backend.run_worker(job.id, job.revision)
     running = ops.inspect_job(job.id)
     (model,) = backend.materials(identity).models.catalog.list(Kind.MODEL)
-    assert dict(running.progress[-1].outputs)["model"] == model.id
+    registration = dict(running.progress[-1].outputs)
+    assert registration["model"] == model.id
+    assert registration["proof"]
 
     def journal() -> tuple[str, tuple[str, ...]]:
         with backend.store.read() as db:
@@ -1050,6 +1112,7 @@ def test_import_reconcile_preserves_registration_when_storage_is_temporarily_mis
         return intent, claims
 
     before = journal()
+    assert before[0]
     assert before[1]
     path = backend.store.path if missing == "database" else backend.store.authority
     hidden = path.with_name(f"{path.name}.unmounted")
@@ -1064,6 +1127,8 @@ def test_import_reconcile_preserves_registration_when_storage_is_temporarily_mis
 
         return unavailable
 
+    publish = Mock(side_effect=AssertionError("Repeated registration"))
+    monkeypatch.setattr(Catalog, "publish", publish)
     with monkeypatch.context() as patch:
         if probe == "receipt":
             patch.setattr(Jobs, "registration", interrupt_storage(Jobs.registration))
@@ -1075,11 +1140,15 @@ def test_import_reconcile_preserves_registration_when_storage_is_temporarily_mis
     assert uncertain.cancel_requested == cancel_requested
     assert uncertain.progress[-1].outputs == running.progress[-1].outputs
     assert journal() == before
-    recovered = ops.reconcile(job.id, uncertain.revision)
+
+    recovered = _reconcile_import_in_fresh_process(backend, uncertain)
+
     assert recovered.state == JobState.SUCCEEDED
+    assert recovered.progress[-1].state == "succeeded"
     assert recovered.progress[-1].outputs == running.progress[-1].outputs
     assert backend.materials(identity).models.catalog.list(Kind.MODEL) == (model,)
     assert journal()[1] == ()
+    publish.assert_not_called()
 
 
 @pytest.mark.parametrize("has_proof", [False, True])

@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from textual.widget import Widget
 
-from llm_recipes.application.contracts import Job, JobState
+from llm_recipes.application.contracts import Job, JobState, Receipt
 from llm_recipes.application.jobs import can_run_docker_job_here
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionButton
@@ -22,7 +22,7 @@ from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text, launched, report_target
 
 
-class JobDetail(Inspection[Job]):
+class JobDetail(Inspection[Job | Receipt]):
     BINDINGS = bindings("job")
 
     def __init__(
@@ -34,6 +34,7 @@ class JobDetail(Inspection[Job]):
         *,
         screen_id: str | None = None,
         expected_digest: str = "",
+        receipt: Receipt | None = None,
     ) -> None:
         super().__init__(
             "job", reads, offline, self.inspect_job, self.show_job, screen_id=screen_id
@@ -42,26 +43,34 @@ class JobDetail(Inspection[Job]):
         self.target = target
         self.identity = (target.store, target.key)
         self.expected_digest = expected_digest
+        self.receipt = receipt
         self.job: Job | None = None
         self.expanded = False
         self.outcome: tuple[Job, str] | None = None
 
-    def inspect_job(self) -> Job:
+    def inspect_job(self) -> Job | Receipt:
+        if self.receipt:
+            return self.commands.receipt_job(self.receipt)
         job = self.commands.inspect(self.target)
         if self.expected_digest and job.review.digest != self.expected_digest:
-            raise Problem(Reason.CHANGED, "Job no longer matches the import receipt")
+            raise Problem(Reason.CHANGED, "Job no longer matches the selected target")
         return job
 
     @property
     def polling(self) -> bool:
         return self.job is not None and not self.job.state.terminal and not self.pending
 
-    def receive(self, result: Job | Problem) -> None:
+    def receive(self, result: Job | Receipt | Problem) -> None:
         if isinstance(result, Problem):
             self.job = None
         super().receive(result)
 
-    def show_job(self, job: Job) -> None:
+    def show_job(self, job: Job | Receipt) -> None:
+        if isinstance(job, Receipt):
+            self.job = None
+            self.present(plain(f"Job: {job.job_id} / {job.disposition}"), "History cleared")
+            self.reads.schedule(False)
+            return
         self.job = job
         actions = eligible(job, self.offline) if self.identity not in self.commands.pending else ()
         if self.commands.launches and launched(job):
@@ -180,14 +189,16 @@ class JobDetail(Inspection[Job]):
             self.request_command(item.command, job)
 
     def return_from_review(self, result: Result | None) -> None:
-        if result and result.action.id == "review.job" and self.active:
-            target = Target(self.target.store, result.value, "")
+        receipt = result.receipt if result and result.action.id == "review.job" else None
+        if receipt and self.active and receipt.store == self.target.store:
+            target = Target(receipt.store, receipt.job_id, "")
             detail = JobDetail(
                 self.reads,
                 self.commands,
                 target,
                 self.offline,
                 screen_id=f"job-{len(self.app.screen_stack)}",
+                receipt=receipt,
             )
             self.app.push_screen(detail, self.restore)
         else:
@@ -233,12 +244,18 @@ class JobDetail(Inspection[Job]):
         if isinstance(screen, JobDetail) and screen.identity == self.identity:
             screen.reload()
 
+    def inspect_action_target(self) -> Job:
+        job = self.inspect_job()
+        if isinstance(job, Receipt):
+            raise Problem(Reason.MISSING, "Job history cleared")
+        return job
+
     async def authenticate_job(self, expected: Job) -> Job:
-        latest = await asyncio.to_thread(self.inspect_job)
+        latest = await asyncio.to_thread(self.inspect_action_target)
         if not self.active or latest != expected or not self.can_authenticate(latest):
             return latest
         error = self.reads.challenge()
-        latest = await asyncio.to_thread(self.inspect_job)
+        latest = await asyncio.to_thread(self.inspect_action_target)
         if latest == expected:
             if not error:
                 self.commands.session_failure = None

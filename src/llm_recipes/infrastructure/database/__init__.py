@@ -230,6 +230,12 @@ class Store:
                 os.close(fd)
 
     @contextmanager
+    def registered_authority(self) -> Iterator[tuple[int, str]]:
+        """Hold the registered authority without keeping a SQLite transaction open."""
+        with self._guard(False) as directory:
+            yield directory, self.identity()
+
+    @contextmanager
     def worker_lock(self, job_id: str) -> Iterator[bool]:
         """Exclude concurrent recovery; absence of this lock does not prove child exit."""
         if not job_id or any(c not in "0123456789abcdef-" for c in job_id) or len(job_id) != 36:

@@ -54,6 +54,7 @@ class Context:
     build: bool = False
     instance_rows: bool = False
     quit_blocked: bool = False
+    recovery_view: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +85,8 @@ class Action:
         if self.owner != current.owner:
             return False
         if self.command == "exit" and current.quit_blocked:
+            return False
+        if current.recovery_view and self.id in ("shell.details", "shell.filter"):
             return False
         if self.context == "row" and (
             current.instance_rows or (self.destination == "job") != current.job_rows
@@ -309,6 +312,23 @@ def _import_mode(key: str, label: str) -> Action:
     )
 
 
+def _job_mode(
+    key: str, label: str, binding: str = "", placement: Placement = Placement.SECONDARY
+) -> Action:
+    key = f"job_{key}"
+    return Action(
+        f"shell.{key}",
+        "shell",
+        label,
+        binding,
+        placement,
+        "collection",
+        command=key,
+        recovery="Return to recent Jobs",
+        scopes=(Workspace.JOBS,),
+    )
+
+
 WORKSPACE_ACTIONS = (
     _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, primary=True),
     _entry("edit", "Edit…", "u", "editor", Workspace.PROFILES, row=True),
@@ -383,6 +403,16 @@ WORKSPACE_ACTIONS = (
     ),
     _entry("verify", "Verify inference…", "h", "review", Workspace.INSTANCES, row=True),
     _entry("monitor", "Monitor…", "z", "monitor", Workspace.INSTANCES, row=True),
+    _job_mode("recent", "Back", "escape", Placement.BACK),
+    _job_mode("attention", "Needs attention", "ctrl+a"),
+    _job_mode("history", "Search retained history", "ctrl+h"),
+    _job_mode("lookup", "Find CLI receipt…", "ctrl+l", Placement.OVERFLOW),
+    _job_mode("query", "Search", "ctrl+f", Placement.PRIMARY),
+    _job_mode("check", "Check submission", "ctrl+k", Placement.PRIMARY),
+    _job_mode("previous", "Previous page", "ctrl+left", Placement.OVERFLOW),
+    _job_mode("next", "Next page", "ctrl+right"),
+    _job_mode("acknowledge", "Dismiss result", placement=Placement.OVERFLOW),
+    _job_mode("abandon", "Abandon absent attempt", placement=Placement.OVERFLOW),
     _entry("results", "Results…", "ctrl+t", "results", Workspace.JOBS),
     _entry("manage", "Manage resources…", "ctrl+g", "manage", Workspace.JOBS),
     _form("manage", "review", "Review selection…", "ctrl+s", "review", primary=True),
