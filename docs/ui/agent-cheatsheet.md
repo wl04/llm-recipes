@@ -87,7 +87,7 @@ Demonstrate Tab order, pointer targets, primary action, Back, resize and no-colo
 
 1. Verify the approved plan against the current child issue and code. If the plan or approval is missing, stop and ask. For shared redesign work, also verify phase 2A approval. For later workflows, reuse the accepted runtime example. Stay within the child issue and seek renewed approval before a material change to scope or design.
 2. Reproduce the problem with a failing test before changing behavior. Keep the CLI and TUI on shared typed services. Never execute displayed commands. Keep target, state, first blocker and next action together. Preserve approval, identity and recovery boundaries.
-3. Test keyboard and pointer at 80×24 and 120×30. Check visible controls, focus, Back, stale targets and actual effects. Follow the [acceptance matrix](../architecture/terminal.md#acceptance-matrix) and [project checks](../project-instructions.md#checks). Regenerate affected references through their generators. Run the full gate serially at integration.
+3. Run [focused local checks](../project-instructions.md#checks) for the change. For interaction changes, test keyboard and pointer at 80×24 and 120×30. Check visible controls, focus, Back, stale targets and actual effects. Follow the [acceptance matrix](../architecture/terminal.md#acceptance-matrix). Regenerate affected references through their generators.
 4. Inspect the diff and obtain fresh independent review. Include rendered evidence for UI changes. Use `Refs #43` and `Refs #N` while acceptance remains. Stop at the authorized boundary.
 
 ### Review

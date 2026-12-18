@@ -10,6 +10,7 @@
 
 <!-- Report the tested revision, commands and outcomes. Keep credentials, local paths and private data out of this PR. -->
 
-- CPU checks:
+- Focused local checks (commands and results):
+- Broader checks left to CI:
 - Workstation checks (passed, pending or not applicable):
 - Remaining risks or follow-up:
