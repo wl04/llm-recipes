@@ -36,18 +36,18 @@ route = "Check lost replies by submission ID. Distinguish cancellation requests,
 
 [[iterations]]
 phase = "Foundation"
-title = "Agree on shared controls"
+title = "Build the shared controls"
 rows = ["HOME", "SHELL", "BAR", "REVIEW"]
-goal = "Pin the shell, focus, action bar, review and progress behavior before workspace teams use them. Preserve the completed recovery, import, storage and settings contracts."
+goal = "Implement the shell, focus, action bar, review and progress states. Align the terminal contract and shared Textual tests on three reference sizes: 80×24, 120×30 and 160×45. Test undersize recovery separately. Preserve the completed recovery, import, storage and settings contracts."
 
 [[iterations]]
 phase = "MVP"
 title = "Build both journeys in parallel"
 rows = ["STORE", "ACCESS", "RECEIPT", "HISTORY", "CANCEL", "RETRY", "BUILD", "IMPORT", "EDIT", "DEVICE", "NATIVE", "PREP", "START", "INSTANCE", "OBSERVE", "CLIENT", "ENDPOINT", "BENCH", "REPORT", "DOCTOR"]
-goal = "Assign separate owners for Models, Runtimes, Profiles, Instances and Pi, BetterBench and results, and Jobs and diagnostics. Integrate the handoffs and prove both end-to-end journeys before accepting the MVP."
+goal = "Use separate owners for Models, Runtimes, Profiles, Instances and Pi, BetterBench and results, and Jobs and diagnostics. Share fixtures at handoffs. Preserve supported advanced routes."
 
 [[iterations]]
-phase = "Later"
+phase = "Post-MVP"
 title = "Improve optional workflows"
 rows = ["PROVISION", "PATH", "LIBRARY", "PIN", "PORTABLE", "CHECKS", "CLEANUP", "ABOUT", "NETWORK", "SOURCE"]
-goal = "Defer native browsing, extra provisioning controls, monitoring and history improvements, advanced diagnostics and BetterBench analytics. Preserve existing supported routes. Resolve authority and trust boundaries before extending network or source controls."
+goal = "These rows are entirely outside MVP. The matrix also lists enhancements to MVP features, including search, monitoring, configuration shortcuts and report analytics. Preserve offline and source trust boundaries."

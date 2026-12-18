@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 
 from .layout import Line, Panel, Sheet, render
-from .review import DESIGN, TEMPLATES, add_review, load_review
+from .review import DESIGN, TEMPLATES, add_review, load_review, screen_scope
 
 SIZES = {80: 24, 120: 30, 160: 45}
 OVERVIEW = {
@@ -44,6 +44,11 @@ def generate(destination: Path) -> None:
     """Write the review packet without running the launcher or a browser."""
     deck = load_screens(DESIGN / "screens.toml")
     source, features, plan = load_review(deck)
+    foundation: dict[str, str] = {}
+    for feature in features:
+        if feature.phase == "Foundation":
+            for key in feature.pins.split():
+                foundation.setdefault(key, feature.title)
     style = (TEMPLATES / "terminal.css").read_text()
     metadata = {}
     grids = []
@@ -52,6 +57,7 @@ def generate(destination: Path) -> None:
     for key, sheet in deck.items():
         metadata[key] = {
             "group": sheet.group,
+            "scope": screen_scope(key, features),
             "title": sheet.title,
             "note": sheet.note,
             "features": [item.id for item in features if key in item.pins.split()],
@@ -75,6 +81,7 @@ def generate(destination: Path) -> None:
             .replace("/* TERMINAL_CSS */", style)
             .replace("<!-- FRAMES -->", "\n".join(grids))
             .replace("<!-- SHEETS -->", json.dumps(metadata).replace("<", r"\u003c"))
+            .replace("<!-- FOUNDATION -->", json.dumps(foundation).replace("<", r"\u003c"))
             .replace("/* VIEWER_JS */", (TEMPLATES / "viewer.js").read_text())
         ),
         "launch.html": (TEMPLATES / "demo.html")

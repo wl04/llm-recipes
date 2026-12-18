@@ -1,7 +1,12 @@
 "use strict";
 const byId = id => document.getElementById(id);
 const deck = JSON.parse(byId('sheets').textContent);
-const keys = Object.keys(deck);
+const foundation = location.search === '?foundation' ? JSON.parse(byId('foundation').textContent) : null;
+const keys = Object.keys(foundation || deck);
+if (foundation) {
+  document.title = 'Proposal C · Shared foundation';
+  byId('route').textContent = 'All screens';
+}
 const selector = byId('state');
 const groups = new Map();
 let current;
@@ -21,19 +26,22 @@ function selectButton(id, value) {
   }
 }
 
-for (const [key, sheet] of Object.entries(deck)) {
-  if (!groups.has(sheet.group)) {
+for (const key of keys) {
+  const sheet = deck[key];
+  const section = foundation ? foundation[key] : sheet.group;
+  if (!groups.has(section)) {
     const group = document.createElement('optgroup');
-    group.label = sheet.group;
+    group.label = section;
     selector.append(group);
-    groups.set(sheet.group, group);
+    groups.set(section, group);
     const tab = document.createElement('button');
-    tab.textContent = sheet.group;
-    tab.dataset.value = sheet.group;
+    tab.textContent = section;
+    tab.dataset.value = section;
     tab.onclick = () => navigate({key});
     byId('groups').append(tab);
   }
-  groups.get(sheet.group).append(new Option(`${key}   ${sheet.title}`, key));
+  const suffix = sheet.scope === 'MVP' ? '' : ' · Post-MVP';
+  groups.get(section).append(new Option(`${key}   ${sheet.title}${suffix}`, key));
 }
 
 function display() {
@@ -49,12 +57,13 @@ function display() {
   visible.hidden = false;
   const index = keys.indexOf(key);
   selector.value = key;
-  byId('tag').textContent = key;
+  byId('tag').textContent = `${key} · ${foundation ? 'Foundation' : sheet.scope}`;
+  if (foundation) byId('route').href = `index.html${fragment(current)}`;
   byId('heading').textContent = sheet.title;
   byId('count').textContent = `${index + 1}/${keys.length}`;
   byId('prev').disabled = index === 0;
   byId('next').disabled = index === keys.length - 1;
-  selectButton('groups', sheet.group);
+  selectButton('groups', foundation ? foundation[key] : sheet.group);
   selectButton('sizes', size);
   selectButton('themes', theme);
   byId('note').textContent = sheet.note;
@@ -68,7 +77,9 @@ function display() {
   for (const related of sheet.related) {
     const link = document.createElement('a');
     link.textContent = `${related} · ${deck[related].title}`;
-    link.href = fragment({...current, key: related});
+    const outside = foundation && !foundation[related];
+    link.href = (outside ? 'index.html' : '') + fragment({...current, key: related});
+    if (outside) link.textContent += ' · All screens';
     byId('links').append(link);
   }
 }

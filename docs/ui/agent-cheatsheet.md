@@ -1,6 +1,6 @@
 # Launcher redesign: agent cheatsheet
 
-Open a fresh agent in `wl04/llm-recipes` with read access to the repository and GitHub Issues. [#43 → Delivery phases](https://github.com/wl04/llm-recipes/issues/43#delivery-phases) sets the order and approval checkpoints. If you know the child issue, start with **Plan**. Otherwise use **Select** first. Copy one prompt at a time and replace `#44` with your child issue number.
+Open a fresh agent in `wl04/llm-recipes` with read access to the repository and GitHub Issues. [#43 → Delivery phases](https://github.com/wl04/llm-recipes/issues/43#delivery-phases) sets the order and integration checks. If you know the child issue, start with **Plan**. Otherwise use **Select** first. Copy one prompt at a time and replace `#47` with your child issue number.
 
 ## Pick a prompt
 
@@ -13,19 +13,13 @@ Read docs/ui/agent-cheatsheet.md and follow Select for #43. Recommend one ready 
 **Plan one issue** before making changes:
 
 ```text
-Read docs/ui/agent-cheatsheet.md and follow Plan for #44 under #43. Investigate the current behavior, challenge the issue's assumptions and propose an implementation plan. Do not edit files or publish anything. Stop for my approval.
+Read docs/ui/agent-cheatsheet.md and follow Plan for #47 under #43. Investigate the current behavior, challenge the issue's assumptions and propose an implementation plan. Do not edit files or publish anything. Stop for my approval.
 ```
 
 **Approve and implement** only after reviewing the plan. In a fresh session, include the exact plan or a reference the agent can read.
 
 ```text
-I approve the proposed plan for #44. Read docs/ui/agent-cheatsheet.md and follow Implement for that plan. Stop for my approval before materially changing the scope or design. After checks and independent review, give me the handoff.
-```
-
-**Propose the shared design.** This can run alongside the blocker fix in a separate worktree.
-
-```text
-Read docs/ui/agent-cheatsheet.md and follow Design for #43 phase 2A. Consider #47, #48 and #49 together. Show the alternatives and render both runtime build and local model import, then stop for maintainer approval.
+I approve the proposed plan for #47. Read docs/ui/agent-cheatsheet.md and follow Implement for that plan. Stop for my approval before materially changing the scope or design. After checks and independent review, give me the handoff.
 ```
 
 **Review a change** in a fresh session. Replace `<PR or branch>` with the actual target.
@@ -72,20 +66,11 @@ Investigate one child issue without editing files or publishing. Keep the plan p
 4. List the affected modules and contracts, dependencies, overlapping work and non-goals. Give the implementation steps in order.
 5. Specify which regression tests should fail first, then cover success, refusal, recovery and stale state. List required checks and any separate workstation validation.
 
-State risks and open decisions. **Stop for explicit maintainer approval of this plan.** Approval applies only to this child. It does not approve the shared design in phase 2A or authorize publication.
-
-### Design
-
-Compare two layouts for the same tasks. Use synthetic data to render both reference journeys in the recommended layout at 80×24, 120×30 and 160×45:
-
-- **Runtime build:** select a release, review, approve, resolve queued access and follow progress. Show failure and recovery.
-- **Local import:** select a variant, edit its name, compare transfer methods, approve and open the exact Job. Show what happens if the variant disappears and how Back returns to the draft.
-
-Demonstrate Tab order, pointer targets, primary action, Back, resize and no-color focus. Justify each extra screen. Identify contract conflicts and ask for a decision. Prototype only; do not change production UI. Once the maintainer approves a specific proposal, document the chosen conventions and reference the approval before phase 2B.
+State risks and open decisions. For an assigned implementation, use the [Proposal C baseline](design/README.md) and the [shared controls](design/foundation.md). Missing examples are test cases for the working UI, not a request for another prototype. A planning-only request does not authorize edits. Publication requires explicit permission.
 
 ### Implement
 
-1. Verify the approved plan against the current child issue and code. If the plan or approval is missing, stop and ask. For shared redesign work, also verify phase 2A approval. For later workflows, reuse the accepted runtime example. Stay within the child issue and seek renewed approval before a material change to scope or design.
+1. Verify the assignment against the current child issue, design revision and code. Work only in the assigned paths. Coordinate shared files and generated references with the integration lead. Ask before changing scope, approval boundaries or public contracts.
 2. Reproduce the problem with a failing test before changing behavior. Keep the CLI and TUI on shared typed services. Never execute displayed commands. Keep target, state, first blocker and next action together. Preserve approval, identity and recovery boundaries.
 3. Run [focused local checks](../project-instructions.md#checks) for the change. For interaction changes, test keyboard and pointer at 80×24 and 120×30. Check visible controls, focus, Back, stale targets and actual effects. Follow the [acceptance matrix](../architecture/terminal.md#acceptance-matrix). Regenerate affected references through their generators.
 4. Inspect the diff and obtain fresh independent review. Include rendered evidence for UI changes. Use `Refs #43` and `Refs #N` while acceptance remains. Stop at the authorized boundary.
@@ -96,7 +81,7 @@ Compare the diff with its base and the issue criteria. Trace the actual user pat
 
 ### Accept
 
-Follow both acceptance slices in #43. Start the runtime build with zero models. For local import, check explicit approval, loss of the selected variant and recovery after a lost acknowledgment. For final acceptance, also cover the remaining journeys in #43. Record **intent → visible action → service effect → recovery** for each. Count shell handoffs, unnecessary screen changes and wrong turns. Separate confirmed failures, untested cases and [workstation checks](https://github.com/wl04/llm-recipes/issues/5). A green CPU gate alone does not complete #43.
+Follow both outcomes in #43: the local coding agent and BetterBench. Cover a model-free build, typed import with an interrupted reply, profile preparation, start, stop and restart. Check explicit decisions and exact targets across handoffs. Report **intent → visible action → service effect → recovery**. Separate CPU results from authorized [workstation checks](https://github.com/wl04/llm-recipes/issues/5). A green CPU gate alone does not complete #43.
 
 ## Handoff for the next session
 

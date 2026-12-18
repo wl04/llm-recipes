@@ -1,4 +1,4 @@
-"""Bind the draft matrix and roadmap to the screens and audited source revision."""
+"""Bind the matrix and roadmap to the screens and audited source revision."""
 
 import json
 import tomllib
@@ -23,7 +23,6 @@ class Feature:
     title: str
     kind: str
     current: str
-    target: str
     pins: str
     cli: str
     actions: str
@@ -32,6 +31,8 @@ class Feature:
     proof: str
     phase: str
     mvp_route: bool
+    mvp: str = ""
+    post_mvp: str = ""
     missing: str = ""
 
     @property
@@ -73,10 +74,25 @@ def load_review(deck: dict[str, Sheet]) -> tuple[str, list[Feature], Roadmap]:
         Feature(id=key, phase=phases[key], mvp_route=key in route, **fields)
         for key, fields in matrix["features"].items()
     ]
+    for feature in features:
+        if not (feature.mvp or feature.post_mvp):
+            raise ValueError(f"{feature.id}: specify MVP or post-MVP work")
+        if feature.mvp_route != bool(feature.mvp) or feature.mvp_route != (
+            feature.phase != "Post-MVP"
+        ):
+            raise ValueError(f"{feature.id}: roadmap and matrix disagree on MVP scope")
+    features.sort(key=lambda feature: not feature.mvp_route)
     pins = {key for feature in features for key in feature.pins.split()}
     if pins != deck.keys():
         raise ValueError(f"Unmatched screen IDs: {sorted(pins ^ deck.keys())}")
     return matrix["source"], features, plan
+
+
+def screen_scope(key: str, features: list[Feature]) -> str:
+    """Shared screens belong to the earliest workflow that needs them."""
+    if any(item.mvp_route and key in item.pins.split() for item in features):
+        return "MVP"
+    return "Post-MVP"
 
 
 def roadmap(plan: Roadmap, features: list[Feature], source: str) -> str:
@@ -122,6 +138,8 @@ def row(feature: Feature, deck: dict[str, Sheet], source: str) -> str:
     )
     missing = f'<p class="missing">{escape(feature.missing)}</p>' if feature.missing else ""
     route = "mvp" if feature.mvp_route else "later"
+    if feature.mvp and feature.post_mvp:
+        route = "mvp later"
     return f"""<tr id="{feature.id}" data-phase="{escape(feature.phase)}" data-route="{route}"
         data-gate="{feature.gate}" data-kind="{escape(feature.kind)}" data-issue="{feature.issue}">
       <th scope="row"><a href="#{feature.id}">{feature.id}</a>
@@ -133,11 +151,13 @@ def row(feature: Feature, deck: dict[str, Sheet], source: str) -> str:
         <b>Source</b><p>{links(feature.code, "src/llm_recipes")}</p>
         <b>Registered actions</b><p><code>{escape(feature.actions) or "No dedicated action"}</code>
         </p></details></td>
-      <td>{escape(feature.target)}<details><summary>Automated acceptance</summary>
+      <td class="required">{escape(feature.mvp) or "—"}</td>
+      <td class="later">{escape(feature.post_mvp) or "—"}</td>
+      <td><b class="gate">{"Partial" if feature.gate == "Hold" else "Illustrated"}</b>
+        <div class="pins">{pins or "No design yet"}</div>{missing}
+        <details><summary>Acceptance tests</summary>
         <p>{escape(feature.proof)}</p><b>Test anchors</b><p>{links(feature.tests, "tests")}</p>
-        </details></td>
-      <td><b class="gate">{feature.gate}</b>
-        <div class="pins">{pins or "No design yet"}</div>{missing}</td></tr>"""
+        </details></td></tr>"""
 
 
 def add_review(
@@ -151,7 +171,8 @@ def add_review(
     pages["roadmap.html"] = roadmap(plan, features, source)
     hashes = {name: sha256(text.encode()).hexdigest() for name, text in pages.items()}
     issues = sorted({item.issue for item in features})
-    reviews = sum(item.gate == "Review" for item in features)
+    required = [item for item in features if item.mvp_route]
+    holds = sum(item.gate == "Hold" for item in required)
     phases = "".join(f"<option>{escape(item['phase'])}</option>" for item in plan["iterations"])
     matrix = (
         (TEMPLATES / "matrix.html")
@@ -159,8 +180,9 @@ def add_review(
         .replace("%SOURCE%", source)
         .replace("%SHORT%", source[:7])
         .replace("%COUNT%", str(len(features)))
-        .replace("%REVIEW%", str(reviews))
-        .replace("%HOLD%", str(len(features) - reviews))
+        .replace("%MVP%", str(len(required)))
+        .replace("%LATER%", str(len(features) - len(required)))
+        .replace("%HOLD%", str(holds))
         .replace("%PLATES%", str(len(deck)))
         .replace("%ACTIONS%", str(sum(len(item.actions.split()) for item in features)))
         .replace("%PHASES%", phases)
@@ -171,18 +193,23 @@ def add_review(
     pages["matrix.html"] = matrix.replace("%PACKET%", revision)
     hashes["matrix.html"] = sha256(pages["matrix.html"].encode()).hexdigest()
     manifest = {
-        "status": "Draft",
+        "status": "Implementation baseline",
         "source": source,
         "packet": revision,
         "sha256": hashes,
         "roadmap": plan,
         "designs": {
-            key: {"title": sheet.title, "url": f"index.html#{key}-120-dark"}
+            key: {
+                "title": sheet.title,
+                "url": f"index.html#{key}-120-dark",
+                "scope": screen_scope(key, features),
+            }
             for key, sheet in deck.items()
         },
         "features": [
             {
                 **asdict(item),
+                "target": item.mvp or item.post_mvp,
                 "gate": item.gate,
                 "pins": item.pins.split(),
                 "actions": item.actions.split(),

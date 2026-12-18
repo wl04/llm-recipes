@@ -28,9 +28,9 @@ h1 { margin: 0; font-size: clamp(20px,2.1vw,29px); line-height: 1.2; letter-spac
 #tag { font: bold 14px monospace; letter-spacing: .02em; color: #006653 }
 #stage { overflow: auto; padding: 1px 0 4px }
 #stage pre { box-shadow: 0 1px 3px #243d4826; user-select: text }
-.w80 { font-size: clamp(12px,min(1.9vw,2.12vh),21px) }
-.w120 { font-size: clamp(11.5px,min(1.28vw,1.67vh),18px) }
-.w160 { font-size: clamp(10.5px,min(.958vw,1.13vh),15px) }
+.w80 { font-size: clamp(12px,min(1.9vw,1.98vh),21px) }
+.w120 { font-size: clamp(11.5px,min(1.28vw,1.59vh),18px) }
+.w160 { font-size: clamp(10.5px,min(.958vw,1.08vh),15px) }
 #stage[data-zoom=true] pre { font-size: 17px }
 .notes { align-items: flex-start; justify-content: space-between; margin: 14px auto; max-width: 1280px }
 #note { margin: 0; flex: 1 1 490px; max-width: 740px; color: #344e57 }
@@ -51,7 +51,7 @@ details p { max-width: 80ch; margin: 8px 0 }
 /* TERMINAL_CSS */
 </style>
 <body>
-<header><span class="logo" aria-hidden="true">/_</span><strong>LLM Recipes</strong><small>LAUNCHER · 2A / C</small><a href="matrix.html">Feature matrix</a><a href="launch.html" id="try">Try the launch flow →</a><small>DESIGN REVIEW ONLY &nbsp; / &nbsp; SYNTHETIC DATA</small></header>
+<header><span class="logo" aria-hidden="true">/_</span><strong>LLM Recipes</strong><a id="route" href="index.html?foundation">Shared foundation</a><a href="matrix.html">Feature matrix</a><a href="launch.html" id="try">Try the launch flow →</a><small>DESIGN REVIEW ONLY &nbsp; / &nbsp; SYNTHETIC DATA</small></header>
 <section aria-label="Review navigation">
   <nav aria-label="Journeys" id="groups"></nav>
   <div class="group right"><button id="prev" aria-label="Previous plate">←</button><select id="state" aria-label="Choose a plate"></select><button id="next" aria-label="Next plate">→</button><span id="count"></span></div>
@@ -85,5 +85,6 @@ details p { max-width: 80ch; margin: 8px 0 }
   <span class="right">Static mockups &nbsp; · &nbsp; ← → Browse &nbsp; · &nbsp; 1:1 Fixed font</span>
 </footer>
 <script type="application/json" id="sheets"><!-- SHEETS --></script>
+<script type="application/json" id="foundation"><!-- FOUNDATION --></script>
 <script>/* VIEWER_JS */</script>
 </body></html>

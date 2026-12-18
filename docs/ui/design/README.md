@@ -24,13 +24,21 @@ Add `--export` to the same command to render `overview.png` with `google-chrome`
 
 Both MVP journeys require the redesigned interface: complete a coding task with a local agent and run BetterBench on the same service. The matrix distinguishes application capabilities from proposed controls. A feature on the MVP route can also contain optional enhancements. For example, typed paths suffice for import; a native browser can wait.
 
-Review scope first, then the screens for each essential workflow, then delivery order. **Review** means the row is ready for discussion. **Hold** lists missing designs or decisions. Neither authorizes implementation. Cite a screen such as `index.html#L01-120-dark` and the packet ID in `matrix.html`. For implementation, pin the approved repository commit as well. The audited source revision identifies existing behavior, not approval of the design.
+Proposal C is the implementation baseline for #43. **Illustrated** and **Partial** describe example coverage, not approval gates. The manifest uses `Review` and `Hold` for these coverage values. Implement unpictured states with the shared controls and test their behavior in the working launcher. Keep the pinned screen IDs and design revision in each assignment. The audited source revision identifies existing behavior, not the design revision.
+
+For the [shared foundation review](foundation.md), open `index.html?foundation`. The four sections follow the Foundation rows and their screen order in the matrix. The full gallery remains available from **All screens**.
+
+## Textual acceptance plan
+
+Use three reference layouts for Proposal C. Run the primary keyboard and pointer journeys at 80×24 and 120×30. Check wide layouts at 160×45. Keep dark, light and monochrome coverage. Intermediate sizes must reflow without a separate test suite for each one.
+
+The foundation task aligns the [terminal acceptance matrix](../../architecture/terminal.md#acceptance-matrix) and [shared Textual test sizes](../../../tests/tui/shell/test_shell.py). Keep focused checks for crossing the minimum width and height. The resize guard must block covered input and restore the draft and focus without replaying an action.
 
 ## Edit the preview
 
-- [Screens](screens.toml): each `[Journey.ID]` has a stable ID and one or two panels. Use `related` to link alternatives. Mark one focused row with `focus = true` or one focused action with `^`. Separate actions with `|`. Prefix at most one recommended action with `!`. Focus and recommendation are independent.
-- [Feature matrix](matrix.toml): assign every screen to at least one feature in `pins`. Each registered action has one audit owner. Keep `current` separate from `target` and record incomplete states in `missing`.
-- [Roadmap](roadmap.toml): list the essential features for each step and assign each feature to one delivery phase.
+- [Screens](screens.toml): each `[Journey.ID]` has a stable ID and one or two panels. Use `related` to link alternatives. Mark one focused row with `focus = true` or one focused action with `^`. Separate actions with `|`. Prefix at most one recommended action with `!`. Focus and recommendation are independent. Use `overlay = true` for a covered workspace with its own action row and no workspace shortcuts.
+- [Feature matrix](matrix.toml): separate `current`, `mvp` and `post_mvp`. Assign every screen to at least one feature in `pins`. Each registered action has one audit owner. Use `missing` for gaps in the earliest applicable phase. Later enhancements must not block the MVP design.
+- [Roadmap](roadmap.toml): include each required feature in the applicable MVP steps. Assign each feature to its first delivery phase: Foundation, MVP or Post-MVP. Shared screens take the earliest scope of their linked features.
 - [Generator](../../../scripts/ui_preview/__init__.py) and [gallery template](../../../scripts/ui_preview/templates/viewer.html): keep the preview independent of the installed launcher. The [dashboard screenshot](../screens/dashboard.svg) shows the production UI.
 
 Run `.venv-launcher/bin/python -m pytest tests/test_ui_preview.py` to check offline links, design references, focus, exports and the 80×24, 120×30 and 160×45 grids. These checks do not validate the production TUI or hardware.

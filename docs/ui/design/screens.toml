@@ -63,7 +63,7 @@ state = "Queued"
 tone = "active"
 hint = "Checked just now. Back leaves the job queued."
 actions = "^j View job|x Check session access"
-note = "Watch the same receipt. Docker access recovery follows the same rules as a build. Do not resubmit Start."
+note = "Shown after Tab to View job for a matching receipt with available detail. Docker access recovery follows the build rules. Do not resubmit Start."
 related = "L03 L11"
 [[Launch.L02.panels]]
 title = "Waiting to start Desk"
@@ -117,7 +117,7 @@ target = "Atlas Desk  ·  Strata v0.2.33"
 state = "Ready"
 tone = "good"
 hint = "Settings at launch. Editing the saved profile will not change them."
-actions = "!h Verify…|^l Logs|x Stop…"
+actions = "!h Verify inference|^l Logs|x Stop…"
 note = "Connect and BetterBench are in More. Logs, Verify and Stop refer to this exact running container on lab-docker, not the latest profile edit."
 related = "L05C L06 L08 L09 N00"
 [[Launch.L05.panels]]
@@ -251,16 +251,16 @@ rows = [
 [Workspaces.W01]
 title = "Select a saved profile"
 tab = "Profiles"
-target = "Profiles"
+target = "Library  /  lab-01"
 state = "2 profiles"
 tone = "idle"
-hint = "Prepared is not running. Recheck before starting."
-actions = "!g Review start|u Edit|n New|/ Filter"
-note = "Enter opens details. Keep the selection by identity. Start reviews the saved revision, not an unsaved edit."
-related = "L00 P00 B00 W01F"
+hint = "Prepared, not running. Review the saved profile before starting."
+actions = "!g Review start|u Edit|/ Filter|Enter Details"
+note = "Arrows select a profile. Enter opens its details. The filled action recommends a separate start review. Alt+1–5 or a tab click switches workspaces and restores each selection."
+related = "W01A L00 W01M W01H W01F W01R"
 root = true
 [[Workspaces.W01.panels]]
-title = "Profiles"
+title = "Saved profiles"
 rows = [
     { label = "Desk", value = "Prepared", focus = true },
     { label = "Code", value = "Needs an image" },
@@ -274,8 +274,34 @@ rows = [
     { label = "Port", value = "8080 · loopback", column = 15 },
 ]
 
+[Workspaces.W01A]
+title = "Move focus, keep Desk selected"
+tab = "Profiles"
+target = "Library  /  lab-01"
+state = "2 profiles"
+tone = "idle"
+hint = "Edit changes the saved profile, not a running instance."
+actions = "!g Review start|^u Edit|/ Filter| Details"
+note = "After Tab to Edit, Enter and a click on Edit open the same Desk draft. Review start remains a suggestion. Enter does not run the list shortcut while a button has focus."
+related = "W01 P04 W01H W01R"
+root = true
+[[Workspaces.W01A.panels]]
+title = "Saved profiles"
+rows = [
+    { label = "Desk  ·  Selected", value = "Prepared", tone = "good" },
+    { label = "Code", value = "Needs an image" },
+]
+[[Workspaces.W01A.panels]]
+title = "Desk"
+rows = [
+    { label = "Model", value = "Atlas Desk · Q6_K", column = 15 },
+    { label = "Runtime", value = "Strata v0.2.33", column = 15 },
+    { label = "Inference", value = "Not tested", column = 15 },
+    { label = "Port", value = "8080 · loopback", column = 15 },
+]
+
 [Workspaces.W01F]
-title = "Distinguish a filter from an empty library"
+title = "Preview an empty filter result"
 tab = "Profiles"
 target = "Profiles"
 state = "No matches"
@@ -283,7 +309,7 @@ tone = "idle"
 hint = "Clear the filter to see both profiles. No new setup is needed."
 actions = "Esc Back|!Enter Apply|Ctrl+P Help"
 note = "Do not dispatch workspace shortcuts while typing. Back discards this filter edit and restores focus."
-related = "W01 B00"
+related = "W01Z W01 B00"
 overlay = true
 [[Workspaces.W01F.panels]]
 title = "Filter"
@@ -292,6 +318,63 @@ rows = [
     "No match among 2 saved profiles.",
 ]
 
+[Workspaces.W01Z]
+title = "Clear a filter with no results"
+tab = "Profiles"
+target = "Profiles"
+state = "0 of 2 profiles"
+tone = "idle"
+hint = "Edit the filter or clear it to see all profiles."
+actions = "!^/ Edit filter"
+note = "The applied filter belongs to Profiles. Opening the filter selects its text. Clear it and apply to recover Desk if the saved identity still exists. Never offer actions on a hidden row."
+related = "W01F W01 W01R B00"
+root = true
+[[Workspaces.W01Z.panels]]
+title = "No matching profiles"
+rows = [
+    { label = "Filter", value = "server", column = 12 },
+    "Neither saved profile matches this filter.",
+]
+
+[Workspaces.W01R]
+title = "The selected profile is gone"
+tab = "Profiles"
+target = "Profiles"
+state = "Selection lost"
+tone = "warn"
+hint = "Desk is unavailable. Select a profile to continue."
+actions = "^r Refresh|/ Filter"
+note = "A fresh read no longer contains the saved ID. Do not select Code, even if it is the only row. Tab to the list and select explicitly, or click a row. Discard late reads for Desk."
+related = "W01 W01E W01Z"
+root = true
+[[Workspaces.W01R.panels]]
+title = "Profiles"
+rows = [{ label = "Code", value = "Needs an image" }]
+[[Workspaces.W01R.panels]]
+title = "No profile selected"
+rows = ["Desk is no longer in this library.", "No review or edit is active."]
+
+[Workspaces.W01E]
+title = "Keep the last view if refresh fails"
+tab = "Profiles"
+target = "Profiles"
+state = "Refresh failed"
+tone = "warn"
+hint = "Cannot read profiles. Check the library connection and refresh."
+actions = "!^r Refresh|d Diagnostics"
+note = "The read failed, so absence is not proven. Keep the last known selection and scroll position. Disable commands that depend on current data. Only a matching successful read can restore them."
+related = "W01 W01R X04"
+root = true
+[[Workspaces.W01E.panels]]
+title = "Last known profiles"
+rows = [
+    { label = "Desk  ·  Selected", value = "Not verified", tone = "quiet" },
+    { label = "Code", value = "Not verified", tone = "quiet" },
+]
+[[Workspaces.W01E.panels]]
+title = "Desk"
+rows = ["The library did not respond.", "Current settings are unknown."]
+
 [Workspaces.W02]
 title = "Inspect a registered model"
 tab = "Models"
@@ -299,7 +382,7 @@ target = "Models"
 state = "Local library"
 tone = "idle"
 hint = "Inspect the variant before using or managing its files."
-actions = "!f Variants|Alt+I Import Model|/ Filter"
+actions = "!f Variants|Alt+I Import Model|Enter Details"
 note = "Keep variants, consumers and ownership distinct. A model label is not a storage path or a variant ID."
 related = "I01 I10 P00"
 root = true
@@ -324,7 +407,7 @@ target = "Runtimes"
 state = "3 families"
 tone = "idle"
 hint = "Choose an exact release to review a build. No model required."
-actions = "!v Versions|/ Filter"
+actions = "!v Versions|/ Filter|Enter Details"
 note = "The family summary is not an approval target. A fresh-store shortcut can open the packaged release list directly."
 related = "B01 R01"
 root = true
@@ -352,7 +435,7 @@ tone = "idle"
 hint = "Details show settings at launch. Endpoint management is under More."
 actions = "!Enter Logs|i Details|s Stop…"
 note = "Keep Endpoints available even with no running row. Actions refer to the observed service identity, not to a label."
-related = "L05 L08 N00 L09"
+related = "L05 L08 N00 L09 W04E"
 root = true
 [[Workspaces.W04.panels]]
 title = "Running"
@@ -368,6 +451,21 @@ rows = [
     { label = "Daemon", value = "lab-docker", column = 15 },
 ]
 
+[Workspaces.W04E]
+title = "Manage endpoints without a service"
+tab = "Instances"
+target = "Instances"
+state = "No instances"
+tone = "idle"
+hint = "Start from a saved profile. A reserved port is not a running service."
+actions = "!^Alt+1 Profiles|e Manage endpoints"
+note = "This is an empty workspace, not a new library. Profiles restores its own selection. Never start automatically or present Logs, Verify or Stop for a reservation."
+related = "W01 W04 B00"
+root = true
+[[Workspaces.W04E.panels]]
+title = "No running instances"
+rows = ["This library has no active services.", "Managed endpoint reservations remain after Stop."]
+
 [Workspaces.W05]
 title = "Find recent work"
 tab = "Jobs"
@@ -377,7 +475,7 @@ tone = "idle"
 hint = "Back from a job restores this list. It does not cancel work."
 actions = "!Enter Open job|Ctrl+A Needs attention"
 note = "Show one row per operation. Keep retained history, exact receipt lookup and management under More."
-related = "I08 J01 B07"
+related = "I08 J01 X12"
 root = true
 [[Workspaces.W05.panels]]
 title = "Operations"
@@ -467,8 +565,8 @@ target = "Desk  /  Atlas Desk · Q6_K"
 state = "Draft"
 tone = "idle"
 hint = "Radiance needs a pinned RAD file. TabbyAPI needs EXL3 weights."
-actions = "!Enter Use release|i Image pin"
-note = "The release matters, not just the family. Show image pin and No pin for this release and daemon only. A missing pin never silently selects another image."
+actions = "!Enter Use release"
+note = "Use this exact release on this daemon. Honor a saved installation pin and block a missing image. The separate pin editor is a post-MVP option."
 related = "P02 P10 P08 P09 B01"
 [[Configure.P01.panels]]
 title = "Compatible releases  ·  F3"
@@ -546,7 +644,7 @@ tone = "idle"
 hint = "Needs a Q8_0 projector. Saving changes the profile only."
 actions = "!Ctrl+S Save profile|F5 Settings"
 note = "The compatibility option for BF16 packing is advanced. The common controls stay near the model. Saving never prepares assets or starts a container."
-related = "P05 P02 P08 P09"
+related = "P05 P02 P08 P09 X11 X13"
 [[Configure.P04.panels]]
 title = "Profile"
 rows = [
@@ -591,7 +689,7 @@ state = "Review"
 tone = "idle"
 hint = "Only Desk is being prepared. Optional verification is separate."
 actions = "!^Enter Approve preparation|s Details"
-note = "The named primary does not depend on checked verification targets. Select additional compatible checks explicitly and show temporary GPU use and teardown before approval."
+note = "Approve only the missing conversion for this profile. Temporary verification targets are separate. The persistent service requires its own Start review."
 related = "P06A P05"
 [[Configure.P06.panels]]
 title = "One conversion"
@@ -1037,9 +1135,9 @@ target = "Build Radiance  v2.10.1"
 state = "Running"
 tone = "active"
 hint = "Keep the launcher open. Back hides progress; Quit is unavailable."
-actions = "^s Details|c Cancel job…"
-note = "A pulsing ellipsis indicates unknown progress, never a made-up percentage or ETA. No manual refresh. Cancel opens a separate confirmation."
-related = "B07D B08 B11 X01"
+actions = "^s Details"
+note = "No percentage or ETA without a total. More → Cancel job opens a confirmation. Returning from More restores focus and never interrupts the build."
+related = "B07D B08 B11 X01 X14"
 [[Build.B07.panels]]
 title = "Downloading the pinned base"
 rows = [
@@ -1073,18 +1171,18 @@ rows = [
 ]
 
 [Import.I01]
-title = "Choose a local folder"
+title = "Enter a local folder or file paths"
 tab = "Models"
 target = "Import a model"
 state = "Local files"
 tone = "idle"
 hint = "Local inspection only. Enter in the path does not import."
-actions = "!F6 Inspect folder|F2 Browse"
-note = "Browse or type a literal path. The field scrolls; the full path wraps below. Source mode switches between a folder and complete files, not both."
+actions = "!F6 Inspect paths"
+note = "Type an absolute folder path or all paths for one complete file set. Quote paths containing spaces. The field scrolls and the full path wraps below. Inspection makes no transfer."
 related = "I02 X03"
 editing = true
 [[Import.I01.panels]]
-title = "Folder   ·   Browse…      Complete file set…"
+title = "Local paths  ·  one folder or a complete file set"
 rows = [
     { label = "…/snapshots/0123456789abcdef0123456789abcdef01234567│", focus = true },
     "/lab/cache/models--lab--atlas/snapshots/",
@@ -1125,7 +1223,7 @@ tone = "idle"
 hint = "Original filenames stay unchanged. Printable keys enter text."
 actions = "Esc End edit|!F6 Compare methods|Ctrl+O More|Ctrl+P Help"
 note = "Esc leaves this edit, not the importer. Tab moves to methods. Reflow preserves the caret, Q6 identity and name."
-related = "I04A X02"
+related = "X10 I04A X02"
 overlay = true
 [[Import.I03.panels]]
 title = "Selected variant"
@@ -1195,7 +1293,7 @@ tone = "idle"
 hint = "The copy is independent. Review exact files and paths in Details."
 actions = "!^Ctrl+S Approve copy|s Details"
 note = "After F6, the method chooser becomes a compact review in place. Enter on the focused button or Ctrl+S submits once. Esc returns to comparison."
-related = "I05D I06 I11 I12 I05M"
+related = "I05D I05P I11 I05M"
 [[Import.I05.panels]]
 title = "Copy  ·  2 of 2 shards"
 rows = [
@@ -1211,6 +1309,24 @@ rows = [
     { label = "Reuse", value = "None", column = 15 },
 ]
 
+[Import.I05P]
+title = "Wait for the original submission"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Submitting"
+tone = "active"
+hint = "Waiting for a receipt. Back will not cancel the request."
+actions = "^Esc Back"
+note = "Repeated keys and clicks cannot resubmit this request. Offer View job only with the matching receipt and available job details. After a lost reply, check this submission instead of trying again."
+related = "I06 I12 J01"
+overlay = true
+[[Import.I05P.panels]]
+title = "Copy 2 shards into lab-01"
+rows = [
+    "The launcher has not confirmed a job yet.",
+    { label = "Submission", value = "134cdd4d-6aba-4bc0-bc2e-34e2509a62b5", column = 15 },
+]
+
 [Import.I06]
 title = "Wait for the accepted import"
 tab = "Models"
@@ -1218,11 +1334,12 @@ target = "Import Atlas Desk  ·  Q6"
 state = "Queued"
 tone = "active"
 hint = "Checked just now. Back does not cancel the import."
-actions = "^j View job|s Details"
-note = "The same task shows acceptance, then live evidence. Opening Jobs is optional. No separate receipt screen or second approval."
-related = "I07 I12"
+actions = "^Esc Back|j View job|s Details|Ctrl+O More|? Help"
+note = "The receipt matches lab-01 and job-814 has available details. Back keeps focus. Tab to View job or use its shortcut to inspect the original job. A receipt alone never opens a viewer."
+related = "I07 I08 I05P"
+overlay = true
 [[Import.I06.panels]]
-title = "Waiting to copy 2 shards"
+title = "Waiting to copy 2 shards  ·  job-814"
 rows = [
     { label = "0 of 3 steps complete", value = "00:01 waiting" },
     "The import was accepted. No files have been transferred yet.",
@@ -1236,8 +1353,8 @@ state = "Running"
 tone = "active"
 hint = "Updated 1 s ago. Back leaves the import running."
 actions = "^j View job|c Cancel job…"
-note = "The bar measures bytes, not steps. View job is bound to this receipt. The name and source are still attached to this draft."
-related = "I08 I10"
+note = "Shown after Tab to View job. Progress alone never moves focus. The bar measures bytes, not steps. View job is bound to job-814 in lab-01."
+related = "I08 I10 X12"
 [[Import.I07.panels]]
 title = "Copying shard 2 of 2"
 rows = [
@@ -1258,15 +1375,15 @@ tab = "Jobs"
 target = "Import Atlas Desk  ·  Q6"
 state = "Running"
 tone = "active"
-hint = "Back returns to the import, not the jobs list."
+hint = "Back restores the view that opened this job. Work continues."
 actions = "^s Details|c Cancel job…"
-note = "An explicit handoff gives attempt evidence its own space. Esc restores the exact draft, scroll position and View job focus."
-related = "I09"
+note = "From the import, Back restores the draft, scroll and View job focus. From Jobs, it restores job-814 and the same filter. Revalidate the store, job and attempt before acting."
+related = "I09 W05"
 [[Import.I08.panels]]
 title = "Attempt 1  ·  job-814"
 rows = [
     { label = "Store", value = "lab-01", column = 15 },
-    { label = "Submission", value = "import-56", column = 15 },
+    { label = "Submission", value = "134cdd4d-6aba-4bc0-bc2e-34e2509a62b5", column = 12 },
     { label = "Source", value = "Atlas Q6  ·  Copy", column = 15 },
 ]
 [[Import.I08.panels]]
@@ -1520,9 +1637,10 @@ target = "Build Radiance  v2.10.1"
 state = "Revised plan"
 tone = "idle"
 hint = "Disk use may be higher. No model will start or run tests."
-actions = "!^Enter Approve build|s Details"
-note = "The new approval covers only these two steps. The expired three-step plan cannot be reused. Shown after Tab to Approve."
+actions = "^Esc Back|! Approve build|s Details|Ctrl+O More|? Help"
+note = "On arrival, Back has focus. Tab to Approve build or click it to approve just the two remaining steps. The old decision and the key that opened this review cannot submit it."
 related = "B12 B02"
+overlay = true
 [[Recovery.B12A.panels]]
 title = "Changes on lab-docker"
 rows = [
@@ -1545,9 +1663,9 @@ target = "Build Radiance  v2.10.1"
 state = "Running"
 tone = "active"
 hint = "Updated 2 s ago. Keep the launcher open while this worker runs."
-actions = "^s Hide details|c Cancel job…"
+actions = "^s Hide details"
 note = "Expand activity and dependencies on demand, not automatically on resize. Keep the live state and the initiating control in view."
-related = "B07 X08"
+related = "B07 X01"
 stacked = true
 [[Recovery.B07D.panels]]
 title = "Live activity  ·  this session"
@@ -1733,6 +1851,67 @@ rows = [
     "No evidence ties this record to job-814.",
 ]
 
+[Controls.W01M]
+title = "Find another command for Profiles"
+tab = "Profiles"
+target = "Profiles  /  Desk"
+state = "More"
+tone = "idle"
+hint = "Start a new draft. Desk stays selected when you return."
+actions = "Esc Back|!Enter New profile"
+note = "Ctrl+O opens the commands for this view. Arrows move focus. Enter or a click invokes the focused command after rechecking its target. More scrolls to keep the focused row visible. Help only explains."
+related = "W01 W01H P00 X01D"
+overlay = true
+[[Controls.W01M.panels]]
+title = "Profiles"
+rows = [
+    { label = "New profile", value = "n", focus = true },
+    { label = "Import profile…", value = "o" },
+    { label = "Duplicate Desk…", value = "y" },
+    { label = "Rename Desk…", value = "Ctrl+U" },
+    { label = "Export Desk…", value = "x" },
+    { label = "Remove Desk…", value = "Delete" },
+]
+[[Controls.W01M.panels]]
+title = "Launcher"
+rows = [
+    { label = "Refresh", value = "r" },
+    { label = "Diagnostics", value = "d" },
+    { label = "Quit…", value = "Ctrl+Q" },
+]
+
+[Controls.W01H]
+title = "Read profile shortcuts"
+tab = "Profiles"
+target = "Profiles  /  Desk"
+state = "Help"
+tone = "idle"
+hint = "Read only. Close Help to use these shortcuts."
+actions = "^Esc Close help"
+note = "Help describes the active view. Arrow keys scroll; text, shortcuts and clicks on examples cannot run commands. Esc or Close help restores the exact control, including a draft caret."
+related = "W01 W01A W01M X02"
+overlay = true
+[[Controls.W01H.panels]]
+title = "Navigate"
+rows = [
+    { label = "Alt+1–5", value = "Switch workspace", column = 14 },
+    { label = "Arrows", value = "Select a row", column = 14 },
+    { label = "Tab", value = "Next control", column = 14 },
+    { label = "Shift+Tab", value = "Previous control", column = 14 },
+    { label = "Enter", value = "Use focused control", column = 14 },
+    { label = "Ctrl+O", value = "More commands", column = 14 },
+]
+[[Controls.W01H.panels]]
+title = "Profiles"
+rows = [
+    { label = "g", value = "Review start for Desk", column = 10 },
+    { label = "u", value = "Edit Desk", column = 10 },
+    { label = "n", value = "New profile", column = 10 },
+    { label = "/", value = "Filter profiles", column = 10 },
+    { label = "r", value = "Refresh profiles", column = 10 },
+    { label = "Ctrl+Q", value = "Review quit", column = 10 },
+]
+
 [Controls.X01]
 title = "Commands for the current job"
 tab = "Runtimes"
@@ -1742,7 +1921,7 @@ tone = "idle"
 hint = "Use arrows to inspect commands. Esc returns to progress."
 actions = "Esc Back|!Enter Open confirmation"
 note = "More is executable. No shortcuts dispatch through this view. A disabled command exposes its reason without a pointer."
-related = "X08 B07"
+related = "X08 X01D B07"
 overlay = true
 [[Controls.X01.panels]]
 title = "Job commands"
@@ -1750,6 +1929,25 @@ rows = [
     { label = "Cancel job…", value = "Opens confirmation", focus = true },
     { label = "Run in this session", value = "Already running", tone = "quiet" },
     { label = "Quit", value = "Unavailable during this build", tone = "quiet" },
+]
+
+[Controls.X01D]
+title = "Inspect an unavailable command"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "More"
+tone = "idle"
+hint = "Quit is unavailable. Keep this session open until the worker exits."
+actions = "Esc Back"
+note = "Keyboard and pointer can inspect a disabled row and its reason. Enter and clicks cannot run it. Recheck availability on every activation, even if the worker changes state with More open."
+related = "X01 X14 B07"
+overlay = true
+[[Controls.X01D.panels]]
+title = "Job commands"
+rows = [
+    { label = "Cancel job…", value = "Opens confirmation" },
+    { label = "Run in this session", value = "Already running", tone = "quiet" },
+    { label = "Quit", value = "Unavailable during this build", focus = true },
 ]
 
 [Controls.X02]
@@ -1874,7 +2072,7 @@ tone = "idle"
 hint = "The worker exited. You can close the launcher."
 actions = "v View release|^s Details"
 note = "Only a confirmed stop can show Cancelled. Never imply that completed steps rolled back."
-related = "B01"
+related = "B01 X06"
 [[Controls.X09.panels]]
 title = "The build stopped"
 rows = [
@@ -1882,6 +2080,123 @@ rows = [
     { label = "Download", value = "Completed" },
     { label = "Image build", value = "Never started" },
 ]
+
+[Controls.X10]
+title = "Protect a draft during resize"
+tab = "Models"
+target = "Resize terminal"
+state = "Too narrow"
+tone = "warn"
+hint = "Widen the terminal to resume editing."
+actions = "^Ctrl+Q Quit…"
+note = "Guard specimen for a 79×24 terminal, not a fourth layout. Below either limit, cover the entire view once. Block underlying clicks and shortcuts. Restore the draft, caret and scroll automatically after revalidation. Never replay input."
+related = "I03 X10Q W01R B12"
+overlay = true
+[[Controls.X10.panels]]
+title = "Your draft is still here"
+rows = [
+    { label = "Current", value = "79 × 24", column = 16 },
+    { label = "Minimum", value = "80 × 24", column = 16 },
+    { label = "Recommended", value = "120 × 30", column = 16, tone = "quiet" },
+]
+
+[Controls.X10Q]
+title = "Keep quit safe behind the resize guard"
+tab = "Models"
+target = "Quit launcher?"
+state = "Unsaved"
+tone = "warn"
+hint = "Back keeps your draft."
+actions = "^Esc Back| Quit and discard"
+note = "Ctrl+Q opens a separate decision only when it fits. Esc returns to the guard. Restoring the terminal closes this compact prompt without quitting. Below 40×12 or if effects do not fit, block confirmation and show Resize to quit safely."
+related = "X10 I03 X14"
+overlay = true
+[[Controls.X10Q.panels]]
+title = "Discard the model draft?"
+rows = ["The name edit will be lost.", "No import has started."]
+
+[Controls.X11]
+title = "Go back from an edited profile"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Unsaved"
+tone = "warn"
+hint = "Keep editing to review or save the draft."
+actions = "^Esc Keep editing| Discard edits"
+note = "Back from a changed form is not Quit. Keep editing restores the field, selection and scroll. Discard drops only this draft and returns to its origin. Never save, prepare or start on exit."
+related = "P04 W01A X13"
+overlay = true
+[[Controls.X11.panels]]
+title = "Discard edits to Desk?"
+rows = ["The unsaved profile settings will be lost.", "The saved profile will not change."]
+
+[Controls.X12C]
+title = "Quit with no pending work"
+tab = "Profiles"
+target = "Quit launcher?"
+state = "No active jobs"
+tone = "idle"
+hint = "Stay to return to Profiles."
+actions = "^Esc Stay| Quit launcher"
+note = "Show a clean exit only after checking the active store, edits and session workers. If the effects change before confirmation, show them and ask again. Quitting never stops a running service."
+related = "W01 X12 X13 X14"
+overlay = true
+[[Controls.X12C.panels]]
+title = "Close the launcher?"
+rows = ["No unsaved changes.", "Running services are not stopped by Quit."]
+
+[Controls.X12]
+title = "Quit while a detached job continues"
+tab = "Jobs"
+target = "Quit launcher?"
+state = "1 detached job"
+tone = "active"
+hint = "Reopen Jobs in lab-01 to check progress."
+actions = "^Esc Stay| Quit launcher"
+note = "Ctrl+Q requests a decision. Quit does not cancel work. If the status read fails, report detached work as unknown, not finished. Recheck for a session worker before exiting. Its presence blocks Quit."
+related = "W05 I07 X13 X14"
+overlay = true
+[[Controls.X12.panels]]
+title = "The import will keep running"
+rows = [
+    { label = "Job", value = "job-814  ·  lab-01", column = 14 },
+    { label = "Operation", value = "Copy Atlas Desk", column = 14 },
+    "No unsaved changes.",
+]
+
+[Controls.X13]
+title = "Quit with edits and a detached job"
+tab = "Profiles"
+target = "Quit launcher?"
+state = "Unsaved"
+tone = "warn"
+hint = "Stay to review the edits. Quitting will not cancel the job."
+actions = "^Esc Stay| Quit and discard"
+note = "Show both effects in one decision. Never turn Quit into Save or Cancel. Esc restores the same profile field. An unrelated running job must not replace the draft warning."
+related = "P04 X11 X12 X14"
+overlay = true
+[[Controls.X13.panels]]
+title = "Edits will be lost"
+tone = "warn"
+rows = ["Desk  ·  Unsaved profile settings", "The saved profile stays unchanged."]
+[[Controls.X13.panels]]
+title = "Work will continue"
+rows = ["Copy Atlas Desk  ·  job-814", "Reopen Jobs in lab-01 for progress."]
+
+[Controls.X14]
+title = "Refuse quit during in-session work"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Quit unavailable"
+tone = "warn"
+hint = "Keep this terminal open until the worker exits."
+actions = "^Esc Back"
+note = "A worker now depends on this terminal. Remove confirmation, preserve all drafts and keep focus on Back. A cancellation request is not a worker exit. When the worker leaves, require a fresh quit request."
+related = "B07 X01D X06 X09"
+overlay = true
+[[Controls.X14.panels]]
+title = "The build is using this session"
+rows = ["Back returns to the launcher. The build continues.", "To request cancellation, open the job."]
 
 [Controls.X07]
 title = "About and diagnostics"

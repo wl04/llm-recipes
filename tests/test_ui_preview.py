@@ -57,7 +57,7 @@ def test_generate_links_all_offline_views_without_a_browser(preview: Path) -> No
         assert "<script src=" not in text
         for link in re.findall(r'href="([^"#]+)', text):
             if not link.startswith("https://"):
-                assert (preview / link).is_file(), (page, link)
+                assert (preview / link.partition("?")[0]).is_file(), (page, link)
     assert "Demo hardware" in (preview / "launch.html").read_text()
     assert "/* DEMO_JS */" not in (preview / "launch.html").read_text()
 
@@ -81,6 +81,58 @@ def test_render_rejects_ambiguous_or_clipped_screens_with_context(
 
     with pytest.raises(ValueError, match=f"L00 at 80 columns: .*{reason}"):
         render(sheet, 80, 24)
+
+
+def test_matrix_reports_partial_coverage_without_a_design_gate(preview: Path) -> None:
+    packet = json.loads((preview / "matrix.json").read_text())
+    matrix = (preview / "matrix.html").read_text()
+
+    assert packet["status"] == "Implementation baseline"
+    assert "Partial" in matrix
+    assert "Resolve missing MVP states before design approval" not in matrix
+
+
+def test_gallery_orders_foundation_screens_by_feature_without_duplicate_pins(preview: Path) -> None:
+    gallery = (preview / "index.html").read_text()
+    packet = json.loads((preview / "matrix.json").read_text())
+    groups = [item for item in packet["features"] if item["phase"] == "Foundation"]
+
+    assert 'href="index.html?foundation"' in (preview / "matrix.html").read_text()
+    route = json.loads(gallery.split('id="foundation">')[1].split("</script>")[0])
+
+    assert list(route) == list(dict.fromkeys(pin for item in groups for pin in item["pins"]))
+    assert list(dict.fromkeys(route.values())) == [item["title"] for item in groups]
+    assert set(route) <= {key for key, item in packet["designs"].items() if item["scope"] == "MVP"}
+
+
+def compact_frame(preview: Path, key: str) -> str:
+    frames = (preview / "frames.txt").read_text()
+    return "\n".join(frames.split(f"{key}   80x24   ")[1].splitlines()[1:25])
+
+
+def test_gallery_hides_workspace_shortcuts_when_an_overlay_covers_the_shell(preview: Path) -> None:
+    assert "Alt" in compact_frame(preview, "W01")
+    assert "Alt" not in compact_frame(preview, "X01")
+    assert "Ctrl+Q" in compact_frame(preview, "X10")
+    assert "Alt" not in compact_frame(preview, "X10")
+
+
+def test_import_keeps_back_focused_when_the_receipt_arrives(preview: Path) -> None:
+    submitting = compact_frame(preview, "I05P")
+    accepted = compact_frame(preview, "I06")
+
+    assert ">Esc Back" in submitting
+    assert "View job" not in submitting
+    assert ">Esc Back" in accepted
+    assert "View job" in accepted
+
+
+def test_build_offers_cancellation_only_in_more_while_running(preview: Path) -> None:
+    for key in ("B07", "B07D"):
+        assert "Cancel job" not in compact_frame(preview, key)
+        assert "More" in compact_frame(preview, key)
+    for key in ("X01", "X01D"):
+        assert compact_frame(preview, key).count("Cancel job") == 1
 
 
 def test_gallery_preserves_cells_and_one_focus_for_every_pinned_state(preview: Path) -> None:
@@ -135,3 +187,43 @@ def test_roadmap_requires_both_mvp_paths_without_optional_improvements(preview: 
     assert not route & {"PATH", "NETWORK", "SOURCE"}
     assert sorted(scheduled) == sorted(features)
     assert "BetterBench" in (preview / "roadmap.html").read_text()
+
+
+def test_matrix_separates_required_controls_from_later_conveniences(preview: Path) -> None:
+    packet = json.loads((preview / "matrix.json").read_text())
+    rows = {item["id"]: item for item in packet["features"]}
+    page = (preview / "matrix.html").read_text()
+
+    for item in rows.values():
+        assert bool(item["mvp"]) == item["mvp_route"], item["id"]
+        assert item["mvp"] or item["post_mvp"], item["id"]
+        assert item["mvp_route"] == (item["phase"] != "Post-MVP")
+    assert "typed" in rows["IMPORT"]["mvp"].lower()
+    assert "I01" in rows["IMPORT"]["pins"]
+    assert "browser" in rows["PATH"]["post_mvp"].lower()
+    assert "Quick" in rows["BENCH"]["mvp"]
+    assert "Full" in rows["BENCH"]["mvp"]
+    assert "verified" in rows["REPORT"]["mvp"]
+    assert "analytics" in rows["REPORT"]["post_mvp"]
+    assert "Post-MVP" in page
+
+
+def test_start_requires_a_missing_pin_blocker_without_the_post_mvp_editor(preview: Path) -> None:
+    packet = json.loads((preview / "matrix.json").read_text())
+    rows = {item["id"]: item for item in packet["features"]}
+
+    assert rows["START"]["gate"] == "Hold"
+    assert "saved installation" in rows["START"]["missing"]
+    assert not rows["PIN"]["mvp_route"]
+    assert packet["designs"]["P10A"]["scope"] == "Post-MVP"
+
+
+def test_gallery_distinguishes_typed_import_from_future_controls(preview: Path) -> None:
+    designs = json.loads((preview / "matrix.json").read_text())["designs"]
+    frames = (preview / "frames.txt").read_text()
+
+    assert designs["I01"]["scope"] == "MVP"
+    assert designs["X03"]["scope"] == "Post-MVP"
+    assert designs["P10"]["scope"] == "Post-MVP"
+    assert designs["N05"]["scope"] == "MVP"
+    assert "Browse" not in frames.split("I01   80x24")[1].split("I02   80x24")[0]

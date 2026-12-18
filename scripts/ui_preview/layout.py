@@ -193,7 +193,8 @@ def render(sheet: Sheet, columns: int, height: int) -> Run:
             text(" " + sheet.state + " ", "badge " + sheet.tone),
             width,
         )
-        rows = [surface(pad(nav, columns, True), "bar"), space(columns)]
+        rows = [space(columns) if sheet.overlay else surface(pad(nav, columns, True), "bar")]
+        rows.append(space(columns))
         if height == 45:
             rows.append(space(columns))
         rows.extend([pad(title, columns, True), space(columns)])
