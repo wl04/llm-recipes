@@ -49,6 +49,8 @@ class InventoryTable(DataTable[Text]):
 
     @property
     def selected(self) -> Row | None:
+        if self.snapshot and (self.snapshot.problem or not self.snapshot.fresh):
+            return None
         return (
             self.visible_rows[self.cursor_row] if self.cursor_row < len(self.visible_rows) else None
         )
@@ -66,15 +68,16 @@ class InventoryTable(DataTable[Text]):
         if self.loading or not snapshot:
             return "Refreshing inventory"
         if snapshot.problem:
-            return f"Inspection unavailable: {snapshot.problem}"
+            reason = f"Inspection unavailable: {snapshot.problem}"
+            return f"Unverified. {reason}" if self.visible_rows else reason
+        if not snapshot.fresh:
+            return "Stale inspection. Refresh to check availability."
         if self.selected:
             return ""
         if self.filter_text and not any(self.visible_rows):
             return "No matches. Clear the filter to see all rows."
         if self.missing and snapshot.rows:
             return "Selection unavailable. Select a row."
-        if not snapshot.fresh:
-            return "Stale inspection. Refresh to check availability."
         if self.scope == Workspace.JOBS:
             return "No jobs. Active and recent jobs appear here."
         return f"No {self.subject}"
@@ -83,12 +86,21 @@ class InventoryTable(DataTable[Text]):
         previous = self.target
         self.snapshot = snapshot
         self.loading = False
+        self.show_cursor = not snapshot.problem and snapshot.fresh
+        if not self.show_cursor:
+            # Keep only last-known identities. Never bind them to the failed read's store.
+            self.missing = previous
+            unverified = tuple(
+                Row(row.key, row.revision, row.label, "Not verified") if row else None
+                for row in self.visible_rows
+            )
+            self.populate(unverified, self.cursor_row)
+            return
         needle = self.filter_text.casefold()
         rows = tuple(
             row
             for row in snapshot.rows
-            if not snapshot.problem
-            and needle in plain(f"{row.label} {row.state} {row.summary}").casefold()
+            if needle in plain(f"{row.label} {row.state} {row.summary}").casefold()
         )
         index = 0
         self.missing = None
@@ -115,10 +127,16 @@ class InventoryTable(DataTable[Text]):
     def populate(self, rows: tuple[Row | None, ...], index: int) -> None:
         # A stable gutter prevents a growing inventory from hiding the final column.
         width = self.scrollable_content_region.width
-        extra = 16 if width >= 116 else 0
-        available = max(3, width - 6 - extra)
-        name, state = available // 3, available // 4
-        sizes = (name, state, available - name - state) + ((extra - 2,) if extra else ())
+        sizes: tuple[int, ...]
+        if self.subject == self.scope:
+            available = max(2, width - 4)
+            state = min(32, available // 2)
+            sizes = (available - state, state)
+        else:
+            extra = 16 if width >= 116 else 0
+            available = max(3, width - 6 - extra)
+            name, state = available // 3, available // 4
+            sizes = (name, state, available - name - state) + ((extra - 2,) if extra else ())
         labels = (self.subject.title(), "State", "Summary", "Revision")[: len(sizes)]
         columns_changed = sizes != self.column_sizes
         keys_changed = tuple(row and row.key for row in rows) != tuple(

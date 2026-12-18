@@ -545,6 +545,12 @@ class ImportModel(Inspection[Discovery]):
             result = None
         super().restore(result)
 
+    @property
+    def exit_warning(self) -> str:
+        if self.path.value and not self.receipt:
+            return "The model import draft will be lost."
+        return ""
+
     def dispatch(self, item: Action) -> None:
         if not self.active or item.availability(self.context) is not True:
             return

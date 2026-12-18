@@ -25,7 +25,16 @@ from llm_recipes.domain.contracts import Problem, Reason
 from .components.bar import ActionBar, ActionButton
 from .components.inventory import plain
 from .diagnostics.view import storage_path_lines
-from .navigation.dialogs import Dialog, ResizeGuard, Result, help_options, undersized
+from .navigation.dialogs import (
+    Dialog,
+    QuitRequested,
+    ResizeGuard,
+    Result,
+    confirmation_blocked,
+    help_options,
+    undersized,
+)
+from .navigation.quit import QuitDialog
 from .navigation.registry import STORAGE_ACTIONS, Context, lookup
 from .observations.reads import Reads, explain
 
@@ -114,13 +123,36 @@ class StorageApp(App[None], inherit_bindings=False):
 
     def check_size(self) -> None:
         if undersized(self.size):
-            if not self.saving and not any(isinstance(s, ResizeGuard) for s in self.screen_stack):
+            if isinstance(self.screen, QuitDialog) and self.screen.compact:
+                if confirmation_blocked(self.size):
+                    self.screen.dismiss()
+            elif not self.saving and not any(isinstance(s, ResizeGuard) for s in self.screen_stack):
                 self.push_screen(ResizeGuard())
             return
-        if isinstance(self.screen, Dialog) and self.screen.compact_quit:
+        if isinstance(self.screen, QuitDialog) and self.screen.compact:
             self.screen.dismiss()
         if isinstance(self.screen, ResizeGuard):
             self.screen.dismiss()
+            if isinstance(self.screen, QuitDialog):
+                self.screen.review()
+
+    def on_quit_requested(self, event: QuitRequested) -> None:
+        if event.origin is not self.screen or self.saving:
+            return
+        if isinstance(self.screen_stack[-2], QuitDialog):
+            event.origin.dismiss()
+            return
+        self.request_quit()
+
+    def request_quit(self) -> None:
+        def edits() -> tuple[str, ...]:
+            if self.field.value != self.proposed:
+                return ("The storage path edit will be lost.",)
+            return ()
+
+        self.push_screen(
+            QuitDialog(compact=isinstance(self.screen, ResizeGuard), reads=self.reads, edits=edits)
+        )
 
     def on_input_changed(self) -> None:
         self.check_location()
@@ -355,7 +387,7 @@ class StorageApp(App[None], inherit_bindings=False):
             else:
                 self.field.value = self.proposed
         elif item.destination == "quit":
-            self.push_screen(Dialog("quit"))
+            self.request_quit()
         elif item.destination == "help":
             self.push_screen(Dialog("help", choices=help_options(self.bar.context)), self.restore)
         elif self.recovering:

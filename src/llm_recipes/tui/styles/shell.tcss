@@ -2,12 +2,19 @@ Screen { background: $surface; color: $text; }
 TabbedContent, TabPane { height: 1fr; padding: 0; }
 Tabs { background: $panel; }
 Tab.-active { text-style: bold underline; }
-InventoryTable { height: 1fr; scrollbar-gutter: stable; }
-#job-search { height: 1; margin: 0 1; }
+TabPane { padding: 1 2; }
+.inventory, .summary { height: 1fr; background: $panel; }
+.inventory { margin-bottom: 1; }
+.summary { padding: 1 2; }
+Screen.-wide TabPane { layout: horizontal; padding: 2 4; }
+Screen.-wide .inventory { width: 1fr; margin: 0 2 0 0; }
+Screen.-wide .summary { width: 1fr; }
+InventoryTable { height: 1fr; scrollbar-gutter: stable; background: $panel; }
+InventoryTable > .datatable--header { background: $boost; text-style: bold; }
 InventoryTable:focus > .datatable--cursor { text-style: bold reverse; }
-.summary { height: 4; padding: 0 1; }
-Screen.-short .summary { height: 2; }
-Screen.-wide .summary { padding: 0 2; }
+#first-use { height: auto; margin: 1; border: none; padding: 0; background: $panel; }
+#first-use:focus { border: none; }
+#job-search { height: 1; margin: 0 1; }
 .summary Static { height: auto; }
 ActionBar { height: 2; dock: bottom; background: $panel; }
 ActionBar Horizontal { height: 1; }
@@ -29,9 +36,10 @@ Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; back
 .title { height: 2; text-style: bold; color: $foreground; }
 .dialog OptionList { height: 1fr; border: none; padding: 0; }
 .dialog VerticalScroll { height: 1fr; }
-#guard .dialog, #quit .dialog { height: 11; max-height: 100%; max-width: 60; }
+#guard .dialog, QuitDialog .dialog { height: 14; max-height: 100%; width: 100%; max-width: 64; }
 #guard .dialog { align: center middle; }
-#filter .dialog { height: 12; }
+.workspace-filter { height: 1; border: none; padding: 0 1; }
+.workspace-filter:focus { border: none; background: $boost; text-style: bold; }
 #logs .dialog { width: 100%; max-width: 100%; height: 100%; }
 #logs RichLog { height: 1fr; color: $text; background: $surface; }
 SettingsEditor Field { height: auto; margin-bottom: 1; }

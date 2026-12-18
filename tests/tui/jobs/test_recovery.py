@@ -14,6 +14,62 @@ from tests.tui.shell.test_shell import check_bar, rendered
 from tests.tui.waits import wait_until
 
 
+@pytest.mark.parametrize("compact", [False, True])
+def test_quit_requires_a_fresh_decision_when_work_changes_during_confirmation(
+    compact: bool,
+) -> None:
+    jobs = Jobs()
+    app = LauncherApp(jobs, operations=jobs)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            if compact:
+                await pilot.resize_terminal(40, 12)
+            await pilot.press("ctrl+q")
+            await app.workers.wait_for_complete()
+            assert "job1" in check_bar(app)
+            assert "Build" in rendered(app)
+
+            jobs.job = replace(jobs.job, state=JobState.SUCCEEDED)
+            await pilot.click("#quit-confirm")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.is_running
+            assert "job1" not in rendered(app)
+            assert "changed" in rendered(app)
+            assert app.focused is app.screen.query_one("#quit-back")
+            assert jobs.commands == []
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_quit_refuses_exit_when_a_session_worker_starts_after_review(compact: bool) -> None:
+    jobs = Jobs()
+    app = LauncherApp(jobs, operations=jobs)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            if compact:
+                await pilot.resize_terminal(40, 12)
+            await pilot.press("ctrl+q")
+            await app.workers.wait_for_complete()
+            assert app.screen.query_one("#quit-confirm").display
+            assert app.commands
+            app.commands.running_here = ("store", "job2")
+
+            await pilot.click("#quit-confirm")
+            assert app.is_running
+            assert not app.screen.query_one("#quit-confirm").display
+            assert "Keep the launcher open" in check_bar(app)
+            assert jobs.commands == []
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(
     "outcome", ["resume", "cancel", "changed", "already-claimed", "claimed-after-grant"]
 )

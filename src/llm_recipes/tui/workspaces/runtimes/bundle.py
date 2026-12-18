@@ -92,10 +92,17 @@ class RegisterBundle(Inspection[str]):
             self.dismiss()
         super().on_button_pressed(event)
 
+    @property
+    @override
+    def exit_warning(self) -> str:
+        if self.path.value or self.digest.value:
+            return "Unsaved bundle edits will be lost."
+        return ""
+
     def dispatch(self, item: Action) -> None:
         if not self.active or not item.availability(self.context):
             return
-        if item.command == "back" and (self.path.value or self.digest.value):
+        if item.command == "back" and self.exit_warning:
             self.discard.display = True
             self.present("Keep editing or discard unsaved input.", "Confirm discard", "warning")
             self.set_focus(self.path)

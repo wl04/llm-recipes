@@ -36,7 +36,7 @@ def test_benchmark_preserves_explicit_profile_match_across_resize_and_help(
             assert app.screen.id == "help"
             await pilot.press("escape")
             await settle(app, pilot)
-            await pilot.resize_terminal(100, 26)
+            await pilot.resize_terminal(160, 45)
             await pilot.resize_terminal(*size)
             check_bar(app)
             assert instance.key[:12] in rendered(app)

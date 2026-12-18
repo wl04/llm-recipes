@@ -1,15 +1,18 @@
 import asyncio
 from functools import partial
 from pathlib import Path
+from threading import Event
+from typing import Never
 
 import pytest
 from textual.app import App
 from textual.widgets import Input
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import DataOrigin, Workspace
+from llm_recipes.application.contracts import DataOrigin, StorageRecoveryReport, Workspace
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.cli import main
+from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.paths import Roots
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
@@ -186,6 +189,39 @@ def test_tui_rechecks_changed_location_before_saving_and_allows_correction(
     assert Roots.resolve().data == selected
     assert (data / "do-not-touch").is_file()
     assert not host.effects
+
+
+def test_quit_preserves_the_pending_storage_inspection_when_dismissed() -> None:
+    started, release = Event(), Event()
+
+    class Recovery:
+        def inspect(self, proposed: Path | None) -> StorageRecoveryReport:
+            assert proposed is None
+            started.set()
+            assert release.wait(5)
+            raise Problem(Reason.DENIED, "Cannot inspect the registration")
+
+        def resolve(self, *_: object, **_kwargs: object) -> Never:
+            raise AssertionError("Quit must not change storage")
+
+    async def exercise() -> None:
+        error = Problem(Reason.DENIED, "Read")
+        ui = StorageApp(None, None, None, recovery=Recovery(), blocked=error)
+        async with ui.run_test(size=(80, 24)) as pilot:
+            try:
+                await pilot.press("ctrl+o")
+                assert await asyncio.to_thread(started.wait, 2)
+
+                await pilot.press("ctrl+q", "escape")
+            finally:
+                release.set()
+            await settle(pilot)
+
+            assert "Recheck" in check_bar(ui)
+            assert "Cannot inspect the registration" in rendered(ui)
+            assert "Initialize" not in rendered(ui)
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("orphan", ["state", "data", "authority"])

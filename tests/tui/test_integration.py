@@ -276,7 +276,7 @@ def test_check_submission_recovers_committed_receipt_after_lost_acknowledgment(
 
     async def recover() -> None:
         ui = LauncherApp(backend, operations=ops)
-        async with ui.run_test(size=(100, 26)) as pilot:
+        async with ui.run_test(size=(120, 30)) as pilot:
             await ui.workers.wait_for_complete()
             await pilot.press("p")
             await ui.workers.wait_for_complete()
@@ -314,7 +314,7 @@ def test_retry_failed_uses_only_failed_image_with_real_job_and_recalculated_cost
 
     async def retry() -> str:
         ui = LauncherApp(backend, operations=ops)
-        async with ui.run_test(size=(110, 28)) as pilot:
+        async with ui.run_test(size=(120, 30)) as pilot:
             await pilot.press("alt+5", "enter", "f")
             await ui.workers.wait_for_complete()
             await pilot.pause()

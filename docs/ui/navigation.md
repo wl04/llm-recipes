@@ -73,6 +73,7 @@ flowchart LR
     v_editor -->|"More…"| v_more
     v_editor -->|"MTP…"| v_picker
     v_editor -->|"Projector…"| v_picker
+    v_editor -->|"Quit…"| v_quit
     v_editor -->|"Compare variants…"| v_picker
     v_editor -->|"Runtime…"| v_picker
     v_endpoints -->|"? Help"| v_help
@@ -85,6 +86,7 @@ flowchart LR
     v_import_gguf -->|"? Help"| v_help
     v_import_gguf -->|"View job"| v_job
     v_import_gguf -->|"More…"| v_more
+    v_import_gguf -->|"Quit…"| v_quit
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"? Help"| v_help
     v_job -->|"View instance"| v_logs
@@ -123,7 +125,7 @@ flowchart LR
     v_shell -->|"Filter…"| v_filter
     v_shell -->|"? Help"| v_help
     v_profiles -->|"Import profile…"| v_portable
-    v_models -->|"Import Model"| v_import_gguf
+    v_shell -->|"Import Model"| v_import_gguf
     v_shell -->|"Install runtime…"| v_bundle
     v_instances -->|"Details"| v_details
     v_shell -->|"Instances"| v_instances
@@ -228,6 +230,7 @@ flowchart LR
 | editor | editor.more | more |
 | editor | editor.mtp | picker |
 | editor | editor.projector | picker |
+| editor | editor.quit | quit |
 | editor | editor.rank | picker |
 | editor | editor.release | picker |
 | editor | resize | guard |
@@ -318,9 +321,11 @@ flowchart LR
 | help | resize | guard |
 | import_gguf | import_gguf.back | editor |
 | import_gguf | import_gguf.back | models |
+| import_gguf | import_gguf.back | profiles |
 | import_gguf | import_gguf.help | help |
 | import_gguf | import_gguf.job | job |
 | import_gguf | import_gguf.more | more |
+| import_gguf | import_gguf.quit | quit |
 | import_gguf | resize | guard |
 | instances | resize | guard |
 | instances | shell.benchmark | benchmark |
@@ -450,6 +455,7 @@ flowchart LR
 | profiles | shell.filter | filter |
 | profiles | shell.help | help |
 | profiles | shell.import | portable |
+| profiles | shell.import_gguf | import_gguf |
 | profiles | shell.install | bundle |
 | profiles | shell.instances | instances |
 | profiles | shell.jobs | jobs |
@@ -463,7 +469,9 @@ flowchart LR
 | profiles | shell.remove | remove |
 | profiles | shell.runtimes | runtimes |
 | profiles | shell.start | review |
+| quit | quit.back | editor |
 | quit | quit.back | guard |
+| quit | quit.back | import_gguf |
 | quit | quit.back | instances |
 | quit | quit.back | jobs |
 | quit | quit.back | models |

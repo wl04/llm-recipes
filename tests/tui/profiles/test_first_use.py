@@ -184,7 +184,11 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             assert "128.00 GiB free" in welcome
             assert not backend.jobs.recent()
             await capture(app, pilot, samples, "welcome")
-            await activate(pilot, pointer, "#shell-new", "n")
+            if pointer:
+                assert await pilot.click("#first-use", offset=(3, 2))
+            else:
+                await pilot.press("n")
+            await settle(pilot)
             assert app.screen.id == "editor"
             name = app.screen.query_one("#profile-name", Input)
             assert name.has_focus

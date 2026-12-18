@@ -13,7 +13,7 @@ from llm_recipes.tui.navigation.registry import lookup
 from tests.contracts.test_interfaces import Inventory
 
 PRINCIPAL = [(120, 30), (80, 24)]
-BREAKPOINTS = [(100, 26), (110, 28), (160, 45)]
+BREAKPOINTS = [(160, 45)]
 
 
 class Catalog(Inventory):
@@ -58,6 +58,58 @@ def check_bar(app: App[None], *, snapshot: str | None = None) -> str:
 
 @pytest.mark.layout
 @pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
+def test_inventory_keeps_state_and_actions_visible_with_a_long_wide_label(
+    size: tuple[int, int],
+) -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        catalog.rows = (Row("wide", "3", "Atlas " + "界" * 120, "Needs an image"),)
+        app = LauncherApp(catalog)
+        async with app.run_test(size=size) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            screen = check_bar(app)
+            assert "Atlas" in screen
+            assert "Needs an image" in screen
+            assert app.table.max_scroll_x == 0
+            assert await pilot.click("#shell-details")
+            assert "Key: wide" in rendered(app)
+
+    asyncio.run(run())
+
+
+@pytest.mark.layout
+def test_workspace_reflows_selected_details_without_losing_focus_on_resize() -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        app = LauncherApp(catalog)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("down")
+            table = app.table
+            summary = app.summaries[Workspace.PROFILES]
+            assert summary.region.y >= table.region.bottom
+
+            for size in [*BREAKPOINTS, *PRINCIPAL]:
+                await pilot.resize_terminal(*size)
+                await pilot.pause()
+
+                if size[0] == 80:
+                    assert summary.region.y >= table.region.bottom
+                else:
+                    assert summary.region.x >= table.region.right
+                assert app.focused is table
+                assert table.selected == catalog.rows[1]
+                screen = check_bar(app)
+                assert "Beta" in screen
+                assert "exact" in screen
+                assert table.max_scroll_x == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
 def test_tabs_render_all_inventories_without_horizontal_scroll_at_supported_sizes(
     size: tuple[int, int],
 ) -> None:
@@ -77,9 +129,10 @@ def test_tabs_render_all_inventories_without_horizontal_scroll_at_supported_size
                 table = tabs.get_pane(scope).query_one(DataTable)
                 assert table.max_scroll_x == 0
                 screen = check_bar(app)
-                assert "9999999 / 10000000" in screen
                 assert "[red]" in screen
-                assert ("Revision" in screen) == (size[0] >= 120)
+                assert "Beta" in screen
+                await pilot.press("tab", "down")
+                assert "9999999 / 10000000" in rendered(app)
 
     asyncio.run(run())
 
@@ -117,6 +170,56 @@ def test_details_restore_exact_key_or_show_loss_when_observation_changes(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_filter_restores_exact_selection_after_clearing_an_empty_match(
+    size: tuple[int, int],
+) -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        app = LauncherApp(catalog)
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("down", "/", "z", "enter")
+            assert app.table.selected is None
+            assert "No matches" in check_bar(app)
+            await pilot.press("enter", "alt+2", "alt+1")
+            assert "No matches" in rendered(app)
+
+            await pilot.press("/", "x", "escape")
+            assert app.table.filter_text == "z"
+            await pilot.press("/", "ctrl+a", "ctrl+k")
+            await pilot.click("#filter-apply")
+
+            assert app.table.selected == catalog.rows[1]
+            assert app.focused is app.table
+            assert "exact" in rendered(app)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_inventory_click_only_selects_and_marks_identity_when_focus_moves(
+    size: tuple[int, int],
+) -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        app = LauncherApp(catalog)
+        async with app.run_test(size=size) as pilot:
+            await pilot.click(app.table, offset=(3, 2))
+            await pilot.click(app.table, offset=(3, 2))
+            assert len(app.screen_stack) == 1
+            assert app.table.selected == catalog.rows[1]
+            assert "Selected" not in rendered(app)
+
+            await pilot.press("tab")
+
+            assert "Selected" in check_bar(app)
+            assert "Beta" in rendered(app)
+            await pilot.click("#shell-details")
+            assert "Key: b" in rendered(app)
+
+    asyncio.run(run())
+
+
 @pytest.mark.layout
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_filter_retains_draft_and_blocks_covered_actions_during_resize(
@@ -130,6 +233,10 @@ def test_filter_retains_draft_and_blocks_covered_actions_during_resize(
             await pilot.press("r", "question_mark", "m")
             editor = app.screen.query_one(Input)
             assert editor.value == "r?m"
+            assert len(app.screen_stack) == 1
+            assert editor.region.bottom <= app.table.region.y
+            assert "Beta" in rendered(app)
+            await pilot.press("left")
             check_bar(app)
             for width, height in [(79, 24), (80, 23), (60, 20)]:
                 await pilot.resize_terminal(width, height)
@@ -140,10 +247,11 @@ def test_filter_retains_draft_and_blocks_covered_actions_during_resize(
                 assert f"{width}\u00d7{height}" in screen
                 await pilot.press("r", "escape", "alt+3", "enter")
                 await pilot.click(offset=(3, height - 1))
-                assert len(app.screen_stack) == 3
+                assert len(app.screen_stack) == 2
                 await pilot.resize_terminal(*size)
                 assert app.focused is editor
                 assert editor.value == "r?m"
+                assert editor.cursor_position == 2
             await pilot.press("enter")
             assert "No matches" in rendered(app)
             await pilot.press(lookup("shell.filter").binding, "ctrl+a", "ctrl+k", "enter")

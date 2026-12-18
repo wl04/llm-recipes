@@ -78,6 +78,85 @@ def test_refresh_preserves_scrolled_selection_until_removed(size: tuple[int, int
     asyncio.run(run())
 
 
+def test_quit_reports_unknown_work_when_the_jobs_read_fails() -> None:
+    class UnreadableJobs(Catalog):
+        def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+            if scope == Workspace.JOBS:
+                raise Problem(Reason.DENIED, "Cannot inspect jobs")
+            return super().observe(scope, subject)
+
+    async def run() -> None:
+        app = LauncherApp(UnreadableJobs())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("ctrl+q")
+            await app.workers.wait_for_complete()
+
+            assert "Detached jobs may continue" in check_bar(app)
+            assert app.focused is app.screen.query_one("#quit-back")
+
+    asyncio.run(run())
+
+
+def test_refresh_restores_the_same_key_after_a_stale_read_reorders_the_rows() -> None:
+    class Stale(Catalog):
+        def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+            snapshot = super().observe(scope, subject)
+            if len(self.calls) == 2:
+                return replace(snapshot, fresh=False, rows=tuple(reversed(snapshot.rows)))
+            return snapshot
+
+    async def run() -> None:
+        catalog = Stale()
+        app = LauncherApp(catalog)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("down", "r", "enter")
+            assert "Stale inspection" in rendered(app)
+            assert app.table.selected is None
+
+            await pilot.press("r")
+
+            assert app.table.selected == catalog.rows[1]
+            assert "exact" in check_bar(app)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_refresh_retains_unverified_rows_without_actions_until_reread(
+    size: tuple[int, int],
+) -> None:
+    class Intermittent(Catalog):
+        def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+            snapshot = super().observe(scope, subject)
+            if len(self.calls) in (2, 3):
+                raise Problem(Reason.DENIED, "Store locked")
+            return snapshot
+
+    async def run() -> None:
+        catalog = Intermittent()
+        app = LauncherApp(catalog)
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("down", "r", "r", "enter")
+
+            screen = check_bar(app)
+            assert "Unverified" in screen
+            assert "Beta" in screen
+            assert "running" not in screen
+            assert "Not verified" in screen
+            assert "Store locked" in screen
+            assert app.table.selected is None
+            assert app.check_action("invoke", ("shell.details",)) is None
+            assert len(app.screen_stack) == 1
+
+            catalog.rows = (replace(catalog.rows[1], key="other"),)
+            await pilot.press("r", "enter")
+            assert "Selection unavailable" in rendered(app)
+            assert app.table.selected is None
+            assert len(app.screen_stack) == 1
+
+    asyncio.run(run())
+
+
 class Recovering(Catalog):
     def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
         snapshot = super().observe(scope, subject)
