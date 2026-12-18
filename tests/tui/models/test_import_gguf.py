@@ -518,8 +518,9 @@ def test_import_inspects_new_path_when_edit_is_covered_by_help(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("size", PRINCIPAL)
 def test_import_gguf_refuses_approval_when_a_reviewed_explicit_shard_changes(
-    tmp_path: Path,
+    tmp_path: Path, size: tuple[int, int]
 ) -> None:
     backend, ui = setup_import(tmp_path)
     source = tmp_path / "two split files"
@@ -530,18 +531,21 @@ def test_import_gguf_refuses_approval_when_a_reviewed_explicit_shard_changes(
     second.write_bytes(split_gguf(1))
 
     async def exercise() -> None:
-        async with ui.run_test(size=PRINCIPAL[0]) as pilot:
+        async with ui.run_test(size=size) as pilot:
             await settle(pilot)
             await pilot.press("alt+2")
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
+            assert isinstance(screen, ImportModel)
             screen.query_one(Input).value = shlex.join((str(first), str(second)))
             await wait_for_text(pilot, "Review import")
             text = rendered(ui)
             assert "2 shards" in text
-            assert "tiny-00001-of-00002.gguf" in text
-            assert "tiny-00002-of-00002.gguf" in text
+            assert first.name in text
+            screen.set_focus(screen.viewport)
+            await pilot.press("end")
+            await wait_for_text(pilot, second.name)
             second.write_bytes(gguf("not a shard"))
 
             assert await pilot.click("#import_gguf-approve")
