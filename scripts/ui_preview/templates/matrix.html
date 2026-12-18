@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LLM Recipes · Feature matrix</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0 auto;max-width:1550px;padding:20px 3vw 60px;color:#172f3c;background:#f1f4f4;font:15px/1.46 system-ui,sans-serif}
+a,summary {color:#006454;text-underline-offset:3px;font-weight:600;cursor:pointer}
+header,nav,form,.pins {display:flex;gap:10px 18px;align-items:center;flex-wrap:wrap}
+header {justify-content:space-between;border-bottom:1px solid #c8d6d8;padding-bottom:14px}
+h1 {margin:23px 0 2px;font-size:32px;letter-spacing:-.04em} h2 {font-size:17px;margin:6px 0;line-height:1.28}
+small,.issue,.kind,output {font-size:13px;color:#48606c} small,th a,code,.pins {font:13px/1.6 monospace}
+small {margin-left:10px} th a,.pins a {font-weight:700} .issue {margin-left:8px}
+p {margin:6px 0 12px} details {margin:8px 0 0} details p {max-width:96ch} summary {font-size:14px}
+.info {margin:12px 0 18px} .info section {padding:4px 18px 10px;background:white;border-left:3px solid #437a79}
+form {padding:12px 0;gap:8px} select,input,button {font:inherit;padding:7px 9px;border:1px solid #bfcfd3;border-radius:5px;background:white;color:inherit;max-width:100%}
+input {width:255px} select,button {cursor:pointer} output {margin-left:auto}
+table {width:100%;border-collapse:collapse;table-layout:fixed;background:white} thead {background:#1b3342;color:white;position:sticky;top:0;z-index:1}
+th,td {text-align:left;vertical-align:top;padding:16px;border-bottom:1px solid #d6dfe1;overflow-wrap:anywhere}
+thead th {padding:10px 16px;font-size:14px} tbody th {font-weight:normal} tr {scroll-margin-top:56px} tr:target {background:#e3f6ef}
+.pins {gap:0 12px;margin:3px 0} .pins a {padding:2px 0} .gate {color:#006454;font-size:14px}
+[data-gate=Hold] .gate,.missing {color:#85410b} .missing {font-size:14px;margin-bottom:0} td details {font-size:14px}
+summary:focus-visible,a:focus-visible {outline:3px solid #00836d;outline-offset:2px}
+[hidden] {display:none!important}
+@media(max-width:850px){table,tbody,th,td,tr {display:block} thead {display:none} th,td {padding:8px 14px;border:0} tbody tr {margin:12px 0;border-top:2px solid #bdcdcf} td::before {display:block;font-weight:bold;font-size:13px;color:#48606c} td:nth-child(2)::before {content:'In the launcher'} td:nth-child(3)::before {content:'Proposal C'} table {background:none} tr {background:white} output {margin-left:0}}
+@media print {form,nav {display:none} thead {position:static} tr {break-inside:avoid}}
+</style>
+<header><div><strong>LLM Recipes</strong><small>PROPOSAL C · DRAFT %PACKET%</small></div><nav><a href="roadmap.html">MVP roadmap</a><a href="index.html">Design gallery</a><a href="launch.html">Try launch</a><a href="matrix.json">Manifest</a></nav></header>
+<main><h1>Feature matrix</h1>
+<p><strong>%REVIEW% for review</strong> · %HOLD% on hold · %PLATES% screens · %ACTIONS% registered actions at <a href="https://github.com/wl04/llm-recipes/blob/%SOURCE%/docs/ui/actions.md">%SHORT%</a></p>
+<p><a href="roadmap.html">MVP: local agent and BetterBench.</a> Both workflows require Proposal C. The phase covers the essentials named in the roadmap, not every enhancement in a row. No row authorizes implementation.</p>
+<div class="info">
+<details><summary>Scope and approval rules</summary><section>
+<p><b>Keep</b> protects current capabilities. <b>UI gap</b> needs a visible route or presentation change. <b>Contract gap</b> needs an agreed input or authority boundary as well. A missing screen does not mean missing code.</p>
+<p>All current action IDs have one audit owner, including shared navigation. They are not new shortcuts. The CLI entry in Code and actions describes intent, not shell instructions. Code and tests link to the audited commit; the tests are starting points, not a claim that the proposed UI passes.</p>
+<p>Each screen ID pins all three terminal sizes and all themes in this packet. Open a link for the exact layout, focus, actions and note. The gallery is the visual reference. The launch simulation demonstrates one path, not production timing, availability, validation limits or reuse policy.</p>
+<p>Keep five workspaces. No chat window, prompt history, arbitrary one-time launch overrides or launcher maintenance actions. Verification is a fixed service check. BetterBench is required in the MVP but remains a secondary action under Instances. Keep existing profile-based and historical routes unless separately approved for removal.</p>
+<p>Approve by row ID and packet revision. A partial pin does not cover the states listed on hold. Draw each missing state or explicitly exclude it before final approval. Pin the approved files at an immutable repository revision before assigning work. If a target, effect, binding or recovery state lacks a pin, stop and clarify.</p>
+</section></details>
+<details><summary>Parallel work plan for #43</summary><section>
+<p><b>Integration owner.</b> Maintain shared contracts, app.py, navigation, shell.tcss, bootstrap, common fixtures, test lanes, generated references and CI. Assign a worktree and a scoped PR per writer. Closed foundations #44, #45, #46 and #53 are regression coverage, not new deliverables.</p>
+<p><b>Shared foundation.</b> Agree on the shell, focus, controls, review and recovery contracts before assigning workspace changes. Preserve the existing application services and test their boundaries with isolated fixtures.</p>
+<p><b>Parallel MVP work.</b> Assign Models and import, Runtimes and build, Profiles and settings, Instances and Pi, BetterBench and results, and Jobs and diagnostics to separate owners. Integrate the real handoffs before testing both journeys. Run live checks separately, never concurrently.</p>
+<p><b>Dependencies.</b> #59 follows the agreed trust contract and #51 in Models. Coordinate public links with #25. Keep relocation (#32) and upstream discovery (#34) separate. Route cross-workspace changes through the integration owner. No worker changes another lane’s files or fills in a missing screen.</p>
+<p><b>Issue format.</b> One outcome, row IDs and immutable pins, owned paths, dependencies, non-goals and executable checks. Keep #43 as the dependency map and integration gate. No decision history or routine manual acceptance.</p>
+</section></details>
+<details><summary>Automated proof required on every applicable row</summary><section>
+<p>Use CPU fixtures and real application services with fake external boundaries. Compare the actual request, effect and recovery with the CLI contract. Exercise empty, populated, stale, offline, denied and interrupted states. Never infer success from a widget or a timer.</p>
+<p>Use Textual Pilot keyboard and pointer events at 80×24 and 120×30. Assert visible focus, targets, scroll, inert covered controls, Back, no duplicate effect and preserved identity. Probe 100×26, 110×28 and 160×45, undersize recovery, dark, light and no color. Check generated references and screenshot drift.</p>
+<p>Run focused tests, then the applicable project gates. Only record a manual exception if no unit or integration test can observe the property; document why. Physical workstation validation is separately authorized, not a default issue checkbox.</p>
+</section></details></div>
+<form id="filters" role="search">
+<input type="search" aria-label="Search features" placeholder="Find a feature, action or screen">
+<select aria-label="MVP scope" name="route"><option value="">All features</option><option value="mvp">MVP route</option><option value="later">Outside MVP</option></select>
+<select aria-label="Delivery phase" name="phase"><option value="">All phases</option>%PHASES%</select>
+<select aria-label="Approval status" name="gate"><option value="">All statuses</option><option>Review</option><option>Hold</option></select>
+<select aria-label="Code coverage" name="kind"><option value="">All code states</option><option>UI gap</option><option>Contract gap</option><option>Keep</option></select>
+<select aria-label="Issue" name="issue"><option value="">All issues</option>%ISSUES%</select>
+<button type="reset">Reset</button><output aria-live="polite">%COUNT% features</output></form>
+<table><thead><tr><th style="width:19%">Feature · phase</th><th style="width:27%">In the launcher</th><th style="width:29%">Proposal C</th><th>Design pins</th></tr></thead>
+<tbody>%ROWS%</tbody></table></main>
+<script>
+const filters = document.querySelector('#filters');
+const rows = document.querySelectorAll('tbody tr');
+function filterRows() {
+  const term = filters.querySelector('input').value.trim().toLowerCase();
+  const choices = [...filters.querySelectorAll('select')];
+  let count = 0;
+  for (const row of rows) {
+    row.hidden = choices.some(field => field.value && field.value !== row.dataset[field.name]) || !row.textContent.toLowerCase().includes(term);
+    if (!row.hidden) count++;
+  }
+  filters.querySelector('output').textContent = `${count} of ${rows.length} features`;
+}
+filters.oninput = filterRows;
+filters.onsubmit = event => event.preventDefault();
+filters.onreset = () => requestAnimationFrame(filterRows);
+window.addEventListener('pageshow', filterRows);
+</script></html>

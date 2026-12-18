@@ -1,0 +1,137 @@
+"""Exercise the design kit without Chrome, Docker, model files or a launcher installation."""
+
+import json
+import re
+from hashlib import sha256
+from html import unescape
+from pathlib import Path
+
+import pytest
+
+from scripts.ui_preview import generate, load_screens
+from scripts.ui_preview.layout import render
+
+
+@pytest.fixture(scope="module")
+def preview(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    destination = tmp_path_factory.mktemp("preview") / "site"
+    generate(destination)
+    return destination
+
+
+def test_export_renders_only_the_overview_when_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.ui_preview.__main__ import main
+
+    calls: list[list[str]] = []
+
+    def capture(command: list[str], *, check: bool, timeout: int) -> None:
+        assert check
+        assert timeout > 0
+        calls.append(command)
+
+    monkeypatch.setattr("subprocess.run", capture)
+    monkeypatch.setattr("sys.argv", ["ui_preview", "--export"])
+    main(tmp_path)
+
+    (command,) = calls
+    assert command[-1] == (tmp_path / "overview.html").as_uri()
+    assert f"--screenshot={tmp_path / 'overview.png'}" in command
+    assert not any(arg.startswith("--print-to-") for arg in command)
+
+
+def test_generate_links_all_offline_views_without_a_browser(preview: Path) -> None:
+    assert {file.name for file in preview.iterdir()} == {
+        "index.html",
+        "launch.html",
+        "overview.html",
+        "frames.txt",
+        "matrix.html",
+        "matrix.json",
+        "roadmap.html",
+    }
+    for page in preview.glob("*.html"):
+        text = page.read_text()
+        assert ".pdf" not in text.lower()
+        assert "<script src=" not in text
+        for link in re.findall(r'href="([^"#]+)', text):
+            if not link.startswith("https://"):
+                assert (preview / link).is_file(), (page, link)
+    assert "Demo hardware" in (preview / "launch.html").read_text()
+    assert "/* DEMO_JS */" not in (preview / "launch.html").read_text()
+
+
+@pytest.mark.parametrize(
+    ("actions", "title", "reason"),
+    [
+        ("Enter Save", "Draft", "focus"),
+        ("^Enter Save|^Esc Back", "Draft", "focus"),
+        ("!^Enter Save|!Esc Back", "Draft", "primary"),
+        ("^Enter Save", "X" * 80, "overflow"),
+    ],
+)
+def test_render_rejects_ambiguous_or_clipped_screens_with_context(
+    actions: str, title: str, reason: str
+) -> None:
+    from dataclasses import replace
+
+    path = Path(__file__).resolve().parents[1] / "docs/ui/design/screens.toml"
+    sheet = replace(load_screens(path)["L00"], target=title, actions=actions)
+
+    with pytest.raises(ValueError, match=f"L00 at 80 columns: .*{reason}"):
+        render(sheet, 80, 24)
+
+
+def test_gallery_preserves_cells_and_one_focus_for_every_pinned_state(preview: Path) -> None:
+    gallery = (preview / "index.html").read_text()
+    packet = json.loads((preview / "matrix.json").read_text())
+    sizes = {80: 24, 120: 30, 160: 45}
+    grids = re.findall(r'<pre id="C-(\w+)-(\d+)" hidden>(.*?)</pre>', gallery, re.S)
+
+    expected = {(key, w) for key in packet["designs"] for w in sizes}
+    assert expected
+    assert len(grids) == len(expected)
+    for key, columns, markup in grids:
+        width = int(columns)
+        expected.remove((key, width))
+        lines = unescape(re.sub("<[^>]*>", "", markup)).splitlines()
+        assert [len(line) for line in lines] == [width] * sizes[width], key
+        assert markup.count('class="focus') == 1, key
+
+
+def test_matrix_binds_screens_actions_and_files_to_the_review_packet(preview: Path) -> None:
+    packet = json.loads((preview / "matrix.json").read_text())
+    page = (preview / "matrix.html").read_text()
+    features = packet["features"]
+    pins = {pin for feature in features for pin in feature["pins"]}
+    actions = [action for feature in features for action in feature["actions"]]
+    # Freeze the reviewed action inventory independently of future production changes.
+    digest = sha256("\n".join(sorted(actions)).encode()).hexdigest()
+
+    assert set(packet["designs"]) == pins
+    assert packet["source"] == "c92671e57377c69a53ca03953a220948f3044edd"
+    assert digest == "33fe097eea3a402909604a6d5d0de5e1dc10d728b9873a151aeae97c86ca3502"
+    for feature in features:
+        assert feature["pins"] or feature["missing"]
+        if feature["missing"]:
+            assert feature["gate"] == "Hold"
+        for key in feature["pins"]:
+            assert f'href="index.html#{key}-120-dark"' in page
+    assert set(packet["sha256"]) == {file.name for file in preview.iterdir()} - {"matrix.json"}
+    for name, digest in packet["sha256"].items():
+        assert sha256((preview / name).read_bytes()).hexdigest() == digest
+
+
+def test_roadmap_requires_both_mvp_paths_without_optional_improvements(preview: Path) -> None:
+    packet = json.loads((preview / "matrix.json").read_text())
+    features = {item["id"]: item for item in packet["features"]}
+    route = {key for key, item in features.items() if item["mvp_route"]}
+    scheduled = [key for step in packet["roadmap"]["iterations"] for key in step["rows"]]
+
+    assert {"HOME", "SHELL", "BAR", "DEVICE", "IMPORT", "PREP", "START", "CLIENT"} <= route
+    assert {"BENCH", "REPORT"} <= route
+    assert features["BENCH"]["phase"] == features["REPORT"]["phase"] == "MVP"
+    assert not route & {"PATH", "NETWORK", "SOURCE"}
+    assert sorted(scheduled) == sorted(features)
+    assert "BetterBench" in (preview / "roadmap.html").read_text()

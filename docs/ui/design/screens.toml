@@ -1,0 +1,2111 @@
+# Proposal C. Each table identifies a journey and a stable screen ID.
+[Launch.L00]
+title = "Configure launch"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Prepared"
+tone = "good"
+hint = "All resources are available. Review before starting."
+actions = "!^g Review start|e Edit profile"
+note = "Start here for a prepared profile. Edit changes this profile, not a running service. Try the offline demo to change the model, runtime and settings."
+related = "L01 P00 P04 P08 P09"
+[[Launch.L00.panels]]
+title = "Saved profile"
+rows = [
+    { label = "Model", value = "Atlas Desk · GGUF Q6_K", column = 15 },
+    { label = "Runtime", value = "Strata v0.2.33", column = 15 },
+    { label = "API model ID", value = "atlas-desk", column = 15 },
+    { label = "Host port", value = "8080 · loopback", column = 15 },
+]
+[[Launch.L00.panels]]
+title = "Strata settings"
+rows = [
+    { label = "Context", value = "16,384 tokens", column = 15 },
+    { label = "CPU vision", value = "On · Q8_0 projector", column = 15 },
+    { label = "MTP drafting", value = "Off", column = 15 },
+    { label = "RX 9070 XT · Estimated VRAM 11.5 / 16 GiB", tone = "quiet" },
+]
+
+[Launch.L01]
+title = "Review the exact launch"
+tab = "Profiles"
+target = "Start Desk  /  lab-docker"
+state = "Review"
+tone = "idle"
+hint = "Uses the prepared image and projector. No build or download."
+actions = "!^Enter Start Strata|s Details"
+note = "Shown after Tab to the named approval. Recheck this revision, GPU, image, files and port before submission. A held key cannot approve on arrival."
+related = "L02 L01D L10 L00"
+[[Launch.L01.panels]]
+title = "Start one service"
+rows = [
+    { label = "Model", value = "Atlas Desk · GGUF Q6_K", column = 15 },
+    { label = "Runtime", value = "Strata v0.2.33", column = 15 },
+    { label = "Context", value = "16,384 tokens", column = 15 },
+    { label = "CPU vision", value = "On · MTP drafting off", column = 15 },
+    { label = "GPU", value = "RX 9070 XT · ~11.5 / 16 GiB", column = 15 },
+]
+[[Launch.L01.panels]]
+title = "Local API"
+rows = [
+    "http://127.0.0.1:8080/v1",
+    { label = "Model ID", value = "atlas-desk", column = 15 },
+    "Model files are read-only.",
+    "Outbound connections are possible.",
+    "Runs until you stop it.",
+]
+
+[Launch.L02]
+title = "The start request is queued"
+tab = "Profiles"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Queued"
+tone = "active"
+hint = "Checked just now. Back leaves the job queued."
+actions = "^j View job|x Check session access"
+note = "Watch the same receipt. Docker access recovery follows the same rules as a build. Do not resubmit Start."
+related = "L03 L11"
+[[Launch.L02.panels]]
+title = "Waiting to start Desk"
+rows = [
+    "The launcher accepted the request. No container has started yet.",
+    { label = "Local port", value = "8080", column = 15 },
+    { label = "Waiting", value = "00:02", column = 15 },
+]
+
+[Launch.L03]
+title = "The container is running, not the API"
+tab = "Profiles"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Starting"
+tone = "active"
+hint = "00:13 elapsed · Checked 1 s ago. Back does not stop the service."
+actions = "^j View job|l Logs"
+note = "Show only observed stages, never guessed load percentages. A running container is not evidence that the expected model is available."
+related = "L04 L11"
+[[Launch.L03.panels]]
+title = "Waiting for atlas-desk"
+rows = [
+    { label = "Container created", value = "Done", tone = "good" },
+    { label = "Container running", value = "Confirmed", tone = "good" },
+    { label = "Local API", value = "Waiting…", tone = "active" },
+    { label = "Expected model advertised", value = "Not yet", tone = "quiet" },
+]
+
+[Launch.L04]
+title = "The expected model is available"
+tab = "Profiles"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Ready"
+tone = "good"
+hint = "The service stays running when you leave the launcher."
+actions = "!v View instance|^j View job"
+note = "The API advertised the expected ID. Keep focus on View job. Opening the exact instance is optional and never automatic."
+related = "L05 L00"
+[[Launch.L04.panels]]
+title = "Desk is serving atlas-desk"
+rows = [
+    "http://127.0.0.1:8080/v1",
+    { label = "Model advertised", value = "Confirmed", tone = "good" },
+    { label = "Inference", value = "Not tested" },
+]
+
+[Launch.L05]
+title = "Use the running instance"
+tab = "Instances"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Ready"
+tone = "good"
+hint = "Settings at launch. Editing the saved profile will not change them."
+actions = "!h Verify…|^l Logs|x Stop…"
+note = "Connect and BetterBench are in More. Logs, Verify and Stop refer to this exact running container on lab-docker, not the latest profile edit."
+related = "L05C L06 L08 L09 N00"
+[[Launch.L05.panels]]
+title = "Connection"
+rows = [
+    "http://127.0.0.1:8080/v1",
+    { label = "API model ID", value = "atlas-desk", column = 15 },
+    { label = "Inference", value = "Not tested", column = 15 },
+    { label = "Profile", value = "Desk", column = 15 },
+]
+[[Launch.L05.panels]]
+title = "Strata settings"
+rows = [
+    { label = "Context", value = "16,384 tokens", column = 15 },
+    { label = "CPU vision", value = "On · Q8_0 projector", column = 15 },
+    { label = "MTP drafting", value = "Off", column = 15 },
+    { label = "RX 9070 XT · Estimated VRAM 11.5 / 16 GiB", tone = "quiet" },
+]
+
+[Launch.L05C]
+title = "Connect a local client"
+tab = "Instances"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Ready"
+tone = "good"
+hint = "Read only. No client configuration has changed."
+actions = "^p Review Pi setup"
+note = "More → Connect opens these values for the running instance. Client changes require a fresh preview and a separate decision."
+related = "L05 L06"
+[[Launch.L05C.panels]]
+title = "OpenAI-compatible connection"
+rows = [
+    { label = "Base URL", value = "http://127.0.0.1:8080/v1", column = 15 },
+    { label = "Model ID", value = "atlas-desk", column = 15 },
+    "Use the host port, not the container port.",
+]
+
+[Launch.L06]
+title = "Review a short inference test"
+tab = "Instances"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Review"
+tone = "idle"
+hint = "The service stays running. No performance test."
+actions = "!^Enter Verify inference|s Details"
+note = "Verify is a separate, optional decision. Never infer functional success from container status or a benchmark."
+related = "L07 L05"
+[[Launch.L06.panels]]
+title = "Verify inference"
+rows = [
+    "Send one fixed local text request to atlas-desk.",
+    "Uses this instance exclusively. Stop and Benchmark must wait.",
+    "This does not test image input, tools or streaming.",
+]
+
+[Launch.L07]
+title = "Confirm basic inference"
+tab = "Instances"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Ready"
+tone = "good"
+hint = "The test finished. The same instance is still running."
+actions = "^j View job|l Logs|x Stop…"
+note = "Synthetic result only. The successful check belongs to this exact launch configuration. No claims about untested capabilities."
+related = "L08 L09 N00"
+[[Launch.L07.panels]]
+title = "Inference passed"
+tone = "good"
+rows = [
+    { label = "API model ID", value = "atlas-desk", column = 15 },
+    { label = "Response", value = "Text received", tone = "good", column = 15 },
+    { label = "Other checks", value = "Not requested", column = 15 },
+]
+
+[Launch.L08]
+title = "Inspect the live logs"
+tab = "Instances"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Following"
+tone = "active"
+hint = "Back closes the reader only. The service keeps running."
+actions = "^p Pause"
+note = "Illustrative sanitized events. Preserve scroll on pause. Back restores the same instance; a replacement with the same name is not the same target."
+related = "L05 L09"
+[[Launch.L08.panels]]
+title = "Logs  ·  last 200 lines"
+rows = [
+    "10:18:00   Service started",
+    "10:18:13   Loading model",
+    "10:18:28   Listening on port 8000 inside the container",
+    "10:18:29   GET /v1/models   200",
+]
+
+[Launch.L09]
+title = "Review a stop"
+tab = "Instances"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Confirm stop"
+tone = "warn"
+hint = "Back keeps the instance running."
+actions = "^Esc Back| Stop instance|s Details"
+note = "Initial focus is Back. Tab to Stop instance or click it. Check the original daemon, full container ID and leases again before stopping."
+related = "L09A L05"
+overlay = true
+[[Launch.L09.panels]]
+title = "Stop Desk on lab-docker?"
+tone = "warn"
+rows = [
+    "Requests to atlas-desk will be interrupted. No active test holds it.",
+    "No managed client reserves port 8080 on this instance.",
+    "The profile, model and image stay on disk.",
+]
+
+[Launch.L09A]
+title = "Confirm the stop"
+tab = "Instances"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Stopped"
+tone = "idle"
+hint = "The container exit was confirmed."
+actions = "!v View profile|^j View job"
+note = "Only report a stop once termination is confirmed. When a managed reservation exists, keep it visible and do not claim the port is free."
+related = "L00"
+[[Launch.L09A.panels]]
+title = "Desk stopped"
+rows = [
+    "Port 8080 is free. No managed reservation remains.",
+    "The prepared profile is available in Profiles.",
+]
+
+[Workspaces.W01]
+title = "Select a saved profile"
+tab = "Profiles"
+target = "Profiles"
+state = "2 profiles"
+tone = "idle"
+hint = "Prepared is not running. Recheck before starting."
+actions = "!g Review start|u Edit|n New|/ Filter"
+note = "Enter opens details. Keep the selection by identity. Start reviews the saved revision, not an unsaved edit."
+related = "L00 P00 B00 W01F"
+root = true
+[[Workspaces.W01.panels]]
+title = "Profiles"
+rows = [
+    { label = "Desk", value = "Prepared", focus = true },
+    { label = "Code", value = "Needs an image" },
+]
+[[Workspaces.W01.panels]]
+title = "Desk"
+rows = [
+    { label = "Model", value = "Atlas Desk · Q6_K", column = 15 },
+    { label = "Runtime", value = "Strata v0.2.33", column = 15 },
+    { label = "Inference", value = "Not tested", column = 15 },
+    { label = "Port", value = "8080 · loopback", column = 15 },
+]
+
+[Workspaces.W01F]
+title = "Distinguish a filter from an empty library"
+tab = "Profiles"
+target = "Profiles"
+state = "No matches"
+tone = "idle"
+hint = "Clear the filter to see both profiles. No new setup is needed."
+actions = "Esc Back|!Enter Apply|Ctrl+P Help"
+note = "Do not dispatch workspace shortcuts while typing. Back discards this filter edit and restores focus."
+related = "W01 B00"
+overlay = true
+[[Workspaces.W01F.panels]]
+title = "Filter"
+rows = [
+    { label = "server│", focus = true },
+    "No match among 2 saved profiles.",
+]
+
+[Workspaces.W02]
+title = "Inspect a registered model"
+tab = "Models"
+target = "Models"
+state = "Local library"
+tone = "idle"
+hint = "Inspect the variant before using or managing its files."
+actions = "!f Variants|Alt+I Import Model|/ Filter"
+note = "Keep variants, consumers and ownership distinct. A model label is not a storage path or a variant ID."
+related = "I01 I10 P00"
+root = true
+[[Workspaces.W02.panels]]
+title = "Models"
+rows = [
+    { label = "Atlas Desk", value = "GGUF", focus = true },
+    { label = "Qwen3 8B", value = "EXL3" },
+]
+[[Workspaces.W02.panels]]
+title = "Atlas Desk"
+rows = [
+    { label = "Variant", value = "Q6_K", column = 15 },
+    { label = "Files", value = "2 of 2 shards", column = 15 },
+    { label = "Used by", value = "Desk", column = 15 },
+]
+
+[Workspaces.W03]
+title = "Inspect runtime families"
+tab = "Runtimes"
+target = "Runtimes"
+state = "3 families"
+tone = "idle"
+hint = "Choose an exact release to review a build. No model required."
+actions = "!v Versions|/ Filter"
+note = "The family summary is not an approval target. A fresh-store shortcut can open the packaged release list directly."
+related = "B01 R01"
+root = true
+[[Workspaces.W03.panels]]
+title = "Runtime families"
+rows = [
+    { label = "Radiance", value = "Available", focus = true },
+    { label = "Strata", value = "Installed" },
+    { label = "TabbyAPI", value = "Registered" },
+]
+[[Workspaces.W03.panels]]
+title = "Radiance"
+rows = [
+    { label = "Releases", value = "2 packaged", column = 15 },
+    { label = "Images", value = "None installed", column = 15 },
+    { label = "Used by", value = "No profiles", column = 15 },
+]
+
+[Workspaces.W04]
+title = "Select a running service"
+tab = "Instances"
+target = "Instances"
+state = "1 instance"
+tone = "idle"
+hint = "Details show settings at launch. Endpoint management is under More."
+actions = "!Enter Logs|i Details|s Stop…"
+note = "Keep Endpoints available even with no running row. Actions refer to the observed service identity, not to a label."
+related = "L05 L08 N00 L09"
+root = true
+[[Workspaces.W04.panels]]
+title = "Running"
+rows = [
+    { label = "Desk", value = "Ready", focus = true },
+]
+[[Workspaces.W04.panels]]
+title = "Atlas Desk"
+rows = [
+    "http://127.0.0.1:8080/v1",
+    { label = "API model ID", value = "atlas-desk", column = 15 },
+    { label = "Inference", value = "Not tested", column = 15 },
+    { label = "Daemon", value = "lab-docker", column = 15 },
+]
+
+[Workspaces.W05]
+title = "Find recent work"
+tab = "Jobs"
+target = "Jobs"
+state = "Recent"
+tone = "idle"
+hint = "Back from a job restores this list. It does not cancel work."
+actions = "!Enter Open job|Ctrl+A Needs attention"
+note = "Show one row per operation. Keep retained history, exact receipt lookup and management under More."
+related = "I08 J01 B07"
+root = true
+[[Workspaces.W05.panels]]
+title = "Operations"
+rows = [
+    { label = "Import Atlas Desk", value = "Running", focus = true },
+    { label = "Build Radiance", value = "Succeeded" },
+]
+[[Workspaces.W05.panels]]
+title = "Copy · job-814"
+rows = [
+    { label = "Store", value = "lab-01", column = 15 },
+    { label = "Progress", value = "4 of 6 GiB", column = 15 },
+    { label = "Elapsed", value = "00:18", column = 15 },
+]
+
+[Workspaces.J01]
+title = "Recover a pending submission"
+tab = "Jobs"
+target = "Jobs  /  Needs attention"
+state = "Unknown"
+tone = "warn"
+hint = "The store must confirm absence before you can abandon this attempt."
+actions = "!Ctrl+K Check submission"
+note = "Check the stored submission ID. An inaccessible store is not proof of absence. A matching receipt opens only its own Job."
+related = "I12 I13 I14 W05"
+[[Workspaces.J01.panels]]
+title = "Model import  ·  lab-01"
+rows = [
+    { label = "10:41:12", value = "No reply", focus = true },
+    { label = "Submission", value = "134cdd4d-6aba-4bc0-bc2e-34e2509a62b5", column = 12 },
+]
+[[Workspaces.J01.panels]]
+title = "Submission recorded"
+tone = "warn"
+rows = [
+    "Check whether the store accepted this attempt.",
+    "Do not submit another import.",
+]
+
+[Workspaces.R01]
+title = "Review an offline blocker"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Offline"
+tone = "warn"
+hint = "Return to releases or inspect the exact missing input."
+actions = "^s Details"
+note = "Do not change network policy or fall back to another strategy. Recheck and review if the inputs or policy change."
+related = "B01 B03 B12"
+[[Workspaces.R01.panels]]
+title = "Missing pinned base"
+tone = "warn"
+rows = [
+    "The verified package is local. The required base is not cached.",
+    "This build needs network access. No download was attempted.",
+]
+
+[Configure.P00]
+title = "Choose the imported model"
+tab = "Profiles"
+target = "New profile  /  Desk"
+state = "Draft"
+tone = "idle"
+hint = "Select a model or start with a runtime. No launch on selection."
+actions = "!Enter Use model|F3 Runtime|Alt+I Import"
+note = "This example assumes the synthetic GGUF from I10 passed the Strata metadata and layout checks. Import returns to the draft without selecting a new variant for you."
+related = "P01 P08 P09 I01"
+[[Configure.P00.panels]]
+title = "Model  ·  F2"
+rows = [
+    { label = "Atlas Desk", value = "GGUF Q6_K", focus = true },
+    { label = "Qwen3 8B", value = "EXL3" },
+    { label = "Qwen4 35B-A3B", value = "RAD IQ4R v4" },
+]
+[[Configure.P00.panels]]
+title = "Atlas Desk"
+rows = [
+    "Qwen3.8-Flash-Next · GGUF v3",
+    { label = "Files", value = "2 of 2 shards · 6 GiB", column = 15 },
+    { label = "Runtime", value = "Strata compatible", tone = "good", column = 15 },
+]
+
+[Configure.P01]
+title = "Choose an exact runtime release"
+tab = "Profiles"
+target = "Desk  /  Atlas Desk · Q6_K"
+state = "Draft"
+tone = "idle"
+hint = "Radiance needs a pinned RAD file. TabbyAPI needs EXL3 weights."
+actions = "!Enter Use release|i Image pin"
+note = "The release matters, not just the family. Show image pin and No pin for this release and daemon only. A missing pin never silently selects another image."
+related = "P02 P10 P08 P09 B01"
+[[Configure.P01.panels]]
+title = "Compatible releases  ·  F3"
+rows = [
+    { label = "Strata v0.2.33", value = "Built", focus = true },
+    { label = "Strata v0.2.28", value = "Registered" },
+]
+[[Configure.P01.panels]]
+title = "Strata v0.2.33"
+rows = [
+    { label = "Docker", value = "lab-docker", column = 15 },
+    { label = "Image", value = "Verified local image", tone = "good", column = 15 },
+    { label = "Pin", value = "No pin", column = 15 },
+]
+
+[Configure.P02]
+title = "Configure the profile in place"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Draft"
+tone = "idle"
+hint = "Default 8,192 · 1,024–131,072 tokens · step 256 · model limit applies."
+actions = "!Ctrl+S Save profile|F5 Settings"
+note = "One compatible GPU needs no picker. Show its name beside estimated VRAM. With multiple GPUs, offer a choice. If the saved GPU disappears, require explicit reassignment."
+related = "P03 P04 G01 G02 G03 L00"
+[[Configure.P02.panels]]
+title = "Profile"
+rows = [
+    { label = "Model", value = "Atlas Desk · GGUF Q6_K", column = 15 },
+    { label = "Runtime", value = "Strata v0.2.33", column = 15 },
+    { label = "API model ID", value = "atlas-desk", column = 15 },
+    { label = "Host port", value = "8080 · loopback", column = 15 },
+]
+[[Configure.P02.panels]]
+title = "Strata settings"
+rows = [
+    { label = "Context", value = "16,384 tokens", focus = true, column = 15 },
+    { label = "CPU vision", value = "Off", column = 15 },
+    { label = "MTP drafting", value = "Off", column = 15 },
+    { label = "RX 9070 XT · Estimated VRAM 11.5 / 16 GiB", tone = "quiet" },
+]
+
+[Configure.P03]
+title = "Resolve a missing vision input"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Needs projector"
+tone = "warn"
+hint = "No download or conversion on selection. The draft stays open."
+actions = "!F7 Choose projector|F5 Settings"
+note = "The dependency is next to its switch. Do not enable vision just because a projector exists. Drafting has its own exact MTP tensor requirement."
+related = "P04 P02"
+stacked = true
+[[Configure.P03.panels]]
+title = "CPU vision needs a matching projector"
+tone = "warn"
+rows = [
+    "Select a verified BF16 input or turn CPU vision off.",
+]
+[[Configure.P03.panels]]
+title = "Strata settings"
+rows = [
+    { label = "Context", value = "16,384 tokens", column = 15 },
+    { label = "CPU vision", value = "On", column = 15 },
+    { label = "Projector", value = "Choose…", focus = true, column = 15 },
+    { label = "MTP drafting", value = "Off", column = 15 },
+]
+
+[Configure.P04]
+title = "Save native Strata settings"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Unsaved"
+tone = "idle"
+hint = "Needs a Q8_0 projector. Saving changes the profile only."
+actions = "!Ctrl+S Save profile|F5 Settings"
+note = "The compatibility option for BF16 packing is advanced. The common controls stay near the model. Saving never prepares assets or starts a container."
+related = "P05 P02 P08 P09"
+[[Configure.P04.panels]]
+title = "Profile"
+rows = [
+    { label = "Model", value = "Atlas Desk · GGUF Q6_K", column = 15 },
+    { label = "Runtime", value = "Strata v0.2.33", column = 15 },
+    { label = "API model ID", value = "atlas-desk", column = 15 },
+    { label = "Host port", value = "8080 · loopback", column = 15 },
+]
+[[Configure.P04.panels]]
+title = "Strata settings"
+rows = [
+    { label = "Context", value = "16,384 tokens", column = 15 },
+    { label = "CPU vision", value = "On", focus = true, column = 15 },
+    { label = "Projector", value = "Verified BF16 source", column = 15 },
+    { label = "MTP drafting", value = "Off", column = 15 },
+    { label = "RX 9070 XT · Estimated VRAM 11.5 / 16 GiB", tone = "quiet" },
+]
+
+[Configure.P05]
+title = "Prepare only what is missing"
+tab = "Profiles"
+target = "Desk  /  Atlas Desk · Q6_K"
+state = "Saved"
+tone = "idle"
+hint = "The profile is saved. No service is running."
+actions = "!^p Review preparation|e Edit"
+note = "Return to this profile by identity. If all requirements are already verified, skip the no-op approval and offer Review start instead."
+related = "P06 L00"
+[[Configure.P05.panels]]
+title = "CPU vision needs preparation"
+tone = "warn"
+rows = [
+    "The Strata image, packed model and projector source are available.",
+    "Convert the projector before starting Desk.",
+]
+
+[Configure.P06]
+title = "Approve the missing conversion"
+tab = "Profiles"
+target = "Prepare Desk  /  Strata v0.2.33"
+state = "Review"
+tone = "idle"
+hint = "Only Desk is being prepared. Optional verification is separate."
+actions = "!^Enter Approve preparation|s Details"
+note = "The named primary does not depend on checked verification targets. Select additional compatible checks explicitly and show temporary GPU use and teardown before approval."
+related = "P06A P05"
+[[Configure.P06.panels]]
+title = "One conversion"
+rows = [
+    "BF16 projector → Q8_0 for CPU vision",
+    "Reuse the image and GGUF pack.",
+    "No model download or service start.",
+]
+[[Configure.P06.panels]]
+title = "Costs and checks"
+rows = [
+    { label = "Disk peak", value = "~2 GiB · 42 GiB free", column = 15 },
+    { label = "GPU at start", value = "~11.5 / 16 GiB", column = 15 },
+    { label = "Docker", value = "Local · network disabled", column = 15 },
+    { label = "Verification", value = "None selected", column = 15 },
+]
+
+[Configure.P06A]
+title = "Follow the conversion"
+tab = "Profiles"
+target = "Desk  /  Strata v0.2.33"
+state = "Preparing"
+tone = "active"
+hint = "Checked 1 s ago. Back leaves the conversion running."
+actions = "^j View job|s Details"
+note = "No invented percentage. Follow this receipt through interruption and recovery. Preparing resources never starts the persistent service."
+related = "P07"
+[[Configure.P06A.panels]]
+title = "Converting the CPU projector"
+rows = [
+    { label = "BF16 to Q8_0", value = "00:08 elapsed", tone = "active" },
+    "Reusing the verified image and GGUF pack.",
+]
+
+[Configure.P07]
+title = "Preparation is not a launch"
+tab = "Profiles"
+target = "Desk  /  Strata v0.2.33"
+state = "Prepared"
+tone = "good"
+hint = "No service has started. Review the launch separately."
+actions = "!g Review start|^j View job"
+note = "Use the same job progress treatment as B07. Keep focus stable. The operator can stop here or review the exact service."
+related = "L01 L00"
+[[Configure.P07.panels]]
+title = "Projector converted and verified"
+tone = "good"
+rows = [
+    { label = "1 of 1 step complete", value = "00:21 elapsed" },
+    "Atlas Desk can now start with CPU vision.",
+]
+
+[Configure.P08]
+title = "Configure TabbyAPI"
+tab = "Profiles"
+target = "Configure launch  /  Code"
+state = "Draft"
+tone = "idle"
+hint = "KV cache options: 4, 6 or 8 bits."
+actions = "!Ctrl+S Save profile|F5 Settings"
+note = "A different model, not GGUF with a different label. The advanced cache control is expanded here. Show conversion precision only for an unquantized draft, and keep invalid overrides reachable."
+related = "P00 P04 P09 P11"
+[[Configure.P08.panels]]
+title = "Profile"
+rows = [
+    { label = "Model", value = "Qwen3 8B · EXL3", column = 15 },
+    { label = "Runtime", value = "TabbyAPI · ExLlamaV3 v1.7.4", column = 15 },
+    { label = "API model ID", value = "code", column = 15 },
+    { label = "Host port", value = "8081 · loopback", column = 15 },
+]
+[[Configure.P08.panels]]
+title = "TabbyAPI settings"
+rows = [
+    { label = "Context", value = "8,192 tokens", column = 15 },
+    { label = "KV cache precision", value = "6 bits", focus = true, column = 20 },
+    { label = "Draft model", value = "Off", column = 15 },
+    { label = "RX 9070 XT · Estimated VRAM 7.5 / 16 GiB", tone = "quiet" },
+]
+
+[Configure.P09]
+title = "Configure Radiance"
+tab = "Profiles"
+target = "Configure launch  /  Research"
+state = "Draft"
+tone = "idle"
+hint = "RAD size and hash verified. Memory use is projected, not measured."
+actions = "!Ctrl+S Save profile|F5 Settings"
+note = "The B08 installation requires a pinned RAD model, not the Atlas GGUF. Show context only; do not offer unsupported vision, drafting or cache controls."
+related = "P00 P08 P12 B08"
+[[Configure.P09.panels]]
+title = "Profile"
+rows = [
+    { label = "Model", value = "Qwen4 35B-A3B · RAD IQ4R v4", column = 15 },
+    { label = "Runtime", value = "Radiance v2.10.1", column = 15 },
+    { label = "API model ID", value = "research", column = 15 },
+    { label = "Host port", value = "8082 · loopback", column = 15 },
+]
+[[Configure.P09.panels]]
+title = "Radiance settings"
+rows = [
+    { label = "Context", value = "32,768 tokens", focus = true, column = 15 },
+    { label = "Cache", value = "i8 · fixed", column = 15 },
+    { label = "Mode", value = "One text slot · fixed", column = 15 },
+    { label = "AI PRO R9700 · Estimated VRAM 26.9 / 32 GiB", tone = "quiet" },
+]
+
+[Configure.G01]
+title = "Choose between compatible devices"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Draft"
+tone = "idle"
+hint = "Previewing a GPU does not change a saved profile."
+actions = "!Enter Use device"
+note = "For multiple matches, bind the confirmed physical identity in the draft. Distinguish equal names by device details. Save remains separate."
+related = "P02 G02 G03"
+[[Configure.G01.panels]]
+title = "Compatible GPUs"
+rows = [
+    { label = "RX 9070 XT", value = "16 GiB", focus = true },
+    { label = "AI PRO R9700", value = "32 GiB" },
+]
+[[Configure.G01.panels]]
+title = "Focused device"
+rows = [
+    "gfx1201 · GPU 0 · /dev/dri/renderD128",
+    "Estimated VRAM 11.5 / 16 GiB",
+]
+
+[Configure.G02]
+title = "Keep the draft without compatible hardware"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Blocked"
+tone = "warn"
+hint = "No verified device. Recheck after restoring access."
+actions = "!^r Recheck|d Diagnostics"
+note = "No picker, estimate or save. Distinguish an empty result from a failed inspection. Never invent a device."
+related = "G01 G03 G04 P02"
+[[Configure.G02.panels]]
+title = "No compatible GPU"
+tone = "warn"
+rows = [
+    "Strata requires a supported gfx1201 device.",
+    "The selected model and settings are still in the draft.",
+]
+
+[Configure.G03]
+title = "Resolve a missing saved device"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Needs a GPU"
+tone = "warn"
+hint = "Choose explicitly, even when only one replacement is available."
+actions = "!Enter Use replacement"
+note = "Return to the editor with a new estimate and focus on the device summary. Only Save changes the binding. Back preserves the unresolved choice."
+related = "P02 G02"
+[[Configure.G03.panels]]
+title = "RX 9070 XT is unavailable"
+tone = "warn"
+rows = [
+    "The saved device has not changed.",
+]
+[[Configure.G03.panels]]
+title = "Available replacement"
+rows = [
+    { label = "AI PRO R9700", value = "32 GiB", focus = true },
+    "gfx1201 · GPU 1 · /dev/dri/renderD129",
+]
+
+[Configure.G04]
+title = "Recover a failed device inspection"
+tab = "Profiles"
+target = "Configure launch  /  Desk"
+state = "Inspection failed"
+tone = "warn"
+hint = "Restore host permissions, then retry the read. The draft stays open."
+actions = "!^r Recheck|d Diagnostics"
+note = "Do not infer that there are no GPUs. Retry only this inspection. Discard a late result after the model, release or draft has changed."
+related = "G01 G02 G03 P02"
+[[Configure.G04.panels]]
+title = "Cannot inspect GPUs"
+tone = "warn"
+rows = [
+    "Access to device information was denied.",
+    "The saved RX 9070 XT has not been replaced. Compatibility is unknown.",
+]
+
+[Configure.P10]
+title = "Pin or unpin an installed image"
+tab = "Profiles"
+target = "Desk  /  Strata v0.2.33"
+state = "Draft"
+tone = "idle"
+hint = "No pin allows resolution for this exact release. Saving is separate."
+actions = "!Enter Pin installation"
+note = "Only matching installations on this daemon qualify. Selecting No pin explicitly clears the draft pin. Never transfer a pin between releases."
+related = "P01 P10A P10B P04"
+stacked = true
+[[Configure.P10.panels]]
+title = "Installation on lab-docker"
+rows = [
+    { label = "No pin", value = "Selected" },
+    { label = "install-874", value = "Verified", focus = true },
+]
+[[Configure.P10.panels]]
+title = "Image ID"
+rows = [
+    "sha256:03957e141a875a8c2f5db3da9728523975117f56699357c424b698a5bd8bafa3",
+]
+
+[Configure.P10A]
+title = "Preserve an unavailable pin"
+tab = "Profiles"
+target = "Desk  /  Strata v0.2.33"
+state = "Unavailable"
+tone = "warn"
+hint = "Choose another matching image or explicitly select No pin."
+actions = "!^i Review pin|r Recheck"
+note = "Show the exact saved installation ID even when the image cannot be inspected. Block submission until the pin resolves or the operator changes the draft."
+related = "P10 P10B P01"
+[[Configure.P10A.panels]]
+title = "Pinned installation unavailable"
+tone = "warn"
+rows = [
+    { label = "Installation", value = "install-874", column = 15 },
+    { label = "Daemon", value = "lab-docker", column = 15 },
+    "The saved pin is unresolved. No substitute was selected.",
+]
+
+[Configure.P10B]
+title = "Remove only the installation pin"
+tab = "Profiles"
+target = "Desk  /  Strata v0.2.33"
+state = "Draft"
+tone = "idle"
+hint = "The profile keeps its exact release, device, assets and settings."
+actions = "!Enter Clear pin"
+note = "Enter clears only the draft installation. Back keeps the pin. Re-evaluate readiness and require Save before the stored profile changes."
+related = "P10A P01 P04"
+[[Configure.P10B.panels]]
+title = "Installation on lab-docker"
+rows = [
+    { label = "No pin", focus = true },
+    { label = "install-874", value = "Selected · unavailable", tone = "warn" },
+]
+
+[Configure.P11]
+title = "Repair an inactive draft option"
+tab = "Profiles"
+target = "Code  /  TabbyAPI settings"
+state = "Conflict"
+tone = "warn"
+hint = "Cache precision, context and the selected draft asset stay unchanged."
+actions = "!Enter Reset field"
+note = "The inactive override stays reachable. Validate the whole draft and return focus to the first problem. No silent reset or asset change."
+related = "P08 P04"
+[[Configure.P11.panels]]
+title = "Draft model"
+rows = [
+    { label = "Enabled", value = "Off", column = 15 },
+    { label = "Conversion precision", value = "5 bits · override", focus = true },
+]
+[[Configure.P11.panels]]
+title = "Inactive override"
+tone = "warn"
+rows = [
+    "Conversion precision requires drafting.",
+    "Reset only this value or enable drafting.",
+]
+
+[Configure.P12]
+title = "Warn about projected memory use"
+tab = "Profiles"
+target = "Research  /  Radiance v2.10.1"
+state = "Warning"
+tone = "warn"
+hint = "The device is compatible. The estimate alone does not block saving."
+actions = "!Ctrl+S Save profile|^F5 Settings"
+note = "Carry the warning into launch review. Missing critical evidence is a blocker, not a zero estimate. Do not replace the selected device."
+related = "P09 G01 G02"
+[[Configure.P12.panels]]
+title = "Projected use exceeds GPU memory"
+tone = "warn"
+rows = [
+    "RX 9070 XT · Estimated VRAM 26.9 / 16 GiB",
+    "Consider a larger GPU. This estimate is not a measured result.",
+]
+
+[Build.B00]
+title = "Choose a starting point"
+tab = "Profiles"
+target = "Get started"
+state = "Empty library"
+tone = "idle"
+hint = "Storage verified. Use the arrow keys to move."
+actions = "!Enter Choose"
+note = "One list, four routes. Click a row or press Enter to open it. No setup wizard or automatic build."
+related = "B01 I01 P00 X04"
+root = true
+[[Build.B00.panels]]
+title = "What would you like to do?"
+rows = [
+    { label = "Build a runtime", value = "Use a packaged release without a model", focus = true, column = 25 },
+    { label = "Import a model", value = "Add a local model folder or files", column = 25 },
+    { label = "Create a profile", value = "Choose a model and runtime", column = 25 },
+    { label = "Import a profile", value = "Open a saved draft", column = 25 },
+]
+
+[Build.B01]
+title = "Choose a packaged release"
+tab = "Runtimes"
+target = "Packaged runtimes"
+state = "2 matches"
+tone = "idle"
+hint = "No model required. No profiles use this release."
+actions = "!Enter Review build|/ Filter"
+note = "Arrows preview a release. Enter or a click chooses that exact version and opens its review. More holds advanced operations."
+related = "B02 B12"
+root = true
+[[Build.B01.panels]]
+title = "Releases   / Filter: rad"
+rows = [
+    { label = "Radiance  v2.9.0", value = "Not installed", tone = "quiet" },
+    { label = "Radiance  v2.10.1", value = "Not installed", focus = true },
+]
+[[Build.B01.panels]]
+title = "Build locally"
+rows = [
+    { label = "Docker", value = "lab-docker", column = 15 },
+    { label = "Inputs", value = "Verified package", tone = "good", column = 15 },
+    { label = "Network", value = "Pinned base required", column = 15 },
+]
+
+[Build.B02]
+title = "Review the build"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Review"
+tone = "idle"
+hint = "Disk use may be higher. No model will start or run tests."
+actions = "!^Enter Approve build|s Details"
+note = "Shown after Tab from Details to approval. A held Enter cannot approve on arrival. Approval queues only these three steps."
+related = "B03 B04 B12"
+[[Build.B02.panels]]
+title = "Changes on lab-docker"
+rows = [
+    "1   Register the verified package",
+    "2   Download the missing pinned base",
+    "3   Build and install the image locally",
+]
+[[Build.B02.panels]]
+title = "Cost and access"
+rows = [
+    { label = "Disk peak", value = "~160 GiB  ·  256 GiB free", column = 15 },
+    { label = "Download", value = "Size unknown", column = 15 },
+    { label = "Docker", value = "Allowed now · can expire", tone = "good", column = 15 },
+]
+
+[Build.B03]
+title = "Inspect exact build inputs"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Review"
+tone = "idle"
+hint = "Read only. Return to the review to approve."
+actions = "^s Hide details"
+note = "Only an explicit request reveals hashes, byte counts and build arguments. Collapse in place; preserve the release and scroll position."
+related = "B02"
+[[Build.B03.panels]]
+title = "Technical details  ·  build inputs"
+rows = [
+    "Manifest SHA-256",
+    "7ba9e002fdb83b195994179fa53445c41be9f8b61a0ae39855d3208adffb1d90",
+    "Platform base SHA-256",
+    "a104155511fa1d7734935013113cec30eb43dd24f0716dca66df9ecd0e75c814",
+    "Context   /lab/bundles/radiance-2.10.1/context",
+    "Docker    lab-docker  ·  linux/amd64  ·  no serving mounts",
+    "Peak      171798691840 bytes estimated  ·  274877906944 free",
+    "Flags     --quiet --pull=false --platform=linux/amd64 --network=none",
+    "Requires the verified package and pinned base before the build.",
+]
+
+[Build.B04]
+title = "Wait for a worker"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Queued"
+tone = "active"
+hint = "Checked just now. Back leaves the build queued."
+actions = "x Check session access|^s Details"
+note = "Waiting is normal. Check session access is read-only. If access is already granted, show Run in this session. Otherwise offer OS authentication."
+related = "B04A B05 B06"
+[[Build.B04.panels]]
+title = "Waiting to start"
+rows = [
+    { label = "0 of 3 steps complete", value = "00:03 waiting" },
+    "The build was accepted. A worker can still start it.",
+    "To run in this session, check Docker access in this terminal first.",
+]
+
+[Build.B05]
+title = "Authorize Docker access"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Queued · Blocked"
+tone = "warn"
+hint = "The launcher never asks for your password."
+actions = "!^g Authenticate Docker|s Details"
+note = "Only after an explicit session attempt confirms the blocker. The OS owns the prompt. Cancellation returns here; denial offers a recheck."
+related = "B06 X05"
+[[Build.B05.panels]]
+title = "Docker authorization required"
+tone = "warn"
+rows = [
+    "This terminal needs permission to use Docker on lab-docker.",
+    "The OS checks access only. You decide when to run the build.",
+    { label = "No work started", value = "0 of 3 complete", tone = "quiet" },
+]
+
+[Build.B06]
+title = "Run the original job here"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Queued"
+tone = "active"
+hint = "Back leaves the job queued. Running here temporarily disables Quit."
+actions = "!^x Run in this session|s Details"
+note = "A fresh user action is required. If another worker already started, show that worker instead. A changed plan needs a fresh review."
+related = "B07 B04A B12"
+[[Build.B06.panels]]
+title = "Docker access confirmed"
+tone = "good"
+rows = [
+    "The approved build is still waiting. No steps have run.",
+    "Keep the launcher open until the build finishes.",
+]
+
+[Build.B07]
+title = "Follow a live build"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Running"
+tone = "active"
+hint = "Keep the launcher open. Back hides progress; Quit is unavailable."
+actions = "^s Details|c Cancel job…"
+note = "A pulsing ellipsis indicates unknown progress, never a made-up percentage or ETA. No manual refresh. Cancel opens a separate confirmation."
+related = "B07D B08 B11 X01"
+[[Build.B07.panels]]
+title = "Downloading the pinned base"
+rows = [
+    { label = "1 of 3 steps complete", value = "01:12 elapsed" },
+    { label = "Transfer size unknown", value = "Updated 2 s ago", tone = "quiet" },
+]
+[[Build.B07.panels]]
+title = "This session"
+rows = [
+    { label = "1   Register package", value = "Done", tone = "good" },
+    { label = "2   Download base", value = "Running…", tone = "active" },
+    { label = "3   Build image", value = "Pending", tone = "quiet" },
+]
+
+[Build.B08]
+title = "Inspect the installation"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Succeeded"
+tone = "good"
+hint = "The build has finished. You can close the launcher."
+actions = "!v View installation|^s Details"
+note = "The next useful object is the verified installation. Completion neither navigates nor transfers focus to a new command."
+related = "P09 B13"
+[[Build.B08.panels]]
+title = "Image installed on lab-docker"
+tone = "good"
+rows = [
+    { label = "3 of 3 steps complete", value = "08:42 elapsed" },
+    "The image is verified. No model was tested or started.",
+]
+
+[Import.I01]
+title = "Choose a local folder"
+tab = "Models"
+target = "Import a model"
+state = "Local files"
+tone = "idle"
+hint = "Local inspection only. Enter in the path does not import."
+actions = "!F6 Inspect folder|F2 Browse"
+note = "Browse or type a literal path. The field scrolls; the full path wraps below. Source mode switches between a folder and complete files, not both."
+related = "I02 X03"
+editing = true
+[[Import.I01.panels]]
+title = "Folder   ·   Browse…      Complete file set…"
+rows = [
+    { label = "…/snapshots/0123456789abcdef0123456789abcdef01234567│", focus = true },
+    "/lab/cache/models--lab--atlas/snapshots/",
+    "0123456789abcdef0123456789abcdef01234567",
+]
+
+[Import.I02]
+title = "Select the Q6 variant"
+tab = "Models"
+target = "Import a model"
+state = "Local snapshot"
+tone = "idle"
+hint = "Use Tab to edit the name. No files have been copied."
+actions = "!F6 Compare methods|s Details"
+note = "Shown after choosing Q6 with Enter or a click. Arrow movement alone cannot transfer a name, selected set or approval to a different variant."
+related = "I03 I11"
+[[Import.I02.panels]]
+title = "Complete variants"
+rows = [
+    { label = "Atlas Q4    1 file", value = "4 GiB" },
+    { label = "Atlas Q6    2 shards", value = "6 GiB  ·  Selected", focus = true },
+    { label = "Excluded: notes.txt", tone = "quiet" },
+]
+[[Import.I02.panels]]
+title = "Atlas Q6"
+rows = [
+    { label = "Format", value = "GGUF", column = 15 },
+    { label = "Shards", value = "2 of 2 complete", tone = "good", column = 15 },
+    { label = "Name", value = "Atlas Q6", column = 15 },
+]
+
+[Import.I03]
+title = "Edit the display name"
+tab = "Models"
+target = "Import a model"
+state = "Editing"
+tone = "idle"
+hint = "Original filenames stay unchanged. Printable keys enter text."
+actions = "Esc End edit|!F6 Compare methods|Ctrl+O More|Ctrl+P Help"
+note = "Esc leaves this edit, not the importer. Tab moves to methods. Reflow preserves the caret, Q6 identity and name."
+related = "I04A X02"
+overlay = true
+[[Import.I03.panels]]
+title = "Selected variant"
+rows = [
+    "Atlas Q6   ·   GGUF",
+    "2 shards   ·   6 GiB",
+]
+[[Import.I03.panels]]
+title = "Display name"
+rows = [
+    { label = "Atlas Desk│", focus = true },
+    { label = "Library name only", tone = "quiet" },
+]
+
+[Import.I04A]
+title = "Review the selected method"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Choose method"
+tone = "idle"
+hint = "Cache snapshots cannot be moved or hard-linked."
+actions = "!F6 Review copy"
+note = "Enter methods with focus on the selected choice. F6 reviews Copy. To compare, move to Symlink without changing the choice."
+related = "I05 I04 X02"
+[[Import.I04A.panels]]
+title = "Transfer method"
+rows = [
+    { label = "Copy        +6 GiB", value = "Selected", focus = true },
+    { label = "Symlink", value = "Links only" },
+]
+[[Import.I04A.panels]]
+title = "Copy preview"
+rows = [
+    "Keep the originals in the cache.",
+    "The library copy is independent.",
+]
+
+[Import.I04]
+title = "Compare transfer methods"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Choose method"
+tone = "idle"
+hint = "Cache snapshots cannot be moved or hard-linked."
+actions = "!Enter Select symlink|F6 Review copy"
+note = "Focus is on Symlink; Copy is selected. Enter only selects a method. F6 reviews the named selection. Approval shortcuts are inactive while comparing."
+related = "I05 I04S X02"
+[[Import.I04.panels]]
+title = "Transfer method"
+rows = [
+    { label = "Copy        +6 GiB", value = "Selected", tone = "good" },
+    { label = "Symlink", value = "Links only", focus = true },
+]
+[[Import.I04.panels]]
+title = "Symlink preview"
+rows = [
+    "Links point to the original cache files.",
+    "Keep those files available.",
+]
+
+[Import.I05]
+title = "Approve the copy"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Review"
+tone = "idle"
+hint = "The copy is independent. Review exact files and paths in Details."
+actions = "!^Ctrl+S Approve copy|s Details"
+note = "After F6, the method chooser becomes a compact review in place. Enter on the focused button or Ctrl+S submits once. Esc returns to comparison."
+related = "I05D I06 I11 I12 I05M"
+[[Import.I05.panels]]
+title = "Copy  ·  2 of 2 shards"
+rows = [
+    "Create /lab/models/atlas-q6-41af213bcbe7",
+    "Register one model. No overwrite or download.",
+    "Excluded: Q4 and notes.txt.",
+]
+[[Import.I05.panels]]
+title = "Local snapshot  ·  Atlas Q6"
+rows = [
+    { label = "Storage", value = "+6 GiB  ·  48 GiB free", column = 15 },
+    { label = "Originals", value = "Stay in the cache", tone = "good", column = 15 },
+    { label = "Reuse", value = "None", column = 15 },
+]
+
+[Import.I06]
+title = "Wait for the accepted import"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Queued"
+tone = "active"
+hint = "Checked just now. Back does not cancel the import."
+actions = "^j View job|s Details"
+note = "The same task shows acceptance, then live evidence. Opening Jobs is optional. No separate receipt screen or second approval."
+related = "I07 I12"
+[[Import.I06.panels]]
+title = "Waiting to copy 2 shards"
+rows = [
+    { label = "0 of 3 steps complete", value = "00:01 waiting" },
+    "The import was accepted. No files have been transferred yet.",
+]
+
+[Import.I07]
+title = "Follow the copy"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Running"
+tone = "active"
+hint = "Updated 1 s ago. Back leaves the import running."
+actions = "^j View job|c Cancel job…"
+note = "The bar measures bytes, not steps. View job is bound to this receipt. The name and source are still attached to this draft."
+related = "I08 I10"
+[[Import.I07.panels]]
+title = "Copying shard 2 of 2"
+rows = [
+    { label = "████████████████░░░░░░░░", value = "4 of 6 GiB", tone = "active" },
+    { label = "1 of 3 steps complete", value = "00:18 elapsed" },
+]
+[[Import.I07.panels]]
+title = "Progress"
+rows = [
+    { label = "1   Copy shard 1", value = "Done", tone = "good" },
+    { label = "2   Copy shard 2", value = "1 of 3 GiB", tone = "active" },
+    { label = "3   Register model", value = "Pending", tone = "quiet" },
+]
+
+[Import.I08]
+title = "Inspect the exact job"
+tab = "Jobs"
+target = "Import Atlas Desk  ·  Q6"
+state = "Running"
+tone = "active"
+hint = "Back returns to the import, not the jobs list."
+actions = "^s Details|c Cancel job…"
+note = "An explicit handoff gives attempt evidence its own space. Esc restores the exact draft, scroll position and View job focus."
+related = "I09"
+[[Import.I08.panels]]
+title = "Attempt 1  ·  job-814"
+rows = [
+    { label = "Store", value = "lab-01", column = 15 },
+    { label = "Submission", value = "import-56", column = 15 },
+    { label = "Source", value = "Atlas Q6  ·  Copy", column = 15 },
+]
+[[Import.I08.panels]]
+title = "4 of 6 GiB copied"
+rows = [
+    { label = "Shard 1", value = "Verified", tone = "good" },
+    { label = "Shard 2", value = "1 of 3 GiB", tone = "active" },
+    { label = "Registration", value = "Waiting for both files" },
+]
+
+[Import.I09]
+title = "Return to the same draft"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Running"
+tone = "active"
+hint = "Updated 1 s ago. Back leaves the import running."
+actions = "^j View job|c Cancel job…"
+note = "Compare I07. This is the same instant and receipt. In use, progress continues to update; returning never reopens approval."
+related = "I07 I10"
+[[Import.I09.panels]]
+title = "Copying shard 2 of 2"
+rows = [
+    { label = "████████████████░░░░░░░░", value = "4 of 6 GiB", tone = "active" },
+    { label = "1 of 3 steps complete", value = "00:18 elapsed" },
+]
+[[Import.I09.panels]]
+title = "Progress"
+rows = [
+    { label = "1   Copy shard 1", value = "Done", tone = "good" },
+    { label = "2   Copy shard 2", value = "1 of 3 GiB", tone = "active" },
+    { label = "3   Register model", value = "Pending", tone = "quiet" },
+]
+
+[Import.I10]
+title = "Open the imported model"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Succeeded"
+tone = "good"
+hint = "No profile was created or service started."
+actions = "!v View model|^j View job"
+note = "View model is recommended, but Enter still opens the focused job. From a profile draft, offer Use this model instead. Never redirect on completion."
+related = "P00 I09 B00"
+[[Import.I10.panels]]
+title = "Atlas Desk is in your library"
+tone = "good"
+rows = [
+    { label = "2 shards copied  ·  6 GiB", value = "00:29 elapsed" },
+    "Model registered. The original snapshot is unchanged.",
+]
+
+[Recovery.L01D]
+title = "Inspect the runtime arguments"
+tab = "Profiles"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Start details"
+tone = "idle"
+hint = "Read only. Return to the review to start."
+actions = "^s Hide details"
+note = "The argument vector is evidence, not a command to run. The serving mode is vision without MTP. The image ID is synthetic. Paths shown here are inside the container."
+related = "L01"
+[[Recovery.L01D.panels]]
+title = "Container  ·  lab-docker"
+rows = [
+    "Image ID",
+    "sha256:03957e141a875a8c2f5db3da9728523975117f56699357c424b698a5bd8bafa3",
+    "Arguments inside the container",
+    "/runtime/start --model /model 16384 vision plain atlas-desk",
+    "127.0.0.1:8080 → 8000/tcp  ·  bridge permits outbound traffic",
+    "GPU 0 · gfx1201   /dev/kfd   /dev/dri/renderD128",
+    "/model   read-only GGUF shards, prepared pack and Q8_0 projector",
+    "Private writable memory for temporary files",
+]
+
+[Recovery.L10]
+title = "A port changed before approval"
+tab = "Profiles"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Review expired"
+tone = "warn"
+hint = "No automatic port switch. Save the edit and review again."
+actions = "!^e Edit profile|s Details"
+note = "Do not redirect clients. A port-only change does not require another weight conversion. Recheck the launch and all bindings."
+related = "P04 L00"
+[[Recovery.L10.panels]]
+title = "Port 8080 is now in use"
+tone = "warn"
+rows = [
+    "Nothing started. Keep the model and settings.",
+    "Choose a different port or inspect the current owner.",
+]
+
+[Recovery.L11]
+title = "The start result is uncertain"
+tab = "Jobs"
+target = "Atlas Desk  ·  Strata v0.2.33"
+state = "Needs a check"
+tone = "warn"
+hint = "The port stays reserved until the result is known."
+actions = "!^e Check outcome|s Details"
+note = "Reconcile the recorded creation, not another container with the same name. A timeout does not authorize another start."
+related = "L02"
+[[Recovery.L11.panels]]
+title = "The container may already exist"
+tone = "warn"
+rows = [
+    "Docker did not confirm creation. Do not repeat Start.",
+    "Check the original job on lab-docker.",
+]
+
+[Recovery.B04A]
+title = "A worker starts normally"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Running"
+tone = "active"
+hint = "Updated just now. You can leave and return through Jobs."
+actions = "^s Details|c Cancel job…"
+note = "A normal queue delay needs no intervention. Remove the session action when the original worker starts. No Docker challenge or second build."
+related = "B04 B08"
+[[Recovery.B04A.panels]]
+title = "Registering the packaged release"
+rows = [
+    { label = "0 of 3 steps complete", value = "00:05 elapsed" },
+    "A background worker started this build.",
+]
+
+[Recovery.B09]
+title = "A download never started"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Failed"
+tone = "bad"
+hint = "No download was sent. Only the failed step is eligible."
+actions = "!f Review failed step|^s Details"
+note = "Only a confirmed failure permits a retry. Remaining work is outside that retry. An uncertain result has a different path."
+related = "B10 B11"
+[[Recovery.B09.panels]]
+title = "Docker access failed before the download"
+tone = "bad"
+rows = [
+    "Restore access to lab-docker, then review the failed step.",
+    "Registration succeeded. The image build never started.",
+]
+
+[Recovery.B10]
+title = "Retry only the failed step"
+tab = "Runtimes"
+target = "Retry base download  ·  Radiance v2.10.1"
+state = "Review"
+tone = "idle"
+hint = "After the download, review the remaining build separately."
+actions = "!^Enter Retry download|s Details"
+note = "Bind the retry to the confirmed failure. Revalidate before dispatch; a changed target requires a fresh plan."
+related = "B09 B12"
+[[Recovery.B10.panels]]
+title = "One download on lab-docker"
+rows = [
+    "Reuse the existing registration.",
+    "Download the same pinned base.",
+    "Do not build the image.",
+]
+[[Recovery.B10.panels]]
+title = "Cost and access"
+rows = [
+    { label = "Disk budget", value = "64 GiB  ·  256 GiB free", column = 15 },
+    { label = "Network", value = "Size unknown", column = 15 },
+    { label = "Docker", value = "Access restored", tone = "good", column = 15 },
+]
+
+[Recovery.B11]
+title = "The download outcome is unknown"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Needs a check"
+tone = "warn"
+hint = "Last update 42 s ago. Resources stay reserved until verified."
+actions = "!^e Check outcome|s Details"
+note = "This is reconciliation, not retry. It checks the recorded download only. A daemon that cannot be reached does not prove absence."
+related = "B09 B13"
+[[Recovery.B11.panels]]
+title = "Docker may have downloaded the base"
+tone = "warn"
+rows = [
+    "Registration finished. The image build has not started.",
+    "Check whether the pinned base is present before trying again.",
+]
+
+[Recovery.B13]
+title = "The image is still unverified"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Unresolved"
+tone = "warn"
+hint = "2 of 3 confirmed. The image stays reserved."
+actions = "!^s Inspect evidence|e Check again"
+note = "An inconclusive check must explain what is still missing, not offer an endless retry loop."
+related = "B14 B07"
+[[Recovery.B13.panels]]
+title = "The check could not verify the build"
+tone = "warn"
+rows = [
+    "Package registered and base downloaded. The image may exist.",
+    "Do not rebuild. Inspect the last Docker evidence.",
+]
+
+[Recovery.B14]
+title = "Inspect an inconclusive check"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Unresolved"
+tone = "warn"
+hint = "If the result cannot be verified, leave the job unresolved."
+actions = "^s Hide evidence|e Check again"
+note = "Synthetic example, not a diagnosis of the workstation. Keep identity and evidence accessible. No manual success override or automatic continuation."
+related = "B13"
+[[Recovery.B14.panels]]
+title = "Missing proof of image identity"
+rows = [
+    { label = "Docker", value = "lab-docker", column = 15 },
+    { label = "Expected", value = "Image bound to build job-721", column = 15 },
+    { label = "Last check", value = "No verified image identity returned", column = 15 },
+    "Ask the Docker administrator to verify the labeled build result.",
+    "Return here when evidence is available. Do not start another build.",
+]
+
+[Recovery.B12]
+title = "The plan changed"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Review expired"
+tone = "warn"
+hint = "Nothing submitted. Review the plan with the existing base."
+actions = "!^Enter Review new plan|s Details"
+note = "Even a cheaper plan needs a fresh decision. Enter opens a new review; it cannot approve the replacement."
+related = "B12A"
+[[Recovery.B12.panels]]
+title = "The pinned base is now available locally"
+tone = "warn"
+rows = [
+    { label = "Download", value = "Required  →  Not needed", column = 15 },
+    { label = "Disk peak", value = "160 GiB   →  128 GiB", column = 15 },
+    { label = "Steps", value = "3         →  2", column = 15 },
+]
+
+[Recovery.B12A]
+title = "Review the two remaining steps"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Revised plan"
+tone = "idle"
+hint = "Disk use may be higher. No model will start or run tests."
+actions = "!^Enter Approve build|s Details"
+note = "The new approval covers only these two steps. The expired three-step plan cannot be reused. Shown after Tab to Approve."
+related = "B12 B02"
+[[Recovery.B12A.panels]]
+title = "Changes on lab-docker"
+rows = [
+    "1   Register the verified package",
+    "2   Build and install the image locally",
+    { label = "Reuse the verified local base", tone = "good" },
+]
+[[Recovery.B12A.panels]]
+title = "Cost and access"
+rows = [
+    { label = "Disk peak", value = "~128 GiB  ·  256 GiB free", column = 15 },
+    { label = "Network", value = "Not needed", column = 15 },
+    { label = "Docker", value = "Allowed now · can expire", tone = "good", column = 15 },
+]
+
+[Recovery.B07D]
+title = "Expand live build details"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Running"
+tone = "active"
+hint = "Updated 2 s ago. Keep the launcher open while this worker runs."
+actions = "^s Hide details|c Cancel job…"
+note = "Expand activity and dependencies on demand, not automatically on resize. Keep the live state and the initiating control in view."
+related = "B07 X08"
+stacked = true
+[[Recovery.B07D.panels]]
+title = "Live activity  ·  this session"
+rows = [
+    { label = "10:14:13", value = "Worker started on lab-docker", column = 15 },
+    { label = "10:14:18", value = "Package registered and verified", column = 15 },
+    { label = "10:14:19", value = "Base download started", column = 15 },
+    { label = "10:15:25", value = "Waiting for Docker · no byte count available", column = 15 },
+]
+[[Recovery.B07D.panels]]
+title = "Step evidence  ·  1 of 3 complete"
+rows = [
+    { label = "Registration", value = "Verified output available for reuse", column = 15 },
+    { label = "Download", value = "Running · pinned base not yet verified", column = 15 },
+    { label = "Build image", value = "Waiting for the base", column = 15 },
+]
+
+[Recovery.I05M]
+title = "Review a move of ordinary files"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Review move"
+tone = "warn"
+hint = "This is not a cache snapshot. Check both file paths before moving."
+actions = "^Esc Back| Approve move|s Details|Ctrl+O More|? Help"
+note = "Separate ordinary-file example. Start on Back, never on the destructive action. Enter acts on focus only. Approve move requires deliberate focus or a click."
+related = "X03 I05"
+overlay = true
+[[Recovery.I05M.panels]]
+title = "The source names disappear after the move"
+tone = "warn"
+rows = [
+    "Move both Q6 shards from /lab/incoming on the same filesystem.",
+    "Create /lab/models/atlas-q6-41af213bcbe7",
+    "Register one model. No independent copy or overwrite.",
+]
+
+[Recovery.I04S]
+title = "Review a symlink instead"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Review"
+tone = "idle"
+hint = "No overwrite. The cache stays outside the library."
+actions = "!^Ctrl+S Approve symlink|s Details"
+note = "Alternate branch after an explicit method choice and review. The effect, dependency and button all say Symlink. No silent fallback to Copy."
+related = "I04 I05"
+[[Recovery.I04S.panels]]
+title = "Link both shards"
+rows = [
+    "Create /lab/models/atlas-q6-41af213bcbe7",
+    "Register one model. No download.",
+    "Excluded: Q4 and notes.txt.",
+]
+[[Recovery.I04S.panels]]
+title = "Keep the original cache"
+tone = "warn"
+rows = [
+    "Links use the existing cache blobs.",
+    "Removing those files breaks the model.",
+    "No independent copy is made.",
+]
+
+[Recovery.I05D]
+title = "Inspect source and destination"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Review"
+tone = "idle"
+hint = "The source and destination are checked again before writing."
+actions = "^s Hide details"
+note = "Full source, file mappings and byte counts are available before approval. Esc or Hide details returns to the same review."
+related = "I05 I11"
+[[Recovery.I05D.panels]]
+title = "Copy  ·  exact files"
+rows = [
+    "Source snapshot",
+    "/lab/cache/models--lab--atlas/snapshots/",
+    "0123456789abcdef0123456789abcdef01234567",
+    "New directory",
+    "/lab/models/atlas-q6-41af213bcbe7",
+    { label = "atlas-q6-00001-of-00002.gguf", value = "3 GiB" },
+    { label = "atlas-q6-00002-of-00002.gguf", value = "3 GiB" },
+    "6442450944 payload bytes plus metadata. Source files stay in place.",
+    "No reuse or overwrite. Excluded: atlas-q4.gguf and notes.txt.",
+]
+
+[Recovery.I11]
+title = "The chosen variant disappears"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Unavailable"
+tone = "bad"
+hint = "Choose Q4 explicitly to begin a separate preview."
+actions = "!^r Recheck source|v Choose variant"
+note = "On return from Help, focus falls back to Recheck. Enter checks the source, not Q4. No automatic replacement, even if only one variant remains."
+related = "I02 X02"
+stacked = true
+[[Recovery.I11.panels]]
+title = "Atlas Q6 changed or disappeared"
+tone = "bad"
+rows = [
+    "The name Atlas Desk and Copy choice stay with Q6 only.",
+    "The previous approval is invalid.",
+]
+[[Recovery.I11.panels]]
+title = "Variants"
+rows = [
+    { label = "Atlas Q6", value = "Unavailable", tone = "bad" },
+    { label = "Atlas Q4  ·  4 GiB", value = "Not selected" },
+]
+
+[Recovery.I12]
+title = "Recover a lost reply"
+tab = "Jobs"
+target = "Model import  /  lab-01"
+state = "Status unknown"
+tone = "warn"
+hint = "Last request 10:41:12. Checking cannot create another job."
+actions = "!^Ctrl+K Check submission|s Details"
+note = "After restart, retain only safe correlation evidence. Unknown is not absent. No retry or View job until the matching record is proven."
+related = "I13 I14"
+[[Recovery.I12.panels]]
+title = "The import may have started"
+tone = "warn"
+rows = [
+    { label = "Submission", value = "134cdd4d-6aba-4bc0-bc2e-34e2509a62b5", column = 15 },
+    "Check the original submission in lab-01. Do not import again.",
+]
+
+[Recovery.I13]
+title = "Find the original import"
+tab = "Jobs"
+target = "Model import  /  lab-01"
+state = "Accepted"
+tone = "active"
+hint = "No second import was submitted. Check the job for its current state."
+actions = "!^j View job|s Details"
+note = "Only the matching receipt can lead to this job. Back on this route restores the recovery entry, not an invented editable draft."
+related = "I14"
+[[Recovery.I13.panels]]
+title = "Original job found"
+rows = [
+    { label = "Submission", value = "134cdd4d-6aba-4bc0-bc2e-34e2509a62b5", column = 15 },
+    { label = "Job", value = "job-814", column = 15 },
+    { label = "Submitted", value = "10:41:12", column = 15 },
+]
+
+[Recovery.I14]
+title = "Job history was cleared"
+tab = "Jobs"
+target = "Model import  /  lab-01"
+state = "History cleared"
+tone = "warn"
+hint = "The original submission is still recorded."
+actions = "!^Alt+2 Inspect models|s Details"
+note = "No different job may stand in for the missing record. A matching display name alone cannot establish success."
+related = "I15 I12"
+[[Recovery.I14.panels]]
+title = "The import was accepted, not necessarily completed"
+tone = "warn"
+rows = [
+    "The job details are no longer available.",
+    { label = "Submission", value = "134cdd4d-6aba-4bc0-bc2e-34e2509a62b5", column = 15 },
+    { label = "Original job", value = "job-814  ·  lab-01", column = 15 },
+    "Inspect Models without submitting another import.",
+]
+
+[Recovery.I15]
+title = "A matching name is not proof"
+tab = "Models"
+target = "Inspect models  ·  Atlas Desk"
+state = "Unconfirmed"
+tone = "warn"
+hint = "Back returns to the original receipt. The outcome remains unknown."
+actions = "Enter Inspect model"
+note = "Inspect identity without creating or rebinding a submission. A similar catalog entry never authorizes automatic recovery."
+related = "I14"
+[[Recovery.I15.panels]]
+title = "One name matches"
+rows = [
+    { label = "Atlas Desk  ·  Q6", value = "6 GiB", focus = true },
+    "No evidence ties this record to job-814.",
+]
+
+[Controls.X01]
+title = "Commands for the current job"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "More"
+tone = "idle"
+hint = "Use arrows to inspect commands. Esc returns to progress."
+actions = "Esc Back|!Enter Open confirmation"
+note = "More is executable. No shortcuts dispatch through this view. A disabled command exposes its reason without a pointer."
+related = "X08 B07"
+overlay = true
+[[Controls.X01.panels]]
+title = "Job commands"
+rows = [
+    { label = "Cancel job…", value = "Opens confirmation", focus = true },
+    { label = "Run in this session", value = "Already running", tone = "quiet" },
+    { label = "Quit", value = "Unavailable during this build", tone = "quiet" },
+]
+
+[Controls.X02]
+title = "Reference help for methods"
+tab = "Models"
+target = "Import Atlas Desk  ·  Q6"
+state = "Help"
+tone = "idle"
+hint = "These shortcuts apply after you close Help."
+actions = "^Esc Close help"
+note = "Reference only. Restore the same control, selection, caret and scroll position on close. Revalidate the source before enabling approval."
+related = "I04 I11"
+overlay = true
+[[Controls.X02.panels]]
+title = "Transfer methods  ·  read only"
+rows = [
+    { label = "Arrows", value = "Preview a method", column = 15 },
+    { label = "Enter", value = "Select the focused method", column = 15 },
+    { label = "F6", value = "Review the selected method", column = 15 },
+    "Snapshots share cache files. Move and Hard link are unavailable.",
+]
+
+[Controls.X03]
+title = "Select a complete file set"
+tab = "Models"
+target = "Import local files"
+state = "Incomplete"
+tone = "warn"
+hint = "1 file checked. Complete both Q6 shards before review."
+actions = "!Space Check file"
+note = "Only checkboxes use brackets. Space or a click on the checkbox changes membership. Clicking the row moves focus; neither action imports anything."
+related = "I01 I02"
+[[Controls.X03.panels]]
+title = "One more shard required"
+tone = "warn"
+rows = [
+    "[x]  atlas-q6-00001-of-00002.gguf",
+    { label = "[ ]  atlas-q6-00002-of-00002.gguf", focus = true },
+    "[ ]  atlas-q4.gguf",
+]
+
+[Controls.X04]
+title = "Do not initialize unreadable storage"
+tab = "Profiles"
+target = "Local storage"
+state = "Unverified"
+tone = "bad"
+hint = "The launcher cannot tell whether this library is empty."
+actions = "!^r Recheck access|s Details"
+note = "A failed read is not first use. No initialization. A verified incompatible store goes to diagnostics instead."
+related = "B00 X07"
+root = true
+[[Controls.X04.panels]]
+title = "Cannot read the registered library"
+tone = "bad"
+rows = [
+    "Restore read access to the registered directory.",
+    "Do not initialize a new store or move existing files.",
+]
+
+[Controls.X05]
+title = "The OS denied access"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Access denied"
+tone = "bad"
+hint = "Recheck after permissions are restored. No work will start."
+actions = "!^r Recheck access|s Details"
+note = "Keep external policy changes outside the application. Do not widen access or repeatedly prompt. A successful check still requires an explicit Run."
+related = "B06 B05"
+[[Controls.X05.panels]]
+title = "Docker access denied"
+tone = "bad"
+rows = [
+    "Ask the host administrator about Docker access for this account.",
+    "The job is still queued. No work started in this session.",
+]
+
+[Controls.X08]
+title = "Confirm a cancellation"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Confirm"
+tone = "warn"
+hint = "Back leaves the job running."
+actions = "^Esc Keep running|c Cancel job"
+note = "A separate destructive decision is justified. Initial focus stays on the safe exit. Recheck identity before sending a cancellation request."
+related = "X06 B07"
+overlay = true
+[[Controls.X08.panels]]
+title = "Cancel this build?"
+tone = "warn"
+rows = [
+    "The current download may finish. Registration will remain.",
+    "No later build steps will be started after cancellation.",
+]
+
+[Controls.X06]
+title = "Wait for cancellation"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Cancel requested"
+tone = "warn"
+hint = "Back hides progress. Quit stays unavailable until the worker exits."
+actions = "^s Details"
+note = "A request is not a confirmed stop. Keep ownership until the result is known. If the job already completed, show the verified outcome instead."
+related = "X09 B08"
+[[Controls.X06.panels]]
+title = "Waiting for Docker to stop"
+tone = "warn"
+rows = [
+    "The base download may still be running. Registration is complete.",
+    "Keep the launcher open. Do not start another build.",
+]
+
+[Controls.X09]
+title = "Confirm what survived"
+tab = "Runtimes"
+target = "Build Radiance  v2.10.1"
+state = "Cancelled"
+tone = "idle"
+hint = "The worker exited. You can close the launcher."
+actions = "v View release|^s Details"
+note = "Only a confirmed stop can show Cancelled. Never imply that completed steps rolled back."
+related = "B01"
+[[Controls.X09.panels]]
+title = "The build stopped"
+rows = [
+    { label = "Registration", value = "Kept", tone = "good" },
+    { label = "Download", value = "Completed" },
+    { label = "Image build", value = "Never started" },
+]
+
+[Controls.X07]
+title = "About and diagnostics"
+tab = "Profiles"
+target = "About LLM Recipes"
+state = "Read only"
+tone = "idle"
+hint = "Launcher maintenance is managed through the CLI."
+actions = "!^Enter Diagnostics"
+note = "Launcher upgrades, rollback and uninstall stay in the CLI. Runtime and library management stay in the TUI."
+related = "X04 B00"
+[[Controls.X07.panels]]
+title = "Installation"
+rows = [
+    { label = "Version", value = "0.2.0  ·  example", column = 15 },
+    { label = "Type", value = "Managed", column = 15 },
+    { label = "Storage", value = "Compatible", tone = "good", column = 15 },
+    { label = "Library", value = "/lab/models", column = 15 },
+]
+
+[BetterBench.N00]
+title = "Find Benchmark under More"
+tab = "Instances"
+target = "Atlas Desk  ·  Running instance"
+state = "Ready"
+tone = "good"
+hint = "Benchmark uses this running instance. No temporary service."
+actions = "Esc Back|!Enter Choose preset"
+note = "A secondary action under Instances, not a workspace. The same command can have a shortcut without occupying the main footer."
+related = "N01 N05 L05C L05"
+overlay = true
+[[BetterBench.N00.panels]]
+title = "More actions"
+rows = [
+    { label = "Monitor", value = "Host and GPU usage" },
+    { label = "Benchmark…", value = "BetterBench", focus = true },
+    { label = "Connect…", value = "Local endpoint" },
+    { label = "Manage endpoints…", value = "Reservations" },
+]
+
+[BetterBench.N01]
+title = "Pick a BetterBench preset"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Running instance"
+tone = "active"
+hint = "Use the current instance. The test will leave it running."
+actions = "!Enter Review Quick"
+note = "The only choice is Quick or Full. No provider browser, workload editor, temporary launch or launcher-specific presets. Selection alone never runs a test."
+related = "N02 N01F N06"
+[[BetterBench.N01.panels]]
+title = "Preset"
+rows = [
+    { label = "Quick", value = "Decode speed", focus = true },
+    { label = "Full", value = "Decode, prefill and concurrency" },
+]
+
+[BetterBench.N02]
+title = "Review the Quick run"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Review"
+tone = "idle"
+hint = "The service stays running after the test."
+actions = "!^Enter Run benchmark|s Details"
+note = "Review inline, not in a setup wizard. Check the original instance, endpoint, capabilities and preset before executing. Shown after Tab to Run."
+related = "N02D N03 N06"
+[[BetterBench.N02.panels]]
+title = "Quick  ·  decode speed"
+rows = [
+    "Atlas Desk  ·  lab-docker  ·  127.0.0.1:8080",
+    "8 categories. One warmup and five measured passes each.",
+    "Uses the running instance exclusively. Stop and Verify must wait.",
+    "Saves a private report with available host telemetry.",
+]
+
+[BetterBench.N02D]
+title = "Inspect Quick limits"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Quick details"
+tone = "idle"
+hint = "Read only. Return to the review to run Quick."
+actions = "^s Hide details"
+note = "Read the exact provider descriptor. No workload or probe is dispatched by inspecting limits."
+related = "N02"
+[[BetterBench.N02D.panels]]
+title = "Decode  ·  8 categories"
+rows = [
+    "1 warmup and 5 measured passes per category · up to 900 tokens",
+    "Requires streaming and a usage probe. No prefill or concurrency run.",
+    "Writes a private JSON report. No update check or HTML output.",
+]
+
+[BetterBench.N03]
+title = "Follow BetterBench"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Running"
+tone = "active"
+hint = "Updated just now. Cancelling the test does not stop the instance."
+actions = "^j View job|c Cancel job…"
+note = "Use the same progress surface as other jobs. No invented completion rate. The instance remains reserved until the test ends."
+related = "N04 N07"
+[[BetterBench.N03.panels]]
+title = "Quick  ·  measuring decode speed"
+rows = [
+    { label = "Benchmark running", value = "00:41 elapsed", tone = "active" },
+    "Stop and Verify are unavailable while the test uses this instance.",
+]
+
+[BetterBench.N04]
+title = "Read the verified result"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Completed"
+tone = "good"
+hint = "The instance is still running. Saved reports are available in Jobs."
+actions = "!v View report|^j View job"
+note = "Illustrative measurements only. Show the summary and a link to this verified report, not a second analytics product. Keep historical reports reachable."
+related = "N07 N00"
+[[BetterBench.N04.panels]]
+title = "Quick  ·  verified report"
+rows = [
+    { label = "Decode speed", value = "42.6 tokens/s", tone = "good", column = 15 },
+    { label = "Coverage", value = "8 of 8 categories", column = 15 },
+    { label = "Duration", value = "04:32", column = 15 },
+]
+
+[BetterBench.N01F]
+title = "Review the Full run"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Review"
+tone = "idle"
+hint = "Uses only this running instance and leaves it running."
+actions = "!^Enter Run benchmark|s Details"
+note = "Full is an explicit alternative, not a hidden default. Inspect the exact load, unsupported depths and preset limits before approving."
+related = "N01FD N06 N07"
+[[BetterBench.N01F.panels]]
+title = "Full  ·  decode, prefill and concurrency"
+rows = [
+    "Atlas Desk  ·  lab-docker  ·  127.0.0.1:8080",
+    "Tests multiple input lengths and up to 8 concurrent requests.",
+    "Longer GPU load. Stop and Verify must wait.",
+    "Saves a private report with available host telemetry.",
+]
+
+[BetterBench.N01FD]
+title = "Inspect Full limits"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Full details"
+tone = "idle"
+hint = "Read only. Return to the review to run Full."
+actions = "^s Hide details"
+note = "Use the provider limits and actual context. Report unavailable depths separately from zero throughput. The instance remains running."
+related = "N01F N07"
+stacked = true
+[[BetterBench.N01FD.panels]]
+title = "Full workload  ·  streaming and usage probe required"
+rows = [
+    "Decode   8 categories · 3 warmups and 20 passes each · up to 900 tokens",
+    "Prefill  2k, 8k, 16k, 32k and 64k tokens · 2 warmups and 8 passes each",
+    "Load     1, 2, 4 and 8 concurrent requests · 48 requests per level",
+]
+[[BetterBench.N01FD.panels]]
+title = "Desk  ·  16,384 tokens"
+tone = "warn"
+rows = [
+    "32k and 64k exceed the available context and will be skipped.",
+]
+
+[BetterBench.N05]
+title = "BetterBench is missing"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Unavailable"
+tone = "warn"
+hint = "Return to this instance after setup. No test starts automatically."
+actions = "!^Enter Review tool setup"
+note = "Keep optional setup out of the normal preset path. Reuse independent offline verification and approval; never fetch tools on selection."
+related = "N00 N01"
+[[BetterBench.N05.panels]]
+title = "BetterBench is not installed"
+tone = "warn"
+rows = [
+    "The optional tool needs a verified local wheel kit.",
+    "Installation is separate from running a benchmark.",
+]
+
+[BetterBench.N06]
+title = "The instance was replaced"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Review expired"
+tone = "warn"
+hint = "The previous choice cannot be reused."
+actions = "!^Enter Choose instance"
+note = "A name or port is not identity. Recheck the instance and endpoint even when Full was selected. Enter must not run against the replacement."
+related = "N00"
+[[BetterBench.N06.panels]]
+title = "The selected instance stopped"
+tone = "warn"
+rows = [
+    "A different instance has the same name.",
+    "No benchmark started. Select a running instance and review again.",
+]
+
+[BetterBench.N07]
+title = "Show missing measurements"
+tab = "Instances"
+target = "BetterBench  ·  Atlas Desk"
+state = "Partial"
+tone = "warn"
+hint = "The instance is still running. Missing measurements are not zero."
+actions = "!v View report|^j View job"
+note = "Incomplete coverage is visible in the summary. Only show results when verified, and never interpret a performance result as a readiness check."
+related = "N04"
+[[BetterBench.N07.panels]]
+title = "Full  ·  incomplete report"
+rows = [
+    { label = "Decode", value = "Measured", column = 15 },
+    { label = "Prefill", value = "32k and 64k skipped", tone = "warn", column = 15 },
+    { label = "Concurrency", value = "Measured", column = 15 },
+    "The selected context was too short for those inputs.",
+]

@@ -14,6 +14,7 @@ FAST_MODULES = {
     "test_discovery.py",
     "test_gate.py",
     "test_reset_launcher.py",
+    "test_ui_preview.py",
     "adapters/radiance/test_adapter.py",
     "adapters/radiance/test_assessment.py",
     "adapters/strata/test_assessment.py",

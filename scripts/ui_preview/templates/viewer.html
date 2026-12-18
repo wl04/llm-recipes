@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LLM Recipes · Launcher review C</title>
+<style>
+:root { color-scheme: light; font: 15px/1.5 system-ui,sans-serif; color: #182d36; background: #eff2f3 }
+* { box-sizing: border-box }
+body { margin: auto; max-width: 1630px; padding: 18px 3vw 32px }
+header, nav, section, .group, .switch, .heading, footer, .notes { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+header { padding-bottom: 12px; border-bottom: 1px solid #cdd8da; margin-bottom: 16px }
+header strong { font-size: 17px; letter-spacing: -.04em }
+header small { font: 12px/1.3 monospace; letter-spacing: .08em; color: #476067 }
+header small:last-child, .right { margin-left: auto }
+.logo { background: #162833; color: #8ee9cd; font: bold 17px/30px monospace; width: 34px; text-align: center; border-radius: 7px }
+nav { gap: 4px }
+button, select { color: #25434f; cursor: pointer; background: transparent; border: 0; border-radius: 6px; font: 600 14px/1.4 system-ui,sans-serif; padding: 8px 12px }
+select { background: white; border: 1px solid #ced9dc; max-width: 100% }
+button:hover:enabled { background: #d9e4e6 }
+button[aria-pressed=true], button[aria-pressed=true]:hover { background: #193644; color: #fff }
+button:disabled { cursor: default; color: #718187 }
+button:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible { outline: 3px solid #00715f; outline-offset: 2px }
+.switch { gap: 1px; padding: 3px; background: #dfe7e9; border-radius: 8px }
+.switch button { font-size: 13px; padding: 5px 10px }
+.switch button[aria-pressed=true] { color: #153a44; background: white; box-shadow: 0 1px 3px #243d481a }
+.heading { margin: 18px 0 13px; gap: 10px }
+h1 { margin: 0; font-size: clamp(20px,2.1vw,29px); line-height: 1.2; letter-spacing: -.035em }
+#tag { font: bold 14px monospace; letter-spacing: .02em; color: #006653 }
+#stage { overflow: auto; padding: 1px 0 4px }
+#stage pre { box-shadow: 0 1px 3px #243d4826; user-select: text }
+.w80 { font-size: clamp(12px,min(1.9vw,2.12vh),21px) }
+.w120 { font-size: clamp(11.5px,min(1.28vw,1.67vh),18px) }
+.w160 { font-size: clamp(10.5px,min(.958vw,1.13vh),15px) }
+#stage[data-zoom=true] pre { font-size: 17px }
+.notes { align-items: flex-start; justify-content: space-between; margin: 14px auto; max-width: 1280px }
+#note { margin: 0; flex: 1 1 490px; max-width: 740px; color: #344e57 }
+#links { display: flex; gap: 5px 14px; flex-wrap: wrap; flex: 0 1 480px; justify-content: flex-end }
+a { color: #006654; text-underline-offset: 3px; font-weight: 550 }
+#links a { font-size: 13px }
+#try { font-size: 14px; font-weight: 650; background: #006654; color: white; border-radius: 6px; padding: 6px 13px; text-decoration: none }
+#try:hover { background: #00463b }
+footer { border-top: 1px solid #cdd8da; padding-top: 12px; color: #49606b; font-size: 13px }
+summary { cursor: pointer; color: #13554b; font-weight: 650 }
+details p { max-width: 80ch; margin: 8px 0 }
+#prev, #next { font-size: 18px; background: white; padding: 5px 12px; border: 1px solid #ced9dc }
+#prev:hover, #next:hover { background: #d9e4e6 }
+#count { font: 13px monospace; color: #43616a }
+.group { gap: 6px; max-width: 100% }
+@media(max-width:1050px) { header small:last-child { display:none } .heading .right { width:100% } #links { justify-content:flex-start } }
+@media(max-width:840px) { .right { margin-left:0 } select { max-width:62vw } nav button { padding:6px } .heading { margin:12px 0 } }
+/* TERMINAL_CSS */
+</style>
+<body>
+<header><span class="logo" aria-hidden="true">/_</span><strong>LLM Recipes</strong><small>LAUNCHER · 2A / C</small><a href="matrix.html">Feature matrix</a><a href="launch.html" id="try">Try the launch flow →</a><small>DESIGN REVIEW ONLY &nbsp; / &nbsp; SYNTHETIC DATA</small></header>
+<section aria-label="Review navigation">
+  <nav aria-label="Journeys" id="groups"></nav>
+  <div class="group right"><button id="prev" aria-label="Previous plate">←</button><select id="state" aria-label="Choose a plate"></select><button id="next" aria-label="Next plate">→</button><span id="count"></span></div>
+</section>
+<main>
+  <div class="heading">
+    <span id="tag"></span><h1 aria-live="polite" id="heading"></h1>
+    <div class="group right">
+      <div id="sizes" class="switch" role="group" aria-label="Terminal size">
+        <button data-value="80">80×24</button><button data-value="120">120×30</button><button data-value="160">160×45</button>
+      </div>
+      <div id="themes" class="switch" role="group" aria-label="Theme">
+        <button data-value="dark">Dark</button><button data-value="light">Light</button><button data-value="mono">Mono</button>
+      </div>
+      <button id="zoom" aria-pressed="false" title="Toggle a constant 17px preview font">1:1</button>
+    </div>
+  </div>
+  <noscript>Enable JavaScript to switch screens or open the <a href="overview.html">overview</a> or <a href="frames.txt">plain-text frames</a>.</noscript>
+  <div id="stage" aria-label="Static terminal mockup" tabindex="0"><!-- FRAMES --></div>
+  <div class="notes"><p id="note"></p><div id="links" aria-label="Related states"></div></div>
+</main>
+<footer>
+  <details><summary>How to read this design</summary>
+    <p>These are moments in a task, not a stack of dialogs. The controls above the terminal change the preview. The terminal is a static illustration, not an executable launcher. Related links show alternative outcomes.</p>
+    <p>Try the launch flow to choose a local model, a compatible release and runtime settings. Configure shows the new profile journey. Launch shows a return to a prepared profile. Save changes only a profile. Prepare handles missing resources. Start requires its own review. Ready means the API advertised the expected ID, not that inference passed.</p>
+    <p>Focus uses a contrasting row or an underlined key. A filled action is recommended, not an automatic default. “Selected” persists when focus moves. Only checkboxes use brackets. Mono adds a pointer and removes color and bold.</p>
+    <p>Tab moves through list, form, then actions; arrows move locally. Enter acts on focus only. Full labeled rows and buttons are pointer targets. Esc exits one level. Reflow retains the draft, checks, focus and scroll; changed targets need a new decision.</p>
+    <p>More is for commands; Help is read-only. Neither allows keys through to covered controls. Live updates never change the target or start work. Explicit approval remains separate from authentication, starting a worker and retrying known failures.</p>
+    <p>BetterBench is a secondary action for a running instance. Launcher maintenance stays in the CLI.</p>
+  </details>
+  <span class="right">Static mockups &nbsp; · &nbsp; ← → Browse &nbsp; · &nbsp; 1:1 Fixed font</span>
+</footer>
+<script type="application/json" id="sheets"><!-- SHEETS --></script>
+<script>/* VIEWER_JS */</script>
+</body></html>

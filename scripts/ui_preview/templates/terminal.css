@@ -1,0 +1,48 @@
+/* Theme changes must preserve cell geometry. */
+pre {
+  --bg: #101720; --panel: #1b2735; --bar: #202e3e; --text: #e4edf7; --quiet: #a6b8cc;
+  --accent: #7be2c5; --ink: #0d2929; --focus: #c2d9ff; --on-focus: #10233c;
+  --good: #88e4b1; --warn: #ffcd78; --bad: #ffaaa3; --blue: #99c9ff;
+  --key: #a5cdfb; --title: #fff; --tab: #264147;
+  width: max-content; margin: 0 auto; padding: .85em 0; color: var(--text); background: var(--bg);
+  font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+  line-height: 1.32; letter-spacing: 0; font-variant-ligatures: none; white-space: pre;
+  font-synthesis: none; text-align: left; overflow-wrap: normal; border-radius: 8px;
+}
+pre.light {
+  --bg: #fff; --panel: #edf2f7; --bar: #e1e8f0; --text: #192f44; --quiet: #485d71;
+  --accent: #006950; --ink: #fff; --focus: #183e70; --on-focus: #fff;
+  --good: #006645; --warn: #884700; --bad: #a01f39; --blue: #154f91;
+  --key: #144b83; --title: #0b2033; --tab: #c7e7de;
+}
+pre.mono {
+  --bg: #fff; --panel: #fff; --bar: #fff; --text: #111; --quiet: #111;
+  --accent: #111; --ink: #fff; --focus: #111; --on-focus: #fff;
+  --good: #111; --warn: #111; --bad: #111; --blue: #111;
+  --key: #111; --title: #111; --tab: #fff;
+}
+.panel, .bar, .focus, .primary, .current, .badge { display: inline-block }
+.panel { background: var(--panel) }
+.bar { background: var(--bar) }
+.quiet, .label, .tab { color: var(--quiet) }
+.current { background: var(--tab); color: var(--accent); font-weight: bold; text-decoration: underline }
+.caption { color: var(--blue); font-weight: bold }
+.title { color: var(--title); font-weight: bold }
+.hint { color: var(--text) }
+.badge { background: var(--bar); font-weight: bold }
+.good { color: var(--good) }
+.warn { color: var(--warn) }
+.bad { color: var(--bad) }
+.active { color: var(--blue) }
+.panel > .warn, .panel > .bad, .panel > .good { font-weight: bold }
+.key { color: var(--key); font-weight: bold }
+.primary { color: var(--ink); background: var(--accent); font-weight: bold }
+.primary .key, .focus .key { color: inherit }
+.focus { position: relative; background: var(--focus); color: var(--on-focus); font-weight: bold }
+.focus .label { color: inherit }
+.focus .key { text-decoration: underline }
+.focus.primary { color: var(--ink); background: var(--accent); text-decoration: underline }
+.mono .caption, .mono .badge, .mono .key, .mono .title { text-decoration: underline }
+.mono .primary:not(.focus) { color: var(--text); background: var(--bg); text-decoration: underline }
+.mono .focus::before { content: '>'; position: absolute; left: 0 }
+pre.mono span { font-weight: normal }
