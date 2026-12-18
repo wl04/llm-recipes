@@ -85,12 +85,13 @@ def test_release_reviews_reserved_service_and_returns_from_job_when_no_instances
             await app.workers.wait_for_complete()
             await pilot.press("j")
             assert app.screen.id == "job"
-            await pilot.press("escape")
+            await pilot.press("escape", "escape")
             assert app.screen.id == "endpoints"
             await pilot.click("#endpoints-back")
             assert len(app.screen_stack) == 1
             assert len(planner.approvals) == 1
-            assert ("job", "job.back", "endpoints") in edges()
+            assert ("job", "job.back", "review") in edges()
+            assert ("review", "review.back", "endpoints") in edges()
 
     asyncio.run(run())
 

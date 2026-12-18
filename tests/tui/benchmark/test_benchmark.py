@@ -95,7 +95,7 @@ def test_benchmark_borrows_only_selected_instance_and_returns_from_job(
             await pilot.press("j")
             await settle(app, pilot)
             assert app.screen.id == "job"
-            await pilot.press("escape")
+            await pilot.press("escape", "escape")
             await settle(app, pilot)
             assert app.screen.id == "benchmark"
             assert "One request" in rendered(app)

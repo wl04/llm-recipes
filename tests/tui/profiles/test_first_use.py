@@ -268,7 +268,7 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             await pilot.press("escape")
             await settle(pilot)
             assert app.screen.id == "job"
-            await pilot.press("escape")
+            await pilot.press("escape", "escape")
             await settle(pilot)
             assert len(app.screen_stack) == 1
             assert app.tabs.active == Workspace.PROFILES

@@ -53,6 +53,7 @@ class JobCommands:
     launches: tuple[Observations, Instances] | None = None
     performance: Performance | None = None
     run_here: Callable[[Job], Job] | None = None
+    check_access: Callable[[Job], Job] | None = None
     running_here: tuple[str, str] | None = None
     session_failure: tuple[Job, Problem] | None = None
     recovery: Recovery | None = None

@@ -74,7 +74,7 @@ def test_view_job_keeps_receipt_and_rechecks_origin_when_family_changes(
             await pilot.press("j")
             assert app.screen.id == "job"
             assert release.id in rendered(app)
-            await pilot.press("escape", "b")
+            await pilot.press("escape", "escape", "b")
             assert app.screen.id == "versions"
             assert "Family changed" in rendered(app)
             assert not run.effects

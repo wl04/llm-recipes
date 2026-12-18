@@ -9,7 +9,7 @@ from textual.pilot import Pilot
 from textual.widgets import OptionList
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import JobState, Workspace
+from llm_recipes.application.contracts import Job, JobState, Workspace
 from llm_recipes.application.runtimes.workspace import Family, RuntimeWorkspace
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Problem, Reason
@@ -22,6 +22,7 @@ from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import install
 from tests.runtimes.test_workspace import release_row, workspace
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, click_action, rendered
+from tests.tui.waits import wait_until
 
 
 @asynccontextmanager
@@ -199,7 +200,10 @@ def test_build_resumes_same_packaged_job_when_detached_access_fails(
 
     monkeypatch.setattr(bootstrap, "require_foreground_terminal", lambda: None)
     ui = LauncherApp(
-        backend, operations=backend.operations(spawn=spawn), run_here=backend.run_docker_job_here
+        backend,
+        operations=backend.operations(spawn=spawn),
+        run_here=backend.run_docker_job_here,
+        check_access=backend.check_docker_job_access,
     )
     ui.theme = "textual-light" if pointer else "textual-dark"
 
@@ -225,6 +229,13 @@ def test_build_resumes_same_packaged_job_when_detached_access_fails(
             assert not run.effects
             assert not backend.store.roots.data.joinpath("bundles").exists()
 
+            if pointer:
+                assert await pilot.click("#job-check_access")
+            else:
+                await pilot.press("k", "k")
+            await ui.workers.wait_for_complete()
+            assert backend.jobs.inspect_job(queued.id) == queued
+            assert not run.effects
             assert "Run in this session" in check_bar(ui)
             assert "--foreground" not in rendered(ui)
             if pointer:
@@ -246,6 +257,67 @@ def test_build_resumes_same_packaged_job_when_detached_access_fails(
             assert receipt.digest == queued.review.digest
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("size", "pointer"), [(PRINCIPAL[0], False), (PRINCIPAL[1], True)])
+def test_run_here_observes_the_normal_workers_claim_when_the_action_is_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], pointer: bool
+) -> None:
+    external = External(base=True)
+    backend = launcher(None, False, authority=tmp_path / "authority", run=external)
+    backend.store.initialize()
+    attempted: list[Job] = []
+
+    def run_here(job: Job) -> Job:
+        attempted.append(job)
+        return backend.run_docker_job_here(job)
+
+    monkeypatch.setattr(bootstrap, "require_foreground_terminal", lambda: None)
+    ui = LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        check_access=backend.check_docker_job_access,
+        run_here=run_here,
+        authenticate=lambda: pytest.fail("The stale Run action must not authenticate"),
+    )
+    # Keep the pre-claim Job in the view until the operator invokes Run.
+    monkeypatch.setattr(ui, "poll", lambda: None)
+
+    async def run() -> None:
+        async with asyncio.timeout(15), ui.run_test(size=size) as pilot:
+            await pilot.press("alt+3", "b", "enter")
+            await wait_until(pilot, lambda: "Approve build only" in rendered(ui), "build review")
+            screen = ui.screen
+            assert isinstance(screen, ReviewScreen)
+            assert screen.submission is not None
+            submission_id = screen.submission.id
+            assert await pilot.click("#review-build")
+            await wait_until(pilot, lambda: "View job" in rendered(ui), "admission")
+            await pilot.press("j", "k")
+            await wait_until(pilot, lambda: "Run in this session" in check_bar(ui), "access check")
+            (queued,) = backend.jobs.recent()
+            original = backend.jobs.inspect_submission(submission_id)
+            assert original is not None
+            assert original.job_id == queued.id
+            assert not external.effects
+
+            won = await asyncio.to_thread(backend.run_worker, queued.id, queued.revision)
+            assert won.state == JobState.SUCCEEDED
+            assert "Run in this session" in check_bar(ui)
+            if pointer:
+                assert await pilot.click("#job-run_here")
+            else:
+                await pilot.press("x")
+            await wait_until(pilot, lambda: "Succeeded" in rendered(ui), "normal worker result")
+
+            assert attempted == [queued]
+            assert backend.jobs.recent() == (won,)
+            assert external.effects == ["build"]
+            assert backend.jobs.inspect_submission(submission_id) == replace(
+                original, disposition="succeeded"
+            )
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)

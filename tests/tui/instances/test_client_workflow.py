@@ -45,12 +45,18 @@ def test_jobs_resume_same_pi_edit_when_detached_access_fails(
     assert refusal.value.reason == Reason.INTERACTIVE
     assert backend.jobs.inspect_job(key).state == JobState.QUEUED
     monkeypatch.setattr(bootstrap, "require_foreground_terminal", lambda: None)
-    ui = LauncherApp(backend, operations=backend.operations(), run_here=backend.run_docker_job_here)
+    ui = LauncherApp(
+        backend,
+        operations=backend.operations(),
+        run_here=backend.run_docker_job_here,
+        check_access=backend.check_docker_job_access,
+    )
 
     async def exercise() -> None:
         async with ui.run_test(size=(120, 30)) as pilot:
             await activate(pilot, False, "", "alt+5")
             await activate(pilot, False, "", "enter")
+            await activate(pilot, True, "#job-check_access")
             assert "Run in this session" in rendered(ui)
             assert "--foreground" not in rendered(ui)
             assert not path.exists()

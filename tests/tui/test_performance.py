@@ -92,7 +92,7 @@ def test_shell_opens_exact_report_from_borrowed_benchmark_job(
             assert "delay: 2 ms" in rendered(app)
             assert "Choose report" not in rendered(app)
             check_bar(app)
-            for expected in ("job", "benchmark"):
+            for expected in ("job", "review", "benchmark"):
                 await pilot.press("escape")
                 await settle(pilot)
                 assert app.screen.id == expected

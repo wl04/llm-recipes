@@ -5,12 +5,115 @@ from threading import Event
 
 import pytest
 
-from llm_recipes.application.contracts import Receipt, Request, Snapshot
+from llm_recipes.application.contracts import Job, JobState, Receipt, Request, Snapshot
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.reviews.test_review import Planner
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.waits import wait_until
+
+
+class ProgressPlanner(Planner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.detail: Job | Problem = Problem(Reason.UNAVAILABLE, "Cannot read job details")
+
+    def inspect_job(self, job_id: str) -> Job:
+        assert job_id == "exact-job"
+        if isinstance(self.detail, Problem):
+            raise self.detail
+        return self.detail
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("first_read_fails", [False, True])
+def test_progress_recovers_without_refresh_after_a_transient_read_failure(
+    size: tuple[int, int], first_read_fails: bool
+) -> None:
+    async def run() -> None:
+        planner = ProgressPlanner()
+        unavailable = Problem(Reason.UNAVAILABLE, "Temporary read failure")
+        planner.detail = (
+            unavailable if first_read_fails else Job("exact-job", planner.plan, JobState.RUNNING, 2)
+        )
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("down", "p", "tab", "enter")
+            if not first_read_fails:
+                await wait_until(pilot, lambda: "View job" in rendered(app), "verified progress")
+                planner.detail = unavailable
+            await wait_until(
+                pilot, lambda: "Temporary read failure" in rendered(app), "read failure"
+            )
+            assert "View job" not in rendered(app)
+
+            planner.detail = Job("exact-job", planner.plan, JobState.SUCCEEDED, 3)
+            await wait_until(pilot, lambda: "Succeeded" in rendered(app), "completed progress")
+            assert app.focused is app.screen.query_one("#review-back")
+            assert "View job" in rendered(app)
+            assert len(planner.approvals) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_follow_opens_only_retained_detail_and_returns_to_progress(size: tuple[int, int]) -> None:
+    async def run() -> None:
+        planner = ProgressPlanner()
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test(size=size) as pilot:
+            planner.release.clear()
+            try:
+                await pilot.press("down", "p", "tab", "enter")
+                assert await asyncio.to_thread(planner.started.wait, 2)
+                await pilot.press("enter", "enter")
+            finally:
+                planner.release.set()
+            await app.workers.wait_for_complete()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert planner.receipt is not None
+            assert len(planner.approvals) == 1
+            assert "Cannot read job details" in rendered(app)
+            assert "View job" not in rendered(app)
+            assert app.focused is app.screen.query_one("#review-back")
+
+            planner.detail = Job("exact-job", planner.plan, JobState.RUNNING, 2)
+            await pilot.press("r")
+            await app.workers.wait_for_complete()
+            assert "Running" in rendered(app)
+            assert "View job" in rendered(app)
+            assert app.focused is app.screen.query_one("#review-back")
+
+            if size[0] == 80:
+                await pilot.press("tab", "enter")
+            else:
+                assert await pilot.click("#review-job")
+            await app.workers.wait_for_complete()
+            assert app.screen.id == "job"
+            assert "exact-job" in rendered(app)
+            await pilot.press("escape")
+            await app.workers.wait_for_complete()
+            assert app.screen.id == "review"
+            assert app.focused is app.screen.query_one("#review-job")
+
+            planner.detail = Problem(Reason.MISSING, "No retained detail")
+            planner.receipt = replace(
+                planner.receipt, history_cleared=True, disposition="succeeded"
+            )
+            await pilot.press("r")
+            await app.workers.wait_for_complete()
+            assert "History cleared" in rendered(app)
+            assert "View job" not in rendered(app)
+            assert "Approve preparation" not in rendered(app)
+            await pilot.press("escape")
+            assert app.focused is app.table
+            assert app.table.selected == planner.current.rows[1]
+            assert len(planner.approvals) == 1
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("cleared", [False, True])
@@ -36,16 +139,50 @@ def test_check_submission_recovers_original_admission_after_lost_response(cleare
                 planner.receipt, history_cleared=cleared, disposition="failed"
             )
             await pilot.press("k")
+            status = "History cleared" if cleared else "Succeeded"
+            await wait_until(pilot, lambda: status in rendered(app), status)
 
             assert planner.checks == [submission, submission]
             assert len(planner.approvals) == 1
             screen = rendered(app)
             assert "exact-job" in screen
-            assert "failed" in screen
+            assert ("failed" if cleared else "Succeeded") in screen
             assert "Approve" not in screen
             assert ("View job" in screen) != cleared
             assert ("History cleared" in screen) == cleared
             check_bar(app)
+
+    asyncio.run(run())
+
+
+def test_check_submission_retains_store_and_key_while_receipt_read_is_pending() -> None:
+    checking, release = Event(), Event()
+
+    class PendingReceipt(Planner):
+        def inspect_submission(self, submission_id: str) -> Receipt | None:
+            checking.set()
+            assert release.wait(5)
+            return super().inspect_submission(submission_id)
+
+    async def run() -> None:
+        planner = PendingReceipt()
+        planner.lose = True
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("down", "p", "tab", "enter")
+            await app.workers.wait_for_complete()
+            assert planner.receipt is not None
+            try:
+                await pilot.press("k")
+                assert await asyncio.to_thread(checking.wait, 2)
+                screen = rendered(app)
+                assert "Checking submission" in screen
+                assert f"Store: {planner.receipt.store}" in screen
+                assert f"Submission: {planner.receipt.submission_id}" in screen
+                assert "Approve preparation" not in screen
+            finally:
+                release.set()
+            await wait_until(pilot, lambda: "Succeeded" in rendered(app), "recovered submission")
 
     asyncio.run(run())
 
@@ -150,7 +287,7 @@ def test_approve_prevents_replay_when_command_survives_resize_and_return() -> No
     asyncio.run(run())
 
 
-def test_check_refreshes_reopened_review_after_admission_is_refused(tmp_path: Path) -> None:
+def test_review_reloads_without_resubmitting_when_reopened_before_refusal(tmp_path: Path) -> None:
     class RefusingPlanner(Planner):
         def approve(self, review: Review, submission_id: str) -> Receipt | Review:
             self.approvals.append((review, submission_id))
@@ -172,14 +309,12 @@ def test_check_refreshes_reopened_review_after_admission_is_refused(tmp_path: Pa
             try:
                 assert await asyncio.to_thread(planner.started.wait, 2)
                 await pilot.press("escape", "p")
-                assert "Check submission" in rendered(app)
+                assert "Submitting…" in rendered(app)
             finally:
                 planner.release.set()
             async with asyncio.timeout(5):
                 await app.workers.wait_for_complete()
-            await pilot.press("k")
-            async with asyncio.timeout(5):
-                await app.workers.wait_for_complete()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert "Approve preparation" in rendered(app)
