@@ -3,7 +3,7 @@
 import argparse
 import sys
 from collections.abc import Callable
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Never
@@ -225,7 +225,6 @@ def parser() -> Parser:
 
 
 def _tui_backend(data: Path | None, offline: bool, authority: Path | None) -> Launcher | None:
-    from llm_recipes.application.contracts import DataOrigin
     from llm_recipes.bootstrap import launcher, storage_recovery
     from llm_recipes.tui.storage import StorageApp
 
@@ -267,25 +266,10 @@ def _tui_backend(data: Path | None, offline: bool, authority: Path | None) -> La
                 authority=recovery.authority,
             )
         try:
-            recovery.validate_handoff(handoff)
-            backend = launcher(
-                handoff.data if handoff.session_only else data,
-                offline,
-                authority=recovery.authority,
-            )
-            if (
-                backend.store.roots.data != handoff.data
-                or backend.store.identity() != handoff.store
-            ):
-                raise Problem(Reason.CHANGED, "Registered store changed before opening Profiles")
+            backend = launcher(data, offline, authority=recovery.authority)
+            return backend.with_recovered_storage(recovery, handoff)
         except Problem as error:
             chooser = StorageApp(None, None, None, recovery=recovery, blocked=error)
-        else:
-            return (
-                replace(backend, data_origin=DataOrigin.SESSION)
-                if handoff.session_only
-                else backend
-            )
 
 
 def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, object]:

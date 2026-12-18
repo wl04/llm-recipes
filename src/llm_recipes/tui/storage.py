@@ -232,7 +232,10 @@ class StorageApp(App[None], inherit_bindings=False):
             lines.append(finding.remedy or "Recheck the registered storage. Keep the state intact.")
         elif StorageDecision.SAVE in review.decisions:
             lines.append("Review saving this location without creating or moving a store.")
-        lines.extend((finding.expected, finding.observed))
+        if finding.expected:
+            lines.append(f"Supported: {finding.expected}")
+        if finding.observed:
+            lines.append(f"Observed: {finding.observed}")
         if result.effective.storage_paths is not None:
             lines.extend(storage_path_lines(result.effective.storage_paths))
         if self.recovery_proposed is not None:

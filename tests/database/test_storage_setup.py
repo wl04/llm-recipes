@@ -9,7 +9,7 @@ from unittest.mock import mock_open, patch
 
 import pytest
 
-from llm_recipes.application.contracts import StorageDecision, StoreStatus
+from llm_recipes.application.contracts import DataOrigin, StorageDecision, StoreStatus
 from llm_recipes.bootstrap import launcher, storage_recovery
 from llm_recipes.cli import main
 from llm_recipes.domain.contracts import Problem, Reason
@@ -447,9 +447,9 @@ def test_storage_recovery_preserves_matching_setting_when_publication_acknowledg
     assert report.review.decisions == (StorageDecision.CONTINUE,)
 
     handoff = recovery.resolve(report.review, StorageDecision.CONTINUE)
-    recovery.validate_handoff(handoff)
+    verified = recovery.verified_store(handoff, Roots.resolve(), DataOrigin.SETTINGS)
 
-    assert handoff.store == identity
+    assert verified.identity() == identity
     assert settings.stat().st_ino == before[0].st_ino
     assert settings.stat().st_mtime_ns == before[0].st_mtime_ns
     assert settings.read_bytes() == before[1]
@@ -494,6 +494,40 @@ def test_storage_recovery_refuses_publication_when_reviewed_evidence_changes(
         assert tomllib.loads(settings.read_text()) == {"data": str(other)}
     assert (store.registration.read_bytes(), store.path.read_bytes()) == before
     assert marker.read_bytes() == b"independent storage"
+
+
+@pytest.mark.parametrize("verification", [1, 2], ids=["before-staging", "before-publication"])
+def test_storage_recovery_refuses_replacement_configuration_during_store_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verification: int
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(tmp_path / "registered", True, authority=authority).store
+    store.initialize()
+    config = store.roots.config
+    config.mkdir(parents=True, mode=0o700)
+    recovery = storage_recovery(None, authority)
+    review = recovery.inspect(None).review
+    assert review is not None
+    previous = tmp_path / "old-config"
+    validate = Store._require_compatible_store
+    checks = 0
+
+    def replace_config(candidate: Store, store_id: str) -> int:
+        nonlocal checks
+        checks += 1
+        if checks == verification:
+            config.rename(previous)
+            config.mkdir(mode=0o700)
+        return validate(candidate, store_id)
+
+    monkeypatch.setattr(Store, "_require_compatible_store", replace_config)
+
+    with pytest.raises(Problem) as error:
+        recovery.resolve(review, StorageDecision.SAVE)
+
+    assert error.value.reason in {Reason.CHANGED, Reason.UNCERTAIN}
+    assert not list(config.iterdir())
+    assert not list(previous.iterdir())
 
 
 @pytest.mark.parametrize(

@@ -153,8 +153,6 @@ class StorageRecoveryPort(Protocol):
         self, review: StorageRecoveryReview, decision: StorageDecision
     ) -> StorageHandoff: ...
 
-    def validate_handoff(self, handoff: StorageHandoff) -> None: ...
-
 
 class JobState(StrEnum):
     QUEUED = "queued"

@@ -25,11 +25,13 @@ def evidence(finding: Finding) -> str:
         finding.detail,
     ]
     paths = finding.storage_paths
-    if paths is not None and (
+    path_lines = storage_path_lines(paths) if paths is not None else ()
+    mismatch = paths is not None and (
         paths.effective_data != paths.registered_data
         or paths.effective_database != paths.registered_database
-    ):
-        lines.extend(storage_path_lines(paths))
+    )
+    if mismatch:
+        lines.extend(path_lines)
     if finding.expected or finding.observed:
         lines.append(
             f"Expected: {finding.expected or 'unspecified'} / "
@@ -37,6 +39,8 @@ def evidence(finding: Finding) -> str:
         )
     if finding.remedy:
         lines.append(f"Remedy: {finding.remedy}")
+    if not mismatch:
+        lines.extend(path_lines)
     return "\n".join(map(plain, lines))
 
 

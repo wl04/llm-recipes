@@ -337,6 +337,52 @@ def test_tui_uses_only_the_verified_registered_location_for_this_session(
     assert not host.effects
 
 
+def test_tui_rechecks_instead_of_opening_profiles_when_override_appears_during_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: External
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(tmp_path / "registered", True, authority=authority).store
+    store.initialize()
+    settings = store.roots.config / "settings.toml"
+    override = tmp_path / "elsewhere"
+    content = f'data = "{override}"'
+    create_launcher = bootstrap.launcher
+    entering = False
+    visits = []
+
+    def launch(data: Path | None, offline: bool, *, authority: Path | None = None) -> Launcher:
+        if entering and not settings.exists():
+            settings.parent.mkdir(mode=0o700, parents=True)
+            settings.write_text(content)
+        return create_launcher(data, offline, authority=authority)
+
+    async def inspect(ui: App[None]) -> None:
+        nonlocal entering
+        assert isinstance(ui, StorageApp), "A conflicting file must block the session handoff"
+        visits.append("inspection")
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await pilot.press("ctrl+o")
+            await settle(pilot)
+            if entering:
+                assert "Correct the conflicting data path from settings.toml" in rendered(ui)
+                assert "Use for this session" not in rendered(ui)
+                await pilot.press("escape")
+            else:
+                assert "Use for this session" in rendered(ui)
+                await pilot.press("ctrl+u")
+                await ui.workers.wait_for_complete()
+                entering = True
+
+    monkeypatch.setattr(App, "run", lambda self: asyncio.run(inspect(self)))
+    monkeypatch.setattr(bootstrap, "launcher", launch)
+
+    assert main(["--offline", "tui"], authority=authority) == 0
+    assert visits == ["inspection", "inspection"]
+    assert settings.read_text() == content
+    assert not override.exists()
+    assert not host.effects
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_tui_leaves_settings_untouched_when_review_is_cancelled_after_resize(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: External, size: tuple[int, int]

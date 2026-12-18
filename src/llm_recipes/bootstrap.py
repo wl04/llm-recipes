@@ -25,6 +25,7 @@ from llm_recipes.application.contracts import (
     Row,
     Setting,
     Snapshot,
+    StorageHandoff,
     Workspace,
 )
 from llm_recipes.application.diagnostics import Check, Doctor
@@ -201,6 +202,14 @@ class Launcher:
 
     def storage_setup(self) -> StorageSetup:
         return StorageSetup(self.store)
+
+    def with_recovered_storage(
+        self, recovery: StorageRecovery, handoff: StorageHandoff
+    ) -> Launcher:
+        store = recovery.verified_store(handoff, self.store.roots, self.data_origin)
+        if not handoff.session_only:
+            return self
+        return replace(self, store=store, jobs=Jobs(store), data_origin=DataOrigin.SESSION)
 
     def materials(self, store: str, job_id: str = "") -> Materials:
         blobs = Blobs(self.store.roots.data, self.store.identity, store, self.fetch)

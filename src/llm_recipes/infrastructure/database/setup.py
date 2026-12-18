@@ -25,6 +25,9 @@ from llm_recipes.infrastructure.rename import exclusive
 
 from . import Store, _create_parents, _errors, _identity
 
+type SettingsAncestor = tuple[str, int, int]
+type SettingsStamp = tuple[SettingsAncestor, tuple[int, ...] | None]
+
 
 def _filesystem(device: int) -> str | None:
     """Mount labels are optional. Never expose a mount source or options."""
@@ -74,12 +77,15 @@ def _check_settings(store: Store) -> bool:
 
 @contextmanager
 def _save_settings(
-    store: Store, *, verify_registered: Callable[[], None] | None = None
+    store: Store,
+    *,
+    verify_registered: Callable[[], None] | None = None,
+    reviewed: SettingsStamp | None = None,
 ) -> Iterator[None]:
     """Keep publication and cleanup failures distinct from a refused initialization."""
     registered = False
     try:
-        with _stage_settings(store, before_publish=verify_registered):
+        with _stage_settings(store, before_publish=verify_registered, reviewed=reviewed):
             try:
                 yield
             except Problem as error:
@@ -103,25 +109,38 @@ def _save_settings(
 
 
 @contextmanager
-def _stage_settings(store: Store, *, before_publish: Callable[[], None] | None) -> Iterator[None]:
-    """Prepare a private file before claiming the store; publish only on success."""
-    if not _check_settings(store):
-        yield
-        directory = os.open(store.roots.config, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-        return
+def _stage_settings(
+    store: Store,
+    *,
+    before_publish: Callable[[], None] | None,
+    reviewed: SettingsStamp | None,
+) -> Iterator[None]:
+    """Prepare a private file and publish only to the verified directory."""
     config = store.roots.config
-    _create_parents(config)
-    config.mkdir(mode=0o700, exist_ok=True)
-    expected = _identity(config)
-    directory = os.open(config, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    settings = config / "settings.toml"
+    if reviewed is not None and _settings_stamp(settings) != reviewed:
+        raise Problem(Reason.CHANGED, "Configuration changed. Inspect storage again.")
+    publish = _check_settings(store)
+    if reviewed is not None and publish != (reviewed[1] is None):
+        raise Problem(Reason.CHANGED, "Settings changed. Inspect storage again.")
+    if not publish:
+        yield
+        if reviewed is not None and _settings_stamp(settings) != reviewed:
+            raise Problem(Reason.CHANGED, "Configuration changed. Inspect storage again.")
+    if reviewed is None:
+        if publish:
+            _create_parents(config)
+            config.mkdir(mode=0o700, exist_ok=True)
+        device, inode = _identity(config)
+        ancestor = (str(config), device, inode)
+    else:
+        ancestor = reviewed[0]
+    with _settings_directory(config, ancestor) as directory:
+        if not publish:
+            os.fsync(directory)
+            return
         info = os.fstat(directory)
-        if [info.st_dev, info.st_ino] != expected:
-            raise Problem(Reason.CHANGED, "Configuration directory changed")
+        expected = [info.st_dev, info.st_ino]
         name = f".settings-{uuid4().hex}"
         fd = os.open(name, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600, dir_fd=directory)
         try:
@@ -130,15 +149,53 @@ def _stage_settings(store: Store, *, before_publish: Callable[[], None] | None) 
                 output.flush()
                 os.fsync(output.fileno())
             yield
-            if _identity(config) != expected:
-                raise Problem(Reason.CHANGED, "Configuration directory changed")
             if before_publish is not None:
                 before_publish()
+            _require_settings_ancestor(ancestor)
+            if _identity(config) != expected:
+                raise Problem(Reason.CHANGED, "Configuration directory changed")
             exclusive(directory, name, "settings.toml")
             os.fsync(directory)
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(name, dir_fd=directory)
+
+
+def _require_settings_ancestor(ancestor: SettingsAncestor) -> None:
+    name, device, inode = ancestor
+    try:
+        current = _identity(Path(name))
+    except FileNotFoundError as exc:
+        raise Problem(Reason.CHANGED, "Configuration directory disappeared") from exc
+    if current != [device, inode]:
+        raise Problem(Reason.CHANGED, "Configuration directory changed")
+
+
+@contextmanager
+def _settings_directory(config: Path, ancestor: SettingsAncestor) -> Iterator[int]:
+    """Use the reviewed directory, or create missing children below its open ancestor."""
+    name, device, inode = ancestor
+    path = Path(name)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path, flags)
+    try:
+        info = os.fstat(directory)
+        if (info.st_dev, info.st_ino) != (device, inode):
+            raise Problem(Reason.CHANGED, "Configuration directory changed")
+        _require_settings_ancestor(ancestor)
+        for part in config.relative_to(path).parts:
+            try:
+                os.mkdir(part, mode=0o700, dir_fd=directory)
+            except FileExistsError as exc:
+                raise Problem(Reason.CHANGED, "Configuration directory appeared") from exc
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+            path /= part
+            info = os.fstat(directory)
+            if _identity(path) != [info.st_dev, info.st_ino]:
+                raise Problem(Reason.CHANGED, "Configuration directory changed")
+        yield directory
     finally:
         os.close(directory)
 
@@ -201,15 +258,21 @@ def _verify_registered(store: Store, record: dict[str, object]) -> str:
     return store_id
 
 
-def _complete_settings(store: Store, directory: int, record: dict[str, object]) -> None:
+def _complete_settings(
+    store: Store,
+    directory: int,
+    record: dict[str, object],
+    *,
+    reviewed: SettingsStamp | None = None,
+) -> None:
     def verify() -> None:
         _verify_registered(store, record)
 
-    with _save_settings(store, verify_registered=verify):
+    with _save_settings(store, verify_registered=verify, reviewed=reviewed):
         store._sync_registration(directory, record)
 
 
-def _settings_stamp(settings: Path) -> tuple[tuple[str, int, int], tuple[int, ...] | None]:
+def _settings_stamp(settings: Path) -> SettingsStamp:
     for parent in settings.parents:
         try:
             device, inode = _identity(parent)
@@ -229,7 +292,7 @@ def _settings_stamp(settings: Path) -> tuple[tuple[str, int, int], tuple[int, ..
 
 def _review_recovery(
     selection: RootSelection, store: Store, record: dict[str, object], proposed: Path | None
-) -> StorageRecoveryReview:
+) -> tuple[StorageRecoveryReview, SettingsStamp]:
     roots = selection.roots
     if selection.problem is not None:
         raise selection.problem
@@ -260,7 +323,7 @@ def _review_recovery(
     elif not choices:
         choices.append(StorageDecision.CONTINUE)
     revision = digest((record, selection.origin, str(roots.data), str(roots.cache), stamp))
-    return StorageRecoveryReview(data, settings, proposed, revision, tuple(choices))
+    return StorageRecoveryReview(data, settings, proposed, revision, tuple(choices)), stamp
 
 
 @dataclass(frozen=True)
@@ -292,7 +355,7 @@ class StorageRecovery:
             with candidate._guard(False):
                 record = candidate._registration_record()
                 _verify_registered(candidate, record)
-                review = _review_recovery(selection, candidate, record, proposed)
+                review, _ = _review_recovery(selection, candidate, record, proposed)
         except Problem as error:
             return StorageRecoveryReport(effective, registered, blocker=error.detail)
         return StorageRecoveryReport(effective, registered, review)
@@ -304,7 +367,7 @@ class StorageRecovery:
             # Re-read resolution and settings while holding authority admission.
             current = Roots.inspect(self.argument)
             record = store._registration_record()
-            verified = _review_recovery(current, store, record, review.proposed)
+            verified, stamp = _review_recovery(current, store, record, review.proposed)
             if verified != review or decision not in verified.decisions:
                 raise Problem(Reason.CHANGED, "Storage or settings changed. Inspect storage again.")
             store_id = _verify_registered(store, record)
@@ -313,15 +376,19 @@ class StorageRecovery:
                 and review.proposed is not None
                 and configured_data(store.roots.config) == store.roots.data
             ):
-                _complete_settings(store, fd, record)
+                _complete_settings(store, fd, record, reviewed=stamp)
             return StorageHandoff(
                 store.roots.data, store_id, digest(record), decision == StorageDecision.SESSION
             )
 
-    def validate_handoff(self, handoff: StorageHandoff) -> None:
+    def verified_store(
+        self, handoff: StorageHandoff, configured: Roots, origin: DataOrigin
+    ) -> Store:
         selection = Roots.inspect(self.argument)
         if selection.problem is not None:
             raise selection.problem
+        if selection.roots != configured or selection.origin != origin:
+            raise Problem(Reason.CHANGED, "Data selection changed. Inspect storage again.")
         if handoff.session_only:
             allowed = (
                 selection.origin == DataOrigin.DEFAULT and selection.roots.data != handoff.data
@@ -338,3 +405,6 @@ class StorageRecovery:
                 or _verify_registered(store, record) != handoff.store
             ):
                 raise Problem(Reason.CHANGED, "Store changed. Inspect storage again.")
+            if Roots.inspect(self.argument) != selection:
+                raise Problem(Reason.CHANGED, "Data selection changed. Inspect storage again.")
+        return store

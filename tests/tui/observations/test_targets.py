@@ -9,7 +9,7 @@ from textual.pilot import Pilot
 from textual.widgets import OptionList
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import GPU
+from llm_recipes.application.contracts import GPU, DataOrigin
 from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
@@ -150,6 +150,32 @@ def test_store_diagnostics_shows_read_only_path_evidence_when_data_differs(
     assert not store.path.exists()
     assert not effective.exists()
     assert store.registration.read_bytes() == registration
+
+
+def test_store_diagnostics_shows_session_origin_when_paths_match(tmp_path: Path) -> None:
+    run = External()
+    backend = bootstrap.launcher(
+        tmp_path / "registered", True, authority=tmp_path / "fixed", run=run
+    )
+    backend.store.initialize()
+    app = LauncherApp(replace(backend, data_origin=DataOrigin.SESSION))
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("ctrl+p")
+            menu = app.screen.query_one(OptionList)
+            menu.highlighted = menu.get_option_index("shell.diagnostics")
+            await pilot.press("enter")
+            await settle(pilot)
+            text = rendered(app)
+            assert "Registration: registered" in text
+            assert "Effective data (this session):" in text
+            await pilot.press("escape")
+
+    asyncio.run(exercise())
+
+    assert not run.effects
 
 
 @pytest.mark.integration
