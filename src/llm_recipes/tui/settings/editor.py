@@ -189,14 +189,17 @@ class SettingsEditor(ModalScreen[Options]):
         else:
             self.set_focus(self.query_one("#settings-apply", Button))
 
+    @property
+    def has_changes(self) -> bool:
+        try:
+            return any(not same(field.value(), field.initial) for field in self.fields.values())
+        except Problem:
+            return True
+
     def action_back(self) -> None:
         if not self.active:
             return
-        try:
-            dirty = any(not same(field.value(), field.initial) for field in self.fields.values())
-        except Problem:
-            dirty = True
-        if dirty:
+        if self.has_changes:
             self.discard.display = True
             self.status.update("Unsaved changes. Keep editing or discard edits.")
         else:

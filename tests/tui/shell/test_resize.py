@@ -1,7 +1,81 @@
 import asyncio
+from threading import Event
 
+from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.shell.test_shell import Catalog, check_bar, rendered
+
+
+def test_quit_rechecks_jobs_when_resized_during_compact_inspection() -> None:
+    started, release = Event(), Event()
+
+    class DelayedJobs(Catalog):
+        def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+            if scope == Workspace.JOBS:
+                started.set()
+                assert release.wait(5)
+            return super().observe(scope, subject)
+
+    async def run() -> None:
+        app = LauncherApp(DelayedJobs())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.resize_terminal(60, 20)
+            try:
+                await pilot.press("ctrl+q")
+                assert await asyncio.to_thread(started.wait, 2)
+
+                await pilot.resize_terminal(59, 20)
+            finally:
+                release.set()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Beta" in check_bar(app)
+            assert app.screen.query_one("#quit-confirm").display
+            assert app.focused is app.screen.query_one("#quit-back")
+            await pilot.resize_terminal(39, 12)
+            assert app.screen.id == "guard"
+            assert app.is_running
+
+    asyncio.run(run())
+
+
+def test_quit_withholds_confirmation_when_all_effects_do_not_fit() -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        catalog.rows = (Row("job1", "1", "界" * 100, "running"),)
+        app = LauncherApp(catalog)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.resize_terminal(40, 12)
+            await pilot.press("ctrl+q")
+            await app.workers.wait_for_complete()
+
+            assert "Resize to quit safely" in check_bar(app)
+            assert not app.screen.query_one("#quit-confirm").display
+            await pilot.resize_terminal(120, 30)
+            assert len(app.screen_stack) == 1
+            assert app.is_running
+
+    asyncio.run(run())
+
+
+def test_guard_prioritizes_resize_instructions_when_only_one_line_fits() -> None:
+    async def run() -> None:
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.resize_terminal(33, 1)
+            await pilot.press("ctrl+q")
+
+            assert app.screen.id == "guard"
+            assert "Resize to 80\u00d724" in rendered(app)
+            await pilot.resize_terminal(40, 11)
+            await pilot.press("ctrl+q")
+            assert "Resize to quit safely" in rendered(app)
+            assert app.screen.id == "guard"
+
+    asyncio.run(run())
 
 
 def test_quit_keeps_safe_confirmation_when_guard_covers_existing_quit() -> None:
@@ -13,6 +87,7 @@ def test_quit_keeps_safe_confirmation_when_guard_covers_existing_quit() -> None:
             await pilot.resize_terminal(60, 20)
             await pilot.press("ctrl+q")
 
+            assert app.screen is original
             assert app.focused is app.screen.query_one("#quit-back")
             check_bar(app)
             await pilot.resize_terminal(80, 24)

@@ -72,6 +72,31 @@ def test_apply_validates_whole_draft_before_returning_only_explicit_edits(
     asyncio.run(run())
 
 
+def test_quit_warns_about_unapplied_settings_when_the_editor_is_covered() -> None:
+    async def run() -> None:
+        results: list[Options | None] = []
+        editor = SettingsEditor((CONTEXT,), (), lambda _: None)
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(editor, results.append)
+            field = editor.query_one(Input)
+            field.value = "12"
+            await pilot.resize_terminal(60, 20)
+
+            await pilot.press("ctrl+q")
+            await app.workers.wait_for_complete()
+
+            assert "Unsaved settings" in rendered(app)
+            assert "No unsaved changes" not in rendered(app)
+            await pilot.press("escape")
+            await pilot.resize_terminal(80, 24)
+            assert app.screen is editor
+            assert field.value == "12"
+            assert not results
+
+    asyncio.run(run())
+
+
 def test_apply_requires_release_increment_before_submitting_numeric_edits() -> None:
     async def run() -> None:
         results: list[Options | None] = []

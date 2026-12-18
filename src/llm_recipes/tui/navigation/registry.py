@@ -54,6 +54,7 @@ class Context:
     build: bool = False
     instance_rows: bool = False
     quit_blocked: bool = False
+    inline_actions: tuple[str, ...] = ()
     recovery_view: bool = False
 
 
@@ -344,7 +345,15 @@ WORKSPACE_ACTIONS = (
     _form("portable", "open", "Open draft", "ctrl+s", "editor", primary=True),
     _form("duplicate", "confirm", "Duplicate", "ctrl+s", primary=True),
     _form("remove", "confirm", "Remove profile", "ctrl+s", primary=True),
-    _entry("import_gguf", "Import Model", "alt+i", "import_gguf", Workspace.MODELS, primary=True),
+    _entry(
+        "import_gguf",
+        "Import Model",
+        "alt+i",
+        "import_gguf",
+        Workspace.MODELS,
+        Workspace.PROFILES,
+        primary=True,
+    ),
     _entry("acquire", "Download…", "w", "discover", Workspace.MODELS),
     _entry("variants", "Variants…", "f", "artifacts", Workspace.MODELS, row=True),
     _entry("rename", "Rename…", "ctrl+u", "rename", Workspace.MODELS, row=True),
@@ -542,6 +551,8 @@ ACTIONS = (
     _open("diagnostics", "Diagnostics", "d", Placement.SECONDARY),
     _open("more", "More…", "m", Placement.MORE),
     _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW),
+    _open("quit", "Quit…", "ctrl+q", Placement.HELP, "editor"),
+    _open("quit", "Quit…", "ctrl+q", Placement.HELP, "import_gguf"),
     _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT),
     _refresh("shell"),
     Action("logs.pause", "logs", "Pause", "p", Placement.PRIMARY, "reader state", command="pause"),
@@ -775,6 +786,8 @@ def _destination(item: Action) -> Action:
     allowed = {
         **dict.fromkeys(INSPECTIONS, ("help",)),
         "shell": SHELL_DIALOGS,
+        "editor": ("help", "quit"),
+        "import_gguf": ("help", "quit"),
         "job": ("help", *DECISIONS),
         "review": ("help", "job"),
     }

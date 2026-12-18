@@ -24,8 +24,10 @@ def summary(table: InventoryTable) -> tuple[Text, str, str]:
                     body.append("Active verification or benchmarking prevents stop.")
                 body.append(plain(f"Image: {facts.get('image', 'unknown')}"))
             else:
-                body.append(plain(f"{row.label} / {row.state} / {row.summary}"))
-            body.extend(f"{plain(key)}: {plain(value)}" for key, value in row.details)
+                body.extend((plain(row.label), plain(row.state), plain(row.summary)))
+            body.extend(
+                f"{plain(key)}: {plain(value)}" for key, value in row.details if key != "settings"
+            )
         if snapshot.problem:
             tone = "failed"
         elif snapshot.blockers:
@@ -44,4 +46,9 @@ def summary(table: InventoryTable) -> tuple[Text, str, str]:
             message = f"Offline / {message}"
     if table.filter_text:
         message += f" / Filter: {plain(table.filter_text)}"
-    return Text("\n".join(body)), message, tone
+    content = Text("\n".join(body))
+    if row and not table.reason and snapshot and not snapshot.blockers:
+        content.stylize("bold", 0, len(body[0]))
+    if row and not table.has_focus and not table.reason:
+        content = Text.assemble(("Selected  ", "bold"), content)
+    return content, message, tone

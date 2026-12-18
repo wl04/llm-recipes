@@ -9,9 +9,19 @@ from typing import ClassVar
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.widget import Widget
-from textual.widgets import Button, DataTable, Input, Static, TabbedContent, TabPane
+from textual.widgets import (
+    Button,
+    DataTable,
+    Input,
+    OptionList,
+    Static,
+    TabbedContent,
+    TabPane,
+    Tabs,
+)
+from textual.widgets.option_list import Option
 
 from llm_recipes.application.benchmarking.workspace import Performance
 from llm_recipes.application.contracts import (
@@ -30,23 +40,27 @@ from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
-from llm_recipes.tui.components.inventory import InventoryTable, Target, details
+from llm_recipes.tui.components.inventory import InventoryTable, Target, details, plain
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.components.summary import summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
 from llm_recipes.tui.navigation.dialogs import (
     Dialog,
+    QuitRequested,
     ResizeGuard,
     Result,
+    confirmation_blocked,
     help_options,
     option,
     undersized,
 )
+from llm_recipes.tui.navigation.quit import QuitDialog
 from llm_recipes.tui.navigation.registry import Action, Context, Placement, lookup, owned, validate
 from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.inventory import Selection
 from llm_recipes.tui.observations.reads import Reads, active_inventory, explain
 from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.settings.editor import SettingsEditor
 from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
 from llm_recipes.tui.workspaces.jobs.browser import JobBrowser, Mode, Page, Query
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
@@ -58,15 +72,20 @@ from llm_recipes.tui.workspaces.resources import Resources
 WIDTHS = [(0, "-compact"), (120, "-wide")]
 HEIGHTS = [(0, "-short"), (26, "-tall")]
 
+STARTERS = (
+    ("shell.runtimes", "Packaged runtimes", "No model required"),
+    ("shell.import_gguf", "Import Model", "Local files or folder"),
+    ("shell.new", "New profile", "Choose a model and runtime"),
+    ("shell.import", "Import profile", "Open a saved draft"),
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Origin:
     source: Workspace
     target: Target | None
-    filter_text: str
     scroll: float
     focus: Widget | None
-    destination: str
 
 
 class LauncherApp(App[None], inherit_bindings=False):
@@ -78,7 +97,7 @@ class LauncherApp(App[None], inherit_bindings=False):
     VERTICAL_BREAKPOINTS: list[tuple[int, str]] | None = HEIGHTS
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding(item.binding, f"invoke('{item.id}')", item.label, show=False)
-        for item in owned("shell")
+        for item in (*owned("shell"), lookup("filter.back"))
         if item.binding and item.binding != "enter"
     ]
 
@@ -125,20 +144,38 @@ class LauncherApp(App[None], inherit_bindings=False):
         )
         self.tabs = TabbedContent(initial="profiles")
         self.tables = {scope: InventoryTable(scope) for scope in Workspace}
+        self.filters = {
+            scope: Input(placeholder=f"Filter {scope.title()}", classes="workspace-filter")
+            for scope in Workspace
+        }
+        self.filter_origin: Widget | None = None
+        self.first_use = OptionList(
+            *(
+                Option(Text.assemble((f"{label:<22}", "bold"), hint), id=identifier)
+                for identifier, label, hint in STARTERS
+            ),
+            id="first-use",
+        )
+        self.first_use.display = False
         self.job_browser = JobBrowser(recovery) if recovery and self.commands else None
         self.recent_job_focus: Widget | None = None
         self.summaries = {scope: Static() for scope in Workspace}
-        self.bar = ActionBar("shell")
+        self.bar = ActionBar("shell", "filter")
         self.first_read = True
 
     def compose(self) -> ComposeResult:
         with self.tabs:
             for scope in Workspace:
                 with TabPane(lookup(f"shell.{scope}").label, id=scope):
-                    yield self.tables[scope]
-                    if scope == Workspace.JOBS and self.job_browser:
-                        yield self.job_browser.field
-                        yield self.job_browser.table
+                    with Vertical(classes="inventory"):
+                        self.filters[scope].display = False
+                        yield self.filters[scope]
+                        if scope == Workspace.PROFILES:
+                            yield self.first_use
+                        yield self.tables[scope]
+                        if scope == Workspace.JOBS and self.job_browser:
+                            yield self.job_browser.field
+                            yield self.job_browser.table
                     with VerticalScroll(classes="summary"):
                         yield self.summaries[scope]
         yield self.bar
@@ -148,6 +185,54 @@ class LauncherApp(App[None], inherit_bindings=False):
 
     def session_job_active(self) -> bool:
         return self.commands is not None and self.commands.running_here is not None
+
+    def unsaved_edits(self) -> tuple[str, ...]:
+        edits = []
+        table = self.table
+        field = self.filters[table.scope]
+        if field.display and field.value != table.filter_text:
+            edits.append("The filter edit will be lost.")
+        for screen in self.screen_stack:
+            if isinstance(screen, Dialog) and (warning := screen.exit_warning):
+                edits.append(warning)
+            elif isinstance(screen, SettingsEditor) and screen.has_changes:
+                edits.append("Unsaved settings will be lost.")
+        return tuple(edits)
+
+    def on_quit_requested(self, event: QuitRequested) -> None:
+        if event.origin is not self.screen:
+            return
+        if isinstance(event.origin, ResizeGuard) and isinstance(self.screen_stack[-2], QuitDialog):
+            event.origin.dismiss()
+            self.screen_stack[-1].call_after_refresh(self.resume_quit)
+            return
+        self.request_quit()
+
+    def resume_quit(self) -> None:
+        if isinstance(self.screen, QuitDialog):
+            self.screen.review()
+
+    def request_quit(self) -> None:
+        self.reads.stop()
+        snapshot = self.table.snapshot
+        origin = self.screen
+        prompt = QuitDialog(
+            compact=isinstance(origin, ResizeGuard),
+            reads=self.reads,
+            edits=self.unsaved_edits,
+            store=snapshot.store if snapshot else "",
+            jobs=lambda: self.observations.observe(Workspace.JOBS),
+            blocked=self.session_job_active,
+        )
+
+        def back(_: Result | None) -> None:
+            if self.screen is origin and not undersized(self.size):
+                if isinstance(origin, Inspection):
+                    origin.reload()
+                else:
+                    self.refresh_inventory()
+
+        self.push_screen(prompt, back)
 
     def on_unmount(self) -> None:
         self.reads.close()
@@ -179,6 +264,8 @@ class LauncherApp(App[None], inherit_bindings=False):
     def context(self) -> Context:
         if len(self.screen_stack) != 1 or undersized(self.size):
             return Context("covered")
+        if self.filters[self.table.scope].display:
+            return Context("filter")
         return self.inventory_context()
 
     def inventory_context(self) -> Context:
@@ -194,6 +281,7 @@ class LauncherApp(App[None], inherit_bindings=False):
             and row
             else ()
         )
+        starting = table.scope == Workspace.PROFILES and self.first_use.display
         instances = self.instances if table.scope == Workspace.INSTANCES else None
         browser = self.browsing_jobs
         modes: tuple[str, ...] = ()
@@ -217,11 +305,12 @@ class LauncherApp(App[None], inherit_bindings=False):
                 else table.scope == Workspace.JOBS and self.commands is not None
             ),
             recovery_view=browser is not None,
+            inline_actions=tuple(key for key, _, _ in STARTERS) if starting else (),
             instance_rows=instances is not None,
             actions=(
                 instances.actions(table)
                 if instances
-                else self.resources.actions(table)
+                else self.resources.actions(table, starting=starting)
                 if self.resources
                 else ()
             )
@@ -238,9 +327,14 @@ class LauncherApp(App[None], inherit_bindings=False):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "invoke":
-            if isinstance(self.focused, Input) and parameters[0] != "shell.job_recent":
+            item = lookup(str(parameters[0]))
+            if (
+                isinstance(self.focused, Input)
+                and item.owner != "filter"
+                and item.id != "shell.job_recent"
+            ):
                 return False
-            return lookup(str(parameters[0])).availability(self.context)
+            return item.availability(self.context)
         return super().check_action(action, parameters)
 
     def on_resize(self) -> None:
@@ -248,14 +342,21 @@ class LauncherApp(App[None], inherit_bindings=False):
 
     def check_size(self) -> None:
         if undersized(self.size):
-            self.reads.stop()
-            if not any(isinstance(screen, ResizeGuard) for screen in self.screen_stack):
-                self.push_screen(ResizeGuard(quit_blocked=self.session_job_active))
+            if isinstance(self.screen, QuitDialog) and self.screen.compact:
+                if confirmation_blocked(self.size):
+                    self.reads.stop()
+                    self.screen.dismiss()
+            elif not any(isinstance(screen, ResizeGuard) for screen in self.screen_stack):
+                self.reads.stop()
+                self.push_screen(ResizeGuard())
             return
-        if isinstance(self.screen, Dialog) and self.screen.compact_quit:
+        if isinstance(self.screen, QuitDialog) and self.screen.compact:
+            self.reads.stop()
             self.screen.dismiss()
         if isinstance(self.screen, ResizeGuard):
             self.screen.dismiss()
+            if isinstance(self.screen, QuitDialog):
+                self.resume_quit()
             if isinstance(self.screen, Inspection):
                 self.screen.reload()
             elif self.context.owner == "shell" or self.screen.id == "details":
@@ -264,6 +365,13 @@ class LauncherApp(App[None], inherit_bindings=False):
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         if event.pane.id == self.tabs.active and self.context.owner == "shell":
             self.refresh_inventory()
+
+    def focus_inventory(self) -> None:
+        table = self.table
+        if table.scope == Workspace.PROFILES and self.first_use.display:
+            self.set_focus(self.first_use)
+        else:
+            self.set_focus(table)
 
     def refresh_inventory(self, *, manual: bool = False, background: bool = False) -> None:
         if browser := self.browsing_jobs:
@@ -307,6 +415,10 @@ class LauncherApp(App[None], inherit_bindings=False):
                 (selection.failure(result), None) if isinstance(result, Problem) else result
             )
             table.observe(snapshot)
+            if table.scope == Workspace.PROFILES:
+                show_choices = self.welcome is not None and not table.filter_text
+                self.first_use.display = show_choices
+                table.display = not show_choices
             if self.locate and not snapshot.problem and snapshot.fresh:
                 target, self.locate = self.locate, None
                 if snapshot.store == target.store:
@@ -317,8 +429,13 @@ class LauncherApp(App[None], inherit_bindings=False):
             self.present()
             if self.context.owner == "shell":
                 self.reads.schedule(active_inventory(snapshot))
-                if self.first_read or self.focused is None:
-                    self.set_focus(table)
+                if (
+                    self.first_read
+                    or self.focused is None
+                    or (focus is table and not table.display)
+                    or (focus is self.first_use and not self.first_use.display)
+                ):
+                    self.focus_inventory()
                 elif (
                     isinstance(focus, ActionButton)
                     and not focus.disabled
@@ -334,6 +451,10 @@ class LauncherApp(App[None], inherit_bindings=False):
         if event.data_table is self.table:
             self.present()
 
+    def on_descendant_focus(self) -> None:
+        if self.context.owner == "shell" and self.table.selected:
+            self.present()
+
     def present(self) -> None:
         table = self.table
         body, message, tone = summary(table)
@@ -341,14 +462,38 @@ class LauncherApp(App[None], inherit_bindings=False):
             body, message, tone = browser.summary()
             if browser.origin and browser.origin.offline:
                 message = f"Offline / {message}"
-        if self.welcome and table.scope == Workspace.PROFILES and not table.loading:
-            body = Text(introductory(self.welcome))
+        if self.welcome and table.scope == Workspace.PROFILES and self.first_use.display:
+            body = Text.assemble(("Empty library\n\n", "bold"), introductory(self.welcome))
+            if not table.loading:
+                if self.welcome.blockers:
+                    message, tone = plain(self.welcome.blockers[0]), "warning"
+                else:
+                    message = "Storage verified. Use the arrow keys, then Enter to choose."
+                if table.snapshot and table.snapshot.offline:
+                    message = f"Offline / {message}"
+        if self.filters[table.scope].display:
+            self.bar.present(Context("filter"), "Clear the field to see all rows. Esc: Back")
+            return
         self.summaries[table.scope].update(body)
         self.bar.present(self.inventory_context(), message, tone)
         if isinstance(self.screen, Dialog) and self.screen.view == "details":
             row = table.selected
             self.screen.body.update(Text(table.reason or (details(row) if row else "")))
         self.refresh_bindings()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option_list is not self.first_use:
+            return
+        event.stop()
+        if (
+            self.context.owner == "shell"
+            and self.table.scope == Workspace.PROFILES
+            and self.first_use.display
+            and self.welcome
+            and not self.table.loading
+            and event.option_id
+        ):
+            self.action_invoke(event.option_id)
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         row = self.table.selected
@@ -362,7 +507,41 @@ class LauncherApp(App[None], inherit_bindings=False):
                     self.action_invoke(item.id)
                     return
 
+    def edit_filter(self) -> None:
+        self.reads.stop()
+        table = self.table
+        field = self.filters[table.scope]
+        self.filter_origin = self.focused
+        field.value = table.filter_text
+        field.display = True
+        self.set_focus(field)
+        self.tabs.query_one(Tabs).disabled = True
+        table.disabled = True
+        self.first_use.disabled = True
+        self.present()
+
+    def finish_filter(self, *, apply: bool) -> None:
+        table = self.table
+        field = self.filters[table.scope]
+        if apply:
+            table.filter_text = field.value
+        field.display = False
+        self.tabs.query_one(Tabs).disabled = False
+        table.disabled = False
+        self.first_use.disabled = False
+        origin, self.filter_origin = self.filter_origin, None
+        self.present()
+        if not apply and origin and origin.display and not origin.disabled:
+            self.set_focus(origin)
+        else:
+            self.focus_inventory()
+        self.refresh_inventory()
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input is self.filters[self.table.scope]:
+            event.stop()
+            self.action_invoke("filter.apply")
+            return
         if (browser := self.browsing_jobs) and event.input is browser.field:
             if self.context.owner == "shell" and "job_query" in browser.actions():
                 self.submit_job_query(browser)
@@ -383,9 +562,15 @@ class LauncherApp(App[None], inherit_bindings=False):
         if self.check_action("invoke", (identifier,)) is not True:
             return
         item = lookup(identifier)
-        if item.placement == Placement.TAB:
+        if item.owner == "filter":
+            self.finish_filter(apply=item.command == "apply")
+        elif item.destination == "quit":
+            self.request_quit()
+        elif item.destination == "filter":
+            self.edit_filter()
+        elif item.placement == Placement.TAB:
             if self.tabs.active == item.destination:
-                self.table.focus()
+                self.focus_inventory()
                 self.refresh_inventory()
             else:
                 self.set_focus(None)
@@ -556,10 +741,8 @@ class LauncherApp(App[None], inherit_bindings=False):
         origin = Origin(
             table.scope,
             table.target,
-            table.filter_text,
             table.scroll_y,
             self.focused,
-            item.destination,
         )
         self.reads.stop()
         dialog: Dialog | None
@@ -589,7 +772,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                 receipt=receipt,
             )
         elif item.scopes and self.resources and table.scope != Workspace.INSTANCES:
-            dialog = self.resources.dialog(item, table)
+            dialog = self.resources.dialog(item, table, starting=self.first_use.display)
             if not dialog:
                 self.refresh_inventory()
                 return
@@ -628,12 +811,8 @@ class LauncherApp(App[None], inherit_bindings=False):
         elif item.destination == "help":
             dialog = Dialog("help", choices=help_options(self.context))
         else:
-            text = (
-                details(table.selected)
-                if item.requires_row and table.selected
-                else table.filter_text
-            )
-            dialog = Dialog(item.destination, text=text, quit_blocked=self.session_job_active)
+            text = details(table.selected) if item.requires_row and table.selected else ""
+            dialog = Dialog(item.destination, text=text)
         self.push_screen(dialog, lambda result: self.restore(origin, result))
 
     def choose_build(
@@ -692,6 +871,4 @@ class LauncherApp(App[None], inherit_bindings=False):
             if not result.action.requires_row or origin.target == table.target:
                 self.action_invoke(result.action.id)
             return
-        if origin.destination == "filter":
-            table.filter_text = result.value if result else origin.filter_text
         self.refresh_inventory()

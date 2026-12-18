@@ -408,10 +408,16 @@ class Editor(Inspection[Choices]):
         self.overrides = values
         self.context_input.value = str(dict(values).get("context", ""))
 
+    @property
+    def exit_warning(self) -> str:
+        if self.initial and self.initial != self.fingerprint():
+            return "Unsaved profile edits will be lost."
+        return ""
+
     def dispatch(self, item: Action) -> None:
         if not self.active or self.pending or not item.availability(self.context):
             return
-        if item.command == "back" and self.initial and self.initial != self.fingerprint():
+        if item.command == "back" and self.exit_warning:
             self.reads.stop()
             self.confirming = "discard"
             self.present(

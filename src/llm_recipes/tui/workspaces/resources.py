@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from llm_recipes.application.contracts import Snapshot
+from llm_recipes.application.contracts import Snapshot, Workspace
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
@@ -33,7 +33,7 @@ class Resources:
     runtimes: RuntimeWorkspace
     cleanup: Inventory | None = None
 
-    def actions(self, table: InventoryTable) -> tuple[str, ...]:
+    def actions(self, table: InventoryTable, *, starting: bool = False) -> tuple[str, ...]:
         snapshot = table.snapshot
         if (
             table.loading
@@ -50,6 +50,11 @@ class Resources:
             action.id.removeprefix("shell.")
             for action in WORKSPACE_ACTIONS
             if table.scope in action.scopes
+            and not (
+                action.id == "shell.import_gguf"
+                and table.scope == Workspace.PROFILES
+                and (not starting or snapshot.rows)
+            )
             and (
                 action.destination not in ("benchmark", "results")
                 or (service and service.store == snapshot.store)
@@ -72,10 +77,12 @@ class Resources:
             return ImportModel(self.reads, self.commands, self.profiles.materials.models, snapshot)
         return Discover(self.reads, self.commands, self.profiles.materials.models, snapshot)
 
-    def dialog(self, item: Action, table: InventoryTable) -> Dialog | None:
+    def dialog(
+        self, item: Action, table: InventoryTable, *, starting: bool = False
+    ) -> Dialog | None:
         snapshot, row = table.snapshot, table.selected
         key = item.id.removeprefix("shell.")
-        if snapshot is None or key not in self.actions(table):
+        if snapshot is None or key not in self.actions(table, starting=starting):
             return None
 
         service = self.commands.performance

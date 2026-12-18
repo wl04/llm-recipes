@@ -66,6 +66,7 @@
 | editor.mtp | MTP… | editor | form | f8 | secondary | picker | origin | Check selection |
 | editor.preset | Apply Compact | editor | form | f6 | secondary | preset | stay | Check selection |
 | editor.projector | Projector… | editor | form | f7 | secondary | picker | origin | Check selection |
+| editor.quit | Quit… | editor | dialog | ctrl+q | help | quit | origin | Back |
 | editor.rank | Compare variants… | editor | form | f11 | secondary | picker | origin | Check selection |
 | editor.refresh | Refresh | editor | dialog | r | help | refresh | stay | Retry refresh |
 | editor.release | Runtime… | editor | form | f3 | secondary | picker | origin | Check selection |
@@ -100,6 +101,7 @@
 | import_gguf.job | View job | import_gguf | form | j | primary | job | origin | Check selection |
 | import_gguf.more | More… | import_gguf | dialog | ctrl+o | more | more | origin | Back |
 | import_gguf.move | Move | import_gguf | import mode | — | primary | move | stay | Inspect local model paths |
+| import_gguf.quit | Quit… | import_gguf | dialog | ctrl+q | help | quit | origin | Back |
 | import_gguf.refresh | Refresh | import_gguf | dialog | r | help | refresh | stay | Retry refresh |
 | import_gguf.symlink | Symlink | import_gguf | import mode | — | primary | symlink | stay | Inspect local model paths |
 | job.authenticate | Authenticate and inspect | job | interactive-required | a | secondary | authenticate | stay | Retry inspection |

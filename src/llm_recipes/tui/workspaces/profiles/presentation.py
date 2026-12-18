@@ -16,16 +16,12 @@ def amount(value: int | None) -> str:
 
 def introductory(welcome: Welcome) -> str:
     devices = ", ".join(f"{g.gfx} {amount(g.vram_bytes)}" for g in welcome.devices)
-    summary = (
-        f"{devices or 'GPU unavailable'} / RAM {amount(welcome.memory)} / "
-        f"{amount(welcome.free)} free"
-    )
-    return (
-        plain(summary)
-        + "\n"
-        + plain(
-            " / ".join(welcome.blockers)
-            or "New profile: choose a model and a runtime in either order."
+    return "\n".join(
+        (
+            f"GPU       {plain(devices) or 'Unavailable'}",
+            f"Memory    {amount(welcome.memory)}",
+            f"Storage   {amount(welcome.free)} free",
+            *(plain(blocker) for blocker in welcome.blockers),
         )
     )
 

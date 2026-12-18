@@ -50,11 +50,14 @@ class ActionButton(Button):
 
 
 class ActionBar(Vertical):
-    def __init__(self, owner: str) -> None:
+    def __init__(self, owner: str, *alternate_owners: str) -> None:
         super().__init__()
         self.context = Context(owner)
         self.actions = tuple(
-            item for item in owned(owner) if item.placement not in (Placement.HELP, Placement.TAB)
+            item
+            for view in (owner, *alternate_owners)
+            for item in owned(view)
+            if item.placement not in (Placement.HELP, Placement.TAB)
         )
         self.layout_result = Layout((), ())
         self.status = Static("", classes="status")
@@ -78,7 +81,12 @@ class ActionBar(Vertical):
         self.on_resize()
 
     def on_resize(self) -> None:
-        applicable = tuple(a for a in self.actions if a.availability(self.context) is not False)
+        applicable = tuple(
+            item
+            for item in self.actions
+            if item.id not in self.context.inline_actions
+            and item.availability(self.context) is not False
+        )
         self.layout_result = arrange(applicable, self.row.content_size.width)
         for button in self.buttons:
             button.display = button.item in self.layout_result.visible

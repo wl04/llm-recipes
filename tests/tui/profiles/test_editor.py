@@ -13,7 +13,7 @@ from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 from tests.tui.waits import wait_for_profile
 
 
@@ -36,6 +36,120 @@ async def select(pilot: Pilot[None], key: str) -> None:
     assert pilot.app.screen.id == "editor"
 
 
+def test_quit_lists_the_runtime_draft_alongside_the_parent_profile_edits(tmp_path: Path) -> None:
+    run = External()
+    backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            await pilot.press("a", "ctrl+t")
+            await settle(pilot)
+            field = app.screen.query_one("#bundle-path", Input)
+            field.value = "private-draft-path"
+            await pilot.resize_terminal(60, 20)
+
+            await pilot.press("ctrl+q")
+            await settle(pilot)
+
+            screen = check_bar(app)
+            assert "Unsaved profile edits" in screen
+            assert "Unsaved bundle edits" in screen
+            assert field.value not in screen
+            await pilot.press("escape")
+            await pilot.resize_terminal(80, 24)
+            assert app.focused is field
+            assert field.value == "private-draft-path"
+
+    asyncio.run(exercise())
+    assert not run.effects
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
+    tmp_path: Path,
+    size: tuple[int, int],
+) -> None:
+    run = External()
+    backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            field = app.screen.query_one("#profile-name", Input)
+            field.focus()
+            await pilot.press("d", "e", "s", "k", "left")
+            for compact in (False, True):
+                if compact:
+                    await pilot.resize_terminal(79, 24)
+                await pilot.press("ctrl+q")
+                await settle(pilot)
+
+                assert "Unsaved profile edits" in check_bar(app)
+                assert app.focused is app.screen.query_one("#quit-back")
+                await pilot.press("escape")
+                if compact:
+                    await pilot.resize_terminal(*size)
+                await settle(pilot)
+                assert app.focused is field
+                assert field.value == "desk"
+                assert field.cursor_position == 3
+
+    asyncio.run(exercise())
+    assert not run.effects
+
+
+@pytest.mark.parametrize("pointer", [False, True])
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize(
+    ("index", "destination"),
+    [(0, "runtimes"), (1, "import_gguf"), (2, "editor"), (3, "portable")],
+)
+def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
+    tmp_path: Path, pointer: bool, size: tuple[int, int], index: int, destination: str
+) -> None:
+    run = External()
+    backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            screen = check_bar(app)
+            for choice in ("Packaged runtimes", "Import Model", "New profile", "Import profile"):
+                assert screen.count(choice) == 1
+            assert "No model required" in screen
+            assert "Empty library" in screen
+
+            if pointer:
+                await pilot.click("#first-use", offset=(3, index))
+            else:
+                await pilot.press(*(["down"] * index), "enter")
+            await settle(pilot)
+
+            if destination == "runtimes":
+                assert app.tabs.active == Workspace.RUNTIMES
+                assert len(app.screen_stack) == 1
+            else:
+                assert app.screen.id == destination
+                await pilot.press("escape")
+                await settle(pilot)
+                assert app.tabs.active == Workspace.PROFILES
+                assert app.focused is app.query_one("#first-use")
+
+    asyncio.run(exercise())
+    assert not run.effects
+
+
 def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Path) -> None:
     run = External()
     backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
@@ -50,7 +164,7 @@ def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Pat
             assert "gfx1201" in screen
             assert "free" in screen
             check_bar(app)
-            assert await pilot.click("#shell-new")
+            assert await pilot.click("#first-use", offset=(3, 2))
             await settle(pilot)
             assert app.screen.id == "editor"
             await pilot.press("escape")
@@ -62,10 +176,33 @@ def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Pat
             await settle(pilot)
             assert "gfx1201" not in rendered(app)
             assert not app.screen.query_one("#shell-new").display
+            assert "Packaged runtimes" not in rendered(app)
+            assert "Empty library" not in rendered(app)
 
     asyncio.run(exercise())
     assert not run.effects
     assert not backend.store.registration.exists()
+
+
+def test_first_use_hides_setup_choices_when_assets_exist_without_profiles(tmp_path: Path) -> None:
+    run = External()
+    backend, original = selected(tmp_path, run)
+    backend.profiles().remove(original.id, original.revision)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("alt+i")
+
+            assert len(app.screen_stack) == 1
+            screen = check_bar(app)
+            assert "No profiles" in screen
+            assert "Packaged runtimes" not in screen
+            assert "Import Model" not in screen
+            assert "New profile" in screen
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("release_first", [True, False])

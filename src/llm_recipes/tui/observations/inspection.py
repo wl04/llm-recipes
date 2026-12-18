@@ -9,7 +9,7 @@ from textual.widgets import Input
 
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionButton
-from llm_recipes.tui.navigation.dialogs import Dialog, Result, help_options, option
+from llm_recipes.tui.navigation.dialogs import Dialog, QuitRequested, Result, help_options, option
 from llm_recipes.tui.navigation.registry import Action, Context, lookup, owned
 from llm_recipes.tui.observations.reads import Reads, explain
 
@@ -118,6 +118,8 @@ class Inspection[T](Dialog):
         if item.command == "back":
             self.reads.stop()
             self.dismiss()
+        elif item.destination == "quit" and not self.pending:
+            self.post_message(QuitRequested(self))
         elif item.destination == "more":
             self.reads.stop()
             choices = tuple(option(a, self.context) for a in self.bar.layout_result.overflow)
