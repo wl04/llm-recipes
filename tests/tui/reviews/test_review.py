@@ -3,6 +3,7 @@ from dataclasses import asdict, replace
 from threading import Event
 
 import pytest
+from textual.containers import VerticalScroll
 from textual.events import MouseDown, MouseUp
 from textual.widgets import OptionList, Static
 
@@ -173,6 +174,39 @@ def test_prepare_shows_exact_material_without_approval_at_supported_sizes(
             await pilot.press("escape")
             assert not planner.approvals
             assert app.table.selected == planner.current.rows[1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_help_restores_review_focus_and_scroll_when_evidence_is_expanded(
+    size: tuple[int, int],
+) -> None:
+    async def run() -> None:
+        planner = Planner()
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("down", "p", "s", "end", "tab", "tab")
+            review = app.screen
+            approve = review.query_one("#review-prepare")
+            evidence = review.query_one("#review-details")
+            viewport = review.query_one(VerticalScroll)
+            assert viewport.scroll_y > 0
+            assert app.focused is approve
+            assert evidence.display
+            scroll = viewport.scroll_y
+
+            await pilot.press("ctrl+p")
+            assert app.screen.id == "help"
+            await pilot.press("escape")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.screen is review
+            assert app.focused is approve
+            assert evidence.display
+            assert viewport.scroll_y == scroll
+            assert not planner.approvals
 
     asyncio.run(run())
 

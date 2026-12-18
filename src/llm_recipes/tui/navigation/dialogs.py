@@ -1,4 +1,4 @@
-"""Details, action choosers, confirmation decisions and the resize guard."""
+"""Launcher screens, action choosers, confirmation decisions and the resize guard."""
 
 from dataclasses import dataclass
 from typing import ClassVar
@@ -10,7 +10,7 @@ from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
 from textual.geometry import Size
 from textual.message import Message
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
@@ -61,11 +61,18 @@ class MenuOptions(OptionList):
     def __init__(self, *choices: Option) -> None:
         super().__init__(*choices, markup=False, compact=True)
         self.pointer_press = PointerPress()
+        self._pressed_option: int | None = None
 
-    def on_mouse_down(self) -> None:
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        # OptionList marks each rendered row, including its padding, with its option index.
+        index = event.style.meta.get("option")
+        self._pressed_option = index if isinstance(index, int) else None
         self.pointer_press.start()
 
     def on_click(self, event: events.Click) -> None:
+        if self._pressed_option is None or self._pressed_option != event.style.meta.get("option"):
+            self.pointer_press.cancel()
+        self._pressed_option = None
         self.pointer_press.filter_click(event)
 
     def on_resize(self) -> None:
@@ -73,6 +80,15 @@ class MenuOptions(OptionList):
 
     def on_leave(self) -> None:
         self.pointer_press.cancel()
+
+
+class RootScreen(Screen[None]):
+    def __init__(self) -> None:
+        super().__init__(id="_default")
+
+    def on_screen_suspend(self) -> None:
+        for bar in self.query(ActionBar):
+            bar.cancel_pointer_presses()
 
 
 class Dialog(ModalScreen[Result]):
@@ -118,8 +134,7 @@ class Dialog(ModalScreen[Result]):
 
     def on_screen_suspend(self) -> None:
         self.menu.pointer_press.cancel()
-        for button in self.query(ActionButton):
-            button.pointer_press.cancel()
+        self.bar.cancel_pointer_presses()
 
     def present_bar(self) -> None:
         blocked = confirmation_blocked(self.app.size)

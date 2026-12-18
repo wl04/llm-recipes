@@ -141,9 +141,12 @@ class ActionBar(Vertical):
         self.status.set_classes(f"status {tone}")
         self.update_layout()
 
-    def on_resize(self) -> None:
+    def cancel_pointer_presses(self) -> None:
         for button in self.buttons:
             button.pointer_press.cancel()
+
+    def on_resize(self) -> None:
+        self.cancel_pointer_presses()
         self.update_layout()
 
     def update_layout(self) -> None:

@@ -51,6 +51,7 @@ from llm_recipes.tui.navigation.dialogs import (
     QuitRequested,
     ResizeGuard,
     Result,
+    RootScreen,
     confirmation_blocked,
     help_options,
     undersized,
@@ -165,6 +166,9 @@ class LauncherApp(App[None], inherit_bindings=False):
         self.summaries = {scope: Static() for scope in Workspace}
         self.bar = ActionBar("shell", "filter")
         self.first_read = True
+
+    def get_default_screen(self) -> RootScreen:
+        return RootScreen()
 
     def compose(self) -> ComposeResult:
         with self.tabs:
