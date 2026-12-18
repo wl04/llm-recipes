@@ -19,6 +19,7 @@ from tests.instances.test_reuse import EngineHost
 from tests.instances.test_runtime import approve, preview
 from tests.tui.instances.test_managed import activate, interface, settle
 from tests.tui.shell.test_shell import rendered
+from tests.tui.waits import wait_until
 
 
 def test_jobs_resume_same_pi_edit_when_detached_access_fails(
@@ -54,7 +55,7 @@ def test_jobs_resume_same_pi_edit_when_detached_access_fails(
             assert "--foreground" not in rendered(ui)
             assert not path.exists()
             await activate(pilot, True, "#job-run_here")
-            assert "Succeeded" in rendered(ui)
+            await wait_until(pilot, lambda: "Succeeded" in rendered(ui), "Pi job success")
 
     asyncio.run(exercise())
     assert "docker" in review.steps[0].access
