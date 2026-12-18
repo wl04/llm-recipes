@@ -21,7 +21,7 @@ from llm_recipes.application.contracts import (
 )
 from llm_recipes.domain.contracts import Problem, Reason, digest
 from llm_recipes.infrastructure.paths import Roots, RootSelection, configured_data
-from llm_recipes.infrastructure.rename import exclusive
+from llm_recipes.infrastructure.rename import exclusive, exclusive_between
 
 from . import Store, _create_parents, _errors, _identity
 
@@ -185,10 +185,9 @@ def _settings_directory(config: Path, ancestor: SettingsAncestor) -> Iterator[in
         _require_settings_ancestor(ancestor)
         for part in config.relative_to(path).parts:
             try:
-                os.mkdir(part, mode=0o700, dir_fd=directory)
+                child = _install_settings_directory(directory, part, flags)
             except FileExistsError as exc:
                 raise Problem(Reason.CHANGED, "Configuration directory appeared") from exc
-            child = os.open(part, flags, dir_fd=directory)
             os.close(directory)
             directory = child
             path /= part
@@ -198,6 +197,24 @@ def _settings_directory(config: Path, ancestor: SettingsAncestor) -> Iterator[in
         yield directory
     finally:
         os.close(directory)
+
+
+def _install_settings_directory(parent: int, name: str, flags: int) -> int:
+    """Return the open directory we created, not whatever occupies its final name."""
+    temporary = f".config-{uuid4().hex}"
+    os.mkdir(temporary, mode=0o700, dir_fd=parent)
+    try:
+        child = os.open(temporary, flags, dir_fd=parent)
+        try:
+            exclusive_between(parent, temporary, parent, name)
+            os.fsync(parent)
+        except BaseException:
+            os.close(child)
+            raise
+        return child
+    finally:
+        with suppress(FileNotFoundError):
+            os.rmdir(temporary, dir_fd=parent)
 
 
 @dataclass(frozen=True)
@@ -231,7 +248,7 @@ class StorageSetup:
         """Recheck a terminal selection or initialize a CLI-selected path idempotently."""
         if selection is None:
             if self.store.authority.exists():
-                with self.store._guard(True) as directory:
+                with self.store._guard(False) as directory:
                     record = self.store._registration_record()
                     store_id = _verify_registered(self.store, record)
                     _complete_settings(self.store, directory, record)
@@ -265,6 +282,8 @@ def _complete_settings(
     *,
     reviewed: SettingsStamp | None = None,
 ) -> None:
+    """Publish without replacement under shared admission, including installed sessions."""
+
     def verify() -> None:
         _verify_registered(store, record)
 
@@ -363,7 +382,7 @@ class StorageRecovery:
     def resolve(self, review: StorageRecoveryReview, decision: StorageDecision) -> StorageHandoff:
         selection = Roots.inspect(self.argument)
         store = Store(replace(selection.roots, data=review.data), self.authority)
-        with store._guard(decision == StorageDecision.SAVE or review.proposed is not None) as fd:
+        with store._guard(False) as fd:
             # Re-read resolution and settings while holding authority admission.
             current = Roots.inspect(self.argument)
             record = store._registration_record()

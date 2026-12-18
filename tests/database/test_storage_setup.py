@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import sqlite3
@@ -14,7 +15,9 @@ from llm_recipes.bootstrap import launcher, storage_recovery
 from llm_recipes.cli import main
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.database import Store
+from llm_recipes.infrastructure.database import setup as storage_setup
 from llm_recipes.infrastructure.paths import Roots
+from llm_recipes.infrastructure.rename import exclusive_between
 
 
 def test_init_persists_selected_location_across_invocations(
@@ -494,6 +497,72 @@ def test_storage_recovery_refuses_publication_when_reviewed_evidence_changes(
         assert tomllib.loads(settings.read_text()) == {"data": str(other)}
     assert (store.registration.read_bytes(), store.path.read_bytes()) == before
     assert marker.read_bytes() == b"independent storage"
+
+
+@pytest.mark.parametrize("via_cli", [False, True], ids=["recovery", "init"])
+def test_storage_publishes_settings_under_installed_launcher_admission(
+    tmp_path: Path, via_cli: bool
+) -> None:
+    authority = tmp_path / "authority"
+    data = tmp_path / "registered"
+    store = launcher(data, True, authority=authority).store
+    identity = store.initialize()
+    recovery = storage_recovery(None, authority)
+    review = recovery.inspect(None).review
+    assert review is not None
+    fd = os.open(authority, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+        if via_cli:
+            assert main(["init", "--data", str(data)], authority=authority) == 0
+        else:
+            assert recovery.resolve(review, StorageDecision.SAVE).store == identity
+    finally:
+        os.close(fd)
+
+    assert Roots.resolve().data == data
+    assert store.identity() == identity
+
+
+def test_storage_recovery_refuses_replacement_configuration_when_directory_is_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(tmp_path / "registered", True, authority=authority).store
+    store.initialize()
+    config = store.roots.config
+    config.parent.mkdir(parents=True, mode=0o700)
+    recovery = storage_recovery(None, authority)
+    review = recovery.inspect(None).review
+    assert review is not None
+    previous = config.with_name("old-config")
+    mkdir = os.mkdir
+
+    def replace_config() -> None:
+        config.rename(previous)
+        mkdir(config, mode=0o700)
+
+    def swap_after_mkdir(path: str | bytes | os.PathLike[str], mode: int, *, dir_fd: int) -> None:
+        mkdir(path, mode, dir_fd=dir_fd)
+        if path == config.name:
+            replace_config()
+
+    def swap_after_rename(parent: int, name: str, target: int, destination: str) -> None:
+        exclusive_between(parent, name, target, destination)
+        if destination == config.name:
+            replace_config()
+
+    with monkeypatch.context() as change:
+        change.setattr(os, "mkdir", swap_after_mkdir)
+        change.setattr(storage_setup, "exclusive_between", swap_after_rename)
+
+        with pytest.raises(Problem) as error:
+            recovery.resolve(review, StorageDecision.SAVE)
+
+    assert error.value.reason == Reason.CHANGED
+    assert not list(config.iterdir())
+    assert not list(previous.iterdir())
 
 
 @pytest.mark.parametrize("verification", [1, 2], ids=["before-staging", "before-publication"])
