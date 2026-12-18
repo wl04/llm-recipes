@@ -36,6 +36,36 @@ async def select(pilot: Pilot[None], key: str) -> None:
     assert pilot.app.screen.id == "editor"
 
 
+def test_quit_warns_about_portable_path_and_back_preserves_the_draft(tmp_path: Path) -> None:
+    backend = launcher(
+        None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=External()
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("down", "down", "down", "enter")
+            await settle(pilot)
+            assert app.screen.id == "portable"
+            field = app.screen.query_one(Input)
+            field.value = str(tmp_path / "draft.json")
+
+            await pilot.resize_terminal(79, 24)
+            await pilot.press("ctrl+q")
+            await settle(pilot)
+
+            assert "The portable profile path will be lost." in check_bar(app)
+            await pilot.press("escape")
+            await pilot.resize_terminal(80, 24)
+            await settle(pilot)
+            assert app.focused is field
+            assert field.value == str(tmp_path / "draft.json")
+
+    asyncio.run(exercise())
+
+
 def test_quit_lists_the_runtime_draft_alongside_the_parent_profile_edits(tmp_path: Path) -> None:
     run = External()
     backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)

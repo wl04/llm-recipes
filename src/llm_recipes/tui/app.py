@@ -164,6 +164,8 @@ class LauncherApp(App[None], inherit_bindings=False):
         self.job_browser = JobBrowser(recovery) if recovery and self.commands else None
         self.recent_job_focus: Widget | None = None
         self.summaries = {scope: Static() for scope in Workspace}
+        self.summary_panes = {scope: VerticalScroll(classes="summary") for scope in Workspace}
+        self.summary_selections: dict[Workspace, tuple[InventoryTable, str, str | None]] = {}
         self.bar = ActionBar("shell", "filter")
         self.first_read = True
 
@@ -183,15 +185,20 @@ class LauncherApp(App[None], inherit_bindings=False):
                         if scope == Workspace.JOBS and self.job_browser:
                             yield self.job_browser.field
                             yield self.job_browser.table
-                    with VerticalScroll(classes="summary"):
+                    with self.summary_panes[scope]:
                         yield self.summaries[scope]
         yield self.bar
 
     def on_mount(self) -> None:
         self.reads.timer = self.set_interval(2, self.poll, pause=True)
 
-    def session_job_active(self) -> bool:
-        return self.commands is not None and self.commands.running_here is not None
+    def quit_blocker(self) -> str:
+        commands = self.commands
+        if commands and commands.running_here is not None:
+            return "Keep the launcher open while the job runs. Go Back and check Jobs."
+        if commands and any(attempt.sending for attempt in commands.unanswered.values()):
+            return "A job submission is in progress. Go Back and wait for the result."
+        return ""
 
     def unsaved_edits(self) -> tuple[str, ...]:
         edits = []
@@ -229,7 +236,7 @@ class LauncherApp(App[None], inherit_bindings=False):
             edits=self.unsaved_edits,
             store=snapshot.store if snapshot else "",
             jobs=lambda: self.observations.observe(Workspace.JOBS),
-            blocked=self.session_job_active,
+            blocker=self.quit_blocker,
         )
 
         def back(_: Result | None) -> None:
@@ -501,9 +508,14 @@ class LauncherApp(App[None], inherit_bindings=False):
             self.bar.present(Context("filter"), "Clear the field to see all rows. Esc: Back")
             return
         self.summaries[table.scope].update(body)
+        row = table.selected
+        store = table.snapshot.store if table.snapshot else ""
+        selection = (table, store, row.key if row else None)
+        if self.summary_selections.get(table.scope) != selection:
+            self.summary_selections[table.scope] = selection
+            self.summary_panes[table.scope].scroll_home(animate=False, immediate=True)
         self.bar.present(self.inventory_context(), message, tone)
         if isinstance(self.screen, Dialog) and self.screen.view == "details":
-            row = table.selected
             self.screen.body.update(Text(table.reason or (details(row) if row else "")))
         self.refresh_bindings()
 

@@ -4,6 +4,7 @@ from xml.etree import ElementTree
 import pytest
 from rich.cells import cell_len
 from textual.app import App
+from textual.containers import VerticalScroll
 from textual.pilot import Pilot
 from textual.widgets import DataTable, Input, OptionList, TabbedContent
 
@@ -122,6 +123,39 @@ def test_workspace_reflows_selected_details_without_losing_focus_on_resize() -> 
                 assert "Beta" in screen
                 assert "exact" in screen
                 assert table.max_scroll_x == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_summary_preserves_same_target_scroll_and_resets_for_new_selection(
+    size: tuple[int, int],
+) -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        facts = tuple((f"Fact {index}", "extra") for index in range(40))
+        catalog.rows = tuple(
+            Row(key, "1", label, "Blocked", f"{label} next action", facts)
+            for key, label in (("a", "Atlas"), ("b", "Beta"))
+        )
+        app = LauncherApp(catalog)
+        async with app.run_test(size=size) as pilot:
+            await app.workers.wait_for_complete()
+            summary = app.query_one("TabPane#profiles .summary", VerticalScroll)
+            await pilot.press("tab", "end")
+            scroll = summary.scroll_y
+            assert scroll > 0
+
+            await pilot.press("r")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert summary.scroll_y == scroll
+
+            assert await pilot.click(app.table, offset=(2, 2))
+            assert app.table.selected == catalog.rows[1]
+            assert "Beta next action" in rendered(app)
+            assert summary.scroll_y == 0
 
     asyncio.run(run())
 

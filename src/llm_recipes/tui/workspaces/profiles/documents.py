@@ -47,6 +47,17 @@ class Document(Inspection[Imported]):
         self.field.max_length = 128 if action == "duplicate" else 0
         self.result: Result | Problem | None = None
 
+    @property
+    @override
+    def exit_warning(self) -> str:
+        if not self.field.value:
+            return ""
+        if self.operation == "import":
+            return "The portable profile path will be lost."
+        if self.operation == "duplicate":
+            return "The new profile name will be lost."
+        return ""
+
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Static(Text(lookup(f"shell.{self.operation}").label.rstrip("…")), classes="title")
