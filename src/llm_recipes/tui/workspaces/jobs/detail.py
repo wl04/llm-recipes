@@ -3,6 +3,7 @@
 import asyncio
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from itertools import pairwise
 
 from textual.widget import Widget
@@ -21,6 +22,13 @@ from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.instances.identity import Launch
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text, launched, report_target
+
+_DECISION_CHANGED = "Job changed before confirmation. Check its current state."
+
+
+@dataclass(frozen=True, slots=True)
+class _DecisionChange:
+    previous_state: JobState
 
 
 class JobDetail(Inspection[Job | Receipt]):
@@ -47,7 +55,7 @@ class JobDetail(Inspection[Job | Receipt]):
         self.receipt = receipt
         self.job: Job | None = None
         self.expanded = False
-        self.outcome: tuple[Job, str | Problem] | None = None
+        self.outcome: tuple[Job, str | Problem | _DecisionChange] | None = None
 
     def inspect_job(self) -> Job | Receipt:
         if self.receipt:
@@ -108,14 +116,17 @@ class JobDetail(Inspection[Job | Receipt]):
         if isinstance(last, Problem):
             failure = last
         outcome = last if isinstance(last, str) else explain(failure) if failure else ""
-        if outcome:
-            guidance = f"{outcome}\n{guidance}" if guidance else outcome
+        body_note = _DECISION_CHANGED if isinstance(last, _DecisionChange) else outcome
+        if body_note:
+            guidance = f"{body_note}\n{guidance}" if guidance else body_note
         if failure:
             message, tone = explain(failure), "warning"
         elif job.state in (JobState.BLOCKED, JobState.UNCERTAIN):
             message, tone = status, "warning"
         elif job.state.terminal:
             message, tone = outcome or status, "normal"
+        elif isinstance(last, _DecisionChange) and last.previous_state == job.state:
+            message, tone = _DECISION_CHANGED, "warning"
         else:
             message, tone = status, "active"
         self.present(
@@ -194,6 +205,8 @@ class JobDetail(Inspection[Job | Receipt]):
         if not self.active or self.job != expected:
             return
         if latest != expected:
+            if isinstance(latest, Job):
+                self.outcome = (latest, _DecisionChange(expected.state))
             self.receive(latest)
             return
         if item.availability(self.context) is not True:

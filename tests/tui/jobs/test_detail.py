@@ -3,6 +3,7 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
+from textual.events import MouseDown, MouseMove, MouseUp
 from textual.widgets import OptionList, Static
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Row, Snapshot, Workspace
@@ -75,22 +76,108 @@ class Jobs(Approvals, Inventory):
         return replace(self.job.review, steps=(Step("build", "tag2"),))
 
 
-def test_cancel_refuses_a_job_that_finishes_while_more_is_open() -> None:
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_more_does_not_resume_when_pointer_press_starts_on_refresh(size: tuple[int, int]) -> None:
+    async def run() -> None:
+        jobs = Jobs()
+        build = Step("build", "image", access=("docker",))
+        jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
+        app = LauncherApp(
+            jobs, operations=jobs, run_here=lambda job: jobs.resume(job.id, job.revision)
+        )
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("alt+5", "enter", "ctrl+o")
+            menu = app.screen.query_one(OptionList)
+            x = menu.region.x + 2
+            refresh_y = menu.region.y + menu.get_option_index("job.refresh")
+            resume_y = menu.region.y + menu.get_option_index("job.resume_queued")
+
+            # Post driver events to exercise Textual's click synthesis across rows.
+            app.post_message(MouseDown(None, x, refresh_y, 0, 0, 1, False, False, False))
+            await pilot.pause()
+            app.post_message(
+                MouseMove(None, x, resume_y, 0, resume_y - refresh_y, 1, False, False, False)
+            )
+            release = MouseUp(None, x, resume_y, 0, 0, 1, False, False, False)
+            app.post_message(release)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            assert not jobs.commands
+            assert app.screen.id == "more"
+
+            app.post_message(MouseDown(None, x, resume_y, 0, 0, 1, False, False, False))
+            fresh_release = MouseUp(None, x, resume_y, 0, 0, 1, False, False, False)
+            fresh_release.time = release.time + 0.1
+            app.post_message(fresh_release)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            assert jobs.commands == [("resume", "job1", 7)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_cancel_explains_refusal_when_only_the_job_revision_changes(size: tuple[int, int]) -> None:
     async def run() -> None:
         jobs = Jobs()
         app = LauncherApp(jobs, operations=jobs)
-        async with app.run_test(size=(80, 24)) as pilot:
+        async with app.run_test(size=size) as pilot:
             await pilot.press("alt+5", "enter", "ctrl+o")
             menu = app.screen.query_one(OptionList)
-            menu.highlighted = menu.get_option_index("job.cancel")
-            jobs.job = replace(jobs.job, state=JobState.SUCCEEDED, revision=8, actions=())
+            await pilot.press("home", *(["down"] * menu.get_option_index("job.cancel")))
+            jobs.job = replace(jobs.job, revision=8)
 
             await pilot.press("enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert app.screen.id == "job"
-            assert "Succeeded" in rendered(app)
+            assert "Job changed before confirmation" in str(
+                app.screen.query_one(".status", Static).content
+            )
+            assert not jobs.commands
+
+            await pilot.press("c")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.screen.id == "cancel"
+            assert "Revision: 8" in rendered(app)
+            assert not jobs.commands
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize(
+    ("state", "status"),
+    [
+        (JobState.BLOCKED, "Blocked / check prerequisites"),
+        (JobState.UNCERTAIN, "Effects uncertain / reconcile before retry"),
+        (JobState.SUCCEEDED, "Succeeded / inspect outputs"),
+    ],
+)
+def test_cancel_preserves_status_when_the_job_state_changes_during_more(
+    size: tuple[int, int], state: JobState, status: str
+) -> None:
+    async def run() -> None:
+        jobs = Jobs()
+        app = LauncherApp(jobs, operations=jobs)
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("alt+5", "enter", "ctrl+o")
+            menu = app.screen.query_one(OptionList)
+            await pilot.press("home", *(["down"] * menu.get_option_index("job.cancel")))
+            jobs.job = replace(jobs.job, state=state, revision=8, actions=())
+
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.screen.id == "job"
+            assert str(app.screen.query_one(".status", Static).content) == status
+            assert "Job changed before confirmation" in rendered(app)
             assert not jobs.commands
 
     asyncio.run(run())

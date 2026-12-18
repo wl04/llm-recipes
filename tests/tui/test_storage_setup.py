@@ -10,7 +10,12 @@ from textual.events import MouseDown, MouseUp
 from textual.widgets import Button, Input, OptionList
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import DataOrigin, StorageRecoveryReport, Workspace
+from llm_recipes.application.contracts import (
+    DataOrigin,
+    StorageLocation,
+    StorageRecoveryReport,
+    Workspace,
+)
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.cli import main
 from llm_recipes.domain.contracts import Problem, Reason
@@ -222,6 +227,45 @@ def test_more_preserves_storage_draft_when_resize_interrupts_a_pointer_press(
             ui.post_message(fresh_release)
             await pilot.pause()
             assert field.value == str(proposed)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_initialize_ignores_pointer_release_after_help_covers_storage(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    async def exercise() -> None:
+        chosen = tmp_path / "chosen"
+        initialized: list[StorageLocation] = []
+
+        def initialize(location: StorageLocation) -> str:
+            initialized.append(location)
+            return "store"
+
+        location = StorageLocation(chosen, 1 << 30, "test", tmp_path, 1, 1)
+        ui = StorageApp(chosen, lambda _: location, initialize)
+        async with ui.run_test(size=size) as pilot:
+            await pilot.press("f2", "enter")
+            await ui.workers.wait_for_complete()
+            await pilot.pause()
+            button = ui.query_one("#storage-initialize", Button)
+            assert button.display
+            assert not button.disabled
+            x, y = button.region.x + 2, button.region.y
+
+            ui.post_message(MouseDown(None, x, y, 0, 0, 1, False, False, False))
+            await pilot.pause()
+            await pilot.press("ctrl+p")
+            assert ui.screen.id == "help"
+            await pilot.press("escape")
+            ui.post_message(MouseUp(None, x, y, 0, 0, 1, False, False, False))
+            await pilot.pause()
+            await ui.workers.wait_for_complete()
+
+            assert not initialized
+            assert ui.is_running
+            assert ui.query_one(Input).value == str(chosen)
 
     asyncio.run(exercise())
 

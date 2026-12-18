@@ -102,6 +102,12 @@ class ReviewScreen(Inspection[Review]):
             yield self.viewport
             yield self.bar
 
+    def restore(self, result: Result | None) -> None:
+        if result is None and "expand" in self.context.actions:
+            # Keep the displayed review intact. Admission still rechecks it before any effect.
+            return
+        super().restore(result)
+
     def reload(self, *, manual: bool = False) -> None:
         if not self.active or self.receipt:
             return

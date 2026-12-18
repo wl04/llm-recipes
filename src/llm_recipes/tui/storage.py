@@ -32,6 +32,7 @@ from .navigation.dialogs import (
     QuitRequested,
     ResizeGuard,
     Result,
+    RootScreen,
     confirmation_blocked,
     help_options,
     undersized,
@@ -89,6 +90,9 @@ class StorageApp(App[None], inherit_bindings=False):
         self.summary = Static(id="storage-summary")
         self.details = Static()
         self.bar = ActionBar("storage")
+
+    def get_default_screen(self) -> RootScreen:
+        return RootScreen()
 
     def compose(self) -> ComposeResult:
         with Vertical(id="storage", classes="dialog"):
