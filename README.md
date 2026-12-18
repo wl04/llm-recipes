@@ -71,9 +71,9 @@ From the upstream `main` checkout on Linux, run as your normal user. Use Python 
 git pull --ff-only origin main && bash scripts/reset-launcher.sh
 ```
 
-[The reset script](scripts/reset-launcher.sh) lists the directories and requires `DELETE` before making changes. It uninstalls the `uv tool` launcher, removes its XDG config, state, data, and cache and the account authority, and installs the checked-out `origin/main` commit with Python 3.14. If it reports a registered custom data directory, review that directory and rerun with its absolute path as the only argument. The reset does not remove Docker images, containers, or build cache, and does not support managed release kits.
+[The reset script](scripts/reset-launcher.sh) lists the directories and requires `DELETE` before making changes. It uninstalls the `uv tool` launcher, removes its XDG config, state, data, cache and account authority, and installs the checked-out `origin/main` commit with Python 3.14.
 
-If the reset refuses a missing or invalid store registration, keep the files intact and inspect the store before attempting cleanup.
+To remove launcher files **without reinstalling**, run `bash scripts/reset-launcher.sh --purge-only`. Pass the absolute paths of any dedicated custom launcher data directories as positional arguments, even if their store registration is missing. Use the same XDG settings as the installation. You can rerun either command after an interrupted purge. Neither command touches Docker images, containers, or build cache, or supports managed release kits.
 
 ## License
 

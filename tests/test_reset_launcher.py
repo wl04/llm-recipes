@@ -1,6 +1,7 @@
 import json
 import os
 import select
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -28,6 +29,8 @@ def _run_reset(
     origin: str = REPOSITORY,
     upstream: str = COMMIT,
     before_confirmation: Callable[[], None] | None = None,
+    real_rm: bool = False,
+    installed: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     home = tmp_path / "home"
     for relative in ROOTS[:-1]:
@@ -48,10 +51,11 @@ case "${0##*/}:$*" in
     'git:rev-parse HEAD') echo "$TEST_COMMIT" ;;
     'git:rev-parse refs/remotes/origin/main') echo "$TEST_UPSTREAM" ;;
     'uv:tool dir --bin') echo "$TEST_BIN" ;;
-    'uv:tool list') echo 'llm-recipes v0.1.0' ;;
+    'uv:tool list') printf '%s' "$TEST_INSTALLED" ;;
     'rm:-rf --one-file-system --preserve-root=all -- '*)
         target=${@: -1}
         [[ "$target" != */* ]]
+        if [[ -n "$TEST_RM" ]]; then exec "$TEST_RM" "$@"; fi
         printf 'rm %s/%s\\n' "$PWD" "$target" >> "$TEST_LOG" ;;
     uv:*|rm:*) printf '%s %s\\n' "${0##*/}" "$*" >> "$TEST_LOG" ;;
     'llm-recipes:--version'|'llm-recipes:paths') ;;
@@ -73,6 +77,8 @@ esac
         "TEST_UPSTREAM": upstream,
         "TEST_BIN": str(bin_dir),
         "TEST_LOG": str(log),
+        "TEST_RM": (shutil.which("rm") or "") if real_rm else "",
+        "TEST_INSTALLED": "llm-recipes v0.1.0\n" if installed else "",
     }
     with subprocess.Popen(
         command,
@@ -140,6 +146,61 @@ def test_reset_launcher_uninstalls_removes_and_installs_when_confirmed(tmp_path:
         *(f"rm {home / path}" for path in ROOTS),
         f"uv tool install --python 3.14 git+{REPOSITORY}@{COMMIT}",
     ]
+
+
+def test_reset_launcher_preserves_symlink_targets_when_purging_sealed_dirs(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = outside / "keep"
+    marker.touch()
+    outside.chmod(0o555)
+    bundle = home / ".local/share/llm-recipes/bundles/bundle"
+    bundle.mkdir(parents=True)
+    (bundle / "Dockerfile").touch(mode=0o444)
+    (bundle / "link").symlink_to(outside, target_is_directory=True)
+    bundle.chmod(0o555)
+    conversion = home / ".local/share/llm-recipes/conversions/artifact"
+    conversion.mkdir(parents=True)
+    (conversion / "weights").touch(mode=0o400)
+    conversion.chmod(0o500)
+
+    try:
+        result, commands = _run_reset(tmp_path, "DELETE", "--purge-only", real_rm=True)
+
+        assert result.returncode == 0, result.stderr
+        assert commands == ["uv tool uninstall llm-recipes"]
+        assert all(not (home / path).exists() for path in ROOTS)
+        assert marker.exists()
+        assert outside.stat().st_mode & 0o777 == 0o555
+    finally:
+        for directory in (bundle, conversion, outside):
+            if directory.exists():
+                directory.chmod(0o700)
+
+
+def test_reset_launcher_reinstalls_when_database_and_tool_are_missing(tmp_path: Path) -> None:
+    custom = tmp_path / "model library"
+    _register_data(tmp_path, custom)
+    (tmp_path / "home/.local/state/llm-recipes/launcher.sqlite3").unlink()
+
+    result, commands = _run_reset(tmp_path, "DELETE", str(custom), installed=False)
+
+    assert result.returncode == 0, result.stderr
+    assert "uv tool uninstall llm-recipes" not in commands
+    assert f"rm {custom}" in commands
+    assert commands[-1] == f"uv tool install --python 3.14 git+{REPOSITORY}@{COMMIT}"
+
+
+def test_reset_launcher_accepts_explicit_custom_path_without_store_metadata(tmp_path: Path) -> None:
+    custom = tmp_path / "model library"
+    custom.mkdir()
+
+    result, commands = _run_reset(tmp_path, "DELETE", "--purge-only", str(custom), installed=False)
+
+    assert result.returncode == 0, result.stderr
+    assert f"rm {custom}" in commands
+    assert not any(command.startswith("uv ") for command in commands)
 
 
 def test_reset_launcher_leaves_installation_intact_when_not_confirmed(tmp_path: Path) -> None:
@@ -224,38 +285,23 @@ def test_reset_launcher_refuses_to_delete_when_ancestor_changes_after_preview(
     assert commands == []
 
 
-def test_reset_launcher_refuses_to_delete_when_registered_default_data_is_replaced(
-    tmp_path: Path,
-) -> None:
-    data = tmp_path / "home/.local/share/llm-recipes"
-    _register_data(tmp_path, data)
-    data.rename(data.with_name("previous library"))
-    data.mkdir()
-
-    result, commands = _run_reset(tmp_path, "DELETE")
-
-    assert result.returncode != 0
-    assert "identity changed" in result.stderr
-    assert commands == []
-
-
 @pytest.mark.parametrize("record", ["null", "{}"])
-def test_reset_launcher_refuses_to_delete_when_registration_is_incomplete(
+def test_reset_launcher_clears_default_paths_when_registration_is_incomplete(
     tmp_path: Path, record: str
 ) -> None:
     authority = tmp_path / "home/.llm-recipes-authority"
     authority.mkdir(parents=True)
     (authority / "registration.json").write_text(record)
 
-    result, commands = _run_reset(tmp_path, "DELETE")
+    result, commands = _run_reset(tmp_path, "DELETE", "--purge-only")
 
-    assert result.returncode != 0
-    assert "registration is incomplete or malformed" in result.stderr
-    assert commands == []
+    assert result.returncode == 0, result.stderr
+    assert "pass any custom paths explicitly" in result.stderr
+    assert f"rm {authority}" in commands
 
 
 @pytest.mark.parametrize("component", ["authority", "database"])
-def test_reset_launcher_refuses_to_delete_when_registration_is_missing_for_existing_store(
+def test_reset_launcher_clears_default_paths_when_registration_is_missing(
     tmp_path: Path, component: str
 ) -> None:
     home = tmp_path / "home"
@@ -268,9 +314,8 @@ def test_reset_launcher_refuses_to_delete_when_registration_is_missing_for_exist
 
     result, commands = _run_reset(tmp_path, "DELETE")
 
-    assert result.returncode != 0
-    assert "registration is missing" in result.stderr
-    assert commands == []
+    assert result.returncode == 0, result.stderr
+    assert f"rm {home / ROOTS[1]}" in commands
 
 
 def _isolate_xdg(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,31 +337,34 @@ def test_plan_refuses_deletion_when_mount_can_alias_checkout(
     monkeypatch.setattr(reset_launcher, "_mounts", lambda: [Path("/"), mount])
 
     with pytest.raises(ValueError, match="alternate mount of a protected filesystem"):
-        reset_launcher._plan(checkout, home, "")
+        reset_launcher._plan(checkout, home, ())
 
 
-def test_plan_refuses_to_delete_when_state_database_cannot_be_inspected(
+def test_plan_refuses_to_delete_when_registration_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     checkout, home = tmp_path / "checkout", tmp_path / "home"
     checkout.mkdir()
-    database = home / ".local/state/llm-recipes/launcher.sqlite3"
-    database.parent.mkdir(parents=True)
-    database.touch()
-    original = os.lstat
+    registration = home / ".llm-recipes-authority/registration.json"
+    registration.parent.mkdir(parents=True)
+    original = os.open
 
     def inaccessible(
-        path: str | bytes | os.PathLike[str] | os.PathLike[bytes], *, dir_fd: int | None = None
-    ) -> os.stat_result:
-        if os.fsdecode(path) == str(database):
-            raise PermissionError("Cannot inspect the state database")
-        return original(path, dir_fd=dir_fd)
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if os.fsdecode(path) == str(registration):
+            raise PermissionError("Cannot read the registration")
+        return original(path, flags, mode, dir_fd=dir_fd)
 
     _isolate_xdg(monkeypatch)
-    monkeypatch.setattr(os, "lstat", inaccessible)
+    monkeypatch.setattr(os, "open", inaccessible)
 
-    with pytest.raises(PermissionError, match="Cannot inspect the state database"):
-        reset_launcher._plan(checkout, home, "")
+    with pytest.raises(PermissionError, match="Cannot read the registration"):
+        reset_launcher._plan(checkout, home, ())
 
 
 def test_plan_refuses_bind_alias_when_mount_path_contains_nonbreaking_space(
@@ -335,4 +383,41 @@ def test_plan_refuses_bind_alias_when_mount_path_contains_nonbreaking_space(
     monkeypatch.setattr(reset_launcher, "_MOUNTINFO", mountinfo)
 
     with pytest.raises(ValueError, match="alternate mount of a protected filesystem"):
-        reset_launcher._plan(checkout, home, "")
+        reset_launcher._plan(checkout, home, ())
+
+
+def test_erase_preserves_replacement_when_directory_changes_during_unsealing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "llm-recipes"
+    target.mkdir()
+    with reset_launcher._inspect_directory(target) as (snapshot, _):
+        pass
+
+    def replace_directory(path: Path, _parent: int, _expected: tuple[int, int]) -> None:
+        path.rename(path.with_name("original"))
+        path.mkdir()
+        (path / "keep").touch()
+
+    monkeypatch.setattr(reset_launcher, "_unseal_directories", replace_directory)
+
+    with pytest.raises(ValueError, match="Deletion target changed"):
+        reset_launcher._erase({target: snapshot})
+
+    assert (target / "keep").exists()
+
+
+def test_reset_launcher_refuses_purge_when_registered_state_is_elsewhere(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    authority = home / ".llm-recipes-authority"
+    authority.mkdir(parents=True)
+    database = tmp_path / "different-state/llm-recipes/launcher.sqlite3"
+    (authority / "registration.json").write_text(
+        json.dumps({"database": str(database), "data_path": str(home / ROOTS[2])})
+    )
+
+    result, commands = _run_reset(tmp_path, "DELETE", "--purge-only")
+
+    assert result.returncode != 0
+    assert "XDG_STATE_HOME" in result.stderr
+    assert commands == []
