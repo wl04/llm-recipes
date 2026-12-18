@@ -3,6 +3,7 @@ TabbedContent, TabPane { height: 1fr; padding: 0; }
 Tabs { background: $panel; }
 Tab.-active { text-style: bold underline; }
 InventoryTable { height: 1fr; scrollbar-gutter: stable; }
+#job-search { height: 1; margin: 0 1; }
 InventoryTable:focus > .datatable--cursor { text-style: bold reverse; }
 .summary { height: 4; padding: 0 1; }
 Screen.-short .summary { height: 2; }

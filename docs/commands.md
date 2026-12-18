@@ -209,6 +209,14 @@ Finish or reconcile active work before cleanup. References, leases, stopped cont
 
 The Jobs list includes all active Jobs and the 100 most recently completed Jobs. Use `jobs show ID` for older retained details. In Profiles, each saved revision included in a combined preparation links to the same active Job.
 
+In the terminal, open **Jobs → Needs attention** and choose **Check submission**. Checking cannot approve, resume or retry work. Open a Job only after the launcher confirms the exact receipt. If history is cleared, the original Job ID and outcome remain visible. If nothing was admitted, return to the same review to decide again. Use **Abandon absent attempt** only to discard that correlation and start a different review.
+
+If another terminal dismisses a handle, check the original receipt again. When there is no matching receipt and the handle is no longer current, refresh the review before making a new decision.
+
+Use **Search retained history** to find older Jobs by operation, target, state or Job ID. **Find CLI receipt…** checks a key in the current store. No receipt in this store does not establish what happened in another store.
+
+For CLI submissions:
+
 1. Inspect the preview. For example, run `llm-recipes --offline --json models import /absolute/path/to/model.gguf --dry-run`.
 2. To approve, replace `--dry-run` with `--approve DIGEST --submission-id KEY`. Use the preview digest and a fresh key for this operation. Admission does not mean execution succeeded.
 3. If the response is lost, run `llm-recipes --json jobs submission KEY`. Keep the same key and digest. Do not resubmit if the store cannot confirm absence.

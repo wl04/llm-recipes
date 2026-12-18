@@ -208,6 +208,16 @@
 | shell.instance_details | Details | shell | instance | i | secondary | details | origin | Refresh instances |
 | shell.instances | Instances | shell | workspace | alt+4 | tab | instances | retain selection | Choose tab |
 | shell.job | Open job | shell | row | enter | primary | job | origin | Back |
+| shell.job_abandon | Abandon absent attempt | shell | collection | — | overflow | job_abandon | stay | Return to recent Jobs |
+| shell.job_acknowledge | Dismiss result | shell | collection | — | overflow | job_acknowledge | stay | Return to recent Jobs |
+| shell.job_attention | Needs attention | shell | collection | ctrl+a | secondary | job_attention | stay | Return to recent Jobs |
+| shell.job_check | Check submission | shell | collection | ctrl+k | primary | job_check | stay | Return to recent Jobs |
+| shell.job_history | Search retained history | shell | collection | ctrl+h | secondary | job_history | stay | Return to recent Jobs |
+| shell.job_lookup | Find CLI receipt… | shell | collection | ctrl+l | overflow | job_lookup | stay | Return to recent Jobs |
+| shell.job_next | Next page | shell | collection | ctrl+right | secondary | job_next | stay | Return to recent Jobs |
+| shell.job_previous | Previous page | shell | collection | ctrl+left | overflow | job_previous | stay | Return to recent Jobs |
+| shell.job_query | Search | shell | collection | ctrl+f | primary | job_query | stay | Return to recent Jobs |
+| shell.job_recent | Back | shell | collection | escape | back | job_recent | stay | Return to recent Jobs |
 | shell.jobs | Jobs | shell | workspace | alt+5 | tab | jobs | retain selection | Choose tab |
 | shell.logs | Logs | shell | instance | enter | primary | logs | origin | Refresh instances |
 | shell.manage | Manage resources… | shell | collection | ctrl+g | secondary | manage | origin | Refresh inventory |

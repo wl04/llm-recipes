@@ -10,9 +10,11 @@ from textual.widgets import Input, OptionList, Select
 
 from llm_recipes.application.contracts import JobState, Receipt, Workspace
 from llm_recipes.application.jobs.operations import Controls
+from llm_recipes.application.jobs.recovery import Attempt, Intent
 from llm_recipes.application.models.importing import TRANSFER
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Options, Review, Step
+from llm_recipes.infrastructure.database.submissions import AttemptJournal
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionButton
 from llm_recipes.tui.navigation.registry import ACTIONS
@@ -594,6 +596,91 @@ def test_import_gguf_recovers_a_lost_receipt_without_submitting_again(
             assert job.id in rendered(ui)
             assert len(submissions) == 1
             assert tuple(item.id for item in backend.jobs.recent()) == (job.id,)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("scenario", ["check", "refresh", "replacement"])
+def test_recovery_preserves_the_open_import_draft_after_another_client_abandons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    recovery = backend.job_recovery()
+    ui = LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        profiles=backend.editor(),
+        runtimes=backend.runtimes(),
+        recovery=recovery,
+    )
+    path = tmp_path / "tiny.gguf"
+    path.write_bytes(gguf("tiny"))
+    submissions: list[str] = []
+
+    def lose_response(_: Controls, review: Review, submission_id: str) -> Receipt | Review:
+        submissions.append(submission_id)
+        raise OSError("Simulated lost response")
+
+    monkeypatch.setattr(Controls, "approve", lose_response)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(120, 30)) as pilot:
+            await pilot.press("alt+2")
+            await settle(pilot)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            assert isinstance(screen, ImportModel)
+            await settle(pilot)
+            screen.path.value = str(path)
+            await wait_for_text(pilot, "Review import")
+            screen.display_name.value = "Draft edited name"
+            await pilot.press("enter")
+            await wait_for_text(pilot, "Approve import")
+            await pilot.press("ctrl+s")
+            await wait_for_text(pilot, "Submission unknown")
+            (attempt,) = recovery.entries(store)
+            if scenario == "refresh":
+                assert await pilot.click("#import_gguf-check")
+                await wait_for_text(pilot, "Review import")
+                assert await pilot.click("#import_gguf-copy")
+                await wait_for_text(pilot, "Import review changed")
+
+            backend.job_recovery().abandon_absent(attempt)
+            if scenario == "refresh":
+                await pilot.press("r")
+            elif scenario == "replacement":
+                replacement = replace(attempt, submission_id="another-client")
+                with recovery.attempts.sending(replacement, repeat=False):
+                    pass
+                started, release = Event(), Event()
+                find = AttemptJournal.find
+
+                def delay_find(journal: AttemptJournal, intent: Intent) -> Attempt | None:
+                    started.set()
+                    assert release.wait(5)
+                    return find(journal, intent)
+
+                monkeypatch.setattr(AttemptJournal, "find", delay_find)
+                assert await pilot.click("#import_gguf-check")
+                try:
+                    assert await asyncio.to_thread(started.wait, 2)
+                    assert screen.path.disabled
+                    assert screen.choice.disabled
+                    assert screen.display_name.disabled
+                finally:
+                    release.set()
+                await wait_for_text(pilot, "Submission unanswered")
+                assert screen.display_name.disabled
+            else:
+                assert await pilot.click("#import_gguf-check")
+            if scenario != "replacement":
+                await wait_for_text(pilot, "Review import")
+
+            assert screen.path.value == str(path)
+            assert screen.display_name.value == "Draft edited name"
+            assert submissions == [attempt.submission_id]
+            assert not backend.jobs.recent()
 
     asyncio.run(exercise())
 

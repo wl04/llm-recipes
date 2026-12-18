@@ -63,9 +63,12 @@ def open_review[T](origin: Inspection[T], review: ReviewScreen) -> None:
     def restore(result: Result | None) -> None:
         if not origin.active:
             return
-        if result and result.action.id == "review.job":
-            target = Target(review.scope[0], result.value, "")
-            detail = JobDetail(origin.reads, review.commands, target, review.offline)
+        receipt = result.receipt if result and result.action.id == "review.job" else None
+        if receipt and receipt.store == review.scope[0]:
+            target = Target(receipt.store, receipt.job_id, "")
+            detail = JobDetail(
+                origin.reads, review.commands, target, review.offline, receipt=receipt
+            )
             origin.app.push_screen(detail, origin.restore)
         else:
             origin.reload()

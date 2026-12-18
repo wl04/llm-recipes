@@ -1,11 +1,13 @@
 import asyncio
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 
 import pytest
 
-from llm_recipes.application.contracts import Request, Snapshot
-from llm_recipes.domain.contracts import Review
+from llm_recipes.application.contracts import Receipt, Request, Snapshot
+from llm_recipes.bootstrap import launcher
+from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.reviews.test_review import Planner
 from tests.tui.shell.test_shell import check_bar, rendered
@@ -144,6 +146,86 @@ def test_approve_prevents_replay_when_command_survives_resize_and_return() -> No
 
             assert len(planner.approvals) == 1
             assert "exact-job" in rendered(app)
+
+    asyncio.run(run())
+
+
+def test_check_refreshes_reopened_review_after_admission_is_refused(tmp_path: Path) -> None:
+    class RefusingPlanner(Planner):
+        def approve(self, review: Review, submission_id: str) -> Receipt | Review:
+            self.approvals.append((review, submission_id))
+            self.started.set()
+            assert self.release.wait(5)
+            raise Problem(Reason.DENIED, "Approval refused")
+
+    async def run() -> None:
+        backend = launcher(None, True, authority=tmp_path / "authority")
+        store = backend.store.initialize()
+        planner = RefusingPlanner()
+        planner.current = replace(planner.current, store=store)
+        planner.plan = replace(planner.plan, store=store)
+        planner.release.clear()
+        app = LauncherApp(planner, operations=planner, recovery=backend.job_recovery())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("down", "p")
+            await pilot.click("#review-prepare")
+            try:
+                assert await asyncio.to_thread(planner.started.wait, 2)
+                await pilot.press("escape", "p")
+                assert "Check submission" in rendered(app)
+            finally:
+                planner.release.set()
+            async with asyncio.timeout(5):
+                await app.workers.wait_for_complete()
+            await pilot.press("k")
+            async with asyncio.timeout(5):
+                await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Approve preparation" in rendered(app)
+            assert len(planner.approvals) == 1
+            assert not backend.jobs.recent()
+
+    asyncio.run(run())
+
+
+def test_refresh_reviews_changed_material_after_another_client_abandons(tmp_path: Path) -> None:
+    async def run() -> None:
+        backend = launcher(None, True, authority=tmp_path / "authority")
+        store = backend.store.initialize()
+        recovery = backend.job_recovery()
+        planner = Planner()
+        planner.current = replace(planner.current, store=store)
+        planner.plan = replace(planner.plan, store=store)
+        planner.absent = True
+        app = LauncherApp(planner, operations=planner, recovery=recovery)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("down", "p")
+            async with asyncio.timeout(5):
+                await app.workers.wait_for_complete()
+            assert await pilot.click("#review-prepare")
+            async with asyncio.timeout(5):
+                await app.workers.wait_for_complete()
+            await pilot.press("k")
+            async with asyncio.timeout(5):
+                await app.workers.wait_for_complete()
+            (attempt,) = recovery.entries(store)
+            download, convert = planner.plan.steps
+            planner.plan = replace(planner.plan, steps=(replace(download, size=1024), convert))
+            await pilot.press("r")
+            async with asyncio.timeout(5):
+                await app.workers.wait_for_complete()
+            assert "Review changed" in rendered(app)
+
+            backend.job_recovery().abandon_absent(attempt)
+            await pilot.press("r")
+            async with asyncio.timeout(5):
+                await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Approve preparation" in rendered(app)
+            assert len(planner.approvals) == 1
+            assert not backend.jobs.recent()
 
     asyncio.run(run())
 

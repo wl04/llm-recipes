@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
+from llm_recipes.application.jobs.recovery import Cursor, JobPage, WrongStore, valid_submission_key
 from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER, Stamp, read_stamp
 from llm_recipes.application.removal import CLEANUP, INSTALLATION, STORAGE, dispatched
 from llm_recipes.domain.contracts import (
@@ -498,6 +499,59 @@ class Jobs:
         with self.store.read() as db:
             return _receipt(db, submission_id)
 
+    def submission_evidence(self, store: str, key: str) -> tuple[Receipt | None, Job | None]:
+        if not valid_submission_key(key):
+            raise Problem(Reason.INVALID, "Invalid submission key")
+        with self.store.read() as db:
+            if _store(db) != store:
+                raise WrongStore()
+            receipt = _receipt(db, key)
+            if receipt is None or receipt.history_cleared:
+                return receipt, None
+            if not db.execute("SELECT 1 FROM jobs WHERE id=?", (receipt.job_id,)).fetchone():
+                return receipt, None
+            return receipt, _load(db, receipt.job_id)
+
+    def search_history(
+        self, store: str, text: str, *, after: Cursor | None = None, limit: int = 25
+    ) -> JobPage:
+        if len(text) > 128 or not 1 <= limit <= 50:
+            raise Problem(Reason.INVALID, "Invalid history search or page size")
+        return self._job_page(store, text.casefold().strip(), after, limit, attention=False)
+
+    def attention(self, store: str, *, after: Cursor | None = None) -> JobPage:
+        return self._job_page(store, "", after, 25, attention=True)
+
+    def _job_page(
+        self, store: str, text: str, after: Cursor | None, limit: int, *, attention: bool
+    ) -> JobPage:
+        with self.store.read() as db:
+            if _store(db) != store:
+                raise WrongStore()
+            db.create_function("fold", 1, str.casefold, deterministic=True)
+            before, admitted, key = after or (None, None, None)
+            rows = db.execute(
+                "WITH candidates AS ("
+                " SELECT j.id, coalesce(j.ended,r.admitted) AS instant, r.admitted,"
+                " j.state, j.review FROM jobs j JOIN receipts r ON r.job=j.id"
+                " WHERE (? AND j.state IN ('queued','blocked','needs_reconciliation',"
+                " 'cancel_requested','failed')) OR (NOT ? AND j.ended IS NOT NULL)"
+                ") SELECT id, instant, admitted FROM candidates"
+                " WHERE (? IS NULL OR (instant,admitted,id)<(?,?,?))"
+                " AND (?='' OR instr(fold(id || ' ' || state || ' ' ||"
+                " json_extract(review,'$.operation') || ' ' ||"
+                " json_extract(review,'$.target')),?)>0)"
+                " ORDER BY instant DESC, admitted DESC, id DESC LIMIT ?",
+                (attention, attention, before, before, admitted, key, text, text, limit + 1),
+            ).fetchall()
+            page = rows[:limit]
+            return JobPage(
+                tuple(_load(db, row["id"]) for row in page),
+                (page[-1]["instant"], page[-1]["admitted"], page[-1]["id"])
+                if len(rows) > limit
+                else None,
+            )
+
     def inspect_job(self, job_id: str) -> Job:
         with self.store.read() as db:
             return _load(db, job_id)
@@ -526,7 +580,7 @@ class Jobs:
 
     def submit(self, review: Review, submission_id: str) -> tuple[Receipt, bool]:
         """Only the admission winner may request the initial worker."""
-        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", submission_id):
+        if not valid_submission_key(submission_id):
             raise Problem(Reason.INVALID, "Invalid submission key")
         with self.store.transaction(journal=True) as db:
             previous = _receipt(db, submission_id)

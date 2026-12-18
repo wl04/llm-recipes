@@ -12,9 +12,10 @@ from llm_recipes.application.contracts import (
     Operations,
     Receipt,
 )
+from llm_recipes.application.jobs.recovery import Attempt, Intent, Recovery
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target
-from llm_recipes.tui.reviews.submission import Intent, Submission
+from llm_recipes.tui.reviews.submission import REFUSALS, Submission
 
 
 def eligible(job: Job, offline: bool) -> tuple[str, ...]:
@@ -54,6 +55,63 @@ class JobCommands:
     run_here: Callable[[Job], Job] | None = None
     running_here: tuple[str, str] | None = None
     session_failure: tuple[Job, Problem] | None = None
+    recovery: Recovery | None = None
+
+    def submit(self, intent: Intent, attempt: Submission) -> Receipt | Review:
+        approve = self.operations.approve
+        if not self.recovery:
+            return approve(attempt.review, attempt.id)
+        repeat = attempt.durable is not None
+        durable = attempt.durable or Attempt.from_review(intent, attempt.review, attempt.id)
+        attempt.durable = durable
+        called = False
+
+        def admit(review: Review, key: str) -> Receipt | Review:
+            nonlocal called
+            called = True
+            return approve(review, key)
+
+        try:
+            result = self.recovery.send(durable, attempt.review, admit, repeat=repeat)
+        except Problem as error:
+            if called and error.reason in REFUSALS:
+                self.recovery.abandon_absent(durable)
+                attempt.durable = None
+            elif not called and not repeat:
+                attempt.durable = None
+                raise Problem(
+                    Reason.BLOCKED, error.detail, remedy="Refresh or check Needs attention in Jobs"
+                ) from error
+            raise
+        if isinstance(result, Review):
+            self.recovery.abandon_absent(durable)
+            attempt.durable = None
+        return result
+
+    def check_submission(self, attempt: Submission) -> Receipt | None:
+        return attempt.inspect(self.operations, self.recovery)
+
+    def receipt_job(self, receipt: Receipt) -> Job | Receipt:
+        try:
+            job = self.inspect(Target(receipt.store, receipt.job_id, ""))
+        except Problem as error:
+            if error.reason != Reason.MISSING:
+                raise
+            try:
+                observed = self.operations.inspect_submission(receipt.submission_id)
+            except OSError:
+                raise error from None
+            if (
+                observed
+                and observed.history_cleared
+                and (observed.store, observed.job_id, observed.submission_id, observed.digest)
+                == (receipt.store, receipt.job_id, receipt.submission_id, receipt.digest)
+            ):
+                return observed
+            raise
+        if job.review.digest != receipt.digest:
+            raise Problem(Reason.CHANGED, "Job no longer matches the submission receipt")
+        return job
 
     def inspect(self, target: Target) -> Job:
         return checked(self.operations.inspect_job(target.key), target)

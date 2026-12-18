@@ -12,6 +12,13 @@ from textual.timer import Timer
 from textual.widgets import Input, Select, Static
 
 from llm_recipes.application.contracts import Job, Receipt, Snapshot
+from llm_recipes.application.jobs.recovery import (
+    Attempt,
+    Intent,
+    Recovery,
+    RecoveryResult,
+    RecoveryState,
+)
 from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER, import_request
 from llm_recipes.application.models.local import selection_key
 from llm_recipes.application.models.naming import Discovery, display_name
@@ -22,7 +29,7 @@ from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action, owned
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
-from llm_recipes.tui.reviews.submission import Intent, Submission
+from llm_recipes.tui.reviews.submission import REFUSALS, StaleSubmission, Submission, acknowledge
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, progress_label
@@ -31,7 +38,6 @@ VIEW = "import_gguf"
 TRANSFER_ACTIONS = tuple(item for item in owned(VIEW) if item.context == "import mode")
 DEBOUNCE_SECONDS = 0.25
 POLL_SECONDS = 0.5
-REFUSALS = (Reason.BLOCKED, Reason.INVALID, Reason.DENIED, Reason.CHANGED, Reason.UNSUPPORTED)
 
 
 @dataclass(slots=True)
@@ -118,6 +124,11 @@ class ImportModel(Inspection[Discovery]):
         self.job_poll: Timer | None = None
         # Do not allow a new draft to bypass an unanswered submission on this store.
         self.intent: Intent = (snapshot.store, IMPORT, VIEW)
+        self.saved_attempt: Attempt | None = None
+        self.absent_attempt: Attempt | None = None
+        self.receipt_attempt: Attempt | None = None
+        self.journal_checked = commands.recovery is None
+        self.path.disabled = not self.journal_checked
         self.receipt: Receipt | None = None
         self.terminal = False
         self.result: Discovery | None = None
@@ -220,6 +231,21 @@ class ImportModel(Inspection[Discovery]):
             self.show_admission(attempt)
         elif self.receipt:
             self.poll_job(manual=manual)
+        elif (
+            manual
+            and (recovery := self.commands.recovery)
+            and (saved := self.saved_attempt or self.absent_attempt)
+        ):
+            self.check_saved(recovery, saved)
+        elif not self.journal_checked and (recovery := self.commands.recovery):
+            self.lock_draft()
+            if self.saved_attempt:
+                self.show_saved()
+                return
+            self.present("Checking for an unanswered import.", "Checking submissions…")
+            self.reads.start(
+                lambda: recovery.find(self.intent), self.receive_attempt, manual=manual
+            )
         else:
             self.reads.stop()
             self.invalidate()
@@ -241,6 +267,53 @@ class ImportModel(Inspection[Discovery]):
                 self.debounce = self.set_timer(DEBOUNCE_SECONDS, self.inspect_paths)
             else:
                 self.present("Enter a folder or model files to inspect.", "Nothing submitted")
+
+    def receive_attempt(self, result: Attempt | Problem | None) -> None:
+        if not self.active:
+            return
+        if isinstance(result, Problem):
+            self.present(explain(result), "Cannot check submissions", "warning")
+        elif result:
+            self.saved_attempt = result
+            self.show_saved()
+        else:
+            self.journal_checked = True
+            self.path.disabled = self.choice.disabled = self.display_name.disabled = False
+            self.set_focus(self.path)
+            self.reload()
+
+    def lock_draft(self) -> None:
+        self.path.disabled = self.choice.disabled = self.display_name.disabled = True
+        self.invalidate()
+
+    def check_saved(self, recovery: Recovery, saved: Attempt) -> None:
+        self.saved_attempt = saved
+        self.journal_checked = False
+        self.lock_draft()
+        self.present("Reading the original submission.", "Checking submission…")
+        self.reads.start(lambda: recovery.check(saved), self.show_saved)
+
+    def show_saved(self, result: RecoveryResult | Problem | None = None) -> None:
+        if not self.active or not self.saved_attempt:
+            return
+        if isinstance(result, RecoveryResult):
+            if result.state == RecoveryState.STALE:
+                self.saved_attempt = self.absent_attempt = None
+                self.journal_checked = False
+                self.reload()
+                return
+            if result.state == RecoveryState.ABSENT:
+                self.absent_attempt = self.saved_attempt
+                self.saved_attempt = None
+                self.receive_attempt(None)
+                return
+            if result.receipt:
+                self.receipt_attempt = self.saved_attempt
+                self.show_receipt(result.job.review if result.job else None, result.receipt)
+                return
+        status = result.state if isinstance(result, RecoveryResult) else "Submission unanswered"
+        detail = explain(result) if isinstance(result, Problem) else "Check before importing again."
+        self.present(detail, status, "warning", actions=("check",))
 
     def invalidate(self, *, reset_source: bool = False) -> None:
         if self.debounce is not None:
@@ -306,7 +379,12 @@ class ImportModel(Inspection[Discovery]):
             self.debounce.stop()
             self.debounce = None
         result = self.result
-        if not self.active or result is None or self.path_text != self.path.value:
+        if (
+            not self.active
+            or self.path.disabled
+            or result is None
+            or self.path_text != self.path.value
+        ):
             return
         self.reads.stop()
         self.previews = ()
@@ -434,12 +512,21 @@ class ImportModel(Inspection[Discovery]):
             mappings = ["Original paths:", *(plain(file.path) for file in variant.files)]
         transfer = f"Transfer: {selected_mode}"
         actions = tuple(self.reviewed)
-        if self.mode in self.reviewed:
+        selected_review = self.reviewed.get(self.mode)
+        changed = bool(
+            selected_review
+            and self.absent_attempt
+            and selected_review.digest != self.absent_attempt.digest
+        )
+        if selected_review and not changed:
             actions += ("approve",)
-        else:
+        elif selected_review is None:
             transfer += " (unavailable)"
         exclusions = [f"Excluded: {plain(reason)}" for reason in result.scan.blockers]
-        if "approve" in actions:
+        if changed:
+            status = "Import review changed"
+            exclusions.insert(0, "Dismiss the absent attempt in Jobs, then refresh here.")
+        elif "approve" in actions:
             status = "Review import"
         elif self.reviewed:
             status = "Choose a transfer mode"
@@ -477,7 +564,14 @@ class ImportModel(Inspection[Discovery]):
                 self.show_previews()
             elif review := self.reviewed.get(self.mode):
                 self.reads.stop()
-                submission = ImportSubmission(review, sending=True)
+                absent = self.absent_attempt
+                if absent and absent.digest != review.digest:
+                    return
+                submission = (
+                    ImportSubmission(review, id=absent.submission_id, sending=True, durable=absent)
+                    if absent
+                    else ImportSubmission(review, sending=True)
+                )
                 self.commands.unanswered[self.intent] = submission
                 self.show_unknown(submission)
                 self.app.run_worker(self.submit(submission), group="admissions")
@@ -489,24 +583,29 @@ class ImportModel(Inspection[Discovery]):
                     self.commands,
                     Target(receipt.store, receipt.detail_id, ""),
                     self.offline,
-                    expected_digest=receipt.digest,
+                    receipt=receipt,
                 ),
                 lambda _: self.reload(manual=True),
             )
         elif item.command == "check":
+            if self.saved_attempt and (recovery := self.commands.recovery):
+                self.check_saved(recovery, self.saved_attempt)
+                return
             attempt = self.commands.unanswered.get(self.intent)
             if attempt and not attempt.sending and not self.reads.worker:
                 self.reads.start(
-                    lambda: attempt.inspect(self.commands.operations),
+                    lambda: self.commands.check_submission(attempt),
                     lambda result: self.checked(attempt, result),
                 )
         else:
+            if item.command == "back" and self.receipt:
+                acknowledge(self.app, self.commands.recovery, self.receipt_attempt)
             super().dispatch(item)
 
     async def submit(self, attempt: ImportSubmission) -> None:
         try:
             result: Receipt | Review | Problem = await asyncio.to_thread(
-                self.commands.operations.approve, attempt.review, attempt.id
+                self.commands.submit, self.intent, attempt
             )
         except Problem as error:
             result = error
@@ -530,6 +629,8 @@ class ImportModel(Inspection[Discovery]):
         ):
             del self.commands.unanswered[self.intent]
             self.path.disabled = self.choice.disabled = self.display_name.disabled = False
+            self.absent_attempt = None
+            self.journal_checked = self.commands.recovery is None
             self.invalidate()
             detail = (
                 explain(result) if isinstance(result, Problem) else "The import preview changed."
@@ -557,28 +658,34 @@ class ImportModel(Inspection[Discovery]):
     def checked(self, attempt: Submission, result: Receipt | Problem | None) -> None:
         if not self.active or self.commands.unanswered.get(self.intent) is not attempt:
             return
-        if isinstance(result, Problem):
+        if isinstance(result, StaleSubmission):
+            del self.commands.unanswered[self.intent]
+            self.absent_attempt = None
+            self.journal_checked = False
+            self.reload()
+        elif isinstance(result, Problem):
             self.show_unknown(attempt, explain(result))
         elif result is None:
             del self.commands.unanswered[self.intent]
-            self.path.disabled = self.choice.disabled = self.display_name.disabled = False
-            self.reload()
+            self.absent_attempt = attempt.durable
+            self.receive_attempt(None)
         elif not attempt.matches(result):
             self.show_unknown(attempt, "Receipt identity changed")
         else:
             del self.commands.unanswered[self.intent]
+            self.receipt_attempt = attempt.durable
             self.show_receipt(attempt.review, result)
 
-    def show_receipt(self, review: Review, receipt: Receipt) -> None:
+    def show_receipt(self, review: Review | None, receipt: Receipt) -> None:
         self.receipt = receipt
         self.path.disabled = self.choice.disabled = self.display_name.disabled = True
         self.viewport.scroll_to(y=0, animate=False)
         if receipt.history_cleared:
             self.show_cleared(receipt)
             return
-        destination = dict(review.facts).get("destination")
+        destination = dict(review.facts).get("destination") if review else None
         self.present(
-            plain(f"Job: {receipt.job_id} / {destination}"),
+            plain(f"Job: {receipt.job_id}" + (f" / {destination}" if destination else "")),
             "Admitted",
             "active",
             actions=("job",),
@@ -599,23 +706,7 @@ class ImportModel(Inspection[Discovery]):
         self.reads.start(lambda: self.inspect_job(receipt), self.show_job, manual=manual)
 
     def inspect_job(self, receipt: Receipt) -> Job | Receipt:
-        try:
-            return self.commands.inspect(Target(receipt.store, receipt.job_id, ""))
-        except Problem as error:
-            if error.reason != Reason.MISSING:
-                raise
-            try:
-                recorded = self.commands.operations.inspect_submission(receipt.submission_id)
-            except OSError:
-                raise error from None
-            if (
-                recorded
-                and recorded.history_cleared
-                and (recorded.store, recorded.job_id, recorded.submission_id, recorded.digest)
-                == (receipt.store, receipt.job_id, receipt.submission_id, receipt.digest)
-            ):
-                return recorded
-            raise
+        return self.commands.receipt_job(receipt)
 
     def show_cleared(self, receipt: Receipt) -> None:
         self.receipt = receipt
