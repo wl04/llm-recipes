@@ -12,7 +12,7 @@ from tests.benchmarks.installation.test_tool import case as case
 from tests.instances.external import External
 from tests.instances.test_lifecycle import prepared, start
 from tests.tui.benchmark.test_benchmark import benchmark, settle
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import check_bar, click_action, rendered
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 30)])
@@ -75,10 +75,10 @@ def test_benchmark_offers_separate_tool_review_after_missing_tool_refusal(
             assert "Install tool" not in text
             assert await pilot.click("#review-back")
             await settle(app, pilot)
-            assert "Review tool install" in rendered(app)
+            assert app.screen.id == "benchmark"
             assert await pilot.click("#benchmark-path")
             app.screen.query_one("#benchmark-path", Input).value = str(case.source)
-            assert await pilot.click("#benchmark-install")
+            assert await click_action(pilot, "#benchmark-install")
             await settle(app, pilot)
             assert "Install tool" in rendered(app)
             assert "Run benchmark" not in rendered(app)

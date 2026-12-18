@@ -27,7 +27,7 @@ from tests.runtimes.test_workspace import RUNTIMES
 from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import activate, settle
 from tests.tui.profiles.test_editor import select, ui
-from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_for_profile, wait_until
 
 
@@ -96,7 +96,7 @@ async def register_model(
 
     button = dialog.query_one("#import_gguf-symlink")
     if pointer:
-        assert await pilot.click(button)
+        assert await click_action(pilot, "#import_gguf-symlink")
     else:
         button.focus()
         await pilot.press("enter")

@@ -3,6 +3,7 @@ from dataclasses import asdict, replace
 from threading import Event
 
 import pytest
+from textual.events import MouseDown, MouseUp
 from textual.widgets import OptionList, Static
 
 from llm_recipes.application.contracts import (
@@ -21,7 +22,7 @@ from llm_recipes.domain.contracts import Problem, Reason, Review, Step, canonica
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
 from tests.tui.jobs.test_detail import Jobs
-from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, click_action, rendered
 
 
 class Planner(Jobs):
@@ -151,7 +152,7 @@ def test_prepare_shows_exact_material_without_approval_at_supported_sizes(
             assert summary.index("[red]projector") < summary.index("convert")
             assert "network" in summary
             assert "\x1b" not in summary
-            await pilot.click("#review-expand")
+            assert await click_action(pilot, "#review-expand")
             details = str(app.screen.query_one("#review-details", Static).content)
             for label in (
                 "[blue]Q4",
@@ -212,15 +213,27 @@ def test_approve_requires_new_decision_when_revalidation_changes_material() -> N
             await pilot.press("down", "p")
             planner.plan = replace(planner.plan, steps=(Step("build", "revision-b"),))
             button = app.screen.query_one("#review-prepare")
-            point = button.region.offset
-            await pilot.click(button)
+            x, y = button.region.offset
+            app.post_message(MouseDown(None, x, y, 0, 0, 1, False, False, False))
+            release = MouseUp(None, x, y, 0, 0, 1, False, False, False)
+            app.post_message(release)
+            await pilot.pause()
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             screen = rendered(app)
             assert "Review changed" in screen
             assert "Approve preparation" not in screen
-            await pilot.click(offset=point)
+            changes = app.screen.query_one("#review-changes")
+            assert app.get_widget_at(x, y)[0] is changes
+
+            app.post_message(MouseDown(None, x, y, 0, 0, 1, False, False, False))
+            repeat_release = MouseUp(None, x, y, 0, 0, 1, False, False, False)
+            repeat_release.time = release.time + 0.1
+            app.post_message(repeat_release)
+            await pilot.pause()
+
+            assert "Approve preparation" not in rendered(app)
             assert len(planner.approvals) == 1
             assert not planner.receipt
             await pilot.click("#review-changes")

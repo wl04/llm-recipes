@@ -39,7 +39,10 @@ class Placement(StrEnum):
     MORE = "more"
     OVERFLOW = "overflow"
     HINT = "hint"
-    HELP = "help"
+
+
+def display_key(key: str) -> str:
+    return {"question_mark": "?", "escape": "Esc"}.get(key, key.title() if len(key) > 1 else key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +59,7 @@ class Context:
     quit_blocked: bool = False
     inline_actions: tuple[str, ...] = ()
     recovery_view: bool = False
+    disabled_reasons: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,9 +86,29 @@ class Action:
             "instance",
         )
 
+    @property
+    def keys(self) -> tuple[str, ...]:
+        return tuple(self.binding.split(",")) if self.binding else ()
+
+    @property
+    def shortcut(self) -> str:
+        return " / ".join(display_key(key) for key in self.keys)
+
+    @property
+    def caption(self) -> str:
+        if not self.keys:
+            return self.label
+        key = self.keys[0]
+        badge = (
+            f"^{key[-1].upper()}" if key.startswith("ctrl+") and len(key) == 6 else display_key(key)
+        )
+        return f"{badge} {self.label}"
+
     def availability(self, current: Context) -> bool | None:
         if self.owner != current.owner:
             return False
+        if self.disabled_reason(current):
+            return None
         if self.command == "exit" and current.quit_blocked:
             return False
         if current.recovery_view and self.id in ("shell.details", "shell.filter"):
@@ -124,9 +148,14 @@ class Action:
             return False
         return None if self.reason(current) else True
 
+    def disabled_reason(self, current: Context) -> str:
+        return next((reason for key, reason in current.disabled_reasons if key == self.id), "")
+
     def reason(self, current: Context) -> str:
         if current.blocked and self.placement != Placement.BACK:
             return "Resize to continue"
+        if reason := self.disabled_reason(current):
+            return reason
         if self.context == "import mode" and self.command not in current.actions:
             return "No current transfer preview"
         if self.requires_row and current.row_reason:
@@ -156,7 +185,7 @@ def _back(dialog: str) -> Action:
     return Action(
         f"{dialog}.back",
         dialog,
-        "Back",
+        "Keep running" if dialog == "cancel" else "Back",
         "escape",
         Placement.BACK,
         "dialog",
@@ -192,7 +221,7 @@ def _authenticate(owner: str) -> Action:
         owner,
         "Authenticate and inspect",
         "a",
-        Placement.SECONDARY,
+        Placement.PRIMARY,
         "interactive-required",
         command="authenticate",
         recovery="Retry inspection",
@@ -205,7 +234,7 @@ def _refresh(owner: str) -> Action:
         owner,
         "Refresh",
         "r",
-        Placement.HELP,
+        Placement.OVERFLOW,
         "workspace" if owner == "shell" else "dialog",
         command="refresh",
         recovery="Retry refresh",
@@ -218,7 +247,7 @@ def _review(command: str, label: str, binding: str = "") -> Action:
         "review",
         label,
         binding,
-        Placement.SECONDARY if command in ("expand", "changes") else Placement.PRIMARY,
+        Placement.SECONDARY if command == "expand" else Placement.PRIMARY,
         "review state",
         command=command,
         recovery="Back" if command in ("expand", "changes") else "Check submission",
@@ -260,14 +289,14 @@ def _entry(
     view: str,
     *scopes: Workspace,
     row: bool = False,
-    primary: bool = False,
+    placement: Placement = Placement.SECONDARY,
 ) -> Action:
     return Action(
         f"shell.{key}",
         "shell",
         label,
         binding,
-        Placement.PRIMARY if primary else Placement.SECONDARY,
+        placement,
         "selection" if row else "collection",
         destination=view,
         returns="origin",
@@ -305,7 +334,7 @@ def _import_mode(key: str, label: str) -> Action:
         "import_gguf",
         label,
         "",
-        Placement.PRIMARY,
+        Placement.SECONDARY,
         "import mode",
         command=key,
         recovery="Inspect local model paths",
@@ -330,7 +359,7 @@ def _job_mode(
 
 
 WORKSPACE_ACTIONS = (
-    _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, primary=True),
+    _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, placement=Placement.PRIMARY),
     _entry("edit", "Edit…", "u", "editor", Workspace.PROFILES, row=True),
     _entry("import", "Import profile…", "o", "portable", Workspace.PROFILES),
     _entry("export", "Export profile…", "x", "export", Workspace.PROFILES, row=True),
@@ -338,8 +367,18 @@ WORKSPACE_ACTIONS = (
     _form("export", "replace", "Replace file", "", primary=True),
     _entry("duplicate", "Duplicate…", "y", "duplicate", Workspace.PROFILES, row=True),
     _entry("remove", "Remove profile…", "delete", "remove", Workspace.PROFILES, row=True),
-    _entry("start", "Start…", "g", "review", Workspace.PROFILES, row=True, primary=True),
-    _entry("preparation", "View job", "j", "job", Workspace.PROFILES, row=True, primary=True),
+    _entry(
+        "start", "Start…", "g", "review", Workspace.PROFILES, row=True, placement=Placement.PRIMARY
+    ),
+    _entry(
+        "preparation",
+        "View job",
+        "j",
+        "job",
+        Workspace.PROFILES,
+        row=True,
+        placement=Placement.PRIMARY,
+    ),
     _form("details", "preview", "Launch preview", "v", primary=True),
     _form("job", "instance", "View instance", "v", "logs", primary=True),
     _form("portable", "open", "Open draft", "ctrl+s", "editor", primary=True),
@@ -352,7 +391,7 @@ WORKSPACE_ACTIONS = (
         "import_gguf",
         Workspace.MODELS,
         Workspace.PROFILES,
-        primary=True,
+        placement=Placement.PRIMARY,
     ),
     _entry("acquire", "Download…", "w", "discover", Workspace.MODELS),
     _entry("variants", "Variants…", "f", "artifacts", Workspace.MODELS, row=True),
@@ -383,7 +422,7 @@ WORKSPACE_ACTIONS = (
     ),
     _form("import_gguf", "approve", "Approve import", "ctrl+s", primary=True),
     _form("import_gguf", "job", "View job", "j", "job", primary=True),
-    _form("import_gguf", "check", "Check submission", "ctrl+k"),
+    _form("import_gguf", "check", "Check submission", "ctrl+k", primary=True),
     _form("discover", "scan", "Inspect", "ctrl+s", primary=True),
     _form("discover", "download", "Review download…", "ctrl+d", "review"),
     _form("discover", "pin", "Save projector pin", "ctrl+k"),
@@ -408,6 +447,7 @@ WORKSPACE_ACTIONS = (
         Workspace.PROFILES,
         Workspace.INSTANCES,
         row=True,
+        placement=Placement.OVERFLOW,
     ),
     _entry("verify", "Verify inference…", "h", "review", Workspace.INSTANCES, row=True),
     _entry("monitor", "Monitor…", "z", "monitor", Workspace.INSTANCES, row=True),
@@ -432,13 +472,20 @@ WORKSPACE_ACTIONS = (
 )
 
 
-def _storage_recovery(command: str, label: str, binding: str, *, destination: str = "") -> Action:
+def _storage_recovery(
+    command: str,
+    label: str,
+    binding: str,
+    *,
+    destination: str = "",
+    placement: Placement = Placement.PRIMARY,
+) -> Action:
     return Action(
         f"storage.{command}",
         "storage",
         label,
         binding,
-        Placement.PRIMARY,
+        placement,
         "storage recovery",
         destination=destination,
         command=command,
@@ -473,7 +520,7 @@ STORAGE_ACTIONS = (
     Action(
         "storage.edit",
         "storage",
-        "Change location",
+        "Edit path",
         "f2",
         Placement.PRIMARY,
         "first run",
@@ -485,20 +532,21 @@ STORAGE_ACTIONS = (
         "storage",
         "Reset path",
         "ctrl+r",
-        Placement.PRIMARY,
+        Placement.OVERFLOW,
         "first run",
         command="reset",
         recovery="Restore proposed path",
     ),
-    _storage_recovery("inspect", "Inspect storage", "ctrl+o"),
+    _storage_recovery("inspect", "Inspect storage", "alt+i"),
     _storage_recovery("review", "Review save", "ctrl+d"),
     _storage_recovery("save-registered", "Save registered location", "ctrl+w"),
     _storage_recovery("continue", "Continue to Profiles", "ctrl+n", destination="profiles"),
     _storage_recovery("session", "Use for this session", "ctrl+u", destination="profiles"),
-    _storage_recovery("recheck", "Recheck", "r"),
-    _storage_recovery("back", "Back to inspection", "ctrl+b"),
-    _open("help", "Help", "ctrl+p", Placement.PRIMARY, "storage"),
-    _open("quit", "Quit…", "ctrl+q", Placement.HELP, "storage"),
+    _storage_recovery("recheck", "Recheck", "r", placement=Placement.SECONDARY),
+    _storage_recovery("back", "Back", "ctrl+b", placement=Placement.BACK),
+    _open("more", "More…", "ctrl+o", Placement.MORE, "storage"),
+    _open("help", "Help", "ctrl+p,question_mark", Placement.HINT, "storage"),
+    _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW, "storage"),
 )
 
 ACTIONS = (
@@ -548,12 +596,15 @@ ACTIONS = (
     _instance("endpoints", "Manage endpoints…", "e", "endpoints"),
     _instance("instance_details", "Details", "i", "details"),
     _open("filter", "Filter…", "/", Placement.SECONDARY),
-    _open("diagnostics", "Diagnostics", "d", Placement.SECONDARY),
-    _open("more", "More…", "m", Placement.MORE),
+    _open("diagnostics", "Diagnostics", "d", Placement.OVERFLOW),
+    _open("more", "More…", "ctrl+o", Placement.MORE),
     _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW),
-    _open("quit", "Quit…", "ctrl+q", Placement.HELP, "editor"),
-    _open("quit", "Quit…", "ctrl+q", Placement.HELP, "import_gguf"),
-    _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT),
+    *(
+        _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW, owner)
+        for owner in ("editor", "import_gguf", "job")
+    ),
+    _open("help", "Help", "question_mark,ctrl+p", Placement.HINT),
+    _open("help", "Help", "question_mark,ctrl+p", Placement.HINT, "filter"),
     _refresh("shell"),
     Action("logs.pause", "logs", "Pause", "p", Placement.PRIMARY, "reader state", command="pause"),
     Action(
@@ -615,8 +666,8 @@ ACTIONS = (
         returns="origin",
         recovery="Inspect job",
     ),
-    _open("reconcile", "Reconcile…", "e", Placement.SECONDARY, "job"),
-    _open("cancel", "Cancel job…", "c", Placement.SECONDARY, "job"),
+    _open("reconcile", "Reconcile…", "e", Placement.OVERFLOW, "job"),
+    _open("cancel", "Cancel job…", "c", Placement.OVERFLOW, "job"),
     _review("prepare", "Approve preparation"),
     _review("build", "Approve build only"),
     _review("build_verify", "Build and verify"),
@@ -638,10 +689,10 @@ ACTIONS = (
     _open("job", "View job", "j", Placement.PRIMARY, "review"),
     _review("expand", "Resources & details", "s"),
     _review("changes", "View changes", "v"),
-    *(_open("more", "More…", "ctrl+o", Placement.MORE, owner) for owner in FORMS),
+    *(_open("more", "More…", "ctrl+o", Placement.MORE, owner) for owner in INSPECTIONS),
     *(_authenticate(owner) for owner in INSPECTIONS),
     *(
-        _open("help", "? Help", "question_mark,ctrl+p", Placement.HINT, owner)
+        _open("help", "Help", "question_mark,ctrl+p", Placement.HINT, owner)
         for owner in INSPECTIONS
     ),
     *(_refresh(owner) for owner in INSPECTIONS),
@@ -650,7 +701,7 @@ ACTIONS = (
         "cancel",
         "Cancel job",
         "",
-        Placement.SECONDARY,
+        Placement.PRIMARY,
         "dialog",
         command="cancel",
         returns="origin",
@@ -661,7 +712,7 @@ ACTIONS = (
         "reconcile",
         "Reconcile",
         "",
-        Placement.SECONDARY,
+        Placement.PRIMARY,
         "dialog",
         command="reconcile",
         returns="origin",
@@ -759,7 +810,7 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
 
 def _destination(item: Action) -> Action:
     owner = item.owner
-    if owner in FORMS and item.destination == "more":
+    if owner in INSPECTIONS and item.destination == "more":
         return lookup(f"{owner}.more")
     if item.placement == Placement.TAB and item.destination in ROOTS:
         return _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
@@ -788,7 +839,8 @@ def _destination(item: Action) -> Action:
         "shell": SHELL_DIALOGS,
         "editor": ("help", "quit"),
         "import_gguf": ("help", "quit"),
-        "job": ("help", *DECISIONS),
+        "filter": ("help",),
+        "job": ("help", "quit", *DECISIONS),
         "review": ("help", "job"),
     }
     if item.destination not in allowed.get(owner, ()) or item.placement == Placement.BACK:
@@ -871,7 +923,7 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
         if item.id in ids or not item.label.strip() or not item.recovery.strip():
             raise ValueError(f"Duplicate or incomplete action: {item.id}")
         ids.add(item.id)
-        for key in item.binding.split(",") if item.binding else ():
+        for key in item.keys:
             key_name = {"?": "question_mark", "/": "slash"}.get(key, key)
             previous = shortcuts.get((item.owner, key_name))
             if previous and not (

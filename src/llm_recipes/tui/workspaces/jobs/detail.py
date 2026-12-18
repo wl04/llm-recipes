@@ -3,6 +3,7 @@
 import asyncio
 import time
 from collections.abc import Callable
+from itertools import pairwise
 
 from textual.widget import Widget
 
@@ -12,7 +13,7 @@ from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionButton
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.logs.view import Logs
-from llm_recipes.tui.navigation.dialogs import Decision, Result
+from llm_recipes.tui.navigation.dialogs import Decision, More, Result
 from llm_recipes.tui.navigation.registry import DECISIONS, Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
@@ -46,7 +47,7 @@ class JobDetail(Inspection[Job | Receipt]):
         self.receipt = receipt
         self.job: Job | None = None
         self.expanded = False
-        self.outcome: tuple[Job, str] | None = None
+        self.outcome: tuple[Job, str | Problem] | None = None
 
     def inspect_job(self) -> Job | Receipt:
         if self.receipt:
@@ -79,9 +80,13 @@ class JobDetail(Inspection[Job | Receipt]):
             actions += ("results",)
         status = STATUS[job.state]
         guidance = ""
+        disabled_reasons: tuple[tuple[str, str], ...] = ()
+        if self.commands.running_here is not None:
+            disabled_reasons = (("job.quit", "Wait for the in-session Job before quitting."),)
         failure = self.session_problem(job)
         if self.commands.running_here == self.identity:
             actions = tuple(action for action in actions if action == "cancel")
+            disabled_reasons += (("job.run_here", "This Job is already running in this session."),)
             guidance = (
                 "Keep the launcher open. Back only closes this view. "
                 "Cancel job requests cancellation; a running Docker command may continue."
@@ -99,17 +104,26 @@ class JobDetail(Inspection[Job | Receipt]):
                 else:
                     actions += ("run_here",)
                     guidance += "\nRun here for terminal-only access. Keep the launcher open."
-        if self.outcome and self.outcome[0] == job:
-            outcome = self.outcome[1]
-        else:
-            outcome = explain(failure) if failure else ""
+        last = self.outcome[1] if self.outcome and self.outcome[0] == job else None
+        if isinstance(last, Problem):
+            failure = last
+        outcome = last if isinstance(last, str) else explain(failure) if failure else ""
         if outcome:
             guidance = f"{outcome}\n{guidance}" if guidance else outcome
+        if failure:
+            message, tone = explain(failure), "warning"
+        elif job.state in (JobState.BLOCKED, JobState.UNCERTAIN):
+            message, tone = status, "warning"
+        elif job.state.terminal:
+            message, tone = outcome or status, "normal"
+        else:
+            message, tone = status, "active"
         self.present(
             job_text(job, time.time(), expanded=self.expanded, guidance=guidance),
-            outcome or status,
-            "warning" if outcome else "normal",
+            message,
+            tone,
             actions=("steps", *actions),
+            disabled_reasons=disabled_reasons,
         )
         self.reads.schedule(self.polling)
 
@@ -168,25 +182,40 @@ class JobDetail(Inspection[Job | Receipt]):
             )
             self.app.push_screen(review, self.return_from_review)
         elif item.destination in DECISIONS:
-            self.reads.stop()
-            warning = (
-                "Request cancellation? Completed effects remain. Wait for confirmed stop."
-                if item.destination == "cancel"
-                else "Check ownership and record confirmed effects? This does not retry work."
+            self.reads.start(
+                self.inspect_job,
+                lambda latest: self.review_decision(item, job, latest),
+                manual=True,
             )
-            if item.destination == "cancel" and self.commands.running_here == self.identity:
-                warning += " A running Docker command may continue until it returns or times out."
-            text = "\n".join(
-                (
-                    warning,
-                    plain(f"Job: {job.id} / Revision: {job.revision}"),
-                    plain(f"{job.review.operation}: {job.review.target}"),
-                    plain(f"Store: {job.review.store}"),
-                )
-            )
-            self.app.push_screen(Decision(item.destination, text=text), self.confirm)
         else:
             self.request_command(item.command, job)
+
+    def review_decision(self, item: Action, expected: Job, latest: Job | Receipt | Problem) -> None:
+        if not self.active or self.job != expected:
+            return
+        if latest != expected:
+            self.receive(latest)
+            return
+        if item.availability(self.context) is not True:
+            return
+        warning = (
+            "Request cancellation? Completed effects remain. Wait for confirmed stop."
+            if item.destination == "cancel"
+            else "Check ownership and record confirmed effects? This does not retry work."
+        )
+        if item.destination == "cancel" and self.commands.running_here == self.identity:
+            warning += " A running Docker command may continue until it returns or times out."
+        text = "\n".join(
+            (
+                warning,
+                plain(f"Job: {expected.id} / Revision: {expected.revision}"),
+                plain(f"{expected.review.operation}: {expected.review.target}"),
+                plain(f"Store: {expected.review.store}"),
+            )
+        )
+        self.app.push_screen(
+            Decision(item.destination, text=text), lambda result: self.confirm(expected, result)
+        )
 
     def return_from_review(self, result: Result | None) -> None:
         receipt = result.receipt if result and result.action.id == "review.job" else None
@@ -204,9 +233,9 @@ class JobDetail(Inspection[Job | Receipt]):
         else:
             self.reload()
 
-    def confirm(self, result: Result | None) -> None:
-        if result and self.job:
-            self.request_command(result.action.command, self.job)
+    def confirm(self, expected: Job, result: Result | None) -> None:
+        if result and self.job == expected:
+            self.request_command(result.action.command, expected)
         else:
             self.reload()
 
@@ -229,9 +258,10 @@ class JobDetail(Inspection[Job | Receipt]):
 
     async def run_in_session(self, run: Callable[[Job], Job], job: Job) -> None:
         work = asyncio.create_task(asyncio.to_thread(run, job))
+        finished: Job | None = None
         try:
             try:
-                await asyncio.shield(work)
+                finished = await asyncio.shield(work)
             except asyncio.CancelledError:
                 # Cancelling the UI task does not stop the journaled execution.
                 await work
@@ -241,8 +271,14 @@ class JobDetail(Inspection[Job | Receipt]):
         finally:
             self.commands.running_here = None
         screen = self.app.screen
-        if isinstance(screen, JobDetail) and screen.identity == self.identity:
+        if isinstance(screen, JobDetail):
             screen.reload()
+        for origin, overlay in pairwise(self.app.screen_stack):
+            if isinstance(origin, JobDetail) and isinstance(overlay, More):
+                latest = finished if origin.identity == self.identity and finished else origin.job
+                if latest is not None:
+                    origin.show_job(latest)
+                overlay.refresh_options(origin.bar.layout_result.overflow, origin.context)
 
     def inspect_action_target(self) -> Job:
         job = self.inspect_job()
@@ -297,7 +333,7 @@ class JobDetail(Inspection[Job | Receipt]):
             return
         if isinstance(result, Problem):
             message = explain(result)
-            self.outcome = (job, message)
+            self.outcome = (job, result)
             self.present(message, "Checking current job…", "warning")
             self.reload()
         else:

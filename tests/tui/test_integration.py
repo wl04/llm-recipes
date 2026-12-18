@@ -63,7 +63,7 @@ def test_tui_blocks_writes_and_management_on_authority_conflict(
 
     async def inspect_storage(ui: StorageApp) -> None:
         async with ui.run_test(size=(80, 24)) as pilot:
-            await pilot.press("ctrl+o")
+            await pilot.press("alt+i")
             await ui.workers.wait_for_complete()
             await pilot.pause()
             assert "Registered database:" in rendered(ui)

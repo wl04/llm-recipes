@@ -5,11 +5,12 @@ from typing import ClassVar
 
 from rich.text import Text
 from textual.binding import Binding, BindingType
+from textual.keys import key_to_character
 from textual.widgets import Input
 
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionButton
-from llm_recipes.tui.navigation.dialogs import Dialog, QuitRequested, Result, help_options, option
+from llm_recipes.tui.navigation.dialogs import Dialog, More, QuitRequested, Result, help_options
 from llm_recipes.tui.navigation.registry import Action, Context, lookup, owned
 from llm_recipes.tui.observations.reads import Reads, explain
 
@@ -19,7 +20,7 @@ def bindings(view: str) -> list[BindingType]:
         Binding(key, f"inspect_action('{item.id}', '{key}')", item.label, show=False)
         for item in owned(view)
         if item.binding and item.command != "back"
-        for key in item.binding.split(",")
+        for key in item.keys
     ]
 
 
@@ -78,12 +79,14 @@ class Inspection[T](Dialog):
         *,
         interactive: bool = False,
         actions: tuple[str, ...] = (),
+        disabled_reasons: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.body.update(Text(text))
         self.context = Context(
             self.view,
             interactive=interactive and self.reads.authenticate is not None,
             actions=actions,
+            disabled_reasons=disabled_reasons,
         )
         self.message = message
         self.tone = tone
@@ -104,7 +107,7 @@ class Inspection[T](Dialog):
                 return False
             if isinstance(self.focused, Input):
                 key = str(parameters[1])
-                if len(key) == 1 or key == "question_mark":
+                if key_to_character(key) is not None:
                     return False
             return self.active and lookup(str(parameters[0])).availability(self.context)
         return super().check_action(action, parameters)
@@ -121,14 +124,10 @@ class Inspection[T](Dialog):
         elif item.destination == "quit" and not self.pending:
             self.post_message(QuitRequested(self))
         elif item.destination == "more":
-            self.reads.stop()
-            choices = tuple(option(a, self.context) for a in self.bar.layout_result.overflow)
-            self.app.push_screen(
-                Dialog("more", choices=choices or help_options(self.context)), self.restore
-            )
+            if overflow := self.bar.layout_result.overflow:
+                self.open_controls(More(overflow, self.context))
         elif item.destination == "help":
-            self.reads.stop()
-            self.app.push_screen(Dialog("help", choices=help_options(self.context)), self.restore)
+            self.open_controls(Dialog("help", choices=help_options(self.context)))
         elif item.command == "refresh":
             self.reload(manual=True)
         elif item.command == "authenticate":
@@ -139,6 +138,17 @@ class Inspection[T](Dialog):
                 self.present_bar()
             elif self.active and item.availability(self.context):
                 self.reload()
+
+    def open_controls(self, dialog: Dialog) -> None:
+        focus = self.focused
+        self.reads.stop()
+
+        def restore(result: Result | None) -> None:
+            if self.active and focus and focus.is_mounted and focus.display and not focus.disabled:
+                self.set_focus(focus, scroll_visible=False)
+            self.restore(result)
+
+        self.app.push_screen(dialog, restore)
 
     def restore(self, result: Result | None) -> None:
         if result:

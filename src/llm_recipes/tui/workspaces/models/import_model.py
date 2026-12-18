@@ -540,7 +540,7 @@ class ImportModel(Inspection[Discovery]):
         )
 
     def restore(self, result: Result | None) -> None:
-        # Help and More can select a method but cannot approve an import.
+        # More can select a method but cannot approve an import.
         if self.path.value != self.path_text or (result and result.action.id == f"{VIEW}.approve"):
             result = None
         super().restore(result)

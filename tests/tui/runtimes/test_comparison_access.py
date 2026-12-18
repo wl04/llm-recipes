@@ -63,9 +63,7 @@ def test_authenticate_retries_only_selected_comparison_after_success(
             await pilot.pause()
             assert challenges == 2
             assert attempts == [release, release]
-            assert await pilot.click("#versions-more")
-            assert "Authenticate and inspect" in rendered(app)
-            await pilot.press("end", "up", "enter")
+            assert await pilot.click("#versions-authenticate")
             await app.workers.wait_for_complete()
             await pilot.pause()
 

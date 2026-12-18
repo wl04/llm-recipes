@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
@@ -14,7 +15,7 @@ from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
 from llm_recipes.application.contracts import Receipt
-from llm_recipes.tui.components.bar import ActionBar, ActionButton
+from llm_recipes.tui.components.bar import ActionBar, ActionButton, PointerPress
 from llm_recipes.tui.navigation.registry import DECISIONS, Action, Context, lookup, owned
 
 
@@ -35,18 +36,18 @@ class Result:
 
 def option(item: Action, context: Context) -> Option:
     reason = item.reason(context)
-    keys = item.binding.replace("question_mark", "?").replace(",", " / ")
-    label = f"{item.label}    {keys}"
+    label = f"{item.label}    {item.shortcut}".rstrip()
     if reason:
         label += f"    Disabled: {reason}"
-    return Option(Text(label), id=item.id, disabled=bool(reason))
+    # Keep unavailable entries inspectable with arrows and pointer. More checks eligibility.
+    return Option(Text(label), id=item.id)
 
 
 def help_options(context: Context) -> tuple[Option, ...]:
     return tuple(
         option(item, context)
         for item in owned(context.owner)
-        if item.destination not in ("help", "more") and item.availability(context) is not False
+        if item.availability(context) is not False
     )
 
 
@@ -54,6 +55,24 @@ class QuitRequested(Message):
     def __init__(self, origin: Dialog | ResizeGuard) -> None:
         super().__init__()
         self.origin = origin
+
+
+class MenuOptions(OptionList):
+    def __init__(self, *choices: Option) -> None:
+        super().__init__(*choices, markup=False, compact=True)
+        self.pointer_press = PointerPress()
+
+    def on_mouse_down(self) -> None:
+        self.pointer_press.start()
+
+    def on_click(self, event: events.Click) -> None:
+        self.pointer_press.filter_click(event)
+
+    def on_resize(self) -> None:
+        self.pointer_press.cancel()
+
+    def on_leave(self) -> None:
+        self.pointer_press.cancel()
 
 
 class Dialog(ModalScreen[Result]):
@@ -72,7 +91,7 @@ class Dialog(ModalScreen[Result]):
         super().__init__(id=screen_id or view)
         self.view = view
         self.text = text
-        self.choices = choices
+        self.menu = MenuOptions(*choices)
         self.bar = ActionBar(view)
         self.body = Static(Text(text))
 
@@ -85,20 +104,26 @@ class Dialog(ModalScreen[Result]):
             yield Static(self.view.title(), classes="title")
             if self.view in ("more", "help"):
                 if self.view == "help":
-                    yield Static("Tab / Shift+Tab: focus   Arrows: select   Esc: Back")
-                yield OptionList(*self.choices, markup=False, compact=True)
+                    yield Static("Read-only shortcuts. ^ means Ctrl. Arrows: browse   Esc: Back")
+                yield self.menu
             else:
                 with VerticalScroll():
                     yield self.body
             yield self.bar
 
     def on_resize(self) -> None:
+        self.menu.pointer_press.cancel()
         self.present_bar()
         self.refresh_bindings()
 
+    def on_screen_suspend(self) -> None:
+        self.menu.pointer_press.cancel()
+        for button in self.query(ActionButton):
+            button.pointer_press.cancel()
+
     def present_bar(self) -> None:
         blocked = confirmation_blocked(self.app.size)
-        self.bar.present(Context(self.view, blocked=blocked), "Esc: Back")
+        self.bar.present(Context(self.view, blocked=blocked), "")
 
     def action_back(self) -> None:
         self.dispatch(lookup(f"{self.view}.back"))
@@ -107,15 +132,6 @@ class Dialog(ModalScreen[Result]):
         event.stop()
         if isinstance(event.button, ActionButton):
             self.dispatch(event.button.item)
-
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if (
-            self.view in ("help", "more")
-            and self.active
-            and event.option_id
-            and not event.option.disabled
-        ):
-            self.dismiss(Result(lookup(event.option_id)))
 
     @property
     def active(self) -> bool:
@@ -131,6 +147,28 @@ class Dialog(ModalScreen[Result]):
             and not self.bar.layout_result.blocked
             and not confirmation_blocked(self.app.size)
         ):
+            self.dismiss(Result(item))
+
+
+class More(Dialog):
+    def __init__(self, actions: tuple[Action, ...], context: Context) -> None:
+        super().__init__("more", choices=tuple(option(item, context) for item in actions))
+        self.enabled = {item.id: item for item in actions if item.availability(context) is True}
+
+    def refresh_options(self, actions: tuple[Action, ...], context: Context) -> None:
+        highlighted = self.menu.highlighted_option
+        self.enabled = {item.id: item for item in actions if item.availability(context) is True}
+        self.menu.pointer_press.cancel()
+        self.menu.set_options(
+            tuple(option(item, context) for item in actions)
+            or (Option(Text("No additional commands.")),)
+        )
+        if highlighted and highlighted.id and any(item.id == highlighted.id for item in actions):
+            self.menu.highlighted = self.menu.get_option_index(highlighted.id)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        if self.active and event.option_id and (item := self.enabled.get(event.option_id)):
             self.dismiss(Result(item))
 
 

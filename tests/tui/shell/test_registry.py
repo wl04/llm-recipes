@@ -69,6 +69,18 @@ def test_arrange_blocks_confirmation_and_preserves_back_when_dialog_too_small() 
     assert not layout.overflow
 
 
+def test_arrange_counts_binding_cells_before_placing_a_wide_label() -> None:
+    more = lookup("shell.more")
+    action = replace(lookup("shell.filter"), binding="ctrl+f", label="Café 界")
+
+    wide = arrange((action, more), 40)
+    narrow = arrange((action, more), 24)
+
+    assert wide.visible == (action, more)
+    assert narrow.visible == (more,)
+    assert narrow.overflow == (action,)
+
+
 @settings(derandomize=True, database=None, max_examples=50)
 @given(
     st.integers(34, 160),
@@ -89,7 +101,7 @@ def test_arrange_preserves_order_and_unique_coverage_for_mixed_width_labels(
     assert not layout.blocked
     assert layout.visible[0] == DETAILS
     assert more in layout.visible
-    assert sum(cell_len(item.label) + 4 for item in layout.visible) <= width
+    assert sum(cell_len(item.caption) + 4 for item in layout.visible) <= width
     assert sorted(a.id for a in layout.visible + layout.overflow) == sorted(a.id for a in actions)
     assert (
         tuple(a for a in layout.visible + layout.overflow if a.placement == Placement.SECONDARY)

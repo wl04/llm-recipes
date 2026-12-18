@@ -30,11 +30,11 @@ Reviewed Jobs default to preview. To submit, repeat the same arguments with `--a
 | Cleanup | `cleanup list CATEGORY`, `cleanup CATEGORY ID...` where CATEGORY is `history`, `forget`, `storage` or `installation` |
 | Launcher | `launcher status`, `launcher install KIT --bin DIR --digest SHA256 --uv ABSOLUTE_UV [--current SHA256]`, `launcher rollback --current SHA256 --digest SHA256`, `launcher uninstall --current SHA256` |
 
-IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused default, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.
+IDs are stable resource keys, never display names. A new review is required for changed material facts. The UI dispatches the same request and submission ID. A row key includes immutable instance identity where applicable. Action IDs use `owner.verb`; action placement never authorizes execution. Tab and Shift+Tab traverse controls, arrows select, Enter activates the focused control, Escape returns, `?` opens Help, `r` refreshes, Ctrl+Q requests quit. Editors keep printable input. Returning restores the exact initiating selection or reports its loss.
 
 `doctor --profile ID --json` adds checks for the saved selection to the host report. Inspect each finding's `reason`, `expected`, `observed`, `fresh` and `remedy` fields. A successful command means the report is available, not that every check passed. Missing resources, denied access, changed identities and port conflicts require different actions. Diagnosis neither prepares resources nor repairs them.
 
-Use `doctor --store` for store compatibility without hardware or Docker probes. The `storage` field of the store finding identifies the status, supported schema range and observed schema when verified. When the store cannot be read safely, the observed schema is unknown. In the TUI, open **Ctrl+P → Diagnostics** with no inventory row selected for the same Store check.
+Use `doctor --store` for store compatibility without hardware or Docker probes. The `storage` field of the store finding identifies the status, supported schema range and observed schema when verified. When the store cannot be read safely, the observed schema is unknown. In the TUI, open **Ctrl+O → Diagnostics** with no inventory row selected for the same Store check.
 
 `storage_paths` reports registered and effective data and database paths and the source of the effective data path. Missing, malformed and inaccessible registration evidence has no registered paths. A path mismatch does not establish whether the database exists or is readable. Restore the registered location or correct the override or saved setting before rechecking. Diagnosis does not change those paths.
 
@@ -132,7 +132,7 @@ The CLI exports to a new file only. Portable export requires checksum-pinned mod
 4. `g` reviews Start separately. Start rechecks the saved revision and inputs. Use **View job** and then **View instance** to inspect the exact launch. Container creation does not prove inference readiness.
 5. Use `x` to export the selected revision. Supply an absolute path and press `Ctrl+S`. For an existing portable document, check the destination and choose **Replace file** separately. Back preserves the file. The launcher refuses unknown content, linked files, unsafe permissions, registered artifacts and protected storage. Do not edit the destination concurrently. The final filesystem rename assumes cooperating writers. If publication is uncertain, inspect the file and any private stage before proceeding.
 
-Use `Ctrl+P` for contextual Help, including inside a text field, and `Ctrl+O` for overflow actions where offered. See the [action reference](ui/actions.md) and [navigation diagram](ui/navigation.md).
+Use `Ctrl+P` for read-only Help, including inside a text field. Use `Ctrl+O` for More where offered. See the [action reference](ui/actions.md) and [navigation diagram](ui/navigation.md).
 
 ## Preparation and retry
 

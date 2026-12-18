@@ -3,7 +3,7 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
-from textual.widgets import OptionList
+from textual.widgets import OptionList, Static
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Row, Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
@@ -75,6 +75,50 @@ class Jobs(Approvals, Inventory):
         return replace(self.job.review, steps=(Step("build", "tag2"),))
 
 
+def test_cancel_refuses_a_job_that_finishes_while_more_is_open() -> None:
+    async def run() -> None:
+        jobs = Jobs()
+        app = LauncherApp(jobs, operations=jobs)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("alt+5", "enter", "ctrl+o")
+            menu = app.screen.query_one(OptionList)
+            menu.highlighted = menu.get_option_index("job.cancel")
+            jobs.job = replace(jobs.job, state=JobState.SUCCEEDED, revision=8, actions=())
+
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.screen.id == "job"
+            assert "Succeeded" in rendered(app)
+            assert not jobs.commands
+
+    asyncio.run(run())
+
+
+def test_resume_keeps_the_refusal_in_status_when_the_job_stays_queued() -> None:
+    class DeniedJobs(Jobs):
+        def resume(self, job_id: str, revision: int) -> Job:
+            self.commands.append(("resume", job_id, revision))
+            raise Problem(Reason.DENIED, "Resume denied by approval policy")
+
+    async def run() -> None:
+        jobs = DeniedJobs()
+        app = LauncherApp(jobs, operations=jobs)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("alt+5", "enter", "u")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert jobs.job.state == JobState.QUEUED
+            assert jobs.commands == [("resume", "job1", 7)]
+            assert "Resume denied by approval policy" in str(
+                app.screen.query_one(".status", Static).content
+            )
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_resume_uses_durable_identity_and_displays_progress_after_reopen(
     size: tuple[int, int],
@@ -133,18 +177,20 @@ def test_cancel_confirms_exact_revision_and_keeps_uncertain_effects_visible() ->
             assert app.focused is app.screen.query_one("#cancel-back")
             await pilot.press("enter")
             assert not jobs.commands
-            await pilot.click("#job-cancel")
+            await pilot.press("ctrl+o")
+            choices = app.screen.query_one(OptionList)
+            assert await pilot.click(choices, offset=(2, choices.get_option_index("job.cancel")))
             await pilot.click("#cancel-confirm")
             assert jobs.commands == [("cancel", "job1", 7)]
             assert "cancel_requested" in rendered(app)
             assert "Cancel job" not in rendered(app)
-            await pilot.press("ctrl+p")
+            await pilot.press("ctrl+o")
             choices = app.screen.query_one(OptionList)
             choices.highlighted = choices.get_option_index("job.reconcile")
             await pilot.press("enter")
             await pilot.click("#reconcile-confirm")
             assert jobs.commands[-1] == ("reconcile", "job1", 9)
-            assert "Owner still active" in rendered(app)
+            assert "Owner still active" in str(app.screen.query_one(".status", Static).content)
             assert "Resume" not in rendered(app)
 
     asyncio.run(run())

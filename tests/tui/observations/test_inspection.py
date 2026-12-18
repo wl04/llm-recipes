@@ -51,7 +51,7 @@ def test_diagnostics_shows_scoped_evidence_without_repair_when_offline(
         checks = Checks()
         app = LauncherApp(checks)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+2", "down", "ctrl+p")
+            await pilot.press("alt+2", "down", "ctrl+o")
             assert not checks.inspections
             choices = app.screen.query_one(OptionList)
             choices.highlighted = choices.get_option_index("shell.diagnostics")

@@ -36,7 +36,7 @@ class Unavailable(Hardware):
 async def inspect_selected(app: LauncherApp, pilot: Pilot[None]) -> str:
     selection = app.table.selected
     assert selection is not None
-    await pilot.press("ctrl+p")
+    await pilot.press("ctrl+o")
     menu = app.screen.query_one(OptionList)
     menu.highlighted = menu.get_option_index("shell.diagnostics")
     await pilot.press("enter")
@@ -79,7 +79,7 @@ def test_store_diagnostics_agrees_with_cli_without_modifying_legacy_storage(
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
             assert not app.table.selected
-            await pilot.press("ctrl+p")
+            await pilot.press("ctrl+o")
             menu = app.screen.query_one(OptionList)
             item_index = menu.get_option_index("shell.diagnostics")
             menu.highlighted = item_index
@@ -120,7 +120,7 @@ def test_store_diagnostics_shows_read_only_path_evidence_when_data_differs(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("ctrl+p")
+            await pilot.press("ctrl+o")
             menu = app.screen.query_one(OptionList)
             index = menu.get_option_index("shell.diagnostics")
             menu.highlighted = index
@@ -163,7 +163,7 @@ def test_store_diagnostics_shows_session_origin_when_paths_match(tmp_path: Path)
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await settle(pilot)
-            await pilot.press("ctrl+p")
+            await pilot.press("ctrl+o")
             menu = app.screen.query_one(OptionList)
             menu.highlighted = menu.get_option_index("shell.diagnostics")
             await pilot.press("enter")
