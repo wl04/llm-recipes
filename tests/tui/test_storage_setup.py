@@ -7,7 +7,7 @@ from textual.app import App
 from textual.widgets import Input
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import Workspace
+from llm_recipes.application.contracts import DataOrigin, Workspace
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.cli import main
 from llm_recipes.infrastructure.paths import Roots
@@ -200,13 +200,20 @@ def test_tui_keeps_recovery_read_only_for_incomplete_store(
     (directory / "foreign").touch()
     seen: list[str] = []
 
-    def inspect(ui: App[None]) -> None:
-        assert isinstance(ui, LauncherApp)
-        assert ui.resources is None
-        assert ui.commands is None
+    async def inspect(ui: App[None]) -> None:
+        assert isinstance(ui, StorageApp)
+        async with ui.run_test(size=(80, 24)) as pilot:
+            assert "Inspect storage" in rendered(ui)
+            await pilot.press("ctrl+o")
+            await settle(pilot)
+            text = rendered(ui)
+            assert "Recheck" in text
+            assert "Initialize" not in text
+            assert "Continue to Profiles" not in text
+            await pilot.press("escape")
         seen.append("recovery")
 
-    monkeypatch.setattr(App, "run", inspect)
+    monkeypatch.setattr(App, "run", lambda self: asyncio.run(inspect(self)))
 
     assert main(["tui"], authority=authority) == 0
     assert seen == ["recovery"]
@@ -215,32 +222,199 @@ def test_tui_keeps_recovery_read_only_for_incomplete_store(
     assert not host.effects
 
 
-def test_tui_offers_recovery_instead_of_reinitializing_after_settings_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: External
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True], ids=["keyboard", "pointer"])
+def test_tui_saves_the_verified_store_after_settings_publication_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host: External,
+    size: tuple[int, int],
+    pointer: bool,
 ) -> None:
+    from llm_recipes.infrastructure.rename import exclusive
+
     authority = tmp_path / "fixed"
+    selected = tmp_path / "selected-storage"
+    settings = Roots.resolve().config / "settings.toml"
+    visits: list[str] = []
 
     def fail(directory: int, name: str, destination: str) -> None:
+        monkeypatch.setattr("llm_recipes.infrastructure.database.setup.exclusive", exclusive)
         raise OSError("Cannot publish")
 
     async def inspect(ui: App[None]) -> None:
-        assert not isinstance(ui, LauncherApp)
-        async with ui.run_test(size=(80, 24)) as pilot:
+        if isinstance(ui, LauncherApp):
+            async with ui.run_test(size=size) as pilot:
+                await settle(pilot)
+                assert ui.tabs.active == Workspace.PROFILES
+                assert isinstance(ui.observations, Launcher)
+                assert ui.observations.store.roots.data == selected
+                visits.append("profiles")
+            return
+        async with ui.run_test(size=size) as pilot:
+            await ui.workers.wait_for_complete()
+            ui.query_one(Input).value = str(selected)
+            await pilot.pause()
             await ui.workers.wait_for_complete()
             await pilot.press("ctrl+s")
-            await ui.workers.wait_for_complete()
-            await pilot.press("ctrl+r", "ctrl+s")
-            text = rendered(ui)
-            assert "same path" in text
-            assert "Edit the path" not in text
+            await settle(pilot)
+            assert "Inspect storage" in rendered(ui)
             assert ui.query_one(Input).disabled
-            await pilot.press("escape")
+            store = launcher(selected, True, authority=authority).store
+            before = tuple(path.read_bytes() for path in (store.registration, store.path))
+            if pointer:
+                assert await pilot.click("#storage-inspect")
+            else:
+                await pilot.press("ctrl+o")
+            await settle(pilot)
+            assert not settings.exists()
+            assert "Recheck" in rendered(ui)
+            if pointer:
+                assert await pilot.click("#storage-review")
+            else:
+                await pilot.press("ctrl+d")
+            await settle(pilot)
+            text = rendered(ui)
+            assert "Save registered location" in text
+            assert "settings.toml" in text
+            assert not settings.exists()
+            if pointer:
+                assert await pilot.click("#storage-save-registered")
+            else:
+                await pilot.press("ctrl+w")
+            await settle(pilot)
+            assert "Continue to Profiles" in rendered(ui)
+            assert not visits
+            assert tuple(path.read_bytes() for path in (store.registration, store.path)) == before
+            if pointer:
+                assert await pilot.click("#storage-continue")
+            else:
+                await pilot.press("ctrl+n")
 
     monkeypatch.setattr(App, "run", lambda self: asyncio.run(inspect(self)))
     monkeypatch.setattr("llm_recipes.infrastructure.database.setup.exclusive", fail)
 
-    assert main(["tui"], authority=authority) == 0
-    assert (authority / "registration.json").exists()
+    assert main(["--offline", "tui"], authority=authority) == 0
+    assert visits == ["profiles"]
+    assert Roots.resolve().data == selected
+    assert not host.effects
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_tui_uses_only_the_verified_registered_location_for_this_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: External, size: tuple[int, int]
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(tmp_path / "registered", True, authority=authority).store
+    store_id = store.initialize()
+    before = store.registration.read_bytes(), store.path.read_bytes()
+    visits: list[str] = []
+
+    async def inspect(ui: App[None]) -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            if isinstance(ui, LauncherApp):
+                assert ui.tabs.active == Workspace.PROFILES
+                assert isinstance(ui.observations, Launcher)
+                assert ui.observations.data_origin == DataOrigin.SESSION
+                visits.append(ui.observations.store.identity())
+                return
+            await pilot.press("ctrl+o")
+            await settle(pilot)
+            assert "Use for this session" in rendered(ui)
+            if size == (80, 24):
+                assert await pilot.click("#storage-session")
+            else:
+                await pilot.press("ctrl+u")
+            await ui.workers.wait_for_complete()
+
+    monkeypatch.setattr(App, "run", lambda self: asyncio.run(inspect(self)))
+
+    assert main(["--offline", "tui"], authority=authority) == 0
+    assert visits == [store_id]
+    assert not store.roots.config.exists()
+    assert (store.registration.read_bytes(), store.path.read_bytes()) == before
+    assert not host.effects
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_tui_leaves_settings_untouched_when_review_is_cancelled_after_resize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: External, size: tuple[int, int]
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(tmp_path / ("long-" * 12) / "registered", True, authority=authority).store
+    store.initialize()
+    before = store.registration.read_bytes(), store.path.read_bytes()
+
+    async def inspect(ui: App[None]) -> None:
+        assert isinstance(ui, StorageApp)
+        async with ui.run_test(size=size) as pilot:
+            await pilot.press("ctrl+o")
+            await settle(pilot)
+            await pilot.press("ctrl+d")
+            await settle(pilot)
+            assert "Save registered location" in rendered(ui)
+            assert ui.focused is not None
+            assert ui.focused.id == "storage-back"
+            for small in ((79, 24), (80, 23)):
+                await pilot.resize_terminal(*small)
+                await settle(pilot)
+                assert ui.screen.id == "guard"
+                await pilot.press("ctrl+w", "ctrl+u", "ctrl+n")
+                assert not store.roots.config.exists()
+                await pilot.resize_terminal(*size)
+                await settle(pilot)
+                assert "Save registered location" in rendered(ui)
+                assert ui.focused is not None
+                assert ui.focused.id == "storage-back"
+            assert await pilot.click("#storage-back")
+            assert "Review save" in rendered(ui)
+            await pilot.press("escape")
+
+    monkeypatch.setattr(App, "run", lambda self: asyncio.run(inspect(self)))
+
+    assert main(["--offline", "tui"], authority=authority) == 0
+    assert not store.roots.config.exists()
+    assert (store.registration.read_bytes(), store.path.read_bytes()) == before
+    assert not host.effects
+
+
+@pytest.mark.parametrize("origin", ["argument", "environment", "saved", "malformed"])
+def test_tui_refuses_to_bypass_conflicting_configuration_on_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: External, origin: str
+) -> None:
+    authority = tmp_path / "authority"
+    store = launcher(tmp_path / "registered", True, authority=authority).store
+    store.initialize()
+    before = store.registration.read_bytes(), store.path.read_bytes()
+    other = tmp_path / "override"
+    args = ["--offline", "tui"]
+    if origin == "argument":
+        args[:0] = ["--data", str(other)]
+    elif origin == "environment":
+        monkeypatch.setenv("LLM_RECIPES_DATA", str(other))
+    else:
+        store.roots.config.mkdir(mode=0o700, parents=True)
+        settings = store.roots.config / "settings.toml"
+        settings.write_text(f'data = "{other}"' if origin == "saved" else "[invalid")
+
+    async def inspect(ui: App[None]) -> None:
+        assert isinstance(ui, StorageApp)
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await pilot.press("ctrl+o")
+            await settle(pilot)
+            text = rendered(ui)
+            assert "Registered data:" in text
+            assert "Recheck" in text
+            assert "Use for this session" not in text
+            assert "Review save" not in text
+            await pilot.press("ctrl+u", "ctrl+w", "ctrl+n", "escape")
+
+    monkeypatch.setattr(App, "run", lambda self: asyncio.run(inspect(self)))
+
+    assert main(args, authority=authority) == 0
+    assert (store.registration.read_bytes(), store.path.read_bytes()) == before
+    assert not other.exists()
     assert not host.effects
 
 

@@ -33,7 +33,9 @@ Choose **one** setup method:
 - Run `"$bootstrap" init` to use the current [path configuration](commands.md) without writing settings.
 - Run `"$bootstrap" init --data /mnt/ai/llm-recipes` to save an absolute location without opening the terminal UI.
 
-The chooser and `init --data` save the `data` key in `settings.toml` under the XDG configuration root. They do not overwrite an existing file. If the settings disagree, inspect them before initialization. Unset a conflicting `LLM_RECIPES_DATA` override. Check `"$bootstrap" paths` after setup. If the store was initialized but saving settings was interrupted, verify the selected path and retry `init --data` with **that same path**. Never delete a registration to retry.
+The chooser and `init --data` save the `data` key in `settings.toml` under the XDG configuration root. They do not overwrite an existing file.
+
+If startup or setup cannot confirm storage, select **Inspect storage**. Check the registered and effective paths, the source of the effective data path, and the compatibility finding. **Review save** shows the exact `settings.toml` change. **Save registered location** saves only an absent setting for a verified store. **Use for this session** is available when only the platform default differs. The launcher does not ignore an explicit override or replace a different saved path. If you must restore a mount, permissions or configuration, do so before selecting **Recheck**. Cancel exits without starting another initialization.
 
 The authority is `.llm-recipes-authority` in the account home from the system user database. Changing `HOME`, XDG variables or `--data` does not create a second authority. Never move or copy the database, authority or managed directories to bypass a conflict. Restore the registered paths and permissions instead. Use empty, distinct physical directories, not symlinks, with private state and data (`0700`). Use a filesystem with advisory locks, hard links, user extended attributes and Linux no-replace rename. Keep other writers away from this storage.
 
@@ -98,7 +100,7 @@ The schema 3 launcher requires a fresh store. It refuses to open or upgrade a sc
 
 If an interrupted SQLite write prevents read-only validation, the launcher stops without replaying the rollback journal. Keep the database and journal together for inspection.
 
-If startup or activation cannot validate storage, use the trusted bootstrap to run `doctor --store`. In the TUI, open **Ctrl+P → Diagnostics** with no row selected. Check the observed schema, supported range and remedy. An unknown schema does not prove the store is empty. Check the registered path, mount and authority before taking further action.
+If startup cannot validate storage, use **Inspect storage** in the TUI or run `doctor --store` from the trusted bootstrap. For an open launcher, use **Ctrl+P → Diagnostics** with no row selected. Check the paths, observed schema, supported range and remedy. An unknown schema does not prove the store is empty.
 
 After an interruption, check `launcher status` using the stable entry or the trusted bootstrap. Reopen Jobs and compare the active digest. If the old version remains active, repeat the same compatible upgrade with the original expected digests. If the new one is active, do not resubmit. Stop on unverifiable evidence. Keep incomplete stages and backups for inspection.
 

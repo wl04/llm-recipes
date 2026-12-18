@@ -150,7 +150,7 @@ def _initialization(*, persistent: bool) -> Iterator[None]:
         raise Problem(
             Reason.UNCERTAIN,
             "Storage initialization may be incomplete",
-            remedy="Check registration and settings before retrying init --data with the same path",
+            remedy="Check registration and settings at the same path. Keep the state intact.",
         ) from exc
 
 
@@ -354,6 +354,23 @@ class Store:
             ):
                 raise Problem(Reason.INVALID, "Overlapping or noncanonical storage roots")
 
+    def require_accessible_roots(self) -> None:
+        for name, root in (
+            ("database directory", self.roots.state),
+            ("data location", self.roots.data),
+        ):
+            try:
+                accessible = os.access(root, os.R_OK | os.W_OK | os.X_OK)
+            except (OSError, ValueError) as exc:
+                raise Problem(
+                    Reason.UNAVAILABLE, "Cannot check registered storage permissions"
+                ) from exc
+            if not accessible:
+                raise Problem(
+                    Reason.DENIED,
+                    f"Cannot access the registered {name}. Check the mount and permissions.",
+                )
+
     def require_empty(self) -> None:
         """A missing authority alone does not prove this is a new store."""
         self._validate_roots()
@@ -412,26 +429,23 @@ class Store:
                     raise Problem(Reason.CHANGED, "Registration changed during initialization")
                 return store
 
-    def sync_registration(self, expected: str) -> None:
-        """Retry both syncs under the shared admission used by installed clients."""
-        with self._guard(False) as directory:
-            if self._registered() != expected:
-                raise Problem(Reason.CHANGED, "Store changed before saving settings")
-            with _initialization(persistent=True):
-                fd = os.open(
-                    self.registration.name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=directory,
-                )
-                try:
-                    if not os.path.samestat(os.fstat(fd), self.registration.lstat()):
-                        raise Problem(Reason.CHANGED, "Registration replaced")
-                    os.fsync(fd)
-                    os.fsync(directory)
-                    if self._registered() != expected:
-                        raise Problem(Reason.CHANGED, "Registration changed while syncing")
-                finally:
-                    os.close(fd)
+    def _sync_registration(self, directory: int, record: dict[str, object]) -> None:
+        """Confirm registration durability while the caller holds authority admission."""
+        with _initialization(persistent=True):
+            fd = os.open(
+                self.registration.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
+            try:
+                if not os.path.samestat(os.fstat(fd), self.registration.lstat()):
+                    raise Problem(Reason.CHANGED, "Registration replaced")
+                os.fsync(fd)
+                os.fsync(directory)
+                if self._registration_record() != record:
+                    raise Problem(Reason.CHANGED, "Registration changed while syncing")
+            finally:
+                os.close(fd)
 
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:

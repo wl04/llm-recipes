@@ -148,9 +148,11 @@ flowchart LR
     v_models -->|"Variants…"| v_artifacts
     v_instances -->|"Verify inference…"| v_review
     v_runtimes -->|"Versions…"| v_versions
+    v_storage -->|"Continue to Profiles"| v_profiles
     v_storage -->|"Help"| v_help
     v_storage -->|"Initialize"| v_profiles
     v_storage -->|"Quit…"| v_quit
+    v_storage -->|"Use for this session"| v_profiles
     v_versions -->|"Build only…"| v_review
     v_versions -->|"Build and verify…"| v_review
     v_versions -->|"? Help"| v_help
@@ -516,9 +518,11 @@ flowchart LR
 | runtimes | shell.runtimes | runtimes |
 | runtimes | shell.versions | versions |
 | storage | resize | guard |
+| storage | storage.continue | profiles |
 | storage | storage.help | help |
 | storage | storage.initialize | profiles |
 | storage | storage.quit | quit |
+| storage | storage.session | profiles |
 | versions | resize | guard |
 | versions | versions.back | runtimes |
 | versions | versions.build | review |

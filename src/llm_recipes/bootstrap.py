@@ -59,7 +59,7 @@ from llm_recipes.infrastructure.database.bindings import Bindings
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.database.jobs import Jobs
-from llm_recipes.infrastructure.database.setup import StorageSetup
+from llm_recipes.infrastructure.database.setup import StorageRecovery, StorageSetup
 from llm_recipes.infrastructure.database.submissions import AttemptJournal
 from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.infrastructure.diagnostics import target_checks
@@ -610,6 +610,10 @@ class Launcher:
             )
             for item in Catalog(self.store, store).list(Kind(scope.value.removesuffix("s")))
         )
+
+
+def storage_recovery(data: Path | None, authority: Path | None = None) -> StorageRecovery:
+    return StorageRecovery(data, authority if authority is not None else host_authority())
 
 
 def inspect_storage(data: Path | None, authority: Path | None = None) -> Finding:

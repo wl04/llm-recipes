@@ -3,7 +3,7 @@
 import argparse
 import sys
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Never
@@ -15,6 +15,7 @@ from llm_recipes.domain.contracts import Options, Problem, Reason, Review, canon
 
 if TYPE_CHECKING:
     from llm_recipes.application.contracts import Admissions
+    from llm_recipes.bootstrap import Launcher
 
 
 class Parser(argparse.ArgumentParser):
@@ -223,6 +224,70 @@ def parser() -> Parser:
     return root
 
 
+def _tui_backend(data: Path | None, offline: bool, authority: Path | None) -> Launcher | None:
+    from llm_recipes.application.contracts import DataOrigin
+    from llm_recipes.bootstrap import launcher, storage_recovery
+    from llm_recipes.tui.storage import StorageApp
+
+    recovery = storage_recovery(data, authority)
+    blocked: Problem | None = None
+    try:
+        app = launcher(data, offline, authority=recovery.authority)
+    except Problem as error:
+        blocked = error
+        app = None
+    if app is not None:
+        try:
+            app.store.require_empty()
+        except Problem:
+            try:
+                app.store.identity()
+                app.store.require_accessible_roots()
+            except Problem as error:
+                blocked = error
+            else:
+                return app
+    if blocked is not None or app is None:
+        chooser = StorageApp(None, None, None, recovery=recovery, blocked=blocked)
+    else:
+        setup = app.storage_setup()
+        chooser = StorageApp(
+            app.store.roots.data, setup.preview, setup.initialize, recovery=recovery
+        )
+
+    while True:
+        chooser.run()
+        handoff = chooser.recovered
+        if handoff is None:
+            if chooser.selected is None:
+                return None
+            return launcher(
+                chooser.selected if data is not None else None,
+                offline,
+                authority=recovery.authority,
+            )
+        try:
+            recovery.validate_handoff(handoff)
+            backend = launcher(
+                handoff.data if handoff.session_only else data,
+                offline,
+                authority=recovery.authority,
+            )
+            if (
+                backend.store.roots.data != handoff.data
+                or backend.store.identity() != handoff.store
+            ):
+                raise Problem(Reason.CHANGED, "Registered store changed before opening Profiles")
+        except Problem as error:
+            chooser = StorageApp(None, None, None, recovery=recovery, blocked=error)
+        else:
+            return (
+                replace(backend, data_origin=DataOrigin.SESSION)
+                if handoff.session_only
+                else backend
+            )
+
+
 def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, object]:
     from llm_recipes.application.contracts import Request, Workspace
     from llm_recipes.bootstrap import inspect_storage, launcher
@@ -230,30 +295,14 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
     save_data = options.save_data if options.command == "init" else None
     if save_data is not None and options.data is not None:
         raise Problem(Reason.INVALID, "Specify --data only once, after init to save the location")
-    try:
-        app = launcher(save_data or options.data, options.offline, authority=authority)
-    except Problem:
-        if options.command == "doctor":
-            return {"findings": [asdict(inspect_storage(options.data, authority))]}
-        raise
     if options.command == "tui":
         if options.json:
             raise Problem(Reason.INVALID, "Interactive mode does not produce JSON")
         from llm_recipes.tui.app import LauncherApp
-        from llm_recipes.tui.storage import StorageApp
 
-        try:
-            app.store.require_empty()
-        except Problem:
-            # Registered and ambiguous stores use the normal identity and recovery checks.
-            pass
-        else:
-            setup = app.storage_setup()
-            chooser = StorageApp(app.store.roots.data, setup.preview, setup.initialize)
-            chooser.run()
-            if chooser.selected is None:
-                return {}
-            app = launcher(chooser.selected, options.offline, authority=app.store.authority)
+        app = _tui_backend(options.data, options.offline, authority)
+        if app is None:
+            return {}
 
         try:
             ui = LauncherApp(
@@ -273,6 +322,12 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
             ui = LauncherApp(app, authenticate=app.authenticate)
         ui.run()
         return {}
+    try:
+        app = launcher(save_data or options.data, options.offline, authority=authority)
+    except Problem:
+        if options.command == "doctor":
+            return {"findings": [asdict(inspect_storage(options.data, authority))]}
+        raise
     if options.command == "paths":
         return {key: str(path) for key, path in asdict(app.store.roots).items()}
     if options.command == "init":
