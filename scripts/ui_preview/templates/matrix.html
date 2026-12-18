@@ -39,7 +39,7 @@ thead th:nth-child(3) {background:#006454}
 }
 @media print {form,nav {display:none} thead {position:static} tr {break-inside:avoid}}
 </style>
-<header><div><strong>LLM Recipes</strong><small>PROPOSAL C · DRAFT %PACKET%</small></div><nav><a href="roadmap.html">MVP roadmap</a><a href="index.html">Design gallery</a><a href="launch.html">Try launch</a><a href="matrix.json">Manifest</a></nav></header>
+<header><div><strong>LLM Recipes</strong><small>PROPOSAL C · DRAFT %PACKET%</small></div><nav><a href="index.html?foundation">Shared foundation</a><a href="roadmap.html">MVP roadmap</a><a href="index.html">Design gallery</a><a href="launch.html">Try launch</a><a href="matrix.json">Manifest</a></nav></header>
 <main><h1>Review the MVP scope</h1>
 <p><strong>%MVP% required features</strong> · %LATER% post-MVP only · %HOLD% MVP designs incomplete</p>
 <p>Both <a href="roadmap.html">local agent and BetterBench workflows</a> require Proposal C. Reuse existing services and preserve supported routes. A design hold means a screen is missing, not that the feature can wait.</p>
@@ -61,7 +61,8 @@ thead th:nth-child(3) {background:#006454}
 </section></details>
 <details><summary>Automated proof required on every applicable row</summary><section>
 <p>Use CPU fixtures and real application services with fake external boundaries. Compare the actual request, effect and recovery with the CLI contract. Exercise empty, populated, stale, offline, denied and interrupted states. Never infer success from a widget or a timer.</p>
-<p>Use Textual Pilot keyboard and pointer events at 80×24 and 120×30. Assert visible focus, targets, scroll, inert covered controls, Back, no duplicate effect and preserved identity. Probe 100×26, 110×28 and 160×45, undersize recovery, dark, light and no color. Check generated references and screenshot drift.</p>
+<p>Use three Textual layouts. Run primary keyboard and pointer journeys at 80×24 and 120×30. Check wide lists, reviews, progress, errors and hit targets at 160×45. Check dark, light and monochrome presentation, visible focus, scrolling and Back. Verify generated references and screenshots.</p>
+<p>Keep the interface responsive between sizes. Test the minimum width and height separately through focused resize and recovery checks, not additional layout suites. Block covered controls and preserve the draft, target and focus without replaying input.</p>
 <p>Run focused tests, then the applicable project gates. Only record a manual exception if no unit or integration test can observe the property; document why. Physical workstation validation is separately authorized, not a default issue checkbox.</p>
 </section></details></div>
 <form id="filters" role="search">

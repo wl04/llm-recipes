@@ -44,6 +44,11 @@ def generate(destination: Path) -> None:
     """Write the review packet without running the launcher or a browser."""
     deck = load_screens(DESIGN / "screens.toml")
     source, features, plan = load_review(deck)
+    foundation: dict[str, str] = {}
+    for feature in features:
+        if feature.phase == "Foundation":
+            for key in feature.pins.split():
+                foundation.setdefault(key, feature.title)
     style = (TEMPLATES / "terminal.css").read_text()
     metadata = {}
     grids = []
@@ -76,6 +81,7 @@ def generate(destination: Path) -> None:
             .replace("/* TERMINAL_CSS */", style)
             .replace("<!-- FRAMES -->", "\n".join(grids))
             .replace("<!-- SHEETS -->", json.dumps(metadata).replace("<", r"\u003c"))
+            .replace("<!-- FOUNDATION -->", json.dumps(foundation).replace("<", r"\u003c"))
             .replace("/* VIEWER_JS */", (TEMPLATES / "viewer.js").read_text())
         ),
         "launch.html": (TEMPLATES / "demo.html")
