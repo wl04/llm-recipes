@@ -22,20 +22,35 @@ thead th {padding:10px 16px;font-size:14px} tbody th {font-weight:normal} tr {sc
 [data-gate=Hold] .gate,.missing {color:#85410b} .missing {font-size:14px;margin-bottom:0} td details {font-size:14px}
 summary:focus-visible,a:focus-visible {outline:3px solid #00836d;outline-offset:2px}
 [hidden] {display:none!important}
-@media(max-width:850px){table,tbody,th,td,tr {display:block} thead {display:none} th,td {padding:8px 14px;border:0} tbody tr {margin:12px 0;border-top:2px solid #bdcdcf} td::before {display:block;font-weight:bold;font-size:13px;color:#48606c} td:nth-child(2)::before {content:'In the launcher'} td:nth-child(3)::before {content:'Proposal C'} table {background:none} tr {background:white} output {margin-left:0}}
+td.required {background:#effaf6;color:#103c34}
+td.later {color:#465f6a}
+tr:target td.required {background:#cef1e3}
+thead th:nth-child(3) {background:#006454}
+.info {display:flex;gap:4px 22px;flex-wrap:wrap}
+.info details[open] {flex-basis:100%}
+.info section {margin-top:8px;padding-top:10px}
+@media(max-width:1050px){
+  table,tbody,th,td,tr {display:block} thead {display:none} th,td {padding:8px 14px;border:0}
+  tbody tr {margin:12px 0;border-top:2px solid #bdcdcf;background:white} h2 {margin-top:3px}
+  td::before {display:block;font-weight:bold;font-size:13px;color:#48606c}
+  td:nth-child(2)::before {content:'Available today'} td.required::before {content:'MVP · Proposal C'}
+  td.later::before {content:'Post-MVP'} td:last-child::before {content:'Design states'}
+  table {background:none} output {margin-left:0}
+}
 @media print {form,nav {display:none} thead {position:static} tr {break-inside:avoid}}
 </style>
 <header><div><strong>LLM Recipes</strong><small>PROPOSAL C · DRAFT %PACKET%</small></div><nav><a href="roadmap.html">MVP roadmap</a><a href="index.html">Design gallery</a><a href="launch.html">Try launch</a><a href="matrix.json">Manifest</a></nav></header>
-<main><h1>Feature matrix</h1>
-<p><strong>%REVIEW% for review</strong> · %HOLD% on hold · %PLATES% screens · %ACTIONS% registered actions at <a href="https://github.com/wl04/llm-recipes/blob/%SOURCE%/docs/ui/actions.md">%SHORT%</a></p>
-<p><a href="roadmap.html">MVP: local agent and BetterBench.</a> Both workflows require Proposal C. The phase covers the essentials named in the roadmap, not every enhancement in a row. No row authorizes implementation.</p>
+<main><h1>Review the MVP scope</h1>
+<p><strong>%MVP% required features</strong> · %LATER% post-MVP only · %HOLD% MVP designs incomplete</p>
+<p>Both <a href="roadmap.html">local agent and BetterBench workflows</a> require Proposal C. Reuse existing services and preserve supported routes. A design hold means a screen is missing, not that the feature can wait.</p>
 <div class="info">
 <details><summary>Scope and approval rules</summary><section>
-<p><b>Keep</b> protects current capabilities. <b>UI gap</b> needs a visible route or presentation change. <b>Contract gap</b> needs an agreed input or authority boundary as well. A missing screen does not mean missing code.</p>
-<p>All current action IDs have one audit owner, including shared navigation. They are not new shortcuts. The CLI entry in Code and actions describes intent, not shell instructions. Code and tests link to the audited commit; the tests are starting points, not a claim that the proposed UI passes.</p>
+<p><b>Keep</b> means reuse the capability in the redesigned UI. <b>UI gap</b> needs a new route or visible behavior. <b>Contract gap</b> needs an agreed input or authority boundary. An empty MVP cell means no new work, not removal.</p>
+<p>The MVP filter includes shared foundations. Post-MVP includes enhancements to MVP features. Use the delivery phase for features scheduled entirely after MVP. Design status and acceptance tests cover the earliest phase in each row.</p>
+<p>%PLATES% synthetic screens · %ACTIONS% action IDs at <a href="https://github.com/wl04/llm-recipes/blob/%SOURCE%/docs/ui/actions.md">%SHORT%</a>. Each action has one audit owner. Evidence links describe current behavior, not proof of a proposed change.</p>
 <p>Each screen ID pins all three terminal sizes and all themes in this packet. Open a link for the exact layout, focus, actions and note. The gallery is the visual reference. The launch simulation demonstrates one path, not production timing, availability, validation limits or reuse policy.</p>
 <p>Keep five workspaces. No chat window, prompt history, arbitrary one-time launch overrides or launcher maintenance actions. Verification is a fixed service check. BetterBench is required in the MVP but remains a secondary action under Instances. Keep existing profile-based and historical routes unless separately approved for removal.</p>
-<p>Approve by row ID and packet revision. A partial pin does not cover the states listed on hold. Draw each missing state or explicitly exclude it before final approval. Pin the approved files at an immutable repository revision before assigning work. If a target, effect, binding or recovery state lacks a pin, stop and clarify.</p>
+<p>Review the scope by row ID and packet revision first. Neither Review nor Hold authorizes implementation. Resolve missing MVP states before design approval. Pin approved screens at an immutable commit before assigning work.</p>
 </section></details>
 <details><summary>Parallel work plan for #43</summary><section>
 <p><b>Integration owner.</b> Maintain shared contracts, app.py, navigation, shell.tcss, bootstrap, common fixtures, test lanes, generated references and CI. Assign a worktree and a scoped PR per writer. Closed foundations #44, #45, #46 and #53 are regression coverage, not new deliverables.</p>
@@ -51,13 +66,13 @@ summary:focus-visible,a:focus-visible {outline:3px solid #00836d;outline-offset:
 </section></details></div>
 <form id="filters" role="search">
 <input type="search" aria-label="Search features" placeholder="Find a feature, action or screen">
-<select aria-label="MVP scope" name="route"><option value="">All features</option><option value="mvp">MVP route</option><option value="later">Outside MVP</option></select>
+<select aria-label="Scope" name="route"><option value="">All features</option><option value="mvp">MVP requirements</option><option value="later">Post-MVP work</option></select>
 <select aria-label="Delivery phase" name="phase"><option value="">All phases</option>%PHASES%</select>
-<select aria-label="Approval status" name="gate"><option value="">All statuses</option><option>Review</option><option>Hold</option></select>
+<select aria-label="Design status" name="gate"><option value="">All designs</option><option value="Review">For review</option><option value="Hold">Missing states</option></select>
 <select aria-label="Code coverage" name="kind"><option value="">All code states</option><option>UI gap</option><option>Contract gap</option><option>Keep</option></select>
 <select aria-label="Issue" name="issue"><option value="">All issues</option>%ISSUES%</select>
 <button type="reset">Reset</button><output aria-live="polite">%COUNT% features</output></form>
-<table><thead><tr><th style="width:19%">Feature · phase</th><th style="width:27%">In the launcher</th><th style="width:29%">Proposal C</th><th>Design pins</th></tr></thead>
+<table><thead><tr><th style="width:15%">Feature · phase</th><th style="width:21%">Available today</th><th style="width:25%">MVP · Proposal C</th><th style="width:17%">Post-MVP</th><th>Design states</th></tr></thead>
 <tbody>%ROWS%</tbody></table></main>
 <script>
 const filters = document.querySelector('#filters');
@@ -67,7 +82,12 @@ function filterRows() {
   const choices = [...filters.querySelectorAll('select')];
   let count = 0;
   for (const row of rows) {
-    row.hidden = choices.some(field => field.value && field.value !== row.dataset[field.name]) || !row.textContent.toLowerCase().includes(term);
+    const excluded = choices.some(({name, value}) => {
+      if (!value) return false;
+      if (name === 'route') return !row.dataset.route.split(' ').includes(value);
+      return value !== row.dataset[name];
+    });
+    row.hidden = excluded || !row.textContent.toLowerCase().includes(term);
     if (!row.hidden) count++;
   }
   filters.querySelector('output').textContent = `${count} of ${rows.length} features`;
@@ -75,5 +95,15 @@ function filterRows() {
 filters.oninput = filterRows;
 filters.onsubmit = event => event.preventDefault();
 filters.onreset = () => requestAnimationFrame(filterRows);
-window.addEventListener('pageshow', filterRows);
+function showLinkedRow() {
+  filterRows();
+  const target = document.querySelector('tr:target');
+  if (target?.hidden) {
+    filters.reset();
+    filterRows();
+    target.scrollIntoView();
+  }
+}
+window.addEventListener('pageshow', showLinkedRow);
+window.addEventListener('hashchange', showLinkedRow);
 </script></html>

@@ -117,7 +117,7 @@ target = "Atlas Desk  ·  Strata v0.2.33"
 state = "Ready"
 tone = "good"
 hint = "Settings at launch. Editing the saved profile will not change them."
-actions = "!h Verify…|^l Logs|x Stop…"
+actions = "!h Verify inference|^l Logs|x Stop…"
 note = "Connect and BetterBench are in More. Logs, Verify and Stop refer to this exact running container on lab-docker, not the latest profile edit."
 related = "L05C L06 L08 L09 N00"
 [[Launch.L05.panels]]
@@ -467,8 +467,8 @@ target = "Desk  /  Atlas Desk · Q6_K"
 state = "Draft"
 tone = "idle"
 hint = "Radiance needs a pinned RAD file. TabbyAPI needs EXL3 weights."
-actions = "!Enter Use release|i Image pin"
-note = "The release matters, not just the family. Show image pin and No pin for this release and daemon only. A missing pin never silently selects another image."
+actions = "!Enter Use release"
+note = "Use this exact release on this daemon. Honor a saved installation pin and block a missing image. The separate pin editor is a post-MVP option."
 related = "P02 P10 P08 P09 B01"
 [[Configure.P01.panels]]
 title = "Compatible releases  ·  F3"
@@ -591,7 +591,7 @@ state = "Review"
 tone = "idle"
 hint = "Only Desk is being prepared. Optional verification is separate."
 actions = "!^Enter Approve preparation|s Details"
-note = "The named primary does not depend on checked verification targets. Select additional compatible checks explicitly and show temporary GPU use and teardown before approval."
+note = "Approve only the missing conversion for this profile. Temporary verification targets are separate. The persistent service requires its own Start review."
 related = "P06A P05"
 [[Configure.P06.panels]]
 title = "One conversion"
@@ -1073,18 +1073,18 @@ rows = [
 ]
 
 [Import.I01]
-title = "Choose a local folder"
+title = "Enter a local folder or file paths"
 tab = "Models"
 target = "Import a model"
 state = "Local files"
 tone = "idle"
 hint = "Local inspection only. Enter in the path does not import."
-actions = "!F6 Inspect folder|F2 Browse"
-note = "Browse or type a literal path. The field scrolls; the full path wraps below. Source mode switches between a folder and complete files, not both."
+actions = "!F6 Inspect paths"
+note = "Type an absolute folder path or all paths for one complete file set. Quote paths containing spaces. The field scrolls and the full path wraps below. Inspection makes no transfer."
 related = "I02 X03"
 editing = true
 [[Import.I01.panels]]
-title = "Folder   ·   Browse…      Complete file set…"
+title = "Local paths  ·  one folder or a complete file set"
 rows = [
     { label = "…/snapshots/0123456789abcdef0123456789abcdef01234567│", focus = true },
     "/lab/cache/models--lab--atlas/snapshots/",

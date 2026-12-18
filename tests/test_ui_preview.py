@@ -135,3 +135,43 @@ def test_roadmap_requires_both_mvp_paths_without_optional_improvements(preview: 
     assert not route & {"PATH", "NETWORK", "SOURCE"}
     assert sorted(scheduled) == sorted(features)
     assert "BetterBench" in (preview / "roadmap.html").read_text()
+
+
+def test_matrix_separates_required_controls_from_later_conveniences(preview: Path) -> None:
+    packet = json.loads((preview / "matrix.json").read_text())
+    rows = {item["id"]: item for item in packet["features"]}
+    page = (preview / "matrix.html").read_text()
+
+    for item in rows.values():
+        assert bool(item["mvp"]) == item["mvp_route"], item["id"]
+        assert item["mvp"] or item["post_mvp"], item["id"]
+        assert item["mvp_route"] == (item["phase"] != "Post-MVP")
+    assert "typed" in rows["IMPORT"]["mvp"].lower()
+    assert "I01" in rows["IMPORT"]["pins"]
+    assert "browser" in rows["PATH"]["post_mvp"].lower()
+    assert "Quick" in rows["BENCH"]["mvp"]
+    assert "Full" in rows["BENCH"]["mvp"]
+    assert "verified" in rows["REPORT"]["mvp"]
+    assert "analytics" in rows["REPORT"]["post_mvp"]
+    assert "Post-MVP" in page
+
+
+def test_start_requires_a_missing_pin_blocker_without_the_post_mvp_editor(preview: Path) -> None:
+    packet = json.loads((preview / "matrix.json").read_text())
+    rows = {item["id"]: item for item in packet["features"]}
+
+    assert rows["START"]["gate"] == "Hold"
+    assert "saved installation" in rows["START"]["missing"]
+    assert not rows["PIN"]["mvp_route"]
+    assert packet["designs"]["P10A"]["scope"] == "Post-MVP"
+
+
+def test_gallery_distinguishes_typed_import_from_future_controls(preview: Path) -> None:
+    designs = json.loads((preview / "matrix.json").read_text())["designs"]
+    frames = (preview / "frames.txt").read_text()
+
+    assert designs["I01"]["scope"] == "MVP"
+    assert designs["X03"]["scope"] == "Post-MVP"
+    assert designs["P10"]["scope"] == "Post-MVP"
+    assert designs["N05"]["scope"] == "MVP"
+    assert "Browse" not in frames.split("I01   80x24")[1].split("I02   80x24")[0]

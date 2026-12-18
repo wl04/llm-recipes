@@ -33,7 +33,8 @@ for (const [key, sheet] of Object.entries(deck)) {
     tab.onclick = () => navigate({key});
     byId('groups').append(tab);
   }
-  groups.get(sheet.group).append(new Option(`${key}   ${sheet.title}`, key));
+  const suffix = sheet.scope === 'MVP' ? '' : ' · Post-MVP';
+  groups.get(sheet.group).append(new Option(`${key}   ${sheet.title}${suffix}`, key));
 }
 
 function display() {
@@ -49,7 +50,7 @@ function display() {
   visible.hidden = false;
   const index = keys.indexOf(key);
   selector.value = key;
-  byId('tag').textContent = key;
+  byId('tag').textContent = `${key} · ${sheet.scope}`;
   byId('heading').textContent = sheet.title;
   byId('count').textContent = `${index + 1}/${keys.length}`;
   byId('prev').disabled = index === 0;

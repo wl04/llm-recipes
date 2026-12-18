@@ -29,8 +29,8 @@ Review scope first, then the screens for each essential workflow, then delivery 
 ## Edit the preview
 
 - [Screens](screens.toml): each `[Journey.ID]` has a stable ID and one or two panels. Use `related` to link alternatives. Mark one focused row with `focus = true` or one focused action with `^`. Separate actions with `|`. Prefix at most one recommended action with `!`. Focus and recommendation are independent.
-- [Feature matrix](matrix.toml): assign every screen to at least one feature in `pins`. Each registered action has one audit owner. Keep `current` separate from `target` and record incomplete states in `missing`.
-- [Roadmap](roadmap.toml): list the essential features for each step and assign each feature to one delivery phase.
+- [Feature matrix](matrix.toml): separate `current`, `mvp` and `post_mvp`. Assign every screen to at least one feature in `pins`. Each registered action has one audit owner. Use `missing` for gaps in the earliest applicable phase. Later enhancements must not block the MVP design.
+- [Roadmap](roadmap.toml): include each required feature in the applicable MVP steps. Assign each feature to its first delivery phase: Foundation, MVP or Post-MVP. Shared screens take the earliest scope of their linked features.
 - [Generator](../../../scripts/ui_preview/__init__.py) and [gallery template](../../../scripts/ui_preview/templates/viewer.html): keep the preview independent of the installed launcher. The [dashboard screenshot](../screens/dashboard.svg) shows the production UI.
 
 Run `.venv-launcher/bin/python -m pytest tests/test_ui_preview.py` to check offline links, design references, focus, exports and the 80×24, 120×30 and 160×45 grids. These checks do not validate the production TUI or hardware.

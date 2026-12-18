@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 
 from .layout import Line, Panel, Sheet, render
-from .review import DESIGN, TEMPLATES, add_review, load_review
+from .review import DESIGN, TEMPLATES, add_review, load_review, screen_scope
 
 SIZES = {80: 24, 120: 30, 160: 45}
 OVERVIEW = {
@@ -52,6 +52,7 @@ def generate(destination: Path) -> None:
     for key, sheet in deck.items():
         metadata[key] = {
             "group": sheet.group,
+            "scope": screen_scope(key, features),
             "title": sheet.title,
             "note": sheet.note,
             "features": [item.id for item in features if key in item.pins.split()],
