@@ -1,13 +1,15 @@
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 
 import pytest
 from textual.widgets import OptionList
 
-from llm_recipes.application.contracts import Job, JobState, Progress
-from llm_recipes.domain.contracts import Problem, Reason, Step
+from llm_recipes.application.contracts import Job, JobState, Progress, Request
+from llm_recipes.bootstrap import launcher
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.jobs.test_detail import Jobs
 from tests.tui.shell.test_shell import check_bar, rendered
@@ -70,8 +72,40 @@ def test_quit_refuses_exit_when_a_session_worker_starts_after_review(compact: bo
     asyncio.run(exercise())
 
 
+def test_check_access_observes_work_claimed_during_a_failed_probe(tmp_path: Path) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    review = Review(store, "build image", "Image", (Step("build", "image", access=("docker",)),))
+    receipt = backend.jobs.admit(review, "access-race")
+    queued = backend.jobs.inspect_job(receipt.job_id)
+
+    def probe(_request: Request) -> Review:
+        assert backend.jobs.claim(queued.id, queued.revision, "worker", review.digest)
+        raise Problem(Reason.INTERACTIVE, "Docker requires foreground access")
+
+    async def run() -> None:
+        operations = replace(backend.operations(), plan=probe)
+        app = LauncherApp(
+            backend,
+            operations=operations,
+            check_access=operations.check_docker_job_access,
+            run_here=lambda _: pytest.fail("Started another worker"),
+            authenticate=lambda: pytest.fail("Prompted after another worker claimed the Job"),
+        )
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("alt+5", "enter", "k")
+            await app.workers.wait_for_complete()
+
+            assert "Running" in rendered(app)
+            assert "Docker requires foreground access" not in rendered(app)
+            assert "Authenticate Docker" not in rendered(app)
+            assert backend.jobs.inspect_job(queued.id).state == JobState.RUNNING
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
-    "outcome", ["resume", "cancel", "changed", "already-claimed", "claimed-after-grant"]
+    "outcome", ["resume", "cancel", "denied", "changed", "already-claimed", "claimed-after-grant"]
 )
 def test_resume_requires_a_separate_authentication_and_run_for_the_same_job(
     monkeypatch: pytest.MonkeyPatch,
@@ -82,9 +116,14 @@ def test_resume_requires_a_separate_authentication_and_run_for_the_same_job(
     jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
     challenges: list[str] = []
 
-    def run_here(expected: Job) -> Job:
+    def check_access(expected: Job) -> Job:
+        assert expected.id == "job1"
         if not challenges:
             raise Problem(Reason.INTERACTIVE, "Docker access requires authentication")
+        return jobs.job
+
+    def run_here(expected: Job) -> Job:
+        assert challenges
         return jobs.resume(expected.id, expected.revision)
 
     def claim() -> None:
@@ -94,19 +133,27 @@ def test_resume_requires_a_separate_authentication_and_run_for_the_same_job(
         challenges.append("challenge")
         if outcome == "cancel":
             raise KeyboardInterrupt
+        if outcome == "denied":
+            raise Problem(Reason.DENIED, "Authentication denied")
         if outcome == "changed":
             claim()
 
-    app = LauncherApp(jobs, operations=jobs, authenticate=authenticate, run_here=run_here)
+    app = LauncherApp(
+        jobs,
+        operations=jobs,
+        authenticate=authenticate,
+        run_here=run_here,
+        check_access=check_access,
+    )
     monkeypatch.setattr(app, "suspend", nullcontext)
 
     async def run() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.press("alt+5", "enter", "g")
             assert not challenges
-            assert "Run in this session" in check_bar(app)
+            assert "Check session access" in check_bar(app)
             assert "--foreground" not in rendered(app)
-            await pilot.press("x")
+            await pilot.press("x", "k", "k")
             await app.workers.wait_for_complete()
             assert "Authenticate Docker" in check_bar(app)
             assert not challenges
@@ -136,7 +183,20 @@ def test_resume_requires_a_separate_authentication_and_run_for_the_same_job(
                 assert jobs.commands == [("resume", "job1", 7)]
             elif outcome == "cancel":
                 assert "Authentication cancelled" in rendered(app)
-                assert app.focused is auth_button
+                assert "Check session access" in check_bar(app)
+                assert app.focused is app.screen.query_one("#job-back")
+            elif outcome == "denied":
+                assert "Authentication denied" in rendered(app)
+                assert "Check session access" in check_bar(app)
+                assert "Authenticate Docker" not in rendered(app)
+                assert "Run in this session" not in rendered(app)
+                assert jobs.job.state == JobState.QUEUED
+                await pilot.press("x", "k")
+                await wait_until(
+                    pilot, lambda: "Run in this session" in rendered(app), "noninteractive recheck"
+                )
+                assert challenges == ["challenge"]
+                assert not jobs.commands
             elif outcome == "claimed-after-grant":
                 assert "Docker access checked" in rendered(app)
                 claim()
@@ -171,15 +231,15 @@ def test_resume_displays_the_refusal_and_leaves_the_job_queued(
     def refuse(_: Job) -> Job:
         raise Problem(reason, message)
 
-    app = LauncherApp(jobs, operations=jobs, run_here=refuse)
+    app = LauncherApp(jobs, operations=jobs, run_here=refuse, check_access=lambda job: job)
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "enter", "x")
+            await pilot.press("alt+5", "enter", "k", "x")
             await app.workers.wait_for_complete()
             assert message in rendered(app)
             assert "Authenticate Docker" not in rendered(app)
-            assert "Run in this session" in check_bar(app)
+            assert "Check session access" in check_bar(app)
             assert (jobs.job.state, jobs.job.revision) == (JobState.QUEUED, 7)
             assert not jobs.commands
 
@@ -207,12 +267,12 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
         )
         return jobs.job
 
-    app = LauncherApp(jobs, operations=jobs, run_here=run_here)
+    app = LauncherApp(jobs, operations=jobs, run_here=run_here, check_access=lambda job: job)
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             try:
-                await pilot.press("alt+5", "enter", "x", "x")
+                await pilot.press("alt+5", "enter", "k", "x", "x")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
                 assert "Keep the launcher open" in rendered(app)
                 await pilot.press("ctrl+o")
@@ -349,10 +409,10 @@ def test_more_enables_quit_and_removes_cancel_when_the_worker_finishes() -> None
         return jobs.job
 
     async def exercise() -> None:
-        app = LauncherApp(jobs, operations=jobs, run_here=run_here)
+        app = LauncherApp(jobs, operations=jobs, run_here=run_here, check_access=lambda job: job)
         async with app.run_test(size=(80, 24)) as pilot:
             try:
-                await pilot.press("alt+5", "enter", "x")
+                await pilot.press("alt+5", "enter", "k", "x")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
                 await pilot.press("ctrl+o")
                 assert "Cancel job" in rendered(app)

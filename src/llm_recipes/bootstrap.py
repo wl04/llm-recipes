@@ -473,6 +473,9 @@ class Launcher:
 
         return self.operations(spawn=run_here)
 
+    def check_docker_job_access(self, expected: Job) -> Job:
+        return self.operations().check_docker_job_access(expected)
+
     def run_docker_job_here(self, expected: Job) -> Job:
         """Resume the unchanged Docker Job without leaving the active terminal session."""
         require_foreground_terminal()

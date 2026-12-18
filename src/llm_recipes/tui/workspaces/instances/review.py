@@ -5,13 +5,12 @@ from collections.abc import Callable
 from llm_recipes.application.contracts import Request, Row, Snapshot
 from llm_recipes.domain.contracts import Options, Review
 from llm_recipes.tui.components.inventory import Target, plain
-from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.reads import Reads
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.instances.identity import identity, launch_summary
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
-from llm_recipes.tui.workspaces.jobs.detail import JobDetail
+from llm_recipes.tui.workspaces.jobs.detail import return_to_inspection
 
 
 def bound_review(
@@ -60,18 +59,6 @@ def bound_review(
 
 
 def open_review[T](origin: Inspection[T], review: ReviewScreen) -> None:
-    def restore(result: Result | None) -> None:
-        if not origin.active:
-            return
-        receipt = result.receipt if result and result.action.id == "review.job" else None
-        if receipt and receipt.store == review.scope[0]:
-            target = Target(receipt.store, receipt.job_id, "")
-            detail = JobDetail(
-                origin.reads, review.commands, target, review.offline, receipt=receipt
-            )
-            origin.app.push_screen(detail, origin.restore)
-        else:
-            origin.reload()
-
+    focus = origin.focused
     origin.reads.stop()
-    origin.app.push_screen(review, restore)
+    origin.app.push_screen(review, lambda _: return_to_inspection(origin, focus))

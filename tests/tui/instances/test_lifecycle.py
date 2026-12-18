@@ -113,7 +113,7 @@ def test_stop_reviews_exact_launch_and_recovers_receipt_when_response_lost(
             assert len(planner.approvals) == 1
             assert planner.checks == [planner.approvals[0][1]]
             assert "exact-job" in rendered(app)
-            await pilot.press("j", "escape")
+            await pilot.press("j", "escape", "escape")
             assert app.table.selected == services.rows[1]
             assert len(app.screen_stack) == 1
 

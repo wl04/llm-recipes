@@ -111,6 +111,7 @@
 | job.authenticate | Authenticate and inspect | job | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | job.back | Back | job | dialog | escape | back | back | origin | Restore focus |
 | job.cancel | Cancel job… | job | eligible job | c | overflow | cancel | origin | Back |
+| job.check_access | Check session access | job | eligible job | k | primary | check_access | stay | Inspect job |
 | job.help | Help | job | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | job.instance | View instance | job | form | v | primary | logs | origin | Check selection |
 | job.more | More… | job | dialog | ctrl+o | more | more | origin | Back |

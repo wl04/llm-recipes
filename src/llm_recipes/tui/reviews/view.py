@@ -1,6 +1,7 @@
 """Review one intent, admit it explicitly and recover an unanswered submission."""
 
 import asyncio
+import time
 from collections.abc import Callable
 
 from rich.text import Text
@@ -23,8 +24,16 @@ from llm_recipes.tui.navigation.registry import Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.presentation import details, difference, summary
-from llm_recipes.tui.reviews.submission import REFUSALS, StaleSubmission, Submission, acknowledge
+from llm_recipes.tui.reviews.submission import (
+    REFUSALS,
+    StaleSubmission,
+    Submission,
+    acknowledge,
+    submission_identity,
+)
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.jobs.detail import open_receipted_job
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text
 
 INTENTS = {
     "prepare": ("prepare", "Review preparation"),
@@ -87,6 +96,8 @@ class ReviewScreen(Inspection[Review]):
         )
         self.submission = commands.unanswered.get(self.intent)
         self.receipt: Receipt | None = None
+        self.receipt_target = ""
+        self.progress: Job | None = None
         self.saved_attempt: Attempt | None = None
         self.absent_attempt: Attempt | None = None
         self.changes = ""
@@ -108,8 +119,19 @@ class ReviewScreen(Inspection[Review]):
             return
         super().restore(result)
 
+    @property
+    def polling(self) -> bool:
+        return (
+            self.receipt is not None
+            and not self.receipt.history_cleared
+            and (self.progress is None or not self.progress.state.terminal)
+        )
+
     def reload(self, *, manual: bool = False) -> None:
-        if not self.active or self.receipt:
+        if not self.active:
+            return
+        if self.receipt:
+            self.read_progress(manual=manual)
             return
         if self.intent in self.commands.unanswered:
             self.show_unknown()
@@ -142,7 +164,7 @@ class ReviewScreen(Inspection[Review]):
 
     def check_saved(self, recovery: Recovery, saved: Attempt) -> None:
         self.saved_attempt = saved
-        self.present("Reading the original submission.", "Checking submission…")
+        self.present(submission_identity(saved.store, saved.submission_id), "Checking submission…")
         self.reads.start(lambda: recovery.check(saved), self.show_saved)
 
     def show_saved(self, result: RecoveryResult | Problem | None = None) -> None:
@@ -164,7 +186,15 @@ class ReviewScreen(Inspection[Review]):
                 return
         status = result.state if isinstance(result, RecoveryResult) else "Submission unanswered"
         detail = explain(result) if isinstance(result, Problem) else "Check before approving again."
-        self.present(f"{plain(saved.operation)}\n{detail}", status, "warning", actions=("check",))
+        self.present(
+            plain(saved.operation)
+            + "\n"
+            + submission_identity(saved.store, saved.submission_id)
+            + f"\n{detail}",
+            status,
+            "warning",
+            actions=("check",),
+        )
 
     def show_review(self, review: Review) -> None:
         if self.guard:
@@ -260,9 +290,8 @@ class ReviewScreen(Inspection[Review]):
         if item.command == "check" and self.saved_attempt and (recovery := self.commands.recovery):
             self.check_saved(recovery, self.saved_attempt)
             return
-        if item.destination == "job" and self.receipt and self.receipt.detail_id:
-            self.finish_receipt()
-            self.dismiss(Result(item, self.receipt.detail_id, self.receipt))
+        if item.destination == "job" and self.progress is not None:
+            self.read_progress(open_detail=True)
             return
         attempt = self.submission
         if not attempt:
@@ -282,7 +311,9 @@ class ReviewScreen(Inspection[Review]):
                 self.submission = None
                 self.reload()
                 return
-            self.present(f"Submission: {attempt.id}", "Checking submission…")
+            self.present(
+                submission_identity(attempt.review.store, attempt.id), "Checking submission…"
+            )
             self.reads.start(
                 lambda: self.commands.check_submission(attempt),
                 lambda result: self.checked(attempt, result),
@@ -320,6 +351,9 @@ class ReviewScreen(Inspection[Review]):
                 and self.commands.unanswered.get(self.intent) is attempt
             ):
                 del self.commands.unanswered[self.intent]
+            screen = self.app.screen
+            if isinstance(screen, ReviewScreen) and screen.intent == self.intent:
+                screen.reload()
             return
         if self.commands.unanswered.get(self.intent) is not attempt:
             self.reload()
@@ -341,10 +375,12 @@ class ReviewScreen(Inspection[Review]):
         self.viewport.scroll_to(y=0, animate=False)
         self.present(
             plain(f"{attempt.review.operation}: {attempt.review.target}")
-            + f"\nSubmission: {attempt.id}\nWork may be active. Check before retrying.\n{error}",
+            + "\n"
+            + submission_identity(attempt.review.store, attempt.id)
+            + f"\nWork may be active. Check before retrying.\n{error}",
             "Submitting…" if attempt.sending else "Submission unknown",
             "warning",
-            actions=("check",),
+            actions=() if attempt.sending else ("check",),
         )
 
     def checked(self, attempt: Submission, result: Receipt | Problem | None) -> None:
@@ -369,19 +405,71 @@ class ReviewScreen(Inspection[Review]):
             self.show_unknown("Receipt identity changed")
         else:
             del self.commands.unanswered[self.intent]
-            if result.history_cleared:
-                self.commands.cleared[result.store, result.digest] = result
             self.show_receipt(attempt.review, result)
 
     def show_receipt(self, review: Review | None, receipt: Receipt) -> None:
         self.receipt = receipt
-        self.present(
-            plain(f"{review.operation}: {review.target}" if review else "Original submission")
-            + f"\nSubmission: {receipt.submission_id}\n"
-            + plain(f"Job: {receipt.job_id} / {receipt.disposition}")
-            + "\n"
-            + plain(f"Store: {receipt.store}"),
-            "History cleared / previously admitted" if receipt.history_cleared else "Admitted",
-            "success",
-            actions=("job",) if receipt.detail_id else (),
+        self.receipt_target = plain(
+            f"{review.operation}: {review.target}" if review else "Original submission"
         )
+        self.evidence.display = False
+        self.viewport.scroll_to(y=0, animate=False)
+        self.set_focus(self.bar.buttons[0], scroll_visible=False)
+        if receipt.history_cleared:
+            self.show_progress(receipt)
+        else:
+            self.present(self.receipt_identity(receipt), "Admitted / reading details…", "active")
+            self.read_progress()
+
+    def receipt_identity(self, receipt: Receipt) -> str:
+        return "\n".join(
+            (
+                self.receipt_target,
+                submission_identity(receipt.store, receipt.submission_id),
+                plain(f"Job: {receipt.job_id} / {receipt.disposition}"),
+            )
+        )
+
+    def read_progress(self, *, manual: bool = False, open_detail: bool = False) -> None:
+        receipt = self.receipt
+        if not self.active or receipt is None or receipt.history_cleared:
+            return
+        focus = self.focused
+
+        def apply(result: Job | Receipt | Problem) -> None:
+            if not self.active or self.receipt != receipt:
+                return
+            self.show_progress(result)
+            if open_detail and isinstance(result, Job):
+                open_receipted_job(self, self.commands, receipt, focus)
+
+        self.reads.start(lambda: self.commands.receipt_job(receipt), apply, manual=manual)
+
+    def show_progress(self, result: Job | Receipt | Problem) -> None:
+        receipt = self.receipt
+        if receipt is None:
+            return
+        if not isinstance(result, Problem):
+            self.progress = result if isinstance(result, Job) else None
+        if isinstance(result, Receipt):
+            self.receipt = result
+            self.commands.cleared[result.store, result.digest] = result
+            self.present(self.receipt_identity(result), "History cleared", "success")
+        elif isinstance(result, Problem):
+            self.present(
+                f"{self.receipt_identity(receipt)}\n{explain(result)}",
+                "Admitted / job details unavailable",
+                "warning",
+            )
+        else:
+            guidance = (
+                f"Submission: {receipt.submission_id}\n"
+                "Back closes progress. View job for available actions."
+            )
+            self.present(
+                job_text(result, time.time(), expanded=False, guidance=guidance),
+                STATUS[result.state],
+                "normal" if result.state.terminal else "active",
+                actions=("job",),
+            )
+        self.reads.schedule(self.polling)

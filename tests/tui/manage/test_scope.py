@@ -112,7 +112,7 @@ def test_manage_reconciles_only_started_item_after_interruption(tmp_path: Path) 
             reconciled = backend.jobs.inspect_job(key)
             assert reconciled.state == JobState.BLOCKED
             assert [step.state for step in reconciled.progress] == ["succeeded", "unstarted"]
-            await pilot.press("escape")
+            await pilot.press("escape", "escape")
             await settle(app, pilot)
             assert app.screen.id == "manage"
             assert "0 selected" in rendered(app)

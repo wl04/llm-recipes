@@ -3,9 +3,10 @@
 import re
 from datetime import UTC, datetime
 
-from llm_recipes.application.contracts import InstanceKey, Job, JobState, Progress, Row
+from llm_recipes.application.contracts import InstanceKey, Job, JobState, Progress, Receipt, Row
 from llm_recipes.domain.contracts import Step
 from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.reviews.submission import submission_identity
 
 STATUS = {
     JobState.QUEUED: "Queued / waiting for a worker",
@@ -109,19 +110,26 @@ def report_target(job: Job) -> Target | None:
     return Target(review.store, key, proof)
 
 
-def job_text(job: Job, now: float, *, expanded: bool, guidance: str = "") -> str:
+def receipt_text(receipt: Receipt) -> str:
+    return "\n".join(
+        (submission_identity(receipt.store, receipt.submission_id), plain(f"Job: {receipt.job_id}"))
+    )
+
+
+def job_text(
+    job: Job, now: float, *, expanded: bool, guidance: str = "", receipt: Receipt | None = None
+) -> str:
     review = job.review
     lines = [
         plain(f"{review.operation}: {review.target} / {job.state}"),
     ]
+    if receipt:
+        lines.append(receipt_text(receipt))
     if guidance:
         lines.append(guidance)
-    lines.extend(
-        (
-            plain(f"Store: {review.store} / Job: {job.id}"),
-            f"Attempt: {job.attempt} / Revision: {job.revision}",
-        )
-    )
+    if not receipt:
+        lines.append(plain(f"Store: {review.store} / Job: {job.id}"))
+    lines.append(f"Attempt: {job.attempt} / Revision: {job.revision}")
     if instance := launched(job):
         lines.extend(
             (

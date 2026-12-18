@@ -22,6 +22,7 @@ from llm_recipes.application.contracts import (
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step, canonical
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
+from tests.tui.instances.test_managed import activate
 from tests.tui.jobs.test_detail import Jobs
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, click_action, rendered
 
@@ -219,19 +220,19 @@ def test_approve_opens_only_receipted_job_on_explicit_handoff(size: tuple[int, i
         async with app.run_test(size=size) as pilot:
             await pilot.press("down", "p")
             assert app.focused is app.screen.query_one("#review-back")
-            await pilot.press("tab", "enter", "enter")
+            await pilot.press("tab", "enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert len(planner.approvals) == 1
             assert planner.approvals[0][0] == planner.plan
             assert "exact-job" in rendered(app)
-            assert not planner.inspections
+            assert app.screen.id == "review"
             check_bar(app)
             await pilot.click("#review-job")
-            assert planner.inspections == ["exact-job"]
+            assert set(planner.inspections) == {"exact-job"}
             assert app.screen.id == "job"
-            await pilot.press("escape")
+            await pilot.press("escape", "escape")
             assert len(app.screen_stack) == 1
             assert app.tabs.active == "profiles"
             assert app.table.selected == planner.current.rows[1]
@@ -322,7 +323,11 @@ def test_prepare_refuses_approval_when_scope_or_prerequisites_fail(state: str) -
     asyncio.run(run())
 
 
-def test_retry_failed_approves_exact_subset_from_job_detail() -> None:
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True], ids=("keyboard", "pointer"))
+def test_retry_failed_approves_exact_subset_from_job_detail(
+    size: tuple[int, int], pointer: bool
+) -> None:
     async def run() -> None:
         planner = Planner()
         planner.job = replace(
@@ -336,17 +341,23 @@ def test_retry_failed_approves_exact_subset_from_job_detail() -> None:
         )
         planner.plan = replace(planner.job.review, steps=(Step("build", "tag2"),))
         app = LauncherApp(planner, operations=planner)
-        async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter", "f")
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("alt+5", "enter")
+            original = app.screen
+            await activate(pilot, pointer, "#job-retry_failed", "f")
             assert "tag2" in rendered(app)
             assert "tag1" not in rendered(app)
             assert not planner.approvals
-            await pilot.click("#review-retry")
+            await activate(pilot, pointer, "#review-retry", "tab", "enter")
 
             assert planner.approvals[0][0] == planner.plan
-            await pilot.press("j")
+            progress = app.screen
+            await activate(pilot, pointer, "#review-job", "j")
             assert "exact-job" in rendered(app)
-            await pilot.press("escape")
+            await activate(pilot, pointer, "#job-back", "escape")
+            assert app.screen is progress
+            await activate(pilot, pointer, "#review-back", "escape")
+            assert app.screen is original
             assert "job1" in rendered(app)
             assert ("job", "job.retry_failed", "review") in edges()
             assert ("profiles", "shell.prepare", "review") in edges()

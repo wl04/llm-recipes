@@ -69,7 +69,8 @@ def test_navigation_limits_workspace_actions_to_matching_resource_context() -> N
     assert ("profiles", "shell.versions", "versions") not in routes
     assert ("profiles", "shell.install", "bundle") in routes
     assert ("versions", "versions.verify", "review") in routes
-    assert ("job", "job.back", "versions") in routes
+    assert ("job", "job.back", "review") in routes
+    assert ("review", "review.back", "versions") in routes
     assert not lookup("versions.verify").availability(Context("versions"))
     assert lookup("versions.verify").availability(Context("versions", actions=("verify",)))
     assert ("models", "shell.variants", "artifacts") in routes

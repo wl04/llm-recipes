@@ -295,6 +295,7 @@ def dispatch(options: argparse.Namespace, authority: Path | None) -> dict[str, o
                 recovery=app.job_recovery(),
                 authenticate=app.authenticate,
                 run_here=app.run_docker_job_here,
+                check_access=app.check_docker_job_access,
                 instances=app.instances(),
                 profiles=app.editor(),
                 runtimes=app.runtimes(),

@@ -14,7 +14,6 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
-from llm_recipes.application.contracts import Receipt
 from llm_recipes.tui.components.bar import ActionBar, ActionButton, PointerPress
 from llm_recipes.tui.navigation.registry import DECISIONS, Action, Context, lookup, owned
 
@@ -31,7 +30,6 @@ def confirmation_blocked(size: Size) -> bool:
 class Result:
     action: Action
     value: str = ""
-    receipt: Receipt | None = None
 
 
 def option(item: Action, context: Context) -> Option:

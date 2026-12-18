@@ -65,7 +65,7 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
             await pilot.press("escape")
             await settle(pilot)
             assert app.screen.id == "job"
-            await pilot.press("escape")
+            await pilot.press("escape", "escape")
             await settle(pilot)
             assert app.tabs.active == Workspace.PROFILES
             assert app.table.target

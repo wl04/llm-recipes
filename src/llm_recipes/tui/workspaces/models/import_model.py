@@ -24,15 +24,21 @@ from llm_recipes.application.models.local import selection_key
 from llm_recipes.application.models.naming import Discovery, display_name
 from llm_recipes.application.models.registration import Models
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
-from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action, owned
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
-from llm_recipes.tui.reviews.submission import REFUSALS, StaleSubmission, Submission, acknowledge
+from llm_recipes.tui.reviews.submission import (
+    REFUSALS,
+    StaleSubmission,
+    Submission,
+    acknowledge,
+    submission_identity,
+)
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
-from llm_recipes.tui.workspaces.jobs.detail import JobDetail
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, progress_label
+from llm_recipes.tui.workspaces.jobs.detail import open_receipted_job
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, progress_label, receipt_text
 
 VIEW = "import_gguf"
 TRANSFER_ACTIONS = tuple(item for item in owned(VIEW) if item.context == "import mode")
@@ -290,11 +296,11 @@ class ImportModel(Inspection[Discovery]):
         self.saved_attempt = saved
         self.journal_checked = False
         self.lock_draft()
-        self.present("Reading the original submission.", "Checking submission…")
+        self.present(submission_identity(saved.store, saved.submission_id), "Checking submission…")
         self.reads.start(lambda: recovery.check(saved), self.show_saved)
 
     def show_saved(self, result: RecoveryResult | Problem | None = None) -> None:
-        if not self.active or not self.saved_attempt:
+        if not self.active or (saved := self.saved_attempt) is None:
             return
         if isinstance(result, RecoveryResult):
             if result.state == RecoveryState.STALE:
@@ -303,17 +309,22 @@ class ImportModel(Inspection[Discovery]):
                 self.reload()
                 return
             if result.state == RecoveryState.ABSENT:
-                self.absent_attempt = self.saved_attempt
+                self.absent_attempt = saved
                 self.saved_attempt = None
                 self.receive_attempt(None)
                 return
             if result.receipt:
-                self.receipt_attempt = self.saved_attempt
+                self.receipt_attempt = saved
                 self.show_receipt(result.job.review if result.job else None, result.receipt)
                 return
         status = result.state if isinstance(result, RecoveryResult) else "Submission unanswered"
         detail = explain(result) if isinstance(result, Problem) else "Check before importing again."
-        self.present(detail, status, "warning", actions=("check",))
+        self.present(
+            submission_identity(saved.store, saved.submission_id) + f"\n{detail}",
+            status,
+            "warning",
+            actions=("check",),
+        )
 
     def invalidate(self, *, reset_source: bool = False) -> None:
         if self.debounce is not None:
@@ -582,17 +593,7 @@ class ImportModel(Inspection[Discovery]):
                 self.show_unknown(submission)
                 self.app.run_worker(self.submit(submission), group="admissions")
         elif item.destination == "job" and (receipt := self.receipt) and receipt.detail_id:
-            self.reads.stop()
-            self.app.push_screen(
-                JobDetail(
-                    self.reads,
-                    self.commands,
-                    Target(receipt.store, receipt.detail_id, ""),
-                    self.offline,
-                    receipt=receipt,
-                ),
-                lambda _: self.reload(manual=True),
-            )
+            self.poll_job(open_detail=True)
         elif item.command == "check":
             if self.saved_attempt and (recovery := self.commands.recovery):
                 self.check_saved(recovery, self.saved_attempt)
@@ -652,8 +653,9 @@ class ImportModel(Inspection[Discovery]):
         self.viewport.scroll_to(y=0, animate=False)
         facts = dict(attempt.review.facts)
         self.present(
-            plain(f"{facts.get('mode')}: {facts.get('destination')}")
-            + f"\nSubmission: {attempt.id}"
+            submission_identity(attempt.review.store, attempt.id)
+            + "\n"
+            + plain(f"{facts.get('mode')}: {facts.get('destination')}")
             + (f"\n{error}" if error else "")
             + "\nWork may be active. Check before retrying.",
             "Submitting…" if attempt.sending else "Submission unknown",
@@ -686,39 +688,45 @@ class ImportModel(Inspection[Discovery]):
         self.receipt = receipt
         self.path.disabled = self.choice.disabled = self.display_name.disabled = True
         self.viewport.scroll_to(y=0, animate=False)
+        self.set_focus(self.bar.buttons[0], scroll_visible=False)
         if receipt.history_cleared:
             self.show_cleared(receipt)
             return
         destination = dict(review.facts).get("destination") if review else None
         self.present(
-            plain(f"Job: {receipt.job_id}" + (f" / {destination}" if destination else "")),
+            receipt_text(receipt) + (f"\nDestination: {plain(destination)}" if destination else ""),
             "Admitted",
             "active",
-            actions=("job",),
         )
         self.job_poll = self.set_interval(POLL_SECONDS, self.poll_job)
         self.poll_job()
 
-    def poll_job(self, *, manual: bool = False) -> None:
+    def poll_job(self, *, manual: bool = False, open_detail: bool = False) -> None:
         if (
             not self.active
             or self.receipt is None
             or not self.receipt.detail_id
-            or (self.terminal and not manual)
-            or self.reads.worker
+            or (self.terminal and not (manual or open_detail))
+            or (self.reads.worker and not open_detail)
         ):
             return
         receipt = self.receipt
-        self.reads.start(lambda: self.inspect_job(receipt), self.show_job, manual=manual)
+        focus = self.focused
 
-    def inspect_job(self, receipt: Receipt) -> Job | Receipt:
-        return self.commands.receipt_job(receipt)
+        def apply(result: Job | Receipt | Problem) -> None:
+            if not self.active or self.receipt != receipt:
+                return
+            self.show_job(result)
+            if open_detail and isinstance(result, Job):
+                open_receipted_job(self, self.commands, receipt, focus)
+
+        self.reads.start(lambda: self.commands.receipt_job(receipt), apply, manual=manual)
 
     def show_cleared(self, receipt: Receipt) -> None:
         self.receipt = receipt
         self.stop_polling()
         self.present(
-            plain(f"Job: {receipt.job_id}") + "\n" + plain(receipt.disposition),
+            f"{receipt_text(receipt)}\n{plain(receipt.disposition)}",
             "History cleared",
         )
 
@@ -728,19 +736,18 @@ class ImportModel(Inspection[Discovery]):
         if isinstance(result, Receipt):
             self.show_cleared(result)
             return
-        job_id = self.receipt.job_id
-        if isinstance(result, Problem) or result.review.digest != self.receipt.digest:
-            detail = explain(result) if isinstance(result, Problem) else "Job identity changed"
+        identity = receipt_text(self.receipt)
+        if isinstance(result, Problem):
             self.present(
-                plain(f"Job: {job_id}") + f"\n{detail}",
+                f"{identity}\n{explain(result)}",
                 "Job progress unavailable",
                 "warning",
-                actions=("job",),
             )
             return
         facts = dict(result.review.facts)
         lines = [
-            plain(f"Job: {job_id} / {facts.get('mode')} / {facts.get('destination')}"),
+            identity,
+            plain(f"Transfer: {facts.get('mode')} / {facts.get('destination')}"),
             STATUS[result.state],
         ]
         steps = tuple(zip(result.review.steps, result.progress, strict=False))

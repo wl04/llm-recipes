@@ -593,6 +593,9 @@ def test_import_gguf_recovers_a_lost_receipt_without_submitting_again(
             assert await pilot.click("#import_gguf-approve")
             await wait_for_text(pilot, "Submission unknown")
             assert len(submissions) == 1
+            screen = rendered(ui)
+            assert f"Store: {backend.store.identity()}" in screen
+            assert f"Submission: {submissions[0]}" in screen
             (job,) = backend.jobs.recent()
             await pilot.press("escape")
             await settle(pilot)
@@ -604,8 +607,29 @@ def test_import_gguf_recovers_a_lost_receipt_without_submitting_again(
             await wait_for_text(pilot, "Queued")
 
             assert job.id in rendered(ui)
+            assert f"Store: {job.review.store}" in rendered(ui)
+            assert f"Submission: {submissions[0]}" in rendered(ui)
             assert len(submissions) == 1
             assert tuple(item.id for item in backend.jobs.recent()) == (job.id,)
+
+            await pilot.press("j")
+            await settle(pilot)
+            assert ui.screen.id == "job"
+            assert f"Store: {job.review.store}" in rendered(ui)
+            assert f"Submission: {submissions[0]}" in rendered(ui)
+            await pilot.press("escape")
+            await settle(pilot)
+            assert ui.screen.id == "import_gguf"
+            finished = backend.jobs.cancel(job.id, job.revision)
+            backend.jobs.clear(finished.id, finished.revision)
+            await pilot.press("j")
+            await wait_for_text(pilot, "History cleared")
+            assert ui.screen.id == "import_gguf"
+            assert job.id in rendered(ui)
+            assert f"Store: {job.review.store}" in rendered(ui)
+            assert f"Submission: {submissions[0]}" in rendered(ui)
+            assert "View job" not in rendered(ui)
+            assert len(submissions) == 1
 
     asyncio.run(exercise())
 

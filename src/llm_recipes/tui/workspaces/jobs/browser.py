@@ -223,20 +223,25 @@ class JobBrowser:
 
     def summary(self) -> tuple[Text, str, str]:
         label = _NAMES[self.mode] if self.mode else "Jobs"
+        attempt = self.selected_attempt
+        key = attempt.submission_id if attempt else self.text if self.mode == "lookup" else ""
+        submission = (
+            f"{plain(f'Store: {self.origin.store}')}\n{plain(f'Submission: {key}')}\n"
+            if key and self.origin
+            else ""
+        )
         if self.pending:
-            return Text(), f"{label} / Checking…", "normal"
+            return Text(submission), f"{label} / Checking…", "normal"
         if self.dirty:
             return Text("Submit the search to update the result."), label, "normal"
         if self.error:
-            return Text(self.error), f"{label} / Unavailable", "warning"
-        attempt = self.selected_attempt
-        submission = f"Submission: {attempt.submission_id}\n" if attempt else ""
+            return Text(submission + self.error), f"{label} / Unavailable", "warning"
         if result := self.result:
             if receipt := result.receipt:
                 name = result.job.review.target if result.job else "Original submission"
                 return (
                     Text(
-                        plain(f"{submission}{name}\nJob: {receipt.job_id} / {receipt.disposition}")
+                        submission + plain(f"{name}\nJob: {receipt.job_id} / {receipt.disposition}")
                     ),
                     str(result.state),
                     "success",
@@ -245,12 +250,12 @@ class JobBrowser:
                 RecoveryState.ABSENT: "Nothing was admitted. Return to the same review.",
                 RecoveryState.STALE: "Refresh Needs attention before reviewing again.",
                 RecoveryState.NO_RECEIPT: "Check the submission key and the selected store.",
-                RecoveryState.WRONG_STORE: "Return to the original store. No work was submitted.",
+                RecoveryState.WRONG_STORE: "Return to the original store to verify the outcome.",
             }
             body = messages.get(result.state, "Check again before approving.")
-            return Text(plain(submission + body)), str(result.state), "warning"
+            return Text(submission + body), str(result.state), "warning"
         if attempt:
-            body = plain(f"{submission}{attempt.operation} / {timestamp(attempt.started_at)}")
+            body = submission + plain(f"{attempt.operation} / {timestamp(attempt.started_at)}")
             return Text(body), "Check the original submission", "warning"
         if job := self.jobs.get(self.selected_key):
             ended = f" / {timestamp(job.ended_at)}" if job.ended_at is not None else ""

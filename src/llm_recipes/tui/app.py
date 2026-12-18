@@ -118,6 +118,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         cleanup: Inventory | None = None,
         authenticate: Callable[[], None] | None = None,
         run_here: Callable[[Job], Job] | None = None,
+        check_access: Callable[[Job], Job] | None = None,
     ) -> None:
         validate()
         super().__init__()
@@ -131,6 +132,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                 launches=(observations, instances) if instances else None,
                 performance=performance,
                 run_here=run_here,
+                check_access=check_access,
                 recovery=recovery,
             )
             if operations
@@ -721,10 +723,12 @@ class LauncherApp(App[None], inherit_bindings=False):
 
         self.reads.start(lambda: browser.read(query), apply, manual=manual)
 
-    def check_job_receipt(self, browser: JobBrowser) -> None:
+    def check_job_receipt(self, browser: JobBrowser, *, open_at: Origin | None = None) -> None:
         query, key, attempt = browser.query, browser.selected_key, browser.selected_attempt
         if not query or not key or (not attempt and query.mode != "lookup"):
             return
+        previous = browser.result
+        expected = previous.receipt if open_at and previous else None
         browser.checked = None
         browser.error = ""
         browser.pending = True
@@ -747,6 +751,27 @@ class LauncherApp(App[None], inherit_bindings=False):
                     browser.error = explain(result)
                 else:
                     browser.checked = (key, attempt, result)
+                    if (
+                        open_at
+                        and expected
+                        and self.commands
+                        and browser.origin
+                        and result.job
+                        and result.receipt
+                        and (result.receipt.job_id, result.receipt.digest)
+                        == (expected.job_id, expected.digest)
+                    ):
+                        detail = JobDetail(
+                            self.reads,
+                            self.commands,
+                            Target(expected.store, expected.job_id, ""),
+                            browser.origin.offline,
+                            receipt=result.receipt,
+                        )
+                        self.push_screen(
+                            detail, lambda outcome, origin=open_at: self.restore(origin, outcome)
+                        )
+                        return
             self.present()
             self.reads.schedule(browser.polling)
 
@@ -757,6 +782,7 @@ class LauncherApp(App[None], inherit_bindings=False):
         if not attempt or not query or browser.pending:
             return
         result = browser.result
+        browser.checked = None
         command = browser.recovery.abandon_absent if abandon else browser.recovery.acknowledge
         browser.pending = True
         self.present()
@@ -806,13 +832,15 @@ class LauncherApp(App[None], inherit_bindings=False):
             if (destination := browser.destination) is None or not browser.origin:
                 return
             job_target, digest, receipt = destination
+            if receipt:
+                self.check_job_receipt(browser, open_at=origin)
+                return
             dialog = JobDetail(
                 self.reads,
                 self.commands,
                 job_target,
                 browser.origin.offline,
                 expected_digest=digest,
-                receipt=receipt,
             )
         elif item.scopes and self.resources and table.scope != Workspace.INSTANCES:
             dialog = self.resources.dialog(item, table, starting=self.first_use.display)
@@ -894,13 +922,6 @@ class LauncherApp(App[None], inherit_bindings=False):
     def restore(self, origin: Origin, result: Result | None) -> None:
         table = self.table
         if table.scope != origin.source or self.context.owner not in ("shell", "filter"):
-            return
-        receipt = result.receipt if result and result.action.id == "review.job" else None
-        if receipt and self.commands and origin.target and receipt.store == origin.target.store:
-            target = Target(receipt.store, receipt.job_id, "")
-            offline = table.snapshot is None or table.snapshot.offline
-            detail = JobDetail(self.reads, self.commands, target, offline, receipt=receipt)
-            self.push_screen(detail, lambda result: self.restore(origin, result))
             return
         locate_actions = {"editor.save", "duplicate.confirm", "rename.confirm"}
         if result and result.action.id in locate_actions and table.snapshot:

@@ -1,17 +1,32 @@
 import asyncio
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 
 import pytest
 from textual.events import MouseDown, MouseMove, MouseUp
 from textual.widgets import OptionList, Static
 
-from llm_recipes.application.contracts import Job, JobState, Progress, Row, Snapshot, Workspace
+from llm_recipes.application.contracts import (
+    Job,
+    JobState,
+    Progress,
+    Receipt,
+    Row,
+    Snapshot,
+    Workspace,
+)
+from llm_recipes.application.models.importing import IMPORT
+from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
+from llm_recipes.infrastructure.database.jobs import Jobs as Journal
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.components.inventory import Target
+from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from tests.contracts.fakes import Approvals
 from tests.contracts.test_interfaces import Inventory
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 class Jobs(Approvals, Inventory):
@@ -83,7 +98,10 @@ def test_more_does_not_resume_when_pointer_press_starts_on_refresh(size: tuple[i
         build = Step("build", "image", access=("docker",))
         jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
         app = LauncherApp(
-            jobs, operations=jobs, run_here=lambda job: jobs.resume(job.id, job.revision)
+            jobs,
+            operations=jobs,
+            check_access=lambda job: job,
+            run_here=lambda _: pytest.fail("Resume queued job is not Run in this session"),
         )
         async with app.run_test(size=size) as pilot:
             await pilot.press("alt+5", "enter", "ctrl+o")
@@ -114,6 +132,171 @@ def test_more_does_not_resume_when_pointer_press_starts_on_refresh(size: tuple[i
             await app.workers.wait_for_complete()
 
             assert jobs.commands == [("resume", "job1", 7)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_cancel_preserves_completed_effects_and_leaves_remaining_step_unstarted(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    steps = (Step("build", "kept"), Step("build", "active"), Step("build", "remaining"))
+    review = Review(store, "prepare", "Test operation", steps)
+    receipt = backend.jobs.admit(review, "cancel-key")
+    job_id = receipt.job_id
+    assert backend.jobs.claim(job_id, 1, "worker", review.digest)
+    first = backend.jobs.begin(job_id, "worker", 0)
+    assert first is not None
+    kept = Progress("succeeded", outputs=(("evidence", "kept-effect"),))
+    backend.jobs.finish(job_id, "worker", first, kept)
+    active = backend.jobs.begin(job_id, "worker", 1)
+    assert active is not None
+
+    async def run() -> None:
+        app = LauncherApp(backend, operations=backend.operations())
+        async with asyncio.timeout(8), app.run_test(size=size) as pilot:
+            await pilot.press("alt+5", "enter", "c", "escape")
+            assert not backend.jobs.inspect_job(job_id).cancel_requested
+
+            await pilot.press("c")
+            assert await pilot.click("#cancel-confirm", times=2)
+            await app.workers.wait_for_complete()
+            assert "Cancellation requested" in rendered(app)
+            assert "stop not yet confirmed" in rendered(app)
+            assert backend.jobs.inspect_job(job_id).state == JobState.CANCELLING
+
+            finished = backend.jobs.finish(job_id, "worker", active, Progress("cancelled"))
+            await pilot.press("r", "s")
+            await app.workers.wait_for_complete()
+            assert "Cancelled" in rendered(app)
+            assert "kept-effect" in rendered(app)
+            assert finished.progress == (kept, Progress("cancelled"), Progress("unstarted"))
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("finishes", [False, True])
+def test_cancel_explains_refusal_when_the_journal_revision_changes_at_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], finishes: bool
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    store = backend.store.initialize()
+    review = Review(store, "prepare", "Test operation", (Step("build", "image"),))
+    job_id = backend.jobs.admit(review, "cancel-race").job_id
+    assert backend.jobs.claim(job_id, 1, "worker", review.digest)
+    cancel = Journal.cancel
+
+    def race(journal: Journal, key: str, revision: int) -> Job:
+        assert key == job_id
+        begun = journal.begin(key, "worker", 0)
+        assert begun is not None
+        if finishes:
+            journal.finish(key, "worker", begun, Progress("succeeded"))
+        return cancel(journal, key, revision)
+
+    monkeypatch.setattr(Journal, "cancel", race)
+    expected = (
+        "Already finished. No cancellation requested."
+        if finishes
+        else "Job changed. No cancellation requested."
+    )
+
+    async def run() -> None:
+        app = LauncherApp(backend, operations=backend.operations())
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("alt+5", "enter", "c")
+            await wait_until(pilot, lambda: app.screen.id == "cancel", "cancel confirmation")
+            assert await pilot.click("#cancel-confirm")
+            await wait_until(pilot, lambda: expected in rendered(app), "cancellation refusal")
+
+            job = backend.jobs.inspect_job(job_id)
+            assert not job.cancel_requested
+            assert job.state == (JobState.SUCCEEDED if finishes else JobState.RUNNING)
+            assert f"Revision: {job.revision}" in rendered(app)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("cancel_refused", "cleared"), [(False, False), (True, False), (True, True)]
+)
+def test_job_detail_retains_receipt_evidence_when_detail_cannot_be_read(
+    cancel_refused: bool, cleared: bool
+) -> None:
+    class ChangedJobs(Jobs):
+        def cancel(self, job_id: str, revision: int) -> Job:
+            assert (job_id, revision) == (self.job.id, self.job.revision)
+            self.available = False
+            raise Problem(Reason.CHANGED, "Cancellation not available")
+
+        def inspect_job(self, job_id: str) -> Job:
+            if not self.available:
+                reason = Reason.MISSING if cleared else Reason.UNAVAILABLE
+                raise Problem(reason, "Cannot read the current Job")
+            return super().inspect_job(job_id)
+
+        def inspect_submission(self, submission_id: str) -> Receipt | None:
+            assert self.receipt is not None
+            assert submission_id == self.receipt.submission_id
+            return self.receipt
+
+    async def run() -> None:
+        jobs = ChangedJobs()
+        job = jobs.job
+        receipt = Receipt(job.review.store, "original-key", job.review.digest, job.id, 7, "queued")
+        jobs.receipt = (
+            replace(receipt, history_cleared=True, disposition="succeeded") if cleared else receipt
+        )
+        jobs.available = cancel_refused
+        app = LauncherApp(jobs, operations=jobs)
+        async with app.run_test(size=(80, 24)) as pilot:
+            assert app.commands is not None
+            detail = JobDetail(
+                app.reads,
+                app.commands,
+                Target(receipt.store, receipt.job_id, ""),
+                False,
+                receipt=receipt,
+            )
+            await app.push_screen(detail)
+            if cancel_refused:
+                await wait_until(pilot, lambda: "Queued" in rendered(app), "retained detail")
+                await pilot.press("c")
+                await wait_until(pilot, lambda: app.screen.id == "cancel", "cancel confirmation")
+                assert await pilot.click("#cancel-confirm")
+            message = "History cleared" if cleared else "Cannot read the current Job"
+            await wait_until(pilot, lambda: message in rendered(app), "receipt or read failure")
+
+            screen = rendered(app)
+            assert ("This cancellation request was not recorded." in screen) == cancel_refused
+            assert f"Store: {receipt.store}" in screen
+            assert f"Submission: {receipt.submission_id}" in screen
+            assert f"Job: {receipt.job_id}" in screen
+            assert "Cancel job" not in check_bar(app)
+
+    asyncio.run(run())
+
+
+def test_resume_explains_same_import_continuation_after_reconciliation() -> None:
+    jobs = Jobs()
+    jobs.job = replace(
+        jobs.job,
+        state=JobState.BLOCKED,
+        review=replace(jobs.job.review, operation=IMPORT),
+        actions=("resume_queued", "cancel"),
+    )
+
+    async def run() -> None:
+        app = LauncherApp(jobs, operations=jobs)
+        async with app.run_test() as pilot:
+            await pilot.press("alt+5", "enter")
+            assert "Continue this import" in rendered(app)
+            assert "Review failed" not in rendered(app)
+            await pilot.press("u")
+            assert jobs.commands == [("resume", jobs.job.id, 7)]
 
     asyncio.run(run())
 
@@ -178,6 +361,8 @@ def test_cancel_preserves_status_when_the_job_state_changes_during_more(
             assert app.screen.id == "job"
             assert str(app.screen.query_one(".status", Static).content) == status
             assert "Job changed before confirmation" in rendered(app)
+            if state == JobState.SUCCEEDED:
+                assert "Already finished" in rendered(app)
             assert not jobs.commands
 
     asyncio.run(run())

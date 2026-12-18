@@ -143,6 +143,9 @@ def test_profile_benchmark_stops_only_its_own_service_on_cancellation(
             await activate(pilot, pointer, "#results-back", "escape")
             assert app.screen is detail
             await activate(pilot, pointer, "#job-back", "escape")
+            assert app.screen is not detail
+            assert app.screen.id == "review"
+            await activate(pilot, pointer, "#review-back", "escape")
             assert app.screen.id == "benchmark"
             await activate(pilot, pointer, "#benchmark-back", "escape")
             assert app.table.target == origin

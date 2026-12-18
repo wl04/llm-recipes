@@ -625,6 +625,16 @@ ACTIONS = (
     _endpoint("rebind", "Rebind…", "b"),
     _endpoint("reconcile", "Reconcile…", "e"),
     Action(
+        "job.check_access",
+        "job",
+        "Check session access",
+        "k",
+        Placement.PRIMARY,
+        "eligible job",
+        command="check_access",
+        recovery="Inspect job",
+    ),
+    Action(
         "job.run_here",
         "job",
         "Run in this session",
@@ -786,20 +796,15 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
         if item.destination
         for source in _sources(item)
     ]
-    # Choose and View job replace the picker and review respectively.
+    # Choosing a build replaces the picker.
     origins = {source for source, key, view in routes if view == "picker" and key == "shell.build"}
-    review_origins = origins | {
-        src for src, _, dst in routes if dst == "review" and src != "picker"
-    }
     result = set(routes)
     for item in actions:
         if item.command and item.returns == "origin":
             for origin, _, view in routes:
                 if view != item.owner:
                     continue
-                if view == "job" and origin == "review":
-                    result.update((view, item.id, src) for src in review_origins)
-                elif view == "review" and origin == "picker":
+                if view == "review" and origin == "picker":
                     result.update((view, item.id, src) for src in origins)
                 else:
                     result.add((view, item.id, origin))
@@ -904,7 +909,7 @@ def _validate_route(item: Action) -> None:
             **{decision: (f"{decision}.confirm", "dialog", "origin") for decision in DECISIONS},
             **{
                 key: (f"job.{key}", "eligible job", "stay")
-                for key in ("steps", "run_here", "resume_queued", "reauthenticate")
+                for key in ("steps", "check_access", "run_here", "resume_queued", "reauthenticate")
             },
         }
         if commands.get(item.command) != (item.id, item.context, item.returns):

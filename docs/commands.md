@@ -211,7 +211,9 @@ Finish or reconcile active work before cleanup. References, leases, stopped cont
 
 The Jobs list includes all active Jobs and the 100 most recently completed Jobs. Use `jobs show ID` for older retained details. In Profiles, each saved revision included in a combined preparation links to the same active Job.
 
-In the terminal, open **Jobs → Needs attention** and choose **Check submission**. Checking cannot approve, resume or retry work. Open a Job only after the launcher confirms the exact receipt. If history is cleared, the original Job ID and outcome remain visible. If nothing was admitted, return to the same review to decide again. Use **Abandon absent attempt** only to discard that correlation and start a different review.
+After approval, the review shows progress for that submission. **View job** opens details only while the matching Job is retained. **Back** returns to the same progress view, then to the initiating workspace or draft without stopping work.
+
+In the terminal, open **Jobs → Needs attention** and choose **Check submission**. Checking cannot approve, resume or retry work. Open a Job only after the launcher confirms the exact receipt. If history is cleared, the original Job ID and outcome remain visible. **Dismiss result** removes the verified submission from Needs attention; it does not cancel the Job. If nothing was admitted, return to the same review to decide again. Use **Abandon absent attempt** only to discard that correlation and start a different review.
 
 If another terminal dismisses a handle, check the original receipt again. When there is no matching receipt and the handle is no longer current, refresh the review before making a new decision.
 
@@ -226,8 +228,8 @@ For CLI submissions:
 
 If a detached worker cannot use a terminal-scoped Docker grant, check `jobs show ID`. For a queued Job, run `jobs resume ID --revision N --foreground` in the authorized terminal. Keep it open until the worker returns. This uses the same approval, worker lock and conditional claim. It neither prompts for credentials nor repeats an uncertain effect.
 
-In Job details, wait while a normal worker can claim the Job. **Resume queued job** (`u`) requests another detached worker. For an eligible Docker Job, **Run in this session** (`x`) uses the same approval and claim in the launcher's terminal. A queue delay alone does not establish an access problem.
+In Job details, wait while a normal worker can claim the Job. **Resume queued job** (`u`) requests another detached worker. A queue delay alone does not establish an access problem. For an eligible Docker Job, **Check session access** (`k`) checks the approval and Docker access without claiming or starting the Job.
 
-If the in-session check requires a grant, use **Authenticate Docker** (`g`). The terminal handles authentication; the launcher then checks the same Job. Choose **Run in this session** to start it. **Authenticate and inspect** repeats only a read. A cancelled challenge does not run work.
+If the check requires a grant, use **Authenticate Docker** (`g`). The OS handles authentication; the launcher then rechecks the same Job. After a successful check, choose **Run in this session** (`x`) to use the same approval and claim in the launcher's terminal. **Authenticate and inspect** repeats only a read. A denied or cancelled challenge does not run work. Use **Check session access** to check again without prompting.
 
 **Back** closes the Job view without stopping the worker. **Quit** leaves detached work running but is unavailable while an in-session worker is active. **Cancel job** requests cancellation. A running Docker command can continue until it returns or times out. Wait for confirmed termination. Reconcile uncertain effects before considering a retry.

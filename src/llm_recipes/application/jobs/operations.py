@@ -136,7 +136,7 @@ class Controls:
             revision = self.jobs.queue_import(job_id, revision).revision
         return self.admission.resume(job_id, revision)
 
-    def resume_docker_job(self, expected: Job) -> Job:
+    def _docker_job(self, expected: Job) -> Job:
         if expected.review.store != self.store:
             raise Problem(Reason.CHANGED, "Job belongs to a different store")
         latest = self.inspect_job(expected.id)
@@ -146,6 +146,28 @@ class Controls:
             return latest
         if not can_run_docker_job_here(latest, self.offline):
             raise Problem(Reason.BLOCKED, "Job is not eligible to run in this session")
+        return latest
+
+    def check_docker_job_access(self, expected: Job) -> Job:
+        """Inspect the unchanged review without spawning or reserving a worker."""
+        latest = self._docker_job(expected)
+        if latest != expected:
+            return latest
+        try:
+            self._revalidate(latest.review, latest).require(
+                latest.review.store, latest.review.digest
+            )
+        except Problem:
+            current = self._docker_job(expected)
+            if current != expected:
+                return current
+            raise
+        return self._docker_job(expected)
+
+    def resume_docker_job(self, expected: Job) -> Job:
+        latest = self._docker_job(expected)
+        if latest != expected:
+            return latest
         return self.admission.resume(latest.id, latest.revision)
 
     def retry_failed(self, job_id: str, revision: int) -> Review:

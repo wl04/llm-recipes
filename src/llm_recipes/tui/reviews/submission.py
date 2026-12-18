@@ -9,8 +9,13 @@ from textual.app import App
 from llm_recipes.application.contracts import Operations, Receipt
 from llm_recipes.application.jobs.recovery import Attempt, Recovery, RecoveryState
 from llm_recipes.domain.contracts import Problem, Reason, Review
+from llm_recipes.tui.components.inventory import plain
 
 REFUSALS = (Reason.BLOCKED, Reason.INVALID, Reason.DENIED, Reason.CHANGED, Reason.UNSUPPORTED)
+
+
+def submission_identity(store: str, submission_id: str) -> str:
+    return "\n".join((plain(f"Store: {store}"), plain(f"Submission: {submission_id}")))
 
 
 class StaleSubmission(Problem):
