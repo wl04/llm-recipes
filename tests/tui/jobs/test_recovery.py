@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from textual.widgets import OptionList
@@ -11,6 +12,7 @@ from llm_recipes.application.contracts import Job, JobState, Progress, Request, 
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.workspaces.jobs import detail
 from tests.tui.jobs.test_detail import Jobs
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import check_bar, rendered
@@ -19,6 +21,7 @@ from tests.tui.waits import wait_until
 
 @pytest.mark.parametrize("compact", [False, True])
 def test_quit_requires_a_fresh_decision_when_work_changes_during_confirmation(
+    tmp_path: Path,
     compact: bool,
 ) -> None:
     jobs = Jobs()
@@ -33,6 +36,9 @@ def test_quit_requires_a_fresh_decision_when_work_changes_during_confirmation(
             await app.workers.wait_for_complete()
             assert "job1" in check_bar(app)
             assert "Build" in rendered(app)
+            if not compact:
+                assert "> Esc Stay" in check_bar(app)
+                app.save_screenshot("X12.svg", path=str(tmp_path))
 
             jobs.job = replace(jobs.job, state=JobState.SUCCEEDED)
             await pilot.click("#quit-confirm")
@@ -252,22 +258,41 @@ def test_resume_displays_the_refusal_and_leaves_the_job_queued(
 
 @pytest.mark.parametrize("compact", [False, True])
 def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_running(
-    compact: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compact: bool
 ) -> None:
     jobs = Jobs()
-    build = Step("build", "image", access=("docker",))
-    jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
+    steps = (
+        Step("register-packaged-bundle", "package"),
+        Step("pull-base", "base@example", access=("docker", "network")),
+        Step("build-image", "image", access=("docker",)),
+    )
+    jobs.job = replace(
+        jobs.job, review=replace(jobs.job.review, operation="runtimes.build", steps=steps)
+    )
+    monkeypatch.setattr(detail, "time", SimpleNamespace(time=lambda: 73))
     finish = Event()
 
     def run_here(expected: Job) -> Job:
         jobs.resume(expected.id, expected.revision)
+        jobs.job = replace(
+            jobs.job,
+            progress=(
+                Progress("succeeded"),
+                Progress("running", "compiling", 43),
+                Progress("unstarted"),
+            ),
+        )
         assert finish.wait(10)
         jobs.job = replace(
             jobs.job,
             state=JobState.UNCERTAIN,
             revision=10,
             actions=("reconcile",),
-            progress=(Progress("uncertain", "Stop not confirmed"),),
+            progress=(
+                Progress("succeeded"),
+                Progress("uncertain", "Stop not confirmed"),
+                Progress("unstarted"),
+            ),
         )
         return jobs.job
 
@@ -280,6 +305,10 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
                 await pilot.press("enter", "k", "x", "x")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
                 assert "Keep the launcher open" in rendered(app)
+                assert "Current step: Download the missing pinned base" in check_bar(app)
+                assert "Transfer size unknown" in rendered(app)
+                assert "Steps: 1 / 3 succeeded / Elapsed: 72s" in rendered(app)
+                app.save_screenshot("B07.svg", path=str(tmp_path))
                 await pilot.press("ctrl+o")
                 more = app.screen.query_one(OptionList)
                 assert "Disabled: This Job is already running" in rendered(app)
@@ -302,6 +331,8 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
                 assert app.screen.id == "quit"
                 assert not app.screen.query_one("#quit-confirm").display
                 assert "Keep the launcher open" in rendered(app)
+                assert "> Esc Back" in check_bar(app)
+                app.save_screenshot("X14.svg", path=str(tmp_path))
                 await pilot.press("escape", "enter")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "reopened job")
                 assert "Run in this session" not in rendered(app)

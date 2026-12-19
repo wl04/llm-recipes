@@ -7,7 +7,7 @@ from importlib.resources import files
 from typing import ClassVar
 
 from rich.text import Text
-from textual.app import App, ComposeResult
+from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
 from textual.keys import key_to_character
@@ -39,6 +39,7 @@ from llm_recipes.application.profiles.workspace import ProfileWorkspace, Welcome
 from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.tui.appearance import LauncherAppearance
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.components.inventory import InventoryTable, Target, details, plain
 from llm_recipes.tui.components.summary import summary
@@ -89,7 +90,7 @@ class Origin:
     focus: Widget | None
 
 
-class LauncherApp(App[None], inherit_bindings=False):
+class LauncherApp(LauncherAppearance, inherit_bindings=False):
     """Browse local inventories, review work and inspect explicitly selected jobs."""
 
     ENABLE_COMMAND_PALETTE = False
@@ -163,6 +164,8 @@ class LauncherApp(App[None], inherit_bindings=False):
             id="first-use",
         )
         self.first_use.display = False
+        self.first_use_title = Static("Choose a starting point", id="first-use-title")
+        self.first_use_title.display = False
         self.job_browser = JobBrowser(recovery) if recovery and self.commands else None
         self.recent_job_focus: Widget | None = None
         self.summaries = {scope: Static() for scope in Workspace}
@@ -182,6 +185,7 @@ class LauncherApp(App[None], inherit_bindings=False):
                         self.filters[scope].display = False
                         yield self.filters[scope]
                         if scope == Workspace.PROFILES:
+                            yield self.first_use_title
                             yield self.first_use
                         yield self.tables[scope]
                         if scope == Workspace.JOBS and self.job_browser:
@@ -457,6 +461,7 @@ class LauncherApp(App[None], inherit_bindings=False):
             if table.scope == Workspace.PROFILES:
                 show_choices = self.welcome is not None and not table.filter_text
                 self.first_use.display = show_choices
+                self.first_use_title.display = show_choices
                 table.display = not show_choices
             if self.locate and not snapshot.problem and snapshot.fresh:
                 target, self.locate = self.locate, None
@@ -529,15 +534,18 @@ class LauncherApp(App[None], inherit_bindings=False):
         if event.option_list is not self.first_use:
             return
         event.stop()
+        if event.option_id:
+            self.choose_starter(event.option_id)
+
+    def choose_starter(self, identifier: str) -> None:
         if (
             self.context.owner == "shell"
-            and self.table.scope == Workspace.PROFILES
-            and self.first_use.display
+            and identifier in self.context.inline_actions
             and self.welcome
             and not self.table.loading
-            and event.option_id
+            and not self.first_use.disabled
         ):
-            self.action_invoke(event.option_id)
+            self.action_invoke(identifier)
 
     def on_inventory_table_activated(self, event: InventoryTable.Activated) -> None:
         if (
@@ -611,6 +619,9 @@ class LauncherApp(App[None], inherit_bindings=False):
         item = lookup(identifier)
         if item.destination == "help":
             self.open_dialog(item)
+        elif item.id == "shell.details" and self.context.inline_actions:
+            if (option := self.first_use.highlighted_option) and option.id:
+                self.choose_starter(option.id)
         elif item.owner == "filter":
             self.finish_filter(apply=item.command == "apply")
         elif item.destination == "quit":

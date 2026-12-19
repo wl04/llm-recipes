@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from rich.text import Text
-from textual.app import App, ComposeResult
+from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
 from textual.keys import key_to_character
@@ -23,6 +23,7 @@ from llm_recipes.application.contracts import (
 )
 from llm_recipes.domain.contracts import Problem, Reason
 
+from .appearance import LauncherAppearance
 from .components.bar import ActionBar, ActionButton
 from .components.inventory import plain
 from .diagnostics.view import storage_path_lines
@@ -42,7 +43,7 @@ from .navigation.registry import STORAGE_ACTIONS, Context, lookup
 from .observations.reads import Reads, explain
 
 
-class StorageApp(App[None], inherit_bindings=False):
+class StorageApp(LauncherAppearance, inherit_bindings=False):
     """Hand off only an explicitly initialized or verified store."""
 
     ENABLE_COMMAND_PALETTE = False
@@ -50,8 +51,9 @@ class StorageApp(App[None], inherit_bindings=False):
         files("llm_recipes").joinpath("tui/styles/shell.tcss").read_text(encoding="utf-8")
         + """
         Screen { align: center middle; }
-        #storage { height: 21; width: 100%; max-width: 90; padding: 1 2; }
-        #storage Input { margin: 1 0; }
+        #storage { height: 23; width: 100%; max-width: 90; padding: 1 2; }
+        #storage Input { margin-bottom: 1; }
+        #storage .setup-heading { height: 1; text-style: bold; color: $secondary; }
         #storage-summary { height: 2; }
     """
     )
@@ -85,7 +87,7 @@ class StorageApp(App[None], inherit_bindings=False):
         self.ready: StorageHandoff | None = None
         self.recovered: StorageHandoff | None = None
         self.inspect_started = False
-        self.title_label = Static("Welcome to llm-recipes", classes="title")
+        self.title_label = Static("Choose a data store", classes="title")
         self.saving = False
         self.summary = Static(id="storage-summary")
         self.details = Static()
@@ -105,10 +107,12 @@ class StorageApp(App[None], inherit_bindings=False):
                 "Use a new or empty directory. Check that your drive is mounted.",
                 classes="setup-note",
             )
+            yield Static("Data directory", classes="setup-note setup-heading")
             self.field = Input(
                 value=self.proposed, placeholder="Absolute path to an empty directory"
             )
             yield self.field
+            yield Static("Storage preview", classes="setup-note setup-heading")
             yield self.summary
             with VerticalScroll(id="storage-details"):
                 yield self.details
@@ -188,11 +192,13 @@ class StorageApp(App[None], inherit_bindings=False):
             self.selection = result
             self.summary.update(
                 Text(
-                    f"Available space: {result.available / (1 << 30):,.1f} GiB    "
-                    f"Filesystem: {result.filesystem or 'unknown'}"
+                    f"Filesystem: {plain(result.filesystem or 'unknown')}\n"
+                    f"Available space: {result.available / (1 << 30):,.1f} GiB"
                 )
             )
-            self.details.update(Text(f"Storage: {path}\nSpace measured at: {result.ancestor}"))
+            self.details.update(
+                Text(f"Storage: {plain(path)}\nSpace measured at: {plain(result.ancestor)}")
+            )
             self.bar.present(Context("storage"), "Storage location verified")
 
         self.reads.start(lambda: preview(path), present)

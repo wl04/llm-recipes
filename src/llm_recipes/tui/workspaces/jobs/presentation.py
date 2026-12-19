@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from llm_recipes.application.contracts import InstanceKey, Job, JobState, Progress, Receipt, Row
 from llm_recipes.domain.contracts import Step
 from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.reviews.presentation import BUILD_EFFECTS, build_daemon
 from llm_recipes.tui.reviews.submission import submission_identity
 
 STATUS = {
@@ -117,12 +118,34 @@ def receipt_text(receipt: Receipt) -> str:
 
 
 def job_text(
-    job: Job, now: float, *, expanded: bool, guidance: str = "", receipt: Receipt | None = None
+    job: Job,
+    now: float,
+    *,
+    expanded: bool,
+    guidance: str = "",
+    receipt: Receipt | None = None,
+    subject: str = "",
 ) -> str:
     review = job.review
-    lines = [
-        plain(f"{review.operation}: {review.target} / {job.state}"),
-    ]
+    build = review.operation == "runtimes.build"
+    target = subject or f"{review.operation}: {review.target}"
+    lines = [plain(f"{target} / {job.state}")]
+    completed = sum(progress.state == "succeeded" for progress in job.progress)
+    steps = f"Steps: {completed} / {len(review.steps)} succeeded"
+    end = job.ended_at if job.ended_at is not None else now
+    elapsed = "" if job.started_at is None else f"Elapsed: {end - job.started_at:.0f}s"
+    if build:
+        if job.state == JobState.SUCCEEDED:
+            lines.append(plain(f"Build completed on {build_daemon(review)}."))
+            lines.append("No model was started or tested.")
+        for step, current in zip(review.steps, job.progress, strict=False):
+            if current.state == "running":
+                stage = BUILD_EFFECTS.get(step.kind, step.kind)
+                lines.append(plain(f"Current step: {stage}"))
+                if step.kind == "pull-base" and current.total is None:
+                    lines.append("Transfer size unknown")
+                break
+        lines.append(f"{steps} / {elapsed}" if elapsed else steps)
     if receipt:
         lines.append(receipt_text(receipt))
     if guidance:
@@ -139,18 +162,19 @@ def job_text(
             )
         )
     if job.started_at is not None:
-        end = job.ended_at if job.ended_at is not None else now
-        lines.append(f"Started: {timestamp(job.started_at)} / Elapsed: {end - job.started_at:.0f}s")
+        started = f"Started: {timestamp(job.started_at)}"
+        lines.append(started if build else f"{started} / {elapsed}")
     else:
         lines.append("Start time not recorded")
     if job.ended_at is not None:
         lines.append(f"Ended: {timestamp(job.ended_at)}")
-    completed = sum(p.state == "succeeded" for p in job.progress)
-    lines.append(f"Steps: {completed} / {len(review.steps)} succeeded")
+    if not build:
+        lines.append(steps)
     for index, step in enumerate(review.steps):
         progress = job.progress[index] if index < len(job.progress) else None
         status = progress_label(progress) if progress else "No evidence"
-        lines.append(f"{index + 1}. {step_label(step)} / {status}")
+        effect = BUILD_EFFECTS.get(step.kind) if build and not expanded else None
+        lines.append(f"{index + 1}. {effect or step_label(step)} / {status}")
         if expanded and progress:
             lines.extend(plain(f"  Output / {key}: {value}") for key, value in progress.outputs)
             lines.extend(plain(f"  Requires: {label}") for label in step.requires)

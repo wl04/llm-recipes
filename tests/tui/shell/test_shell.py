@@ -51,11 +51,12 @@ def check_bar(app: App[None], *, snapshot: str | None = None) -> str:
     for button in bar.buttons:
         if button.display:
             assert button.region.height == 1
-            assert button.content_size.width >= cell_len(button.item.caption) + 2
+            caption = button.item.caption_for(bar.context)
+            assert button.content_size.width >= cell_len(caption) + 2
             assert bar.content_region.contains_region(button.region)
             x, y = button.region.center
             assert app.get_widget_at(int(x), int(y))[0] is button
-            assert button.item.caption in screen
+            assert caption in screen
     return screen
 
 

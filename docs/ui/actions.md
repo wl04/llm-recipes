@@ -153,7 +153,7 @@
 | portable.open | Open draft | portable | form | ctrl+s | primary | editor | origin | Check selection |
 | portable.refresh | Refresh | portable | dialog | r | overflow | refresh | stay | Retry refresh |
 | quit.back | Back | quit | dialog | escape | back | back | origin | Restore focus |
-| quit.confirm | Quit | quit | dialog | — | primary | exit | exit | Reopen launcher |
+| quit.confirm | Quit launcher | quit | dialog | — | primary | exit | exit | Reopen launcher |
 | reconcile.back | Back | reconcile | dialog | escape | back | back | origin | Restore focus |
 | reconcile.confirm | Reconcile | reconcile | dialog | — | primary | reconcile | origin | Inspect job |
 | remove.authenticate | Authenticate and inspect | remove | interactive-required | a | primary | authenticate | stay | Retry inspection |
@@ -184,7 +184,7 @@
 | review.check | Check submission | review | review state | k | primary | check | stay | Check submission |
 | review.cleanup | Remove selected items | review | review state | — | primary | cleanup | stay | Check submission |
 | review.download | Download files | review | review state | — | primary | download | stay | Check submission |
-| review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
+| review.expand | Details | review | review state | s | secondary | expand | stay | Back |
 | review.help | Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | review.install_tool | Install tool | review | review state | — | primary | install_tool | stay | Check submission |
 | review.installation | View installation | review | review state | i | primary | details | origin | Back |

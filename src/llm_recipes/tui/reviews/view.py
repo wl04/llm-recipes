@@ -3,10 +3,13 @@
 import asyncio
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
+from textual.geometry import Offset
+from textual.widget import Widget
 from textual.widgets import Static
 
 from llm_recipes.application.contracts import Job, JobState, Receipt
@@ -20,10 +23,17 @@ from llm_recipes.application.jobs.recovery import (
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import Result
-from llm_recipes.tui.navigation.registry import Action
+from llm_recipes.tui.navigation.registry import Action, Context
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
-from llm_recipes.tui.reviews.presentation import details, difference, summary
+from llm_recipes.tui.reviews.presentation import (
+    build_delta,
+    build_details,
+    build_panels,
+    details,
+    difference,
+    summary,
+)
 from llm_recipes.tui.reviews.submission import (
     REFUSALS,
     StaleSubmission,
@@ -78,6 +88,18 @@ class InstallationDetails(Inspection[str]):
 class ReviewScreen(Inspection[Review]):
     BINDINGS = bindings("review")
     AUTO_FOCUS = "#review-back"
+    DEFAULT_CSS = """
+    ReviewScreen.-build .dialog {
+        width: 100%; max-width: 112; height: 100%; max-height: 34; padding: 0 2;
+    }
+    ReviewScreen #build-decision { height: auto; }
+    ReviewScreen #build-notes { height: auto; }
+    ReviewScreen #build-panels { height: auto; margin: 1 0; }
+    ReviewScreen #build-panels Static { height: auto; }
+    ReviewScreen #build-panels.-wide { layout: horizontal; }
+    ReviewScreen #build-panels.-wide Static { width: 1fr; }
+    ReviewScreen #build-panels.-wide #build-effects { margin-right: 2; }
+    """
 
     def __init__(
         self,
@@ -94,6 +116,7 @@ class ReviewScreen(Inspection[Review]):
         guard: Callable[[Review], None] | None = None,
         purpose: str = "",
         installation: Callable[[Review, Job | None], str] | None = None,
+        build_platform: str = "",
     ) -> None:
         super().__init__("review", reads, offline, preview, self.show_review)
         self.commands = commands
@@ -111,6 +134,7 @@ class ReviewScreen(Inspection[Review]):
         self.guard = guard
         self.installation = installation
         self.subject = subject
+        self.build_platform = build_platform
         self.pinned = pinned
         self.intent: Intent = (target.store, "retry" if retry else operation, target.key)
         self.scope = (
@@ -125,17 +149,62 @@ class ReviewScreen(Inspection[Review]):
         self.saved_attempt: Attempt | None = None
         self.absent_attempt: Attempt | None = None
         self.changes = ""
+        self.build_changes: tuple[str, ...] = ()
         self.changes_seen = False
         self.body = Static(id="review-summary")
         self.evidence = Static(id="review-details")
         self.evidence.display = False
-        self.viewport = VerticalScroll(self.body, self.evidence)
+        self.build_effects = Static(id="build-effects")
+        self.build_costs = Static(id="build-costs")
+        panels = Vertical(self.build_effects, self.build_costs, id="build-panels")
+        self.build_notes = Static(id="build-notes")
+        self.build_decision = Vertical(panels, self.build_notes, id="build-decision")
+        self.build_decision.display = False
+        self.details_return: tuple[Context, Widget | None, Offset] | None = None
+        self.viewport = VerticalScroll(self.body, self.build_decision, self.evidence)
+        self.set_class(self.action == "build", "-build")
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Static(self.heading, classes="title")
             yield self.viewport
             yield self.bar
+
+    def on_resize(self) -> None:
+        self.query_one("#build-panels").set_class(self.app.size.width >= 120, "-wide")
+        super().on_resize()
+
+    def present_bar(self) -> None:
+        if self.details_return is not None:
+            self.bar.present(self.context, "Read only / Details returns to the review")
+        else:
+            super().present_bar()
+
+    def reset_build_view(self) -> None:
+        self.details_return = None
+        self.build_decision.display = False
+        self.body.display = True
+        self.evidence.display = False
+
+    def toggle_build_details(self) -> None:
+        if self.details_return is None:
+            self.details_return = self.context, self.focused, self.viewport.scroll_offset
+            self.context = replace(self.context, actions=("expand",), build_details=True)
+            self.body.display = self.build_decision.display = False
+            self.evidence.display = True
+            self.set_focus(self.viewport, scroll_visible=False)
+            self.viewport.scroll_home(animate=False, immediate=True)
+        else:
+            self.context, focus, scroll = self.details_return
+            self.details_return = None
+            self.evidence.display = False
+            self.body.display = self.build_decision.display = True
+            if "changes" in self.context.actions and self.changes_seen and self.submission:
+                self.show_review(self.submission.review)
+            self.set_focus(focus, scroll_visible=False)
+            self.viewport.scroll_to(*scroll, animate=False)
+        self.present_bar()
+        self.refresh_bindings()
 
     def restore(self, result: Result | None) -> None:
         if result is None and "expand" in self.context.actions:
@@ -160,7 +229,7 @@ class ReviewScreen(Inspection[Review]):
         if self.intent in self.commands.unanswered:
             self.show_unknown()
             return
-        self.evidence.display = False
+        self.reset_build_view()
         self.present("Resolving current plan…", "No work submitted")
         if (recovery := self.commands.recovery) is None:
             super().reload(manual=manual)
@@ -221,6 +290,7 @@ class ReviewScreen(Inspection[Review]):
         )
 
     def show_review(self, review: Review) -> None:
+        self.reset_build_view()
         if self.guard:
             try:
                 self.guard(review)
@@ -252,6 +322,9 @@ class ReviewScreen(Inspection[Review]):
         previous = self.submission
         if previous is None or previous.review.digest != review.digest:
             self.changes = difference(previous.review, review) if previous else ""
+            self.build_changes = (
+                build_delta(previous.review, review) if previous and self.action == "build" else ()
+            )
             self.changes_seen = False
             absent = self.absent_attempt
             self.submission = (
@@ -261,11 +334,28 @@ class ReviewScreen(Inspection[Review]):
             )
         else:
             previous.review = review
-        self.evidence.update(Text(details(review)))
-        self.evidence.display = False
+        build = self.action == "build"
+        technical = build_details(review, self.build_platform) if build else details(review)
+        if build and self.changes:
+            delta = "\n".join(self.build_changes)
+            technical = f"What changed\n{delta}\n\n{technical}\n\n{self.changes}"
+        self.evidence.update(Text(technical))
         self.viewport.scroll_to(y=0, animate=False)
-        text = summary(review, self.retry is not None)
-        if self.subject:
+        if build:
+            effects, costs = build_panels(review)
+            self.build_effects.update(Text(effects))
+            self.build_costs.update(Text(costs))
+            self.build_decision.display = True
+            self.build_notes.display = bool(review.warnings)
+            self.build_notes.update(Text("Estimates can differ from actual usage. See Details."))
+            text = f"{self.subject or plain(review.target)}\nNo model start or GPU verification."
+            if self.build_changes:
+                first, *remaining = self.build_changes
+                more = f" / {len(remaining)} more in Details" if remaining else ""
+                text += f"\n{first}{more}"
+        else:
+            text = summary(review, self.retry is not None)
+        if self.subject and not build:
             text = "\n".join(
                 (
                     self.subject,
@@ -285,7 +375,7 @@ class ReviewScreen(Inspection[Review]):
                 actions=("expand", "changes"),
             )
             return
-        if self.changes:
+        if self.changes and not build:
             text = f"{self.changes}\n\n{text}"
         try:
             review.require(self.scope[0], review.digest)
@@ -297,7 +387,13 @@ class ReviewScreen(Inspection[Review]):
                     text, "No build required", "success", actions=("installation", "expand")
                 )
             else:
-                self.present(text, plain(error.detail), "warning", actions=("expand",))
+                blocker = plain(error.detail)
+                if build:
+                    missing_base = any(step.kind == "pull-base" for step in review.steps)
+                    if blocker.startswith("Offline:") and missing_base:
+                        blocker = "The pinned base is missing and offline mode blocks the pull"
+                    text = f"{text}\nBlocked: {blocker}"
+                self.present(text, blocker, "warning", actions=("expand",))
             return
         self.present(
             text,
@@ -308,6 +404,9 @@ class ReviewScreen(Inspection[Review]):
 
     def dispatch(self, item: Action) -> None:
         if not self.active or not item.availability(self.context):
+            return
+        if item.command == "back" and self.details_return is not None:
+            self.toggle_build_details()
             return
         if item.context != "review state":
             if item.command == "back" and self.receipt:
@@ -329,13 +428,19 @@ class ReviewScreen(Inspection[Review]):
         if not attempt:
             return
         if item.command == "expand":
-            self.evidence.display = not self.evidence.display
-            self.set_focus(self.viewport)
-            self.viewport.scroll_to(y=0, animate=False)
+            if self.action == "build":
+                self.toggle_build_details()
+            else:
+                self.evidence.display = not self.evidence.display
+                self.set_focus(self.viewport)
+                self.viewport.scroll_to(y=0, animate=False)
         elif item.command == "changes":
-            self.set_focus(self.viewport)
             self.changes_seen = True
-            self.show_review(attempt.review)
+            if self.action == "build":
+                self.toggle_build_details()
+            else:
+                self.set_focus(self.viewport)
+                self.show_review(attempt.review)
         elif item.command == self.action:
             self.approve(attempt)
         elif item.command == "check" and not attempt.sending:
@@ -356,7 +461,11 @@ class ReviewScreen(Inspection[Review]):
         acknowledge(self.app, self.commands.recovery, attempt)
 
     def approve(self, attempt: Submission) -> None:
-        if self.intent in self.commands.unanswered or self.receipt:
+        if (
+            self.details_return is not None
+            or self.receipt
+            or self.intent in self.commands.unanswered
+        ):
             return
         self.reads.stop()
         self.commands.unanswered[self.intent] = attempt
@@ -403,7 +512,7 @@ class ReviewScreen(Inspection[Review]):
 
     def show_unknown(self, error: str = "") -> None:
         attempt = self.commands.unanswered[self.intent]
-        self.evidence.display = False
+        self.reset_build_view()
         self.viewport.scroll_to(y=0, animate=False)
         self.present(
             plain(f"{attempt.review.operation}: {attempt.review.target}")
@@ -526,10 +635,29 @@ class ReviewScreen(Inspection[Review]):
                 f"Submission: {receipt.submission_id}\n"
                 "Back closes progress. View job for available actions."
             )
+            build = self.action == "build"
+            tone = "normal" if result.state.terminal else "active"
+            if build:
+                if self.commands.running_here == (receipt.store, receipt.job_id):
+                    guidance = f"This build uses this session. Keep the launcher open.\n{guidance}"
+                elif result.state == JobState.RUNNING:
+                    guidance = f"This build is running outside this session.\n{guidance}"
+                tone = {
+                    JobState.SUCCEEDED: "success",
+                    JobState.FAILED: "failed",
+                    JobState.BLOCKED: "warning",
+                    JobState.UNCERTAIN: "warning",
+                }.get(result.state, tone)
             self.present(
-                job_text(result, time.time(), expanded=False, guidance=guidance),
+                job_text(
+                    result,
+                    time.time(),
+                    expanded=False,
+                    guidance=guidance,
+                    subject=self.subject if build else "",
+                ),
                 STATUS[result.state],
-                "normal" if result.state.terminal else "active",
+                tone,
                 actions=("installation", "job")
                 if self.installation and result.state == JobState.SUCCEEDED
                 else ("job",),

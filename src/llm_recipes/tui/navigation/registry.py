@@ -57,6 +57,9 @@ class Context:
     build: bool = False
     instance_rows: bool = False
     quit_blocked: bool = False
+    quit_stay: bool = False
+    build_details: bool = False
+    quit_discard: bool = False
     inline_actions: tuple[str, ...] = ()
     recovery_view: bool = False
     disabled_reasons: tuple[tuple[str, str], ...] = ()
@@ -96,13 +99,30 @@ class Action:
 
     @property
     def caption(self) -> str:
+        return self.caption_for()
+
+    def label_for(self, context: Context | None = None) -> str:
+        if context:
+            if self.id == "shell.details" and context.inline_actions:
+                return "Choose"
+            if self.id == "review.expand" and context.build_details:
+                return "Hide details"
+        if context and context.owner == "quit":
+            if self.id == "quit.back" and context.quit_stay:
+                return "Stay"
+            if self.id == "quit.confirm" and context.quit_discard:
+                return "Quit and discard"
+        return self.label
+
+    def caption_for(self, context: Context | None = None) -> str:
+        label = self.label_for(context)
         if not self.keys:
-            return self.label
+            return label
         key = self.keys[0]
         badge = (
             f"^{key[-1].upper()}" if key.startswith("ctrl+") and len(key) == 6 else display_key(key)
         )
-        return f"{badge} {self.label}"
+        return f"{badge} {label}"
 
     def availability(self, current: Context) -> bool | None:
         if self.owner != current.owner:
@@ -158,6 +178,8 @@ class Action:
             return reason
         if self.context == "import mode" and self.command not in current.actions:
             return "No current transfer preview"
+        if self.id == "shell.details" and current.inline_actions:
+            return ""
         if self.requires_row and current.row_reason:
             return current.row_reason
         if self.id == "storage.initialize":
@@ -697,8 +719,7 @@ ACTIONS = (
     _review("reconcile", "Reconcile endpoint"),
     _review("retry", "Retry failed steps"),
     _review("check", "Check submission", "k"),
-    _open("job", "View job", "j", Placement.PRIMARY, "review"),
-    _review("expand", "Resources & details", "s"),
+    _review("expand", "Details", "s"),
     _review("changes", "View changes", "v"),
     Action(
         "review.installation",
@@ -710,6 +731,7 @@ ACTIONS = (
         destination="details",
         returns="origin",
     ),
+    _open("job", "View job", "j", Placement.PRIMARY, "review"),
     *(_open("more", "More…", "ctrl+o", Placement.MORE, owner) for owner in INSPECTIONS),
     *(_authenticate(owner) for owner in INSPECTIONS),
     _authenticate("details"),
@@ -754,7 +776,7 @@ ACTIONS = (
     Action(
         "quit.confirm",
         "quit",
-        "Quit",
+        "Quit launcher",
         "",
         Placement.PRIMARY,
         "dialog",

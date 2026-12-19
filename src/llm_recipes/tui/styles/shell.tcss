@@ -1,7 +1,9 @@
-Screen { background: $surface; color: $text; }
+Screen { background: $background; color: $foreground; }
 TabbedContent, TabPane { height: 1fr; padding: 0; }
-Tabs { background: $panel; }
-Tab.-active { text-style: bold underline; }
+Tabs { background: $launcher-bar; }
+Tab { color: $launcher-muted; }
+Tab.-active { background: $launcher-selected; color: $accent; text-style: bold underline; }
+Tabs:focus-within Tab.-active { background: $primary; color: $launcher-on-focus; }
 TabPane { padding: 1 2; }
 .inventory, .summary { height: 1fr; background: $panel; }
 .inventory { margin-bottom: 1; }
@@ -10,28 +12,35 @@ Screen.-wide TabPane { layout: horizontal; padding: 2 4; }
 Screen.-wide .inventory { width: 1fr; margin: 0 2 0 0; }
 Screen.-wide .summary { width: 1fr; }
 InventoryTable { height: 1fr; scrollbar-gutter: stable; background: $panel; }
-InventoryTable > .datatable--header { background: $boost; text-style: bold; }
-InventoryTable:focus > .datatable--cursor { text-style: bold reverse; }
+InventoryTable > .datatable--header { background: $launcher-bar; text-style: bold; }
+InventoryTable > .datatable--cursor { background: $launcher-selected; color: $foreground; }
+InventoryTable:focus > .datatable--cursor {
+    background: $primary; color: $launcher-on-focus; text-style: bold underline;
+}
+#first-use-title { height: 1; padding: 0 1; margin: 1 1 0 1; color: $secondary; text-style: bold; }
 #first-use { height: auto; margin: 1; border: none; padding: 0; background: $panel; }
 #first-use:focus { border: none; }
 #job-search { height: 1; margin: 0 1; }
 .summary Static { height: auto; }
-ActionBar { height: 2; dock: bottom; background: $panel; }
+ActionBar { height: 2; dock: bottom; background: $launcher-bar; }
 ActionBar Horizontal { height: 1; }
 .status { height: 1; padding: 0 1; }
-.normal { color: $text; }
-.muted { color: $text-muted; }
-.active { color: $accent; text-style: bold; }
+.normal { color: $foreground; }
+.muted { color: $launcher-muted; }
+.active { color: $secondary; text-style: bold; }
 .success { color: $success; }
 .warning { color: $warning; }
 .failed { color: $error; text-style: bold; }
 ActionButton {
     min-width: 0; height: 1; min-height: 1; padding: 0; margin: 0;
-    border: none; background: $boost; color: $text; text-style: bold;
+    border: none; background: $launcher-bar; color: $foreground;
 }
-ActionButton:focus { background: $foreground; color: auto; text-style: bold underline; }
-ActionButton:disabled { opacity: 1; color: $text-muted; text-style: italic; }
-Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; background: $surface; }
+ActionButton.-recommended {
+    background: $accent; color: $launcher-on-primary; text-style: bold underline;
+}
+ActionButton:focus { background: $primary; color: $launcher-on-focus; text-style: bold underline; }
+ActionButton:disabled { opacity: 1; color: $launcher-muted; text-style: italic; }
+Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; background: $background; }
 .dialog { width: 90%; max-width: 90; height: 80%; padding: 0 1; background: $panel; }
 .title { height: 2; text-style: bold; color: $foreground; }
 .dialog OptionList { height: 1fr; border: none; padding: 0; }

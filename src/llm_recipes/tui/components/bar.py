@@ -10,7 +10,7 @@ from textual.containers import Horizontal, Vertical
 from textual.geometry import Offset
 from textual.widgets import Button, Static
 
-from llm_recipes.tui.navigation.registry import Action, Context, Placement, owned
+from llm_recipes.tui.navigation.registry import DECISIONS, Action, Context, Placement, owned
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,12 +23,16 @@ class Layout:
 BAR_ORDER = (Placement.BACK, Placement.PRIMARY, Placement.SECONDARY, Placement.MORE, Placement.HINT)
 
 
-def button_width(item: Action) -> int:
-    return cell_len(item.caption) + 4  # Focus marker and Button's two text cells.
+def button_width(item: Action, context: Context | None = None) -> int:
+    return cell_len(item.caption_for(context)) + 4  # Focus marker and Button's two text cells.
 
 
 def arrange(
-    actions: tuple[Action, ...], width: int, *, unavailable: tuple[str, ...] = ()
+    actions: tuple[Action, ...],
+    width: int,
+    *,
+    unavailable: tuple[str, ...] = (),
+    context: Context | None = None,
 ) -> Layout:
     has_more = any(item.placement == Placement.MORE for item in actions)
     visible = [
@@ -36,7 +40,7 @@ def arrange(
         for item in actions
         if item.placement != Placement.OVERFLOW and (not has_more or item.id not in unavailable)
     ]
-    cells = sum(map(button_width, visible))
+    cells = sum(button_width(item, context) for item in visible)
     if has_more:
         for placement in (Placement.SECONDARY, Placement.HINT):
             for item in reversed(visible.copy()):
@@ -44,12 +48,12 @@ def arrange(
                     break
                 if item.placement == placement:
                     visible.remove(item)
-                    cells -= button_width(item)
+                    cells -= button_width(item, context)
     if cells > width:
         back = tuple(
             item
             for item in actions
-            if item.placement == Placement.BACK and button_width(item) <= width
+            if item.placement == Placement.BACK and button_width(item, context) <= width
         )
         return Layout(back, (), True)
     return Layout(tuple(visible), tuple(item for item in actions if item not in visible))
@@ -109,14 +113,25 @@ class ActionButton(PointerButton):
     def __init__(self, item: Action) -> None:
         super().__init__(id=item.id.replace(".", "-"), flat=True)
         self.item = item
+        self.action_caption = item.caption
         self.styles.width = button_width(item)
         self.on_blur()
 
     def on_focus(self) -> None:
-        self.label = Text(f"> {self.item.caption}")
+        self.label = Text(f"> {self.action_caption}")
 
     def on_blur(self) -> None:
-        self.label = Text(f"  {self.item.caption}")
+        self.label = Text(f"  {self.action_caption}")
+
+    def present(self, context: Context) -> None:
+        caption = self.item.caption_for(context)
+        if self.action_caption != caption:
+            self.action_caption = caption
+            self.styles.width = button_width(self.item, context)
+            if self.has_focus:
+                self.on_focus()
+            else:
+                self.on_blur()
 
 
 class ActionBar(Vertical):
@@ -170,10 +185,26 @@ class ActionBar(Vertical):
             applicable,
             self.row.content_size.width,
             unavailable=tuple(key for key, _ in self.context.disabled_reasons),
+            context=self.context,
         )
+        recommended = None
+        if self.context.owner not in ("quit", "guard", *DECISIONS):
+            recommended = next(
+                (
+                    item
+                    for item in self.layout_result.visible
+                    if item.placement == Placement.PRIMARY
+                    and item.availability(self.context) is True
+                    and item.id
+                    not in {"review.cleanup", "review.stop", "review.release", "review.rebind"}
+                ),
+                None,
+            )
         for button in self.buttons:
             button.display = button.item in self.layout_result.visible
+            button.present(self.context)
             button.disabled = button.item.availability(self.context) is not True
+            button.set_class(button.item == recommended, "-recommended")
             button.tooltip = Text(reason) if (reason := button.item.reason(self.context)) else None
         reason = next(
             (

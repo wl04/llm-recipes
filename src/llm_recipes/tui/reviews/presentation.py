@@ -50,7 +50,11 @@ def build_readiness(review: Review) -> str:
     transfer = size(0 if reuse else facts.get("transfer_bytes"))
     disk = size(0 if reuse else facts.get("peak_disk"))
     if review.blockers:
-        status = f"Blocked: {review.blockers[0]}"
+        blocker = review.blockers[0]
+        missing_base = any(step.kind == "pull-base" for step in review.steps)
+        if blocker.startswith("Offline:") and missing_base:
+            blocker = "Offline: pinned base download required"
+        status = f"Blocked: {blocker}"
     elif reuse:
         status = "No build required"
     elif any(step.kind == "pull-base" for step in review.steps):
@@ -59,8 +63,135 @@ def build_readiness(review: Review) -> str:
         status = "Build needs network access"
     else:
         status = "No network access planned"
-    costs = f"Transfer: {transfer} / Peak disk: {disk}"
-    return "\n".join(map(plain, (f"{strategy} / Docker: {daemon}", costs, status)))
+    costs = f"Transfer: {transfer}\nPeak disk: {disk}"
+    return "\n".join((*map(plain, (f"{strategy} / Docker: {daemon}", status)), costs))
+
+
+BUILD_EFFECTS = {
+    "register-packaged-bundle": "Register the verified package",
+    "pull-base": "Download the missing pinned base",
+    "build-image": "Build and install the image locally",
+}
+
+
+def build_daemon(review: Review) -> str:
+    engine = _build_engine(review)
+    daemon = engine.get("daemon")
+    return daemon if isinstance(daemon, str) else "unconfirmed"
+
+
+def _build_engine(review: Review) -> dict[str, object]:
+    identity = _unpack("identity", dict(review.facts).get("identity"))
+    engine = _unpack("identity", identity.get("engine")) if isinstance(identity, dict) else None
+    return engine if isinstance(engine, dict) else {}
+
+
+def build_delta(previous: Review, current: Review) -> tuple[str, ...]:
+    prior_kinds = {step.kind for step in previous.steps}
+    current_kinds = {step.kind for step in current.steps}
+    added = [
+        BUILD_EFFECTS.get(step.kind, step.kind)
+        for step in current.steps
+        if step.kind not in prior_kinds
+    ]
+    removed = [
+        BUILD_EFFECTS.get(step.kind, step.kind)
+        for step in previous.steps
+        if step.kind not in current_kinds
+    ]
+    changes = [f"Removed: {', '.join(removed)}"] if removed else []
+    if added:
+        changes.append(f"Added: {', '.join(added)}")
+    old_engine, new_engine = _build_engine(previous), _build_engine(current)
+    old_facts, new_facts = dict(previous.facts), dict(current.facts)
+    pairs = (
+        ("Docker daemon", old_engine.get("daemon"), new_engine.get("daemon")),
+        ("Docker access", old_engine.get("route"), new_engine.get("route")),
+        ("Docker version", old_engine.get("version"), new_engine.get("version")),
+        ("Peak disk", _disk(old_facts.get("peak_disk")), _disk(new_facts.get("peak_disk"))),
+        ("Transfer", size(old_facts.get("transfer_bytes")), size(new_facts.get("transfer_bytes"))),
+        ("Network", _network(previous), _network(current)),
+    )
+    changes.extend(
+        f"{label}: {before or 'unknown'} → {after or 'unknown'}"
+        for label, before, after in pairs
+        if before != after
+    )
+    return tuple(map(plain, changes)) or ("Other reviewed inputs changed. See Details.",)
+
+
+def _disk(value: object) -> str:
+    if type(value) is int and value >= 1 << 30:
+        return f"~{value / (1 << 30):,.2f} GiB"
+    return size(value)
+
+
+def _network(review: Review) -> str:
+    if any("network" in step.access for step in review.steps):
+        return "required"
+    return "not planned"
+
+
+def build_panels(review: Review) -> tuple[str, str]:
+    facts = dict(review.facts)
+    identity = _unpack("identity", facts.get("identity"))
+    route = _build_engine(review).get("route")
+    changes = [f"Changes on {build_daemon(review)}"]
+    for index, step in enumerate(review.steps, 1):
+        changes.append(f"{index}. {BUILD_EFFECTS.get(step.kind, step.kind)}")
+    if not review.steps:
+        changes.append("No work proposed" if review.blockers else "Reuse the verified image")
+    elif isinstance(identity, dict) and isinstance(mode := identity.get("build_mode"), str):
+        changes.append(mode)
+    transfer = size(facts.get("transfer_bytes"))
+    peak = _disk(facts.get("peak_disk"))
+    docker = {
+        "direct": "Docker: Allowed at review (direct)",
+        "cached": "Docker: Allowed at review (cached)",
+    }.get(str(route), "Docker: Access not confirmed")
+    access = (
+        "Cost and access",
+        f"Peak disk: {peak} / Disk free: unknown",
+        f"Transfer: {transfer} / network {_network(review)}",
+        docker,
+        "May expire; rechecked at execution" if route == "cached" else "Rechecked at execution",
+    )
+    return "\n".join(map(plain, changes)), "\n".join(map(plain, access))
+
+
+def build_details(review: Review, platform: str) -> str:
+    facts = dict(review.facts)
+    identity = _unpack("identity", facts.get("identity"))
+    resources = _unpack("resources", facts.get("resources"))
+    lines = ["Technical details / exact build inputs"]
+    if isinstance(identity, dict) and isinstance(bundle := identity.get("bundle"), str):
+        lines.extend(("Bundle SHA-256:", bundle))
+    if isinstance(resources, list):
+        for item in resources:
+            if isinstance(item, dict) and item.get("role") == "base":
+                reference = item.get("key")
+                if isinstance(reference, str):
+                    _, separator, digest = reference.partition("@sha256:")
+                    lines.extend(("Pinned base SHA-256:", digest) if separator else (reference,))
+    build = next((step for step in review.steps if step.kind == "build-image"), None)
+    lines.extend(
+        (
+            f"Docker: {build_daemon(review)} / {platform or 'platform not recorded'}",
+            f"Peak disk: {size(facts.get('peak_disk'))} / Disk free: unknown",
+            f"Transfer: {size(facts.get('transfer_bytes'))}",
+        )
+    )
+    if build:
+        network = "default" if "network" in build.access else "none"
+        lines.extend(
+            (
+                "Build context: verified package; path resolved by the worker",
+                f"Build network: {network}; exact flags supplied by the worker",
+            )
+        )
+    lines.extend(f"Blocked: {reason}" for reason in review.blockers)
+    lines.extend(f"Warning: {warning}" for warning in review.warnings)
+    return "\n".join((*map(plain, lines), "", details(review)))
 
 
 def summary(review: Review, retry: bool) -> str:
