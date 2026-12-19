@@ -20,6 +20,7 @@ from tests.instances.test_lifecycle import prepared, start
 from tests.tui.instances.test_managed import activate, settle
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 from tests.tui.test_performance import shell
+from tests.tui.waits import wait_until
 
 
 async def select_service(app: LauncherApp, pilot: Pilot[None], pointer: bool) -> None:
@@ -114,7 +115,7 @@ def test_profile_benchmark_stops_only_its_own_service_on_cancellation(
             assert not child.calls
 
             await activate(pilot, pointer, "#review-benchmark", "tab", "enter")
-            assert "View job" in rendered(app)
+            await wait_until(pilot, lambda: "View job" in rendered(app), "admitted benchmark job")
             await activate(pilot, pointer, "#review-job", "j")
             detail = app.screen
             assert isinstance(detail, JobDetail)

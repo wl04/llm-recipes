@@ -20,6 +20,7 @@ from tests.instances.test_lifecycle import prepared, ready, start
 from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 def shell(backend: Launcher) -> LauncherApp:
@@ -76,7 +77,7 @@ def test_shell_opens_exact_report_from_borrowed_benchmark_job(
             check_bar(app)
             assert not child.calls
             assert await pilot.click("#review-benchmark")
-            await settle(pilot)
+            await wait_until(pilot, lambda: "View job" in rendered(app), "admitted benchmark job")
             await pilot.press("j")
             await settle(pilot)
             assert isinstance(app.screen, JobDetail)
