@@ -314,9 +314,9 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 "daemon-a",
                 "Pinned base download required",
                 "Transfer: unknown",
-                "Peak disk:",
+                "Peak disk: ~160.00 GiB",
                 "Images recorded: 0",
-                "Profiles: 0",
+                "No model required. No profiles use this release.",
                 "Esc Back",
                 "Enter Review build",
             ):
@@ -334,8 +334,28 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert not action_style.underline
             assert not action_style.reverse
             choices = app.screen.query_one(OptionList).region
-            assert caption_cell(picker, "radiance", choices)[0] == choices.x + 2
+            first_x, first_y = caption_cell(picker, "Radiance", choices)
+            assert first_x == choices.x + 2
+            assert caption_cell(picker, "Available", choices) == (choices.right - 11, first_y)
+            assert action.region.right <= app.screen.query_one("#picker-back").region.x
             preview = app.screen.query_one("#release-preview").region
+            picker_colors = reference_palette(mode) if mode != "mono" else None
+            for index, (name, value) in enumerate(
+                (("Docker", "daemon-a"), ("Inputs", "Verified package"), ("Network", "Pinned base"))
+            ):
+                line = preview.y + 3 + index * 2
+                assert caption_cell(picker, name, preview) == (preview.x + 2, line)
+                assert caption_cell(picker, value, preview) == (preview.x + 17, line)
+                if picker_colors:
+                    ink = app.screen.get_style_at(preview.x + 2, line).color
+                    assert ink
+                    assert ink.get_truecolor().hex == picker_colors["quiet"]
+            cell = caption_cell(picker, "Verified package", preview)
+            verified = app.screen.get_style_at(*cell)
+            assert verified.bold
+            if picker_colors:
+                assert verified.color
+                assert verified.color.get_truecolor().hex == picker_colors["good"]
             if size[0] >= 120:
                 assert choices.right <= preview.x
             else:
@@ -531,16 +551,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 expected["panels"].append((x, top, width, 6 if wide else 4))
                 expected["roles"]["caption"].append((x + 2, top + int(wide), 11, "This device"))
             if key == "B01":
-                # One real match occupies the first row. Back precedes the review action.
+                # One real match occupies the first row.
                 roles = expected["roles"]
                 x, y, width, _ = roles["badge"][0]
                 roles["badge"] = [(x, y, width, "1 match")]
                 x, y, width, _ = roles["focus"][0]
-                roles["focus"] = [(x, y - 2, width, "radiance v2.10.1 / Available")]
+                roles["focus"] = [(x, y - 2, width, "Radiance v2.10.1 Available")]
                 x, y, width, _ = roles["caption"][0]
                 roles["caption"][0] = (x, y, width, "Releases   Filter:")
-                x, y, width, label = roles["primary"][0]
-                roles["primary"] = [(x + 12, y, width, label)]
             # The store has no display alias; approval names the full execution target.
             title = {
                 "W01": "Library",

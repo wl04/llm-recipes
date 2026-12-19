@@ -90,6 +90,10 @@ async def check_build_review(app: LauncherApp, pilot: Pilot[None], bundle: str) 
     assert app.focused is app.screen.query_one("#review-back")
 
 
+def picker_text(app: LauncherApp) -> str:
+    return "\n".join(" ".join(line.split()) for line in rendered(app).splitlines())
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize("pointer", [False, True])
 def test_first_use_opens_exact_release_selection_without_building(
@@ -109,7 +113,7 @@ def test_first_use_opens_exact_release_selection_without_building(
                 assert await pilot.click("#first-use", offset=(3, 0))
             else:
                 await pilot.press("enter")
-            await wait_until(pilot, lambda: "v2.10.1 / Available" in rendered(app), "release list")
+            await wait_until(pilot, lambda: "v2.10.1 Available" in picker_text(app), "release list")
             assert "Review build" in rendered(app)
             await pilot.press("escape")
             assert app.focused is app.first_use
@@ -131,7 +135,7 @@ def test_release_picker_highlights_the_only_match_after_filtering(
         async with app.run_test(size=size) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
             await pilot.press("enter")
-            await wait_until(pilot, lambda: "radiance v2.10.1" in rendered(app), "release list")
+            await wait_until(pilot, lambda: "Radiance v2.10.1" in picker_text(app), "release list")
             await pilot.press("shift+tab", *"strata", "tab", "enter")
             await wait_until(pilot, lambda: "Approve build only" in rendered(app), "Strata review")
             assert "strata / v0.2.33" in rendered(app)
@@ -156,7 +160,7 @@ def test_release_picker_shows_the_offline_blocker_before_review(
                 pilot, lambda: "Blocked: Offline: pinned base" in rendered(app), "offline blocker"
             )
             text = rendered(app)
-            assert "Docker: daemon-a" in text
+            assert "Docker daemon-a" in picker_text(app)
             assert "Build locally" in text
             assert "Transfer:" in text
             assert "Peak disk:" in text
@@ -179,7 +183,7 @@ def test_release_picker_ignores_a_queued_selection_after_filtering(
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
             await pilot.press("enter")
-            await wait_until(pilot, lambda: "radiance v2.10.1" in rendered(app), "release list")
+            await wait_until(pilot, lambda: "Radiance v2.10.1" in picker_text(app), "release list")
             picker = app.screen
             assert isinstance(picker, ReleasePicker)
             if source == "row":
@@ -222,7 +226,7 @@ def test_release_picker_rejects_pointer_release_after_resize_guard(
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
             await pilot.press("enter")
-            await wait_until(pilot, lambda: "radiance v2.10.1" in rendered(app), "release list")
+            await wait_until(pilot, lambda: "Radiance v2.10.1" in picker_text(app), "release list")
             picker = app.screen
             assert isinstance(picker, ReleasePicker)
             widget = picker.choices if control == "release row" else picker.confirm
@@ -277,7 +281,7 @@ def test_release_picker_restores_filter_and_action_after_resize_cancels_read(
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
             await pilot.press("enter")
-            await wait_until(pilot, lambda: "radiance v2.10.1" in rendered(app), "release list")
+            await wait_until(pilot, lambda: "Radiance v2.10.1" in picker_text(app), "release list")
             picker = app.screen
             assert isinstance(picker, ReleasePicker)
             picker.field.value = "radiance"
@@ -294,7 +298,7 @@ def test_release_picker_restores_filter_and_action_after_resize_cancels_read(
                 await wait_until(pilot, lambda: not picker.confirm.disabled, "restored action")
                 assert picker.field.value == "radiance"
                 assert app.focused is picker.confirm
-                assert "radiance v2.10.1" in rendered(app)
+                assert "Radiance v2.10.1" in picker_text(app)
                 assert picker is app.screen
             finally:
                 release_read.set()
@@ -361,7 +365,7 @@ def test_profile_release_selection_preserves_draft_when_leaving_without_a_choice
             field = app.screen.query_one("#profile-name", Input)
             field.focus()
             await pilot.press("d", "e", "s", "k", "f3")
-            await wait_until(pilot, lambda: "v2.10.1 / Available" in rendered(app), "release list")
+            await wait_until(pilot, lambda: "v2.10.1 Available" in picker_text(app), "release list")
             assert "Review build" in rendered(app)
             await pilot.press("escape")
             assert app.focused is field
@@ -369,6 +373,88 @@ def test_profile_release_selection_preserves_draft_when_leaving_without_a_choice
 
     asyncio.run(exercise())
     assert not run.effects
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("daemon", ["12345678-1234-1234-1234-123456789abc", "a" * 128])
+def test_picker_keeps_network_visible_when_daemon_wraps(tmp_path: Path, daemon: str) -> None:
+    class LongIdentity(External):
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if argv[5:6] == ("info",):
+                return Result(0, f"{daemon} 28.1.0")
+            return super().__call__(argv, foreground=foreground)
+
+    backend = launcher(None, False, authority=tmp_path / "authority", run=LongIdentity(base=False))
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
+            await pilot.press("enter")
+            await pilot.press("shift+tab", *"rad", "tab")
+            await wait_until(pilot, lambda: "Peak disk:" in rendered(app), "build estimates")
+
+            for width in (120, 80, 160):
+                await pilot.resize_terminal(width, 30)
+                text = rendered(app)
+                assert daemon in "".join(text.split())
+                assert "Verified package" in text
+                assert "Pinned base download required" in text
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+
+
+def test_release_picker_hides_previous_facts_when_selection_changes_during_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = runtime_without_models(tmp_path, External(base=True))
+    app = ui(backend)
+    started, finish = Event(), Event()
+    lookup = RuntimeWorkspace.release
+
+    def held_lookup(service: RuntimeWorkspace, key: str) -> Release:
+        started.set()
+        assert finish.wait(10)
+        return lookup(service, key)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_until(pilot, lambda: app.focused is not None, "shell")
+            assert app.commands
+            picker = build_picker(
+                app.reads,
+                app.commands,
+                backend.runtimes(),
+                backend.observe(Workspace.RUNTIMES),
+                for_profile=True,
+            )
+            await app.push_screen(picker)
+            await wait_until(pilot, lambda: "Peak disk:" in rendered(app), "registered release")
+            assert "Use release" in rendered(app)
+            assert "Radiance" in rendered(app)
+            original = picker.highlighted_release
+            assert original is not None
+            assert original.runtime.family == "strata"
+            monkeypatch.setattr(RuntimeWorkspace, "release", held_lookup)
+            try:
+                await pilot.press("enter")
+                assert await asyncio.to_thread(started.wait, 4)
+                await pilot.press("shift+tab", *"rad")
+
+                text = rendered(app)
+                assert "Radiance" in text
+                assert "Strata" not in text
+                assert "Peak disk:" not in text
+                assert "Images recorded:" not in text
+                assert "daemon-a" not in text
+            finally:
+                finish.set()
+            await wait_until(pilot, lambda: "Peak disk:" in rendered(app), "new release preview")
+            assert app.screen is picker
+
+    asyncio.run(exercise())
 
 
 def test_release_picker_restarts_readiness_when_use_release_refuses_the_selection(
@@ -419,8 +505,10 @@ def test_release_picker_restarts_readiness_when_use_release_refuses_the_selectio
             finally:
                 finish.set()
             await wait_until(
-                pilot, lambda: "Docker: daemon-a" in rendered(app), "readiness restored"
+                pilot, lambda: "Docker daemon-a" in picker_text(app), "readiness restored"
             )
+            assert "Selected release changed" in rendered(app)
+            assert "Profiles: 0" in rendered(app)
             assert app.screen is picker
 
     asyncio.run(exercise())

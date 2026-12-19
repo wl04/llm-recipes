@@ -42,14 +42,24 @@ def step_summary(index: int, step: Step) -> str:
     )
 
 
-def build_readiness(review: Review) -> tuple[str, str]:
+@dataclass(frozen=True)
+class BuildReadiness:
+    strategy: str
+    daemon: str
+    inputs: str
+    state: str
+    status: str
+    costs: str
+
+
+def build_readiness(review: Review) -> BuildReadiness:
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     daemon = (identity.get("daemon") if isinstance(identity, dict) else None) or "not confirmed"
     reuse = not review.steps and not review.blockers
     strategy = "Reuse verified image" if reuse else "Build locally"
     transfer = size(0 if reuse else facts.get("transfer_bytes"))
-    disk = size(0 if reuse else facts.get("peak_disk"))
+    disk = _disk(0 if reuse else facts.get("peak_disk"))
     if review.blockers:
         blocker = review.blockers[0]
         missing_base = any(step.kind == "pull-base" for step in review.steps)
@@ -65,8 +75,19 @@ def build_readiness(review: Review) -> tuple[str, str]:
     else:
         status = "No network access planned"
     state = "Blocked" if review.blockers else "Status" if reuse else "Network"
-    rows = (("Docker", daemon), (state, status), ("Transfer", transfer), ("Peak disk", disk))
-    return strategy, "\n".join(f"{label:>9}: {plain(value)}" for label, value in rows)
+    inputs = "Verified image" if reuse else "Not confirmed"
+    if any(step.kind == "register-packaged-bundle" for step in review.steps):
+        inputs = "Verified package"
+    elif any(step.kind == "build-image" for step in review.steps):
+        inputs = "Registered bundle"
+    return BuildReadiness(
+        strategy,
+        plain(daemon),
+        inputs,
+        state,
+        plain(status),
+        f"Transfer: {transfer}   Peak disk: {disk}",
+    )
 
 
 BUILD_EFFECTS = {

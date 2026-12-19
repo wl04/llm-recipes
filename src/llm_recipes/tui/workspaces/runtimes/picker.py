@@ -6,6 +6,8 @@ from dataclasses import replace
 from functools import partial
 from typing import Self
 
+from rich.console import Group
+from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -22,11 +24,11 @@ from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import MenuOptions
 from llm_recipes.tui.observations.reads import Reads, explain
-from llm_recipes.tui.reviews.presentation import build_readiness
+from llm_recipes.tui.reviews.presentation import BuildReadiness, build_readiness
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 
-from .presentation import row
+FAMILY_NAMES = {"radiance": "Radiance", "strata": "Strata", "tabbyapi": "TabbyAPI"}
 
 
 def build_review(
@@ -97,21 +99,23 @@ class ReleasePicker(ResourcePicker):
     ReleasePicker #release-list OptionList > .option-list--option { padding: 0 2; }
     ReleasePicker #release-preview { height: 9; padding: 1 2 0 2; }
     ReleasePicker #release-preview-title { margin-bottom: 1; }
-    ReleasePicker #release-readiness { height: auto; max-height: 5; }
-    ReleasePicker #release-facts { height: auto; }
+    ReleasePicker #release-readiness { height: auto; max-height: 6; }
+    ReleasePicker #release-facts { height: 1; color: $launcher-muted; }
     ReleasePicker #release-body.-wide { layout: horizontal; }
     ReleasePicker #release-body.-wide #release-list { width: 1fr; height: 9; margin: 0 3 0 0; }
     ReleasePicker #release-body.-wide #release-preview { width: 1fr; }
     ReleasePicker #release-actions { height: 1; background: $launcher-bar; }
     ReleasePicker #release-actions Button { width: auto; min-width: 0; height: 1; border: none; }
+    /* Place the primary action first visually without changing Back-first Tab order. */
     ReleasePicker #picker-back {
-        text-style: none; width: 10; margin-right: 2; background: $launcher-bar;
+        text-style: none; width: 10; offset-x: 22; background: $launcher-bar;
     }
     ReleasePicker:nocolor #picker-back:focus, ReleasePicker:nocolor #release-filter:focus {
         text-style: bold reverse;
     }
     ReleasePicker #picker-back:focus { background: $primary; color: $launcher-on-focus; }
     ReleasePicker #picker-choose {
+        offset-x: -10;
         background: $accent; color: $launcher-on-primary; text-style: bold;
     }
     ReleasePicker #picker-choose:focus { background: $primary; color: $launcher-on-focus; }
@@ -154,9 +158,7 @@ class ReleasePicker(ResourcePicker):
         self.list_caption = Static("Releases   Filter:")
         search = Horizontal(self.list_caption, self.field, id="release-search")
         releases = Vertical(search, self.choices, id="release-list")
-        preview = Vertical(
-            self.preview_title, self.readiness, self.release_facts, id="release-preview"
-        )
+        preview = Vertical(self.preview_title, self.readiness, id="release-preview")
         self.content = Vertical(releases, preview, id="release-body")
         self.actions = Horizontal(id="release-actions")
         self.status = Static("Reading runtime releases…", classes="status")
@@ -167,6 +169,7 @@ class ReleasePicker(ResourcePicker):
         yield WorkspaceStrip("Runtimes")
         yield self.banner
         yield self.content
+        yield self.release_facts
         yield self.status
         with self.actions:
             yield PointerButton("Esc Back", id="picker-back")
@@ -203,6 +206,7 @@ class ReleasePicker(ResourcePicker):
         self.banner.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
         self.actions.styles.padding = (0, margin)
         self.status.styles.padding = (0, margin + 1)
+        self.release_facts.styles.padding = (0, margin + 1)
 
     def on_screen_suspend(self) -> None:
         self.release_options.pointer_press.cancel()
@@ -211,6 +215,10 @@ class ReleasePicker(ResourcePicker):
 
     def begin_read(self) -> None:
         self.pending = True
+        self.readiness_target = None
+        self.preview_title.update("Release and availability")
+        self.release_facts.update("")
+        self.readiness.update("Checking runtime releases…")
         if self.focused is self.confirm:
             self.restore_confirmation = True
             self.set_focus(self.choices)
@@ -224,10 +232,7 @@ class ReleasePicker(ResourcePicker):
 
     def reload(self) -> None:
         self.begin_read()
-        self.readiness_target = None
         self.banner.show_target("Packaged runtimes", "Reading…")
-        self.preview_title.update("Release and availability")
-        self.readiness.update(Text("Reading runtime releases…"))
 
         def query() -> tuple[Release, ...]:
             if (
@@ -280,10 +285,14 @@ class ReleasePicker(ResourcePicker):
         )
         for release in self.matches:
             runtime = release.runtime
-            label = plain(f"{runtime.family} {runtime.release} / {release.state}")
-            if versions[runtime.family, runtime.release] > 1:
-                label += "\n" + plain(runtime.bundle)
-            self.choices.add_option(Option(Text(label)))
+            family = FAMILY_NAMES.get(runtime.family, runtime.family)
+            line = Table.grid(expand=True, padding=(0, 1))
+            line.add_column(ratio=1)
+            line.add_column(justify="right", no_wrap=True)
+            line.add_row(Text(plain(f"{family}  {runtime.release}")), Text(release.state))
+            duplicate = versions[runtime.family, runtime.release] > 1
+            prompt = Group(line, Text(plain(runtime.bundle))) if duplicate else line
+            self.choices.add_option(Option(prompt))
         if not self.matches:
             self.choices.add_option(Option(Text("No matching releases"), disabled=True))
         self.choices.highlighted = next(
@@ -318,15 +327,37 @@ class ReleasePicker(ResourcePicker):
         self.confirm.disabled = self.pending or release is None
         self.update_action()
         if release:
-            message = "No model required. Choosing a release does not build it."
+            count = len(release.profiles)
+            usage = f"Profiles: {count}" if count else "No profiles use this release."
+            message = f"No model required. {usage}"
         else:
             message = (
                 "Select a listed release." if self.selected is None else "Selection unavailable."
             )
         self.status.update(message)
-        self.release_facts.update(Text(row(release).summary if release else ""))
         if not self.pending:
             self.read_readiness(release)
+
+    def readiness_rows(self, plan: BuildReadiness) -> Text:
+        theme = self.app.current_theme
+        muted = self.app.get_theme_variable_defaults()["launcher-muted"]
+        verified = plan.inputs.startswith("Verified ")
+        blocked = plan.state == "Blocked"
+        # The narrowest side-by-side panel has 50 content cells, including the label.
+        compact = blocked or len(plan.daemon) > 35
+        gap = "\n" if compact else "\n\n"
+        rows = Text()
+        rows.append(f"{'Docker':15}", muted)
+        rows.append(plan.daemon + gap)
+        rows.append(f"{'Inputs':15}", muted)
+        rows.append(plan.inputs, f"bold {theme.success}" if verified else "")
+        rows.append(gap)
+        if blocked:
+            rows.append(f"Blocked: {plan.status}", f"bold {theme.warning}")
+        else:
+            rows.append(f"{plan.state:15}", muted)
+            rows.append(plan.status)
+        return rows
 
     def read_readiness(self, release: Release | None) -> None:
         target = self.target(release) if release else None
@@ -334,6 +365,8 @@ class ReleasePicker(ResourcePicker):
             return
         self.readiness_target = target
         self.preview_title.update("Release and availability")
+        images = f"Images recorded: {len(release.installations)}" if release else ""
+        self.release_facts.update(images)
         if not release:
             self.readiness.update(Text(""))
             return
@@ -343,11 +376,12 @@ class ReleasePicker(ResourcePicker):
         def show(result: Review | Problem) -> None:
             if self.active and self.readiness_target == target:
                 if isinstance(result, Problem):
-                    text = f"Build readiness unavailable: {explain(result)}"
-                else:
-                    strategy, text = build_readiness(result)
-                    self.preview_title.update(strategy)
-                self.readiness.update(Text(text))
+                    self.readiness.update(Text(f"Build readiness unavailable: {explain(result)}"))
+                    return
+                plan = build_readiness(result)
+                self.preview_title.update(plan.strategy)
+                self.readiness.update(self.readiness_rows(plan))
+                self.release_facts.update(Text(f"{plan.costs}   {images}"))
 
         self.reads.start(
             partial(self.workspace.preview, selection, self.commands.operations, self.snapshot),
@@ -372,7 +406,6 @@ class ReleasePicker(ResourcePicker):
     def use_release(self, release: Release) -> None:
         target = self.target(release)
         self.begin_read()
-        self.readiness_target = None
 
         def query() -> Target:
             observed = self.workspace.release(release.id)
@@ -387,7 +420,10 @@ class ReleasePicker(ResourcePicker):
             self.present_choice()
             self.finish_read()
             if isinstance(result, Problem):
-                self.status.update(explain(result))
+                message = explain(result)
+                if current := self.highlighted_release:
+                    message += f"   Profiles: {len(current.profiles)}"
+                self.status.update(Text(message))
             elif self.active and self.selected == target:
                 self.dismiss(result)
 
