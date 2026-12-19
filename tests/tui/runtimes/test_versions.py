@@ -221,7 +221,7 @@ def test_build_resumes_same_packaged_job_when_detached_access_fails(
             assert screen.submission is not None
             submission_id = screen.submission.id
             assert await pilot.click("#review-build")
-            await ui.workers.wait_for_complete()
+            await wait_until(pilot, lambda: "View job" in check_bar(ui), "admitted build job")
             assert await pilot.click("#review-job")
             await ui.workers.wait_for_complete()
             (queued,) = backend.jobs.recent()
