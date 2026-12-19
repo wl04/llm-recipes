@@ -1,0 +1,190 @@
+"""Measure painted cells, independently of the preview's layout calculations."""
+
+import re
+from collections.abc import Iterable
+
+from rich.cells import cell_len
+from textual.screen import Screen
+
+from scripts.ui_preview.contract import Box, Contract, Span
+
+FIXTURES = {
+    "W01": "Desk prepared, Code needs an image. Synthetic saved profiles; no submission.",
+    "B00": "Empty initialized store. Hardware and available space are fixture-dependent.",
+    "B01": "Filter rad. One packaged Radiance match rather than the two example versions.",
+    "B02": "Uncached Radiance on daemon-a. Unknown free space. Tab from Back, no approval.",
+    "X12C": "Clean Quit from Profiles. No edits or unfinished jobs.",
+    "X04N": "New path /lab/models, simulated ext4 with 256 GiB available. No filesystem writes.",
+}
+
+
+def panel_boxes(rows: list[str]) -> list[Box]:
+    """Join identical horizontal paint runs only on immediately adjacent rows."""
+    boxes: list[Box] = []
+    previous: dict[tuple[int, int], int] = {}
+    for y, row in enumerate(rows):
+        current = {}
+        for match in re.finditer("#+", row):
+            x, end = match.span()
+            if match.span() in previous:
+                index = previous[match.span()]
+                _, top, width, height = boxes[index]
+                boxes[index] = (x, top, width, height + 1)
+            else:
+                index = len(boxes)
+                boxes.append((x, y, end - x, 1))
+            current[match.span()] = index
+        previous = current
+    return boxes
+
+
+def measure(
+    screen: Screen[object],
+    runs: Iterable[tuple[int, int, str]],
+    palette: dict[str, str],
+    *,
+    mono: bool,
+) -> Contract:
+    """Recover surfaces and semantic highlights from a settled mounted screen."""
+    width, height = screen.size
+    rows = [[" "] * width for _ in range(height)]
+    for start, y, text in runs:
+        x = start
+        for char in text:
+            cells = cell_len(char)
+            if cells and x < width:
+                rows[y][x] = char
+            x += cells
+    last = max(y for y, row in enumerate(rows) if "".join(row).strip())
+    roles: dict[str, list[Span]] = {}
+    panels = []
+    fills = {palette[name]: name for name in ("panel", "focus", "tab", "bar", "accent", "bg")}
+    for y, row in enumerate(rows):
+        backgrounds = []
+        captions = []
+        titles = []
+        emphasis = []
+        for x in range(width):
+            style = screen.get_style_at(x, y)
+            emphasis.append(bool(style.underline or style.reverse))
+            fg, bg = style.color, style.bgcolor
+            if style.reverse:
+                fg, bg = bg, fg
+            ink = fg.get_truecolor().hex if fg and not fg.is_default else None
+            fill = fills.get(bg.get_truecolor().hex) if bg and not bg.is_default else None
+            backgrounds.append(fill)
+            captions.append(bool(style.bold and ink == palette["blue"]))
+            titles.append(bool(style.bold and ink == palette["title"]))
+
+        masks = {
+            "caption": captions,
+            "title": titles,
+            "current": [b == "tab" for b in backgrounds],
+            "primary": [b == "accent" for b in backgrounds],
+            "focus": [b == "focus" for b in backgrounds],
+        }
+        if y in (0, last) and "bar" in backgrounds:
+            masks["bar"] = [b in ("bar", "focus", "accent", "tab") for b in backgrounds]
+        elif y == last - 1:
+            masks["hint"] = [True] * width
+        elif y in (2, 3):
+            masks["badge"] = [b == "bar" for b in backgrounds]
+        focused = screen.focused
+        if mono:
+            masks = {}
+            if y == last - 1:
+                masks["hint"] = [True] * width
+            if y == 0:
+                masks["current"] = emphasis
+            elif y == last:
+                masks["primary"] = emphasis.copy()
+        if focused is not None:
+            # A recommended button can also own focus. Decorative emphasis outside
+            # the focused widget is never evidence of keyboard focus.
+            owned = [focused.region.contains(x, y) for x in range(width)]
+            cue = [
+                owned[x] and (emphasis[x] or (not mono and backgrounds[x] == "focus"))
+                for x in range(width)
+            ]
+            masks["focus"] = cue
+            if y == last and mono and not focused.has_class("-recommended"):
+                masks["primary"] = [emphasis[x] and not owned[x] for x in range(width)]
+        else:
+            masks.pop("focus", None)
+        for role, flags in masks.items():
+            for match in re.finditer("#+", "".join("#" if flag else "." for flag in flags)):
+                start, end = match.span()
+                label = "".join(row[start:end]).strip()
+                if label:
+                    roles.setdefault(role, []).append((start, y, end - start, label))
+        # Selection highlights belong to the surrounding panel, not a new surface.
+        panels.append(
+            "".join("." if b == "bg" else "#" for b in backgrounds)
+            if 0 < y < last - 1 and ("panel" in backgrounds or "focus" in backgrounds)
+            else "." * width
+        )
+    return Contract(size=(width, height), panels=panel_boxes(panels), roles=roles)
+
+
+# Only fixture-equivalent wording is interchangeable. In particular, never
+# accept action labels by substring (e.g. "Do not approve build").
+ALIASES = {
+    "changes on daemon-a": "changes on lab-docker",
+    "1 match": "2 matches",
+    "approve build only": "enter approve build",
+    "approve build": "enter approve build",
+    "review build": "enter review build",
+    "^s initialize": "ctrl+s initialize",
+    "radiance v2.10.1 / available": "radiance v2.10.1 not installed",
+    "packaged runtimes no model required": "build a runtime use a packaged release without a model",
+}
+
+
+def identity(text: str) -> str:
+    label = " ".join(text.removeprefix(">").casefold().split())
+    return ALIASES.get(label, label)
+
+
+def matches(role: str, expected: Span, actual: Span) -> bool:
+    x, y, width, text = expected
+    left, top, columns, value = actual
+    if role == "bar":
+        return (x, y, width) == (left, top, columns)
+    if role == "hint":
+        return y == top
+    if identity(text) != identity(value):
+        return False
+    if role == "badge":
+        return abs(x + width - left - columns) <= 1 and y == top
+    if role in ("primary", "focus", "current"):
+        return y == top and abs(x - left) <= 1
+    return abs(x - left) <= 1 and abs(y - top) <= 1
+
+
+def compare(expected: Contract, actual: Contract, *, mono: bool = False) -> dict[str, str]:
+    """Keep diagnostics independent: never offset a missing landmark with other matches."""
+    gaps = {}
+    if expected["size"] != tuple(actual["size"]):
+        gaps["size"] = "terminal dimensions differ"
+    panels = expected["panels"]
+    observed = actual["panels"]
+    if not mono and (
+        len(panels) != len(observed)
+        or any(
+            abs(a - b) > 1
+            for left, right in zip(panels, observed, strict=True)
+            for a, b in zip(left, right, strict=True)
+        )
+    ):
+        gaps["panels"] = f"expected {panels}, observed {observed}"
+    roles = ["current", "hint", "focus", "primary"]
+    if not mono:
+        roles.extend(("bar", "title", "badge", "caption"))
+    for role in roles:
+        targets = expected["roles"].get(role, [])
+        painted = actual["roles"].get(role, [])
+        if len(targets) != len(painted) or any(
+            not matches(role, a, b) for a, b in zip(targets, painted, strict=True)
+        ):
+            gaps[role] = f"expected {targets}, observed {painted}"
+    return gaps

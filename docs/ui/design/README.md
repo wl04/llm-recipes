@@ -15,6 +15,7 @@ The command writes these files to `dist/ui-preview/`. Keep the directory togethe
 | `index.html` | Browse screens by journey, size and theme. Use the arrow keys or the selector. |
 | `launch.html` | Simulate configuration, preparation, launch and stop. **Demo hardware** changes the available GPUs. |
 | `overview.html`, `frames.txt` | Inspect the six-screen overview or all terminal grids without JavaScript. |
+| `contracts.json` | Inspect terminal dimensions, panel rectangles and semantic spans by gallery frame ID. See [visual acceptance](visual-acceptance.md). |
 | `matrix.html`, `matrix.json` | Review capabilities, design gaps, evidence links and the manifest with file hashes. |
 | `roadmap.html` | Review the proposed MVP journeys and delivery order. |
 

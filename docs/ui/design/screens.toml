@@ -1989,6 +1989,34 @@ rows = [
     "[ ]  atlas-q4.gguf",
 ]
 
+[Controls.X04N]
+title = "Choose a new data store"
+tab = "Profiles"
+target = "Choose a data store"
+state = "New location"
+tone = "active"
+overlay = true
+hint = "Check that the drive is mounted. Cancel leaves the directory unchanged."
+actions = "Esc Cancel|!Ctrl+S Initialize|Ctrl+O More|Ctrl+P Help"
+note = "A new or verified empty directory only. Editing the path refreshes the preview. Initialization requires explicit approval."
+related = "B00 X04"
+
+[[Controls.X04N.panels]]
+title = "Data directory"
+rows = [
+    { label = "/lab/models", focus = true },
+    "Use a new or empty directory.",
+    "Models, runtimes, conversions and reports go here.",
+]
+
+[[Controls.X04N.panels]]
+title = "Storage preview"
+rows = [
+    { label = "Filesystem", value = "ext4", column = 16 },
+    { label = "Available", value = "256 GiB", column = 16 },
+    { label = "Measured at", value = "/lab", column = 16 },
+]
+
 [Controls.X04]
 title = "Do not initialize unreadable storage"
 tab = "Profiles"
