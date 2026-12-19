@@ -77,7 +77,8 @@ class Reads:
                 result = error
             if worker is self.worker and not worker.is_cancelled:
                 self.worker = None
-                apply(result)
+                if self.app.screen_stack:
+                    apply(result)
 
         worker: Worker[None] = self.app.run_worker(read, group="observations")
         self.worker = worker

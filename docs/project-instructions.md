@@ -44,8 +44,8 @@ Keep exclusions narrow. Check active docs, packaged resources and isolated execu
 | --- | --- |
 | `fast` | Locked runtime export, Ruff, spelling, strict types, shell checks, generated navigation, boundaries, gate contracts and pure policies including UI decisions |
 | `integration` | SQLite, filesystem, CLI, worker recovery, simulated services and the isolated Python 3.12 Strata helper |
-| `tui-services` | Pilot journeys for Instances, benchmarks and results |
-| `tui-resources` | Pilot journeys for storage, profiles, models and runtimes |
+| `tui-services` | Pilot journeys for Instances, benchmarks, results, runtimes and storage |
+| `tui-resources` | Pilot journeys for profiles and models |
 | `tui-controls` | Pilot journeys for the shell, settings, observations, reviews, Jobs and management |
 | `layout` | Mounted breakpoint, resize, appearance and hit-target checks, plus real screenshot drift |
 | `distribution` | Release tests, wheel and sdist inventories, isolated installation, offline activation and installed Strata, Radiance and TabbyAPI workflows |
