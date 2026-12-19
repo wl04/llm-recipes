@@ -13,6 +13,7 @@ from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
+from tests.tui.navigation import activate_action
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 from tests.tui.waits import wait_for_profile
 
@@ -332,7 +333,7 @@ def test_comparison_preserves_overrides_and_requires_explicit_variant_selection(
             assert context.value == "4096"
             evidence = app.screen.query_one("#profile-estimate", Static)
             assert "Keep context: 4096" in str(evidence.content)
-            await pilot.press("f11")
+            await activate_action(pilot, app, "editor.rank")
             await settle(pilot)
             assert app.screen.id == "picker"
             assert "peak staging" in rendered(app)

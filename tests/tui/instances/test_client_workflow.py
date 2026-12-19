@@ -18,6 +18,7 @@ from tests.instances.test_lifecycle import prepared, start
 from tests.instances.test_reuse import EngineHost
 from tests.instances.test_runtime import approve, preview
 from tests.tui.instances.test_managed import activate, interface, settle
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import rendered
 from tests.tui.waits import wait_until
 
@@ -54,7 +55,7 @@ def test_jobs_resume_same_pi_edit_when_detached_access_fails(
 
     async def exercise() -> None:
         async with ui.run_test(size=(120, 30)) as pilot:
-            await activate(pilot, False, "", "alt+5")
+            await select_workspace(pilot, ui, Workspace.JOBS)
             await activate(pilot, False, "", "enter")
             await activate(pilot, True, "#job-check_access")
             assert "Run in this session" in rendered(ui)
@@ -89,7 +90,7 @@ def test_pi_requires_new_review_for_file_drift_on_real_instance(tmp_path: Path) 
 
     async def exercise() -> None:
         async with ui.run_test(size=(80, 24)) as pilot:
-            await activate(pilot, False, "", "alt+4")
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
             await activate(pilot, True, "#shell-connect")
             await activate(pilot, True, "#connect-pi")
             summary = str(ui.screen.query_one("#review-summary", Static).content)
@@ -123,7 +124,7 @@ def test_rebind_and_release_use_reservation_after_stop_and_profile_removal(tmp_p
 
     async def exercise() -> None:
         async with ui.run_test(size=(120, 30)) as pilot:
-            await activate(pilot, False, "", "alt+4")
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
             await activate(pilot, True, "#shell-endpoints")
             await activate(pilot, True, "#endpoints-rebind")
             await pilot.press("enter")
@@ -161,7 +162,7 @@ def test_connect_shows_management_independently_of_provider_edit_availability(
     async def exercise() -> None:
         ui = interface(backend)
         async with ui.run_test(size=(80, 24)) as pilot:
-            await activate(pilot, False, "", "alt+4")
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
             await activate(pilot, False, "", "c")
             body = ui.screen.query_one("#connection-values", Static)
             assert "Pi unmanaged: use discovery" in str(body.content)
@@ -172,7 +173,7 @@ def test_connect_shows_management_independently_of_provider_edit_availability(
 
         reopened = interface(backend)
         async with reopened.run_test(size=(80, 24)) as pilot:
-            await activate(pilot, False, "", "alt+4")
+            await select_workspace(pilot, reopened, Workspace.INSTANCES)
             await activate(pilot, False, "", "c")
             body = reopened.screen.query_one("#connection-values", Static)
             assert "Pi managed" in str(body.content)

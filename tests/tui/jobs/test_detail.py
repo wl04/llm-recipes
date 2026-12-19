@@ -25,6 +25,7 @@ from llm_recipes.tui.components.inventory import Target
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from tests.contracts.fakes import Approvals
 from tests.contracts.test_interfaces import Inventory
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 from tests.tui.waits import wait_until
 
@@ -104,7 +105,8 @@ def test_more_does_not_resume_when_pointer_press_starts_on_refresh(size: tuple[i
             run_here=lambda _: pytest.fail("Resume queued job is not Run in this session"),
         )
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+5", "enter", "ctrl+o")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "ctrl+o")
             menu = app.screen.query_one(OptionList)
             x = menu.region.x + 2
             refresh_y = menu.region.y + menu.get_option_index("job.refresh")
@@ -157,7 +159,8 @@ def test_cancel_preserves_completed_effects_and_leaves_remaining_step_unstarted(
     async def run() -> None:
         app = LauncherApp(backend, operations=backend.operations())
         async with asyncio.timeout(8), app.run_test(size=size) as pilot:
-            await pilot.press("alt+5", "enter", "c", "escape")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "c", "escape")
             assert not backend.jobs.inspect_job(job_id).cancel_requested
 
             await pilot.press("c")
@@ -207,7 +210,8 @@ def test_cancel_explains_refusal_when_the_journal_revision_changes_at_commit(
     async def run() -> None:
         app = LauncherApp(backend, operations=backend.operations())
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+5", "enter", "c")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "c")
             await wait_until(pilot, lambda: app.screen.id == "cancel", "cancel confirmation")
             assert await pilot.click("#cancel-confirm")
             await wait_until(pilot, lambda: expected in rendered(app), "cancellation refusal")
@@ -292,7 +296,8 @@ def test_resume_explains_same_import_continuation_after_reconciliation() -> None
     async def run() -> None:
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter")
             assert "Continue this import" in rendered(app)
             assert "Review failed" not in rendered(app)
             await pilot.press("u")
@@ -307,7 +312,8 @@ def test_cancel_explains_refusal_when_only_the_job_revision_changes(size: tuple[
         jobs = Jobs()
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+5", "enter", "ctrl+o")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "ctrl+o")
             menu = app.screen.query_one(OptionList)
             await pilot.press("home", *(["down"] * menu.get_option_index("job.cancel")))
             jobs.job = replace(jobs.job, revision=8)
@@ -349,7 +355,8 @@ def test_cancel_preserves_status_when_the_job_state_changes_during_more(
         jobs = Jobs()
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+5", "enter", "ctrl+o")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "ctrl+o")
             menu = app.screen.query_one(OptionList)
             await pilot.press("home", *(["down"] * menu.get_option_index("job.cancel")))
             jobs.job = replace(jobs.job, state=state, revision=8, actions=())
@@ -378,7 +385,8 @@ def test_resume_keeps_the_refusal_in_status_when_the_job_stays_queued() -> None:
         jobs = DeniedJobs()
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "enter", "u")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "u")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
@@ -399,7 +407,8 @@ def test_resume_uses_durable_identity_and_displays_progress_after_reopen(
         jobs = Jobs()
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+5", "enter")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter")
             assert "Resume queued job" in rendered(app)
             check_bar(app)
             await pilot.press("u", "u")
@@ -413,7 +422,7 @@ def test_resume_uses_durable_identity_and_displays_progress_after_reopen(
 
         reopened = LauncherApp(jobs, operations=jobs)
         async with reopened.run_test(size=size) as pilot:
-            await pilot.press("alt+5")
+            await select_workspace(pilot, reopened, Workspace.JOBS)
             await pilot.click("#shell-job")
             assert "running" in rendered(reopened)
             jobs.job = replace(
@@ -444,7 +453,8 @@ def test_cancel_confirms_exact_revision_and_keeps_uncertain_effects_visible() ->
         jobs = Jobs()
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "enter", "c")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "c")
             assert "job1" in rendered(app)
             assert app.focused is app.screen.query_one("#cancel-back")
             await pilot.press("enter")
@@ -480,7 +490,8 @@ def test_retry_failed_shows_only_backend_preview_without_admitting_any_work() ->
         )
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter")
             await pilot.click("#job-retry_failed")
             assert jobs.commands == [("retry_failed", "job1", 7)]
             assert "tag2" in rendered(app)
@@ -502,7 +513,8 @@ def test_resume_refuses_another_authority_or_ineligible_job(mismatch: str) -> No
             jobs.job = replace(jobs.job, actions=())
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter", "r", "u", "c")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "r", "u", "c")
             assert app.screen.id == "job"
             assert "Resume queued job" not in rendered(app)
             assert not jobs.commands
@@ -528,7 +540,8 @@ def test_resume_survives_refresh_resize_and_back_without_duplicate_command() -> 
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test() as pilot:
             try:
-                await pilot.press("alt+5", "enter")
+                await select_workspace(pilot, app, Workspace.JOBS)
+                await pilot.press("enter")
                 await pilot.click("#job-resume_queued")
                 assert await asyncio.to_thread(jobs.started.wait, 2)
                 await pilot.press("r", "u")

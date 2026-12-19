@@ -26,6 +26,7 @@ from tests.models.fixtures import gguf
 from tests.models.import_fixture import queue_import
 from tests.preparation.fixtures import Engine
 from tests.preparation.test_execution import admit, start
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import rendered
 
 
@@ -95,7 +96,7 @@ def test_tui_opens_offline_workspace_with_admitted_job(
         async with ui.run_test(size=(80, 24)) as pilot:
             await ui.workers.wait_for_complete()
             assert ui.tabs.active == Workspace.PROFILES
-            await pilot.press("alt+5")
+            await select_workspace(pilot, ui, Workspace.JOBS)
             await ui.workers.wait_for_complete()
             await pilot.pause()
             assert "queued" in rendered(ui)
@@ -130,7 +131,7 @@ def test_resume_runs_one_effect_when_cli_tui_and_delayed_worker_compete(
     async def recover(ui: LauncherApp) -> None:
         async with ui.run_test(size=(80, 24)) as pilot:
             await ui.workers.wait_for_complete()
-            await pilot.press("alt+5")
+            await select_workspace(pilot, ui, Workspace.JOBS)
             await ui.workers.wait_for_complete()
             await pilot.press("enter")
             await ui.workers.wait_for_complete()
@@ -315,7 +316,8 @@ def test_retry_failed_uses_only_failed_image_with_real_job_and_recalculated_cost
     async def retry() -> str:
         ui = LauncherApp(backend, operations=ops)
         async with ui.run_test(size=(120, 30)) as pilot:
-            await pilot.press("alt+5", "enter", "f")
+            await select_workspace(pilot, ui, Workspace.JOBS)
+            await pilot.press("enter", "f")
             await ui.workers.wait_for_complete()
             await pilot.pause()
             assert "Transfer: 0 B" in rendered(ui)
@@ -405,7 +407,7 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(tmp_path: Path)
         ui = LauncherApp(backend, operations=ops)
         async with ui.run_test(size=(80, 24)) as pilot:
             await ui.workers.wait_for_complete()
-            await pilot.press("alt+3")
+            await select_workspace(pilot, ui, Workspace.RUNTIMES)
             await ui.workers.wait_for_complete()
             await pilot.press("b")
             assert "Choose runtime release" in rendered(ui)

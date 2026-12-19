@@ -5,11 +5,12 @@ from threading import Event
 import pytest
 from textual.widgets import RichLog
 
-from llm_recipes.application.contracts import InstanceKey, Row
+from llm_recipes.application.contracts import InstanceKey, Row, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
 from tests.tui.instances.services import FIRST, SECOND, Services, service
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 
 
@@ -28,7 +29,8 @@ def test_logs_restore_exact_instance_after_back_when_inventory_reorders(
                 if len(app.screen_stack) == 1:
                     await pilot.click("#shell-logs")
             else:
-                await pilot.press("alt+4", "down", "enter")
+                await select_workspace(pilot, app, Workspace.INSTANCES)
+                await pilot.press("down", "enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
@@ -66,7 +68,7 @@ def test_logs_bound_tail_and_suspend_reads_when_paused_or_covered() -> None:
         services.history = ("old", *("x" * 2048 for _ in range(400)), "latest")
         app = LauncherApp(services, instances=services)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
             await pilot.click("#shell-logs")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -103,7 +105,8 @@ def test_logs_stop_reading_bound_service_when_inspection_loses_identity(change: 
         services = Services()
         app = LauncherApp(services, instances=services)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "enter")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("enter")
             before = services.readers.copy()
             if change == "denied":
                 services.failure = Problem(Reason.DENIED, "Docker unavailable")
@@ -140,7 +143,8 @@ def test_logs_refuse_dispatch_when_identity_is_short_or_inconsistent(bad: Row) -
         services.rows = (bad,)
         app = LauncherApp(services, instances=services)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "enter")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("enter")
 
             assert not services.readers
             assert app.screen.id != "logs"
@@ -165,7 +169,8 @@ def test_logs_discard_late_callback_when_reader_replaced() -> None:
         app = LauncherApp(services, instances=services)
         async with app.run_test() as pilot:
             try:
-                await pilot.press("alt+4", "enter")
+                await select_workspace(pilot, app, Workspace.INSTANCES)
+                await pilot.press("enter")
                 assert await asyncio.to_thread(started.wait, 2)
                 await pilot.press("escape", "down", "enter")
             finally:

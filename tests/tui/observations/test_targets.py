@@ -9,7 +9,7 @@ from textual.pilot import Pilot
 from textual.widgets import OptionList
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import GPU, DataOrigin
+from llm_recipes.application.contracts import GPU, DataOrigin, Workspace
 from llm_recipes.application.verification import Verifier
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
@@ -20,6 +20,7 @@ from tests.instances.test_lifecycle import prepared, start
 from tests.instances.test_prepare import selected
 from tests.instances.test_verification import API
 from tests.tui.instances.test_managed import settle
+from tests.tui.navigation import select_workspace
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 
@@ -239,7 +240,7 @@ def test_diagnostics_checks_selected_instance_without_inference_or_repair(tmp_pa
     async def exercise() -> None:
         async with app.run_test(size=(120, 30)) as pilot:
             await settle(pilot)
-            await pilot.press("alt+4")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
             await settle(pilot)
             text = await inspect_selected(app, pilot)
             assert f"Scope: instance {identity.key}" in text

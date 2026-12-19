@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import replace
 
 import pytest
+from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Collapsible, Input, Select
 
@@ -11,6 +12,7 @@ from llm_recipes.domain.contracts import Options, Problem, Reason
 from llm_recipes.domain.settings import resolve
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.settings.editor import SettingsEditor
+from tests.tui.navigation import focus_control, press_button
 from tests.tui.shell.test_shell import PRINCIPAL, Catalog, rendered
 from tests.tui.waits import wait_until
 
@@ -19,6 +21,33 @@ VISION = Setting("vision", "Vision", "bool", False, "Enable projector", ("prepar
 PROJECTOR = Setting(
     "projector", "Projector", "str", "", "Model path", ("prepare",), requires=(("vision", True),)
 )
+
+
+async def apply_draft(pilot: Pilot[None], editor: SettingsEditor) -> None:
+    await press_button(pilot, editor.query_one("#settings-apply", Button))
+
+
+def test_apply_requires_focused_button_when_draft_field_has_focus() -> None:
+    async def run() -> None:
+        results: list[Options | None] = []
+        editor = SettingsEditor((CONTEXT,), (), lambda _: None)
+        app = LauncherApp(Catalog())
+        async with app.run_test() as pilot:
+            await app.push_screen(editor, results.append)
+            field = editor.query_one(Input)
+            assert await pilot.click(field)
+            await pilot.press("ctrl+a", "ctrl+k", "1", "2")
+            assert field.value == "12"
+
+            await pilot.press("ctrl+enter")
+
+            assert app.screen is editor
+            assert app.focused is field
+            assert not results
+            await apply_draft(pilot, editor)
+            assert results == [(("context", 12),)]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
@@ -54,11 +83,15 @@ def test_apply_validates_whole_draft_before_returning_only_explicit_edits(
             await pilot.press("shift+tab", "shift+tab")
             assert isinstance(app.focused, Input)
             await pilot.press("r", "p", "m", "question_mark")
+            apply = editor.query_one("#settings-apply", Button)
+            await focus_control(pilot, apply)
             await pilot.resize_terminal(60, 20)
-            await pilot.press("ctrl+enter", "escape", "x")
+            assert app.screen.id == "guard"
+            await pilot.press("enter", "escape", "x")
             assert not results
             await pilot.resize_terminal(*size)
-            await pilot.press("ctrl+enter")
+            assert editor.focused is apply
+            await pilot.press("enter")
 
             assert results == [validated[-1]]
             assert dict(validated[-1]) == {
@@ -106,11 +139,11 @@ def test_apply_requires_release_increment_before_submitting_numeric_edits() -> N
             await app.push_screen(editor, results.append)
             await pilot.pause()
             app.screen.query_one(Input).value = "9"
-            await pilot.press("ctrl+enter")
+            await apply_draft(pilot, editor)
             assert "Multiple of 4" in rendered(app)
             assert not results
             app.screen.query_one(Input).value = "12"
-            await pilot.press("ctrl+enter")
+            await apply_draft(pilot, editor)
             assert results == [(("context", 12),)]
 
     asyncio.run(run())
@@ -126,7 +159,8 @@ def test_apply_rejects_invalid_number_and_confirms_discard_after_change() -> Non
             await app.push_screen(editor, results.append)
             await pilot.pause()
             await pilot.click(Input)
-            await pilot.press("end", "9", "ctrl+enter")
+            await pilot.press("end", "9")
+            await apply_draft(pilot, editor)
             assert "32" in rendered(app)
             assert not results
             assert not validated
@@ -152,7 +186,8 @@ def test_apply_preserves_exact_unsupported_values_with_advanced_fields() -> None
         results: list[Options | None] = []
         app = LauncherApp(Catalog())
         async with app.run_test() as pilot:
-            await app.push_screen(SettingsEditor(fields, draft, lambda _: None), results.append)
+            editor = SettingsEditor(fields, draft, lambda _: None)
+            await app.push_screen(editor, results.append)
             await pilot.pause()
             assert "Q2" in rendered(app)
             assert "Unsupported" in rendered(app)
@@ -161,7 +196,8 @@ def test_apply_preserves_exact_unsupported_values_with_advanced_fields() -> None
             await pilot.press("tab")
             assert app.focused is app.screen.query_one(Input)
             assert "Factor" in rendered(app)
-            await pilot.press("end", "5", "ctrl+enter")
+            await pilot.press("end", "5")
+            await apply_draft(pilot, editor)
 
             assert len(results) == 1
             assert results[0]
@@ -176,10 +212,12 @@ def test_apply_returns_typed_choice_when_labels_match() -> None:
         results: list[Options | None] = []
         app = LauncherApp(Catalog())
         async with app.run_test() as pilot:
-            await app.push_screen(SettingsEditor((field,), (), lambda _: None), results.append)
+            editor = SettingsEditor((field,), (), lambda _: None)
+            await app.push_screen(editor, results.append)
             await pilot.pause()
             await pilot.click(Select)
-            await pilot.press("down", "enter", "ctrl+enter")
+            await pilot.press("down", "enter")
+            await apply_draft(pilot, editor)
 
             assert results == [(("mode", "1"),)]
 
@@ -200,13 +238,14 @@ def test_apply_keeps_explicit_correction_after_disabling_prerequisite(
 
         app = LauncherApp(Catalog())
         async with app.run_test(size=size) as pilot:
-            await app.push_screen(SettingsEditor(fields, draft, validate), results.append)
+            editor = SettingsEditor(fields, draft, validate)
+            await app.push_screen(editor, results.append)
             await pilot.pause()
             await pilot.click(Input)
             await pilot.press("end", "backspace", "backspace", "backspace")
             await pilot.click(Checkbox)
             assert "Model path" not in rendered(app)
-            await pilot.press("ctrl+enter")
+            await apply_draft(pilot, editor)
 
             assert results == [(("vision", False), ("projector", ""))]
 
@@ -229,7 +268,7 @@ def test_apply_focuses_kept_child_after_disabling_prerequisite(size: tuple[int, 
             await app.push_screen(editor, results.append)
             await pilot.pause()
             assert await pilot.click(Checkbox)
-            await pilot.press("ctrl+enter")
+            await apply_draft(pilot, editor)
 
             assert not results
             assert app.focused is editor.query_one(Input)
@@ -271,7 +310,8 @@ def test_apply_keeps_invalid_child_editable_when_prerequisite_is_off(size: tuple
             assert "Maximum: 32" in rendered(app)
             assert "Requires Vision: Enabled" in rendered(app)
 
-            await pilot.press("end", "backspace", "backspace", "backspace", "8", "ctrl+enter")
+            await pilot.press("end", "backspace", "backspace", "backspace", "8")
+            await apply_draft(pilot, editor)
             assert results == [(("vision", False), ("context", 8))]
 
     asyncio.run(run())
@@ -305,7 +345,8 @@ def test_apply_resets_only_conflicting_tabbyapi_precision(
                 assert await pilot.click(Checkbox)
                 assert await pilot.click("#settings-apply")
             else:
-                await pilot.press("tab", "tab", "space", "ctrl+enter")
+                await pilot.press("tab", "tab", "space")
+                await apply_draft(pilot, editor)
 
             assert not results
             assert attempts == [
@@ -330,7 +371,8 @@ def test_apply_resets_only_conflicting_tabbyapi_precision(
                 assert await pilot.click(precision.query_one(".setting-reset"))
                 assert await pilot.click("#settings-apply")
             else:
-                await pilot.press("tab", "enter", "ctrl+enter")
+                await pilot.press("tab", "enter")
+                await apply_draft(pilot, editor)
             assert results == [
                 (("draft", False), ("draft_bits", 4), ("context", 8192), ("cache_bits", 6))
             ]
@@ -358,7 +400,7 @@ def test_back_discards_unresolved_dependent_edit_after_resize(
             await app.push_screen(editor, results.append)
             await pilot.pause()
             assert await pilot.click(Checkbox)
-            await pilot.press("ctrl+enter")
+            await apply_draft(pilot, editor)
             control = editor.query_one(Input)
             assert app.focused is control
             assert app.no_color
@@ -372,7 +414,7 @@ def test_back_discards_unresolved_dependent_edit_after_resize(
 
             for undersized in ((79, 24), (80, 23)):
                 await pilot.resize_terminal(*undersized)
-                await pilot.press("tab", "enter", "ctrl+enter", "escape")
+                await pilot.press("tab", "enter", "escape")
                 assert not results
                 await pilot.resize_terminal(*size)
                 assert app.focused is control
@@ -402,7 +444,7 @@ def test_apply_focuses_reset_when_retained_child_has_no_editable_control() -> No
         async with app.run_test(size=(80, 24)) as pilot:
             await app.push_screen(editor, results.append)
             await pilot.pause()
-            await pilot.press("ctrl+enter")
+            await apply_draft(pilot, editor)
 
             assert not results
             assert app.focused is editor.fields["context"].query_one(".setting-reset")
@@ -410,7 +452,8 @@ def test_apply_focuses_reset_when_retained_child_has_no_editable_control() -> No
             assert 'Unsupported / retained: "legacy"' in screen
             assert "Invalid setting type or choice" in screen
 
-            await pilot.press("enter", "ctrl+enter")
+            await pilot.press("enter")
+            await apply_draft(pilot, editor)
             assert results == [(("vision", False), ("context", 8))]
 
     asyncio.run(run())
@@ -431,7 +474,7 @@ def test_reset_leaves_override_unchanged_when_advanced_collapses_before_dispatch
             await app.push_screen(editor, results.append)
             await pilot.pause()
             assert await pilot.click(Checkbox)
-            await pilot.press("ctrl+enter")
+            await apply_draft(pilot, editor)
             await wait_until(pilot, lambda: "Reset this value" in rendered(app), "visible reset")
             advanced = editor.query_one(Collapsible)
             reset = editor.fields["projector"].query_one(".setting-reset", Button)
@@ -443,7 +486,7 @@ def test_reset_leaves_override_unchanged_when_advanced_collapses_before_dispatch
             assert "Reset this value" not in rendered(app)
             assert not results
             assert await pilot.click(Checkbox)
-            await pilot.press("ctrl+enter")
+            await apply_draft(pilot, editor)
             assert results == [draft]
 
     asyncio.run(run())

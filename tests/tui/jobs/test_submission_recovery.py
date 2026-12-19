@@ -4,12 +4,13 @@ from pathlib import Path
 import pytest
 from textual.widgets import Input, OptionList
 
-from llm_recipes.application.contracts import Job, Receipt
+from llm_recipes.application.contracts import Job, Receipt, Workspace
 from llm_recipes.application.jobs.recovery import Attempt
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.infrastructure.database.jobs import Jobs
 from llm_recipes.tui.app import LauncherApp
+from tests.tui.navigation import activate_action, select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, rendered
 
 
@@ -40,7 +41,7 @@ def test_jobs_recovers_original_submission_in_a_fresh_launcher(
         fresh = launcher(None, True, authority=authority)
         app = LauncherApp(fresh, operations=fresh.operations(), recovery=fresh.job_recovery())
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+5")
+            await select_workspace(pilot, app, Workspace.JOBS)
             await _settle(app)
             assert "Needs attention" in rendered(app)
             assert await pilot.click("#shell-job_attention")
@@ -99,7 +100,8 @@ def test_jobs_searches_retained_detail_beyond_the_default_list(
     async def journey() -> None:
         app = LauncherApp(backend, operations=backend.operations(), recovery=backend.job_recovery())
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+5", "ctrl+h")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await activate_action(pilot, app, "shell.job_history")
             assert await pilot.click("#job-search")
             await pilot.press(*"Older", "enter")
             await _settle(app)
@@ -129,7 +131,7 @@ def test_check_drops_the_receipt_when_another_process_replaces_the_selected_hand
     async def journey() -> None:
         app = LauncherApp(backend, operations=backend.operations(), recovery=recovery)
         async with app.run_test() as pilot:
-            await pilot.press("alt+5")
+            await select_workspace(pilot, app, Workspace.JOBS)
             await _settle(app)
             await pilot.click("#shell-job_attention")
             await _settle(app)
@@ -168,7 +170,7 @@ def test_attention_refreshes_while_a_job_is_claimed_without_losing_the_checked_h
     async def journey() -> None:
         app = LauncherApp(backend, operations=backend.operations(), recovery=recovery)
         async with app.run_test(size=(120, 30)) as pilot:
-            await pilot.press("alt+5")
+            await select_workspace(pilot, app, Workspace.JOBS)
             await _settle(app)
             assert await pilot.click("#shell-job_attention")
             await _settle(app)
@@ -203,7 +205,7 @@ def test_attention_shows_the_exact_selected_key_at_compact_width(tmp_path: Path)
     async def journey() -> None:
         app = LauncherApp(backend, operations=backend.operations(), recovery=recovery)
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5")
+            await select_workspace(pilot, app, Workspace.JOBS)
             await _settle(app)
             assert await pilot.click("#shell-job_attention")
             await _settle(app)
@@ -243,7 +245,8 @@ def test_abandon_requires_current_absence_when_receipt_read_fails(
         nonlocal available
         app = LauncherApp(backend, operations=backend.operations(), recovery=recovery)
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "ctrl+a", "ctrl+k", "ctrl+o")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("ctrl+a", "ctrl+k", "ctrl+o")
             menu = app.screen.query_one(OptionList)
             menu.highlighted = menu.get_option_index("shell.job_abandon")
             available = False
@@ -274,7 +277,8 @@ def test_lookup_does_not_substitute_a_job_for_an_unknown_submission_key(tmp_path
     async def journey() -> None:
         app = LauncherApp(backend, operations=backend.operations(), recovery=backend.job_recovery())
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "ctrl+l")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("ctrl+l")
             field = app.query_one("#job-search", Input)
             field.value = "foreign-key"
             await pilot.press("enter")

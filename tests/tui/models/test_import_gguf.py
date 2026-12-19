@@ -21,6 +21,7 @@ from llm_recipes.tui.navigation.registry import ACTIONS
 from llm_recipes.tui.workspaces.models.import_model import ImportModel
 from tests.models.fixtures import gguf, split_gguf
 from tests.tui.instances.test_managed import settle
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 
 
@@ -55,7 +56,8 @@ def test_import_model_displays_snapshot_modes_without_admitting_a_job(tmp_path: 
     async def exercise() -> None:
         async with ui.run_test(size=(160, 53)) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2", "alt+i")
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
             screen = ui.screen
             screen.query_one(Input).value = shlex.quote(str(snapshot))
             await pilot.press("enter")
@@ -102,7 +104,7 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             assert "Import Model" in check_bar(ui)
             if pointer:
@@ -203,13 +205,14 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
             assert ui.screen is screen
             assert len(backend.jobs.recent()) == 1
             assert path.exists() is (mode != "move")
-            await pilot.press("escape", "alt+5")
+            await pilot.press("escape")
+            await select_workspace(pilot, ui, Workspace.JOBS)
             await settle(pilot)
             assert ui.table.scope is Workspace.JOBS
             assert ui.table.selected
             assert ui.table.selected.key == job.id
             if mode == "copy":
-                await pilot.press("alt+2")
+                await select_workspace(pilot, ui, Workspace.MODELS)
                 await settle(pilot)
                 await pilot.press("f")
                 await settle(pilot)
@@ -232,7 +235,8 @@ def test_import_preserves_structured_paths_and_edited_name_when_mode_changes(
     async def exercise() -> None:
         async with ui.run_test(size=PRINCIPAL[1]) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2", "alt+i")
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
             screen = ui.screen
             assert isinstance(screen, ImportModel)
 
@@ -278,7 +282,7 @@ def test_import_gguf_disables_confirmation_when_the_paths_no_longer_match_review
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             assert await pilot.click("#shell-import_gguf")
             field = ui.screen.query_one(Input)
@@ -312,7 +316,7 @@ def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
@@ -375,7 +379,7 @@ def test_import_requires_explicit_replacement_when_selected_variant_changes(
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
@@ -453,7 +457,7 @@ def test_import_does_not_reuse_name_when_cleared_selection_changes_identity(
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
@@ -498,7 +502,7 @@ def test_import_inspects_new_path_when_edit_is_covered_by_help(
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
@@ -539,7 +543,7 @@ def test_import_gguf_refuses_approval_when_a_reviewed_explicit_shard_changes(
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
@@ -585,7 +589,7 @@ def test_import_gguf_recovers_a_lost_receipt_without_submitting_again(
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             ui.screen.query_one(Input).value = str(path)
@@ -660,7 +664,7 @@ def test_recovery_preserves_the_open_import_draft_after_another_client_abandons(
 
     async def exercise() -> None:
         async with ui.run_test(size=(120, 30)) as pilot:
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
@@ -730,7 +734,7 @@ def test_import_gguf_does_not_approve_move_from_an_overlay(
     async def exercise() -> None:
         async with ui.run_test(size=PRINCIPAL[1]) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
@@ -779,7 +783,7 @@ def test_import_gguf_presents_the_original_job_when_reopened_during_approval(
     async def exercise() -> None:
         async with ui.run_test(size=PRINCIPAL[0]) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             original = ui.screen
@@ -828,7 +832,8 @@ def test_quit_refuses_exit_while_import_admission_is_in_flight(
     async def exercise() -> None:
         async with ui.run_test(size=PRINCIPAL[0]) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2", "alt+i")
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
             ui.screen.query_one(Input).value = str(path)
             await wait_for_text(pilot, "Review import")
             try:
@@ -863,7 +868,7 @@ def test_import_gguf_shows_the_original_disposition_when_finished_job_history_is
     async def exercise() -> None:
         async with ui.run_test(size=PRINCIPAL[0]) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             screen = ui.screen
@@ -909,7 +914,7 @@ def test_import_gguf_admits_a_new_job_after_cleared_cancellation(tmp_path: Path)
     async def exercise() -> None:
         async with ui.run_test(size=PRINCIPAL[0]) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             await pilot.press("alt+i")
             ui.screen.query_one(Input).value = str(path)

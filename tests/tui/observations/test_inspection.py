@@ -10,6 +10,7 @@ from textual.widgets import OptionList
 from llm_recipes.application.contracts import Finding, Row, Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
+from tests.tui.navigation import focus_control, select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, Catalog, check_bar, rendered
 
 
@@ -51,7 +52,8 @@ def test_diagnostics_shows_scoped_evidence_without_repair_when_offline(
         checks = Checks()
         app = LauncherApp(checks)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+2", "down", "ctrl+o")
+            await select_workspace(pilot, app, Workspace.MODELS)
+            await pilot.press("down", "ctrl+o")
             assert not checks.inspections
             choices = app.screen.query_one(OptionList)
             choices.highlighted = choices.get_option_index("shell.diagnostics")
@@ -152,11 +154,11 @@ def test_refresh_coalesces_manual_reads_and_discards_hidden_results_during_navig
         app = LauncherApp(catalog)
         async with app.run_test() as pilot:
             try:
-                await pilot.press("alt+4")
+                assert await pilot.click(app.tabs.get_tab(Workspace.INSTANCES))
                 assert await asyncio.to_thread(catalog.started.wait, 2)
                 await pilot.press("r", "r", "r", "r")
                 assert catalog.calls.count(Workspace.INSTANCES) == 2
-                await pilot.press("alt+1")
+                assert await pilot.click(app.tabs.get_tab(Workspace.PROFILES))
                 await pilot.pause()
                 assert catalog.calls.count(Workspace.PROFILES) == 1
             finally:
@@ -165,6 +167,7 @@ def test_refresh_coalesces_manual_reads_and_discards_hidden_results_during_navig
             await pilot.pause()
             assert catalog.calls.count(Workspace.PROFILES) == 2
             assert app.tables[Workspace.INSTANCES].snapshot is None
+            await focus_control(pilot, app.table)
             assert app.focused is app.table
 
     asyncio.run(run())
@@ -177,11 +180,12 @@ def test_poll_refreshes_only_visible_active_inventory_until_terminal() -> None:
         async with app.run_test() as pilot:
             await pilot.pause()
             app.poll()
-            await pilot.press("alt+4")
+            assert await pilot.click(app.tabs.get_tab(Workspace.INSTANCES))
             app.poll()
             await app.workers.wait_for_complete()
             assert catalog.calls == [Workspace.PROFILES] + [Workspace.INSTANCES] * 2
-            await pilot.press("alt+5", "question_mark")
+            assert await pilot.click(app.tabs.get_tab(Workspace.JOBS))
+            await pilot.press("question_mark")
             app.poll()
             await pilot.press("escape")
             catalog.rows = (Row("a", "2", "Done", "succeeded"),)

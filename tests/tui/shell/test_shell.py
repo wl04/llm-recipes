@@ -13,6 +13,7 @@ from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.navigation.registry import Placement, lookup
 from tests.contracts.test_interfaces import Inventory
+from tests.tui.navigation import select_workspace
 
 PRINCIPAL = [(120, 30), (80, 24)]
 BREAKPOINTS = [(160, 45)]
@@ -207,7 +208,8 @@ def test_details_restore_exact_key_or_show_loss_when_observation_changes(
             assert catalog.calls == before
             catalog.rows = tuple(reversed(catalog.rows))
             await pilot.click("#details-back")
-            await pilot.press("alt+3", "alt+1")
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await select_workspace(pilot, app, Workspace.PROFILES)
             await pilot.click("#shell-details")
             assert "exact" in rendered(app)
             catalog.store = "replacement"
@@ -233,7 +235,9 @@ def test_filter_restores_exact_selection_after_clearing_an_empty_match(
             await pilot.press("down", "/", "z", "enter")
             assert app.table.selected is None
             assert "No matches" in check_bar(app)
-            await pilot.press("enter", "alt+2", "alt+1")
+            await pilot.press("enter")
+            await select_workspace(pilot, app, Workspace.MODELS)
+            await select_workspace(pilot, app, Workspace.PROFILES)
             assert "No matches" in rendered(app)
 
             await pilot.press("/", "x", "escape")

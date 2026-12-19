@@ -17,6 +17,7 @@ from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_providers import release
 from tests.tui.instances.test_managed import settle
+from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import select, ui
 from tests.tui.waits import wait_for_profile
 
@@ -283,7 +284,7 @@ def test_compare_refuses_ranking_after_selected_gpu_is_replaced(
             assert editor.query_one("#editor-save").display
 
             current = replace(current, unique_id=113)
-            await pilot.press("f11")
+            await activate_action(pilot, app, "editor.rank")
             await settle(pilot)
 
             assert app.screen.id == "editor"
@@ -293,7 +294,7 @@ def test_compare_refuses_ranking_after_selected_gpu_is_replaced(
             await settle(pilot)
             await pilot.press("end", "enter")
             await settle(pilot)
-            await pilot.press("f11")
+            await activate_action(pilot, app, "editor.rank")
             await settle(pilot)
             assert app.screen.id == "picker"
 
