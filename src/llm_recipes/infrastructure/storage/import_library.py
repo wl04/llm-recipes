@@ -45,6 +45,11 @@ def _directory(path: Path) -> os.stat_result:
     return info
 
 
+def _available_bytes(path: Path) -> int:
+    space = os.statvfs(path)
+    return space.f_bavail * space.f_frsize
+
+
 def _present(path: Path) -> bool:
     try:
         path.lstat()
@@ -118,6 +123,12 @@ class ImportLibrary:
             raise Problem(Reason.INVALID, "Import destination leaves the local model library")
         _directory(self.root.parent)
 
+    def available_bytes(self, directory: Path) -> int:
+        self._scope(directory)
+        base = self.root if _present(self.root) else self.root.parent
+        _directory(base)
+        return _available_bytes(base)
+
     def preview(self, directory: Path, sources: tuple[Path, ...], mode: str, size: int) -> None:
         self._scope(directory)
         data = self.root.parent
@@ -136,10 +147,8 @@ class ImportLibrary:
                         Reason.BLOCKED,
                         "Source and library are on different filesystems; use Copy or Symlink",
                     )
-        if size:
-            space = os.statvfs(base)
-            if size > space.f_bavail * space.f_frsize:
-                raise Problem(Reason.BLOCKED, "Not enough space for the model copy")
+        if size and size > _available_bytes(base):
+            raise Problem(Reason.BLOCKED, "Not enough space for the model copy")
 
     def _source_guard(self, path: Path, identity: Stamp) -> None:
         if self.registered(path, identity):

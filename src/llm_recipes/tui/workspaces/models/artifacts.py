@@ -11,7 +11,13 @@ from textual.widgets import Static
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.application.models.registration import Models
-from llm_recipes.application.models.workspace import RegisteredVariant, Registration, registration
+from llm_recipes.application.models.workspace import (
+    ImportedVariant,
+    RegisteredVariant,
+    Registration,
+    registration,
+)
+from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import Dialog
@@ -74,14 +80,14 @@ class Artifacts(Inspection[Registration]):
         commands: JobCommands,
         models: Models,
         snapshot: Snapshot,
-        row: Row,
+        row: Row | ImportedVariant,
         editor: Callable[[str], Dialog],
     ) -> None:
         super().__init__(
             "artifacts",
             reads,
             snapshot.offline,
-            partial(registration, models, row.key),
+            self.inspect,
             self.show_model,
         )
         self.commands = commands
@@ -91,7 +97,19 @@ class Artifacts(Inspection[Registration]):
         self.editor = editor
         self.model: Registration | None = None
         self.selected: Target | None = None
+        if isinstance(row, ImportedVariant):
+            self.selected = Target(row.store, row.variant.id, row.variant.fingerprint)
         self.viewport = VerticalScroll(self.body)
+
+    def inspect(self, *, verify: bool = False) -> Registration:
+        row = self.row
+        if isinstance(row, Row):
+            return registration(self.models, row.key, verify=verify)
+        if row.store != self.models.store or self.models.catalog.get(row.model.id) != row.model:
+            raise Problem(
+                Reason.CHANGED, "Imported model changed. Refresh the import.", row.model.id
+            )
+        return registration(self.models, row.model.id, verify=verify)
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
@@ -104,10 +122,12 @@ class Artifacts(Inspection[Registration]):
             return
         if (
             self.snapshot.store != self.models.store
-            or self.snapshot.scope != Workspace.MODELS
             or not self.snapshot.fresh
             or self.snapshot.problem
-            or self.row not in self.snapshot.rows
+            or (
+                isinstance(self.row, Row)
+                and (self.snapshot.scope != Workspace.MODELS or self.row not in self.snapshot.rows)
+            )
         ):
             self.present("Return to Models and refresh.", "Registration unavailable", "failed")
             return
@@ -122,7 +142,8 @@ class Artifacts(Inspection[Registration]):
             record = model.variants[0].record
             self.selected = Target(self.models.store, record.id, record.fingerprint)
         unit = "variant" if count == 1 else "variants"
-        lines = [f"{self.row.label} / {count} {unit} / complete at registration"]
+        label = self.row.label if isinstance(self.row, Row) else self.row.model.label
+        lines = [f"{label} / {count} {unit} / complete at registration"]
         local_import = not model.pins
         message, tone = "Not verified / Verify files to check the current bytes", "normal"
         if model.failure:
@@ -183,7 +204,7 @@ class Artifacts(Inspection[Registration]):
             )
         elif item.id == "artifacts.check":
             self.present("Checking files…", "Verifying this model…")
-            query = partial(registration, self.models, self.row.key, verify=True)
+            query = partial(self.inspect, verify=True)
             self.reads.start(query, self.receive, manual=True)
         elif item.id == "artifacts.repair":
             discover = Discover(self.reads, self.commands, self.models, self.snapshot)

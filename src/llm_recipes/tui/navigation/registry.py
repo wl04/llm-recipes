@@ -150,6 +150,8 @@ class Action:
             return False
         if self.command == "authenticate" and not current.interactive:
             return False
+        if self.context == "import mode" and "choose_mode" not in current.actions:
+            return False
         if (
             self.context
             in (
@@ -380,6 +382,13 @@ def _job_mode(
     )
 
 
+IMPORT_MODES = (
+    ("move", "Move"),
+    ("copy", "Copy"),
+    ("symlink", "Symlink"),
+    ("hard-link", "Hard link"),
+)
+
 WORKSPACE_ACTIONS = (
     _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, placement=Placement.PRIMARY),
     _entry("edit", "Edit…", "u", "editor", Workspace.PROFILES, row=True),
@@ -433,17 +442,32 @@ WORKSPACE_ACTIONS = (
     _form("editor", "reset", "Reset options…", ""),
     _form("editor", "import_gguf", "Import Model", "alt+i", "import_gguf"),
     _form("editor", "install", "Install runtime…", "ctrl+t", "bundle"),
+    *(_import_mode(key, label) for key, label in IMPORT_MODES),
     *(
-        _import_mode(key, label)
-        for key, label in (
-            ("move", "Move"),
-            ("copy", "Copy"),
-            ("symlink", "Symlink"),
-            ("hard-link", "Hard link"),
+        _form(
+            "import_gguf",
+            f"{verb}_{key.replace('-', '_')}",
+            f"{verb.title()} {label.lower()}",
+            "",
+            primary=verb == "review" or key != "move",
         )
+        for verb in ("review", "approve")
+        for key, label in IMPORT_MODES
     ),
-    _form("import_gguf", "approve", "Approve import", "ctrl+s", primary=True),
-    _form("import_gguf", "job", "View job", "j", "job", primary=True),
+    _form("import_gguf", "details", "Details", "s", "details"),
+    _form("import_gguf", "model", "View model", "v", "artifacts", primary=True),
+    Action(
+        "import_gguf.use_model",
+        "import_gguf",
+        "Use this model",
+        "",
+        Placement.PRIMARY,
+        "form",
+        destination="editor",
+        returns="resume draft",
+        recovery="Check selection",
+    ),
+    _form("import_gguf", "job", "View job", "j", "job"),
     _form("import_gguf", "check", "Check submission", "ctrl+k", primary=True),
     _form("discover", "scan", "Inspect", "ctrl+s", primary=True),
     _form("discover", "download", "Review download…", "ctrl+d", "review"),
@@ -831,10 +855,11 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
         for source in _sources(item)
     ]
     result = set(routes)
+    resumed = {item.id for item in actions if item.returns == "resume draft"}
     for item in actions:
         if item.command and item.returns == "origin":
-            for origin, _, view in routes:
-                if view != item.owner:
+            for origin, route, view in routes:
+                if view != item.owner or route in resumed:
                     continue
                 result.add((view, item.id, origin))
     for view in ("storage", *ROOTS, *DIALOGS):

@@ -7,9 +7,11 @@ from dataclasses import asdict, dataclass, replace
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widget import Widget
 from textual.widgets import Input, Static
 
 from llm_recipes.application.contracts import GPU, Row, Setting, Snapshot, Workspace
+from llm_recipes.application.models.workspace import ImportedVariant
 from llm_recipes.application.profiles import Draft, Profile
 from llm_recipes.application.profiles.portable import Imported, parse_portable
 from llm_recipes.application.profiles.ranking import compare
@@ -23,6 +25,7 @@ from llm_recipes.tui.navigation.registry import Action, lookup
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.settings.editor import SettingsEditor
+from llm_recipes.tui.workspaces.models.import_model import ImportChoice
 
 from .presentation import estimate
 
@@ -88,6 +91,8 @@ class Editor(Inspection[Choices]):
         self.initial = ""
         self.confirming = ""
         self.saved: Profile | Problem | None = None
+        self.import_return: tuple[ImportedVariant, str] | None = None
+        self.registration_focus: Widget | None = None
         if imported:
             portable = parse_portable(imported.requirements.encode())
             self.name_input.value = portable.name
@@ -162,7 +167,32 @@ class Editor(Inspection[Choices]):
         self.present("Checking selected references…", "Reading catalog…")
         super().reload(manual=manual)
 
+    def receive(self, result: Choices | Problem) -> None:
+        if self.active and isinstance(result, Problem):
+            self.import_return = None
+        super().receive(result)
+
     def populate(self, choices: Choices) -> None:
+        returned, self.import_return = self.import_return, None
+        if returned:
+            imported, draft_fingerprint = returned
+            if (
+                draft_fingerprint == self.fingerprint()
+                and imported.store == self.snapshot.store
+                and any(
+                    (row.key, row.revision) == (imported.variant.id, str(imported.variant.revision))
+                    for row in choices.rows["model"]
+                )
+            ):
+                self.selected["model"] = imported.variant.id
+            else:
+                choices = replace(
+                    choices,
+                    warnings=(
+                        *choices.warnings,
+                        "Imported variant or draft changed. Choose again.",
+                    ),
+                )
         self.catalog = choices
         if not self.initial:
             self.previous = choices.profile
@@ -184,6 +214,9 @@ class Editor(Inspection[Choices]):
         self.context_input.placeholder = self.default_context()
         self.resources.update(Text(self.selection_text(choices)))
         self.recalculate()
+        focus, self.registration_focus = self.registration_focus, None
+        if focus and focus.is_mounted and focus.display and not focus.disabled:
+            self.set_focus(focus, scroll_visible=False)
 
     def default_context(self) -> str:
         for setting in self.catalog.fields if self.catalog else ():
@@ -477,7 +510,17 @@ class Editor(Inspection[Choices]):
             self.recalculate()
         elif action in ("import_gguf", "install") and self.register:
             self.reads.stop()
-            self.app.push_screen(self.register(action), self.restore)
+            focus, draft_fingerprint = self.focused, self.fingerprint()
+
+            def returned(result: Result | None) -> None:
+                if not self.active:
+                    return
+                if isinstance(result, ImportChoice) and action == "import_gguf":
+                    self.import_return = (result.imported, draft_fingerprint)
+                self.registration_focus = focus
+                self.reload()
+
+            self.app.push_screen(self.register(action), returned)
         elif action == "save" and self.projection:
             try:
                 draft = self.draft()

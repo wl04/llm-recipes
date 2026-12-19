@@ -178,6 +178,8 @@ def test_generate_detects_stale_navigation_without_rewriting_it(tmp_path: Path) 
     )
     for source, action, destination in edges():
         assert f"| {source} | {action} | {destination} |" in text
+    assert "| import_gguf | import_gguf.use_model | editor |" in text
+    assert "| editor | editor.back | import_gguf |" not in text
     graph.write_text("stale")
 
     result = subprocess.run([*command, "--check"], cwd=tmp_path, timeout=10, check=False)

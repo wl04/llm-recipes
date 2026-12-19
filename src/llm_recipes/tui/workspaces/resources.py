@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from llm_recipes.application.contracts import Snapshot, Workspace
+from llm_recipes.application.models.workspace import ImportedVariant
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
@@ -72,11 +73,54 @@ class Resources:
             )
         )
 
-    def register(self, snapshot: Snapshot, action: str) -> Dialog:
+    def release_picker(self, snapshot: Snapshot, current: str) -> ReleasePicker:
+        return build_picker(
+            self.reads,
+            self.commands,
+            self.runtimes,
+            snapshot,
+            selected=Target(snapshot.store, current, "") if current else None,
+            for_profile=True,
+        )
+
+    def editor(
+        self, snapshot: Snapshot, variant: str = "", *, target: Target | None = None
+    ) -> Editor:
+        return Editor(
+            self.reads,
+            self.profiles,
+            snapshot,
+            target=target,
+            variant=variant,
+            register=lambda action: self.register(snapshot, action, for_profile=True),
+            pick_release=lambda current: self.release_picker(snapshot, current),
+        )
+
+    def register(self, snapshot: Snapshot, action: str, *, for_profile: bool = False) -> Dialog:
         if action == "install":
             return RegisterBundle(self.reads, self.commands, self.runtimes, snapshot)
         if action == "import_gguf":
-            return ImportModel(self.reads, self.commands, self.profiles.materials.models, snapshot)
+            materials = self.profiles.materials
+
+            def details(imported: ImportedVariant) -> Dialog:
+                return Artifacts(
+                    self.reads,
+                    self.commands,
+                    materials.models,
+                    snapshot,
+                    imported,
+                    lambda variant: self.editor(snapshot, variant),
+                )
+
+            return ImportModel(
+                self.reads,
+                self.commands,
+                materials.models,
+                snapshot,
+                available_bytes=materials.imports.available_bytes if materials.imports else None,
+                model_details=details,
+                for_profile=for_profile,
+            )
         return Discover(self.reads, self.commands, self.profiles.materials.models, snapshot)
 
     def dialog(
@@ -95,26 +139,8 @@ class Resources:
         if key == "manage" and self.cleanup:
             return Manage(self.reads, self.commands, self.cleanup, snapshot)
 
-        def pick_release(current: str) -> ReleasePicker:
-            return build_picker(
-                self.reads,
-                self.commands,
-                self.runtimes,
-                snapshot,
-                selected=Target(snapshot.store, current, "") if current else None,
-                for_profile=True,
-            )
-
         def editor(variant: str = "") -> Dialog:
-            return Editor(
-                self.reads,
-                self.profiles,
-                snapshot,
-                target=table.target if key == "edit" else None,
-                variant=variant,
-                register=lambda action: self.register(snapshot, action),
-                pick_release=pick_release,
-            )
+            return self.editor(snapshot, variant, target=table.target if key == "edit" else None)
 
         documents = {"import": ImportProfile, "duplicate": Duplicate, "remove": Remove}
         if key in documents:
@@ -124,8 +150,8 @@ class Resources:
                 snapshot,
                 key,
                 row if item.requires_row else None,
-                lambda action: self.register(snapshot, action),
-                pick_release,
+                lambda action: self.register(snapshot, action, for_profile=True),
+                lambda current: self.release_picker(snapshot, current),
             )
         if key == "export" and row:
             return Export(self.reads, self.profiles, snapshot, row)
