@@ -119,6 +119,8 @@ class Dialog(ModalScreen[Result]):
             if self.view in ("more", "help"):
                 if self.view == "help":
                     yield Static("Read-only shortcuts. ^ means Ctrl. Arrows: browse   Esc: Back")
+                    if self.text:
+                        yield self.body
                 yield self.menu
             else:
                 with VerticalScroll():

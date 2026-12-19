@@ -38,6 +38,7 @@ def test_help_leaves_commands_inert_and_restores_pointer_focus(size: tuple[int, 
             await pilot.click("#shell-help")
             assert app.screen.id == "help"
             assert "Details" in check_bar(app)
+            assert "On the tab strip, press Left or Right to switch workspaces." in rendered(app)
             previous = len(catalog.calls)
             menu = app.screen.query_one(OptionList)
 
