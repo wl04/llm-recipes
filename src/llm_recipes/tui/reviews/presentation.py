@@ -56,6 +56,12 @@ def summary(review: Review, retry: bool) -> str:
         )
     elif review.operation == "runtimes.build":
         identity = _unpack("identity", facts.get("identity"))
+        if isinstance(identity, dict):
+            engine = _unpack("identity", identity.get("engine"))
+            if isinstance(engine, dict):
+                lines.append(
+                    plain(f"Docker: {engine.get('daemon')} / access: {engine.get('route')}")
+                )
         if isinstance(identity, dict) and isinstance(mode := identity.get("build_mode"), str):
             lines.append(plain(mode))
             resources = _unpack("resources", facts.get("resources"))

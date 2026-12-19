@@ -118,6 +118,7 @@ flowchart LR
     v_results -->|"More…"| v_more
     v_results -->|"Choose report…"| v_picker
     v_review -->|"Help"| v_help
+    v_review -->|"View installation"| v_details
     v_review -->|"View job"| v_job
     v_review -->|"More…"| v_more
     v_models -->|"Download…"| v_discover
@@ -145,6 +146,7 @@ flowchart LR
     v_instances -->|"Monitor…"| v_monitor
     v_shell -->|"More…"| v_more
     v_profiles -->|"New profile…"| v_editor
+    v_profiles -->|"Packaged runtimes"| v_picker
     v_profiles -->|"View job"| v_job
     v_profiles -->|"Prepare…"| v_review
     v_shell -->|"Profiles"| v_profiles
@@ -209,6 +211,7 @@ flowchart LR
 | details | details.back | jobs |
 | details | details.back | models |
 | details | details.back | profiles |
+| details | details.back | review |
 | details | details.back | runtimes |
 | details | resize | guard |
 | diagnostics | diagnostics.back | instances |
@@ -450,6 +453,7 @@ flowchart LR
 | picker | picker.back | artifacts |
 | picker | picker.back | editor |
 | picker | picker.back | endpoints |
+| picker | picker.back | profiles |
 | picker | picker.back | results |
 | picker | picker.back | runtimes |
 | picker | picker.back | versions |
@@ -477,6 +481,7 @@ flowchart LR
 | profiles | shell.models | models |
 | profiles | shell.more | more |
 | profiles | shell.new | editor |
+| profiles | shell.packaged | picker |
 | profiles | shell.preparation | job |
 | profiles | shell.prepare | review |
 | profiles | shell.profiles | profiles |
@@ -521,10 +526,11 @@ flowchart LR
 | review | review.back | instances |
 | review | review.back | job |
 | review | review.back | manage |
+| review | review.back | picker |
 | review | review.back | profiles |
-| review | review.back | runtimes |
 | review | review.back | versions |
 | review | review.help | help |
+| review | review.installation | details |
 | review | review.job | job |
 | review | review.more | more |
 | runtimes | resize | guard |

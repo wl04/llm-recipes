@@ -60,6 +60,7 @@ class Editor(Inspection[Choices]):
         variant: str = "",
         imported: Imported | None = None,
         register: Callable[[str], Dialog] | None = None,
+        pick_release: Callable[[str], ResourcePicker] | None = None,
     ) -> None:
         super().__init__("editor", reads, snapshot.offline, self.load, self.populate)
         self.service = service
@@ -67,6 +68,7 @@ class Editor(Inspection[Choices]):
         self.target = target
         self.imported = imported
         self.register = register
+        self.pick_release = pick_release
         self.previous: Profile | None = None
         self.catalog: Choices | None = None
         self.cached: Evidence | None = None
@@ -354,6 +356,17 @@ class Editor(Inspection[Choices]):
         self.reads.start(self.service.device_choices, observed)
 
     def pick(self, key: str, catalog: Choices, devices: tuple[tuple[Row, GPU], ...] = ()) -> None:
+        if key == "release" and self.pick_release:
+            picker = self.pick_release(self.selected.get("release", ""))
+
+            def use_release(value: Target | None) -> None:
+                if value and value.store == self.snapshot.store:
+                    self.selected["release"] = value.key
+                    self.reload()
+
+            self.reads.stop()
+            self.app.push_screen(picker, use_release)
+            return
         rows = catalog.rows.get(key, catalog.rows["model"])
         scope = Workspace.RUNTIMES if key == "release" else Workspace.MODELS
         current = self.selected.get(key)

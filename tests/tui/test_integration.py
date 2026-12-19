@@ -14,7 +14,7 @@ from llm_recipes.application.contracts import JobState, Receipt, Request, Worksp
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.cli import main
-from llm_recipes.domain.contracts import Problem, Reason, Review, Step, canonical
+from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.infrastructure.database.catalog import Catalog
 from llm_recipes.infrastructure.detached import Detached
 from llm_recipes.tui.app import LauncherApp
@@ -22,6 +22,7 @@ from llm_recipes.tui.navigation.registry import ACTIONS, edges
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.storage import StorageApp
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
+from tests.instances.external import External, Hardware
 from tests.models.fixtures import gguf
 from tests.models.import_fixture import queue_import
 from tests.preparation.fixtures import Engine
@@ -376,43 +377,29 @@ def test_prepare_requires_changed_review_when_feature_is_disabled_before_approva
     assert not engine.attempts
 
 
-def test_build_reviews_only_the_chosen_release_without_a_profile(tmp_path: Path) -> None:
-    engine = Engine()
-    backend = start(tmp_path, engine)
-    store = backend.store.identity()
-    family = Resource("family", Kind.RUNTIME, "CPU fixture", "{}")
-    inputs = (("family", family.id),)
-
-    def release(key: str, label: str, sha: str) -> Resource:
-        payload = canonical(
-            {
-                "release": label,
-                "sha256": sha * 64,
-                "family": family.label,
-                "platform": "linux/amd64",
-                "architecture": "fixture",
-                "features": [],
-                "compatibility": "fixture",
-            }
-        )
-        return Resource(key, Kind.RELEASE, label, payload, inputs)
-
-    Catalog(backend.store, store).publish(
-        (family, release("another", "Alternative", "a"), release("release", "Selected", "b"))
+@pytest.mark.parametrize(("family", "index"), [("strata", 1), ("tabbyapi", 2)])
+def test_build_reviews_only_the_chosen_release_without_a_profile(
+    tmp_path: Path, family: str, index: int
+) -> None:
+    engine = External(base=True)
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=engine
     )
+    backend.store.initialize()
+    service = backend.runtimes()
+    chosen = next(r for r in service.releases() if r.runtime.family == family)
     scheduled: list[str] = []
     ops = backend.operations(spawn=lambda key, _: scheduled.append(key))
-    preview = ops.preview(Request("runtimes.build", "release"), backend.observe(Workspace.RUNTIMES))
+    preview = ops.preview(Request("runtimes.build", chosen.id), backend.observe(Workspace.RUNTIMES))
 
     async def build() -> None:
-        ui = LauncherApp(backend, operations=ops)
+        ui = LauncherApp(backend, operations=ops, profiles=backend.editor(), runtimes=service)
         async with ui.run_test(size=(80, 24)) as pilot:
             await ui.workers.wait_for_complete()
-            await select_workspace(pilot, ui, Workspace.RUNTIMES)
+            await pilot.press("enter")
             await ui.workers.wait_for_complete()
-            await pilot.press("b")
             assert "Choose runtime release" in rendered(ui)
-            await pilot.press("down", "enter")
+            await pilot.press(*(["down"] * index), "enter")
             await ui.workers.wait_for_complete()
             await pilot.pause()
             screen = ui.screen
@@ -426,16 +413,17 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(tmp_path: Path)
             await pilot.click("#review-build", times=2)
             await ui.workers.wait_for_complete()
             await pilot.press("escape")
-            await ui.workers.wait_for_complete()
-            assert ui.table.scope == Workspace.RUNTIMES
-            assert ui.table.selected is not None
-            assert ui.table.selected.key == family.id
+            assert ui.screen.id == "picker"
+            await pilot.press("escape")
+            assert ui.table.scope == Workspace.PROFILES
+            assert ui.focused is ui.table
 
     asyncio.run(build())
 
     (key,) = scheduled
     assert backend.run_worker(key, 1).state == JobState.SUCCEEDED
-    assert [work.step.kind for work in engine.attempts] == ["build-image"]
+    assert engine.effects == ["build"]
+    assert ("profiles", "shell.packaged", "picker") in edges()
     assert ("runtimes", "shell.build", "picker") in edges()
     assert ("picker", "picker.choose", "review") in edges()
-    assert ("review", "review.back", "runtimes") in edges()
+    assert ("review", "review.back", "picker") in edges()

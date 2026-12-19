@@ -142,7 +142,7 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize(
     ("index", "destination"),
-    [(0, "runtimes"), (1, "import_gguf"), (2, "editor"), (3, "portable")],
+    [(0, "picker"), (1, "import_gguf"), (2, "editor"), (3, "portable")],
 )
 def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
     tmp_path: Path, pointer: bool, size: tuple[int, int], index: int, destination: str
@@ -167,15 +167,11 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
                 await pilot.press(*(["down"] * index), "enter")
             await settle(pilot)
 
-            if destination == "runtimes":
-                assert app.tabs.active == Workspace.RUNTIMES
-                assert len(app.screen_stack) == 1
-            else:
-                assert app.screen.id == destination
-                await pilot.press("escape")
-                await settle(pilot)
-                assert app.tabs.active == Workspace.PROFILES
-                assert app.focused is app.query_one("#first-use")
+            assert app.screen.id == destination
+            await pilot.press("escape")
+            await settle(pilot)
+            assert app.tabs.active == Workspace.PROFILES
+            assert app.focused is app.query_one("#first-use")
 
     asyncio.run(exercise())
     assert not run.effects

@@ -23,6 +23,7 @@ from llm_recipes.tui.workspaces.profiles.export import Export
 from llm_recipes.tui.workspaces.profiles.launch import start
 from llm_recipes.tui.workspaces.results import Results
 from llm_recipes.tui.workspaces.runtimes import RegisterBundle, Versions
+from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker, build_picker
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,7 @@ class Resources:
             action.id.removeprefix("shell.")
             for action in WORKSPACE_ACTIONS
             if table.scope in action.scopes
+            and (action.id != "shell.packaged" or starting)
             and not (
                 action.id == "shell.import_gguf"
                 and table.scope == Workspace.PROFILES
@@ -93,6 +95,16 @@ class Resources:
         if key == "manage" and self.cleanup:
             return Manage(self.reads, self.commands, self.cleanup, snapshot)
 
+        def pick_release(current: str) -> ReleasePicker:
+            return build_picker(
+                self.reads,
+                self.commands,
+                self.runtimes,
+                snapshot,
+                selected=Target(snapshot.store, current, "") if current else None,
+                for_profile=True,
+            )
+
         def editor(variant: str = "") -> Dialog:
             return Editor(
                 self.reads,
@@ -101,6 +113,7 @@ class Resources:
                 target=table.target if key == "edit" else None,
                 variant=variant,
                 register=lambda action: self.register(snapshot, action),
+                pick_release=pick_release,
             )
 
         documents = {"import": ImportProfile, "duplicate": Duplicate, "remove": Remove}
@@ -112,6 +125,7 @@ class Resources:
                 key,
                 row if item.requires_row else None,
                 lambda action: self.register(snapshot, action),
+                pick_release,
             )
         if key == "export" and row:
             return Export(self.reads, self.profiles, snapshot, row)

@@ -1,6 +1,5 @@
 """Inspect one family and hand an explicit runtime selection to shared review."""
 
-from dataclasses import replace
 from functools import partial
 
 from rich.text import Text
@@ -8,7 +7,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Static
 
-from llm_recipes.application.contracts import Row, Snapshot, Workspace
+from llm_recipes.application.contracts import Row, Snapshot
 from llm_recipes.application.runtimes.workspace import (
     Comparison,
     Family,
@@ -18,7 +17,6 @@ from llm_recipes.application.runtimes.workspace import (
 )
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import Target, plain
-from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.registry import Action, lookup
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
@@ -27,6 +25,7 @@ from llm_recipes.tui.workspaces.instances.review import open_review
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 
 from .controls import RuntimeChoices
+from .picker import ReleasePicker, build_review
 from .presentation import comparison_text, identity, overview, row, subject
 
 
@@ -151,13 +150,17 @@ class Versions(Inspection[Family]):
         if not self.catalog or self.bar.layout_result.blocked:
             return
         if item.destination == "picker":
-            releases = replace(
-                self.snapshot,
-                scope=Workspace.RUNTIMES,
-                rows=tuple(row(r) for r in self.catalog.releases),
-            )
             self.reads.stop()
-            self.app.push_screen(ResourcePicker(releases, self.target), self.choose)
+            self.app.push_screen(
+                ReleasePicker(
+                    self.reads,
+                    self.workspace,
+                    self.snapshot,
+                    family=self.family.key,
+                    selected=self.target,
+                ),
+                self.choose,
+            )
         elif item.command == "compare" and self.form.release:
             self.set_focus(self.viewport)
             self.viewport.scroll_home(animate=False)
@@ -196,17 +199,15 @@ class Versions(Inspection[Family]):
         self.comparison.update(Text(text))
 
     def review(self, selection: Selection) -> None:
-        purpose = ""
-        if selection.profiles:
-            operation = "prepare"
-            purpose = "verify_image" if selection.installation else "build_verify"
-            first = selection.profiles[0]
-            target = Target(self.snapshot.store, first.id, str(first.revision))
-        else:
-            operation = "runtimes.build"
-            target = Target(
-                self.snapshot.store, selection.release.id, selection.release.runtime.bundle
+        if not selection.profiles:
+            open_review(
+                self,
+                build_review(self.reads, self.commands, self.workspace, self.snapshot, selection),
             )
+            return
+        purpose = "verify_image" if selection.installation else "build_verify"
+        first = selection.profiles[0]
+        target = Target(self.snapshot.store, first.id, str(first.revision))
         open_review(
             self,
             ReviewScreen(
@@ -215,7 +216,7 @@ class Versions(Inspection[Family]):
                 target,
                 self.offline,
                 partial(self.workspace.preview, selection, self.commands.operations, self.snapshot),
-                operation=operation,
+                operation="prepare",
                 purpose=purpose,
                 guard=partial(self.workspace.guard, selection),
                 subject=subject(selection),

@@ -9,7 +9,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Static
 
-from llm_recipes.application.contracts import Job, Receipt
+from llm_recipes.application.contracts import Job, JobState, Receipt
 from llm_recipes.application.jobs.recovery import (
     Attempt,
     Intent,
@@ -19,7 +19,7 @@ from llm_recipes.application.jobs.recovery import (
 )
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target, plain
-from llm_recipes.tui.navigation.dialogs import Result
+from llm_recipes.tui.navigation.dialogs import Dialog, Result
 from llm_recipes.tui.navigation.registry import Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
@@ -71,6 +71,7 @@ class ReviewScreen(Inspection[Review]):
         pinned: Options = (),
         guard: Callable[[Review], None] | None = None,
         purpose: str = "",
+        installation: Callable[[Review, Job | None], str] | None = None,
     ) -> None:
         super().__init__("review", reads, offline, preview, self.show_review)
         self.commands = commands
@@ -86,6 +87,7 @@ class ReviewScreen(Inspection[Review]):
             self.action = purpose
             self.heading = "Review " + purpose.replace("_", " ")
         self.guard = guard
+        self.installation = installation
         self.subject = subject
         self.pinned = pinned
         self.intent: Intent = (target.store, "retry" if retry else operation, target.key)
@@ -268,7 +270,12 @@ class ReviewScreen(Inspection[Review]):
             if self.offline and any("network" in step.access for step in review.steps):
                 raise Problem(Reason.BLOCKED, "Offline: upstream access required")
         except Problem as error:
-            self.present(text, plain(error.detail), "warning", actions=("expand",))
+            if self.installation and not review.steps and not review.blockers:
+                self.present(
+                    text, "No build required", "success", actions=("installation", "expand")
+                )
+            else:
+                self.present(text, plain(error.detail), "warning", actions=("expand",))
             return
         self.present(
             text,
@@ -289,6 +296,9 @@ class ReviewScreen(Inspection[Review]):
             return
         if item.command == "check" and self.saved_attempt and (recovery := self.commands.recovery):
             self.check_saved(recovery, self.saved_attempt)
+            return
+        if item.id == "review.installation":
+            self.open_installation()
             return
         if item.destination == "job" and self.progress is not None:
             self.read_progress(open_detail=True)
@@ -430,6 +440,41 @@ class ReviewScreen(Inspection[Review]):
             )
         )
 
+    def open_installation(self) -> None:
+        receipt, resolve, attempt = self.receipt, self.installation, self.submission
+        if not resolve:
+            return
+        focus = self.focused
+
+        if receipt and (not self.progress or self.progress.state != JobState.SUCCEEDED):
+            return
+        review = attempt.review if attempt else None
+        if not receipt and (not review or review.steps or review.blockers):
+            return
+
+        def query() -> str:
+            if receipt:
+                result = self.commands.receipt_job(receipt)
+                if isinstance(result, Receipt):
+                    raise Problem(Reason.CHANGED, "Build history cleared")
+                return resolve(result.review, result)
+            if review:
+                return resolve(review, None)
+            raise Problem(Reason.CHANGED, "Build review unavailable")
+
+        def apply(result: str | Problem) -> None:
+            if not self.active or self.receipt != receipt or self.submission is not attempt:
+                return
+            if isinstance(result, Problem):
+                title, body = "Installation unavailable", explain(result)
+            else:
+                title, body = "Verified installation", result
+            self.app.push_screen(
+                Dialog("details", text=f"{title}\n\n{body}"), lambda _: self.set_focus(focus)
+            )
+
+        self.reads.start(query, apply)
+
     def read_progress(self, *, manual: bool = False, open_detail: bool = False) -> None:
         receipt = self.receipt
         if not self.active or receipt is None or receipt.history_cleared:
@@ -470,6 +515,8 @@ class ReviewScreen(Inspection[Review]):
                 job_text(result, time.time(), expanded=False, guidance=guidance),
                 STATUS[result.state],
                 "normal" if result.state.terminal else "active",
-                actions=("job",),
+                actions=("installation", "job")
+                if self.installation and result.state == JobState.SUCCEEDED
+                else ("job",),
             )
         self.reads.schedule(self.polling)
