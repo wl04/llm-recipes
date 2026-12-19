@@ -19,7 +19,7 @@ from llm_recipes.application.jobs.recovery import (
 )
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target, plain
-from llm_recipes.tui.navigation.dialogs import Dialog, Result
+from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
@@ -51,6 +51,28 @@ INTENTS = {
     "endpoints.rebind": ("rebind", "Review endpoint replacement"),
     "endpoints.reconcile": ("reconcile", "Review endpoint reconciliation"),
 }
+
+
+class InstallationDetails(Inspection[str]):
+    BINDINGS = bindings("details")
+
+    def __init__(self, reads: Reads, offline: bool, query: Callable[[], str]) -> None:
+        super().__init__("details", reads, offline, query, self.show_installation)
+
+    def receive(self, result: str | Problem) -> None:
+        if isinstance(result, Problem):
+            if self.active:
+                self.present(
+                    f"Installation unavailable\n\n{explain(result)}",
+                    "Inspection unavailable",
+                    "failed",
+                    interactive=result.reason == Reason.INTERACTIVE,
+                )
+        else:
+            super().receive(result)
+
+    def show_installation(self, result: str) -> None:
+        self.present(f"Verified installation\n\n{result}", "Read only", "success")
 
 
 class ReviewScreen(Inspection[Review]):
@@ -462,18 +484,11 @@ class ReviewScreen(Inspection[Review]):
                 return resolve(review, None)
             raise Problem(Reason.CHANGED, "Build review unavailable")
 
-        def apply(result: str | Problem) -> None:
-            if not self.active or self.receipt != receipt or self.submission is not attempt:
-                return
-            if isinstance(result, Problem):
-                title, body = "Installation unavailable", explain(result)
-            else:
-                title, body = "Verified installation", result
-            self.app.push_screen(
-                Dialog("details", text=f"{title}\n\n{body}"), lambda _: self.set_focus(focus)
-            )
-
-        self.reads.start(query, apply)
+        self.reads.stop()
+        self.app.push_screen(
+            InstallationDetails(self.reads, self.offline, query),
+            lambda _: self.set_focus(focus),
+        )
 
     def read_progress(self, *, manual: bool = False, open_detail: bool = False) -> None:
         receipt = self.receipt

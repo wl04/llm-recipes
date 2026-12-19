@@ -79,7 +79,7 @@ class Reads:
                 self.worker = None
                 apply(result)
 
-        worker = self.app.run_worker(read(), group="observations")
+        worker: Worker[None] = self.app.run_worker(read, group="observations")
         self.worker = worker
 
     def challenge(self) -> str:

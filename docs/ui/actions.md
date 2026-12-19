@@ -34,6 +34,7 @@
 | connect.more | More… | connect | dialog | ctrl+o | more | more | origin | Back |
 | connect.pi | Configure Pi… | connect | live connection | p | primary | review | origin | Inspect connection |
 | connect.refresh | Refresh | connect | dialog | r | overflow | refresh | stay | Retry refresh |
+| details.authenticate | Authenticate and inspect | details | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | details.back | Back | details | dialog | escape | back | back | origin | Restore focus |
 | details.preview | Launch preview | details | form | v | primary | preview | stay | Check selection |
 | diagnostics.authenticate | Authenticate and inspect | diagnostics | interactive-required | a | primary | authenticate | stay | Retry inspection |

@@ -11,16 +11,23 @@ from textual.pilot import Pilot
 from textual.widgets import Input, OptionList
 
 from llm_recipes import bootstrap
-from llm_recipes.application.contracts import Job, JobState, Request, Workspace
-from llm_recipes.application.runtimes.workspace import Family, Release, RuntimeWorkspace
+from llm_recipes.application.contracts import (
+    Job,
+    JobState,
+    Operations,
+    Request,
+    Snapshot,
+    Workspace,
+)
+from llm_recipes.application.runtimes.workspace import Family, Release, RuntimeWorkspace, Selection
 from llm_recipes.bootstrap import Launcher, launcher
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.infrastructure.processes import Result, Runner
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from llm_recipes.tui.workspaces.runtimes import Versions
-from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker
+from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker, build_picker
 from tests.instances.external import External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import approve, install
@@ -108,7 +115,57 @@ def test_first_use_opens_exact_release_selection_without_building(
     assert not backend.jobs.recent()
 
 
-def test_release_picker_ignores_a_queued_selection_after_filtering(tmp_path: Path) -> None:
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_release_picker_highlights_the_only_match_after_filtering(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend = launcher(None, False, authority=tmp_path / "authority", run=External(base=True))
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
+            await pilot.press("enter")
+            await wait_until(pilot, lambda: "radiance v2.10.1" in rendered(app), "release list")
+            await pilot.press("shift+tab", *"strata", "tab", "enter")
+            await wait_until(pilot, lambda: "Approve build only" in rendered(app), "Strata review")
+            assert "strata / v0.2.33" in rendered(app)
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_release_picker_shows_the_offline_blocker_before_review(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority", run=External(base=False))
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
+            await pilot.press("enter")
+            await wait_until(
+                pilot, lambda: "Blocked: Offline: missing" in rendered(app), "offline blocker"
+            )
+            text = rendered(app)
+            assert "Docker: daemon-a" in text
+            assert "Build locally" in text
+            assert "Transfer:" in text
+            assert "Peak disk:" in text
+            assert app.screen.id == "picker"
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+
+
+@pytest.mark.parametrize("source", ["row", "confirmation"])
+def test_release_picker_ignores_a_queued_selection_after_filtering(
+    tmp_path: Path, source: str
+) -> None:
     run = External(base=True)
     backend = launcher(None, False, authority=tmp_path / "authority", run=run)
     backend.store.initialize()
@@ -121,10 +178,12 @@ def test_release_picker_ignores_a_queued_selection_after_filtering(tmp_path: Pat
             await wait_until(pilot, lambda: "radiance v2.10.1" in rendered(app), "release list")
             picker = app.screen
             assert isinstance(picker, ReleasePicker)
-            old = picker.choices.get_option_at_index(0)
+            if source == "row":
+                picker.choices.action_select()
+            else:
+                picker.confirm.press()
             picker.field.value = "strata"
-            await wait_until(pilot, lambda: "radiance v2.10.1" not in rendered(app), "filter")
-            picker.choices.post_message(OptionList.OptionSelected(picker.choices, old, 0))
+            picker.refresh_choices(filtering=True)
             await pilot.pause()
             assert app.screen is picker
 
@@ -305,6 +364,62 @@ def test_profile_release_selection_preserves_draft_when_leaving_without_a_choice
     assert not run.effects
 
 
+def test_release_picker_restarts_readiness_when_use_release_refuses_the_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = runtime_without_models(tmp_path, External(base=True))
+    original_jobs = backend.jobs.recent()
+    app = ui(backend)
+    runtime_workspace = backend.runtimes()
+    started, finish = Event(), Event()
+    preview = RuntimeWorkspace.preview
+
+    def held_preview(
+        service: RuntimeWorkspace, selection: Selection, operations: Operations, snapshot: Snapshot
+    ) -> Review:
+        if not started.is_set():
+            started.set()
+            assert finish.wait(10)
+        return preview(service, selection, operations, snapshot)
+
+    def refuse(_service: RuntimeWorkspace, _key: str) -> Release:
+        raise Problem(Reason.CHANGED, "Selected release changed")
+
+    monkeypatch.setattr(RuntimeWorkspace, "preview", held_preview)
+    monkeypatch.setattr(RuntimeWorkspace, "release", refuse)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_until(pilot, lambda: app.focused is not None, "shell")
+            assert app.commands
+            picker = build_picker(
+                app.reads,
+                app.commands,
+                runtime_workspace,
+                backend.observe(Workspace.RUNTIMES),
+                for_profile=True,
+            )
+            try:
+                await app.push_screen(picker)
+                await wait_until(
+                    pilot, lambda: "Use release" in rendered(app), "registered release"
+                )
+                assert await asyncio.to_thread(started.wait, 4)
+                assert await pilot.click("#picker-choose")
+                await wait_until(
+                    pilot, lambda: "Selected release changed" in rendered(app), "refusal"
+                )
+            finally:
+                finish.set()
+            await wait_until(
+                pilot, lambda: "Docker: daemon-a" in rendered(app), "readiness restored"
+            )
+            assert app.screen is picker
+
+    asyncio.run(exercise())
+    assert backend.jobs.recent() == original_jobs
+
+
 def test_profile_build_changes_draft_only_after_explicit_use_release(tmp_path: Path) -> None:
     run = External(base=True)
     backend = launcher(None, False, authority=tmp_path / "authority", run=run)
@@ -384,6 +499,53 @@ def test_build_inspects_only_the_installation_from_its_completed_receipt(
     assert run.effects == ["build"]
 
 
+def test_view_installation_retries_the_same_receipt_after_authentication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External(base=True)
+    backend = launcher(None, False, authority=tmp_path / "authority", run=run)
+    backend.store.initialize()
+    app = ui(backend)
+    authenticated = Event()
+    attempted_jobs: list[str] = []
+    resolve = RuntimeWorkspace.completed_installation
+
+    def inspect(service: RuntimeWorkspace, job: Job) -> object:
+        attempted_jobs.append(job.id)
+        if not authenticated.is_set():
+            raise Problem(Reason.INTERACTIVE, "Docker requires foreground access")
+        return resolve(service, job)
+
+    monkeypatch.setattr(RuntimeWorkspace, "completed_installation", inspect)
+    monkeypatch.setattr(app, "suspend", nullcontext)
+    app.reads.authenticate = authenticated.set
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await pilot.press("b", "enter")
+            await wait_until(pilot, lambda: "Approve build only" in rendered(app), "review")
+            assert await click_action(pilot, "#review-build")
+            await wait_until(pilot, lambda: "View job" in rendered(app), "receipt")
+            (job,) = backend.jobs.recent()
+            await asyncio.to_thread(backend.run_worker, job.id, job.revision)
+            await wait_until(pilot, lambda: "View installation" in rendered(app), "succeeded build")
+
+            assert await click_action(pilot, "#review-installation")
+            await wait_until(
+                pilot, lambda: "Authenticate and inspect" in rendered(app), "access action"
+            )
+            assert not authenticated.is_set()
+            assert await click_action(pilot, "#details-authenticate")
+            await wait_until(pilot, lambda: "Verified installation" in rendered(app), "same result")
+
+            assert attempted_jobs == [job.id, job.id]
+            assert backend.jobs.recent()[0].id == job.id
+
+    asyncio.run(exercise())
+    assert run.effects == ["build"]
+
+
 def test_build_offers_inspection_instead_of_approval_for_verified_reuse(tmp_path: Path) -> None:
     run = External(base=True)
     backend = launcher(
@@ -412,6 +574,71 @@ def test_build_offers_inspection_instead_of_approval_for_verified_reuse(tmp_path
     asyncio.run(exercise())
     assert run.effects == ["build"]
     assert backend.jobs.recent() == (completed,)
+
+
+def test_packaged_build_keeps_the_original_job_when_the_pinned_pull_is_interrupted(
+    tmp_path: Path,
+) -> None:
+    pulls: list[str] = []
+
+    class InterruptedPull(External):
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if argv[5:7] == ("image", "pull"):
+                pulls.append(argv[-1])
+                return Result(130, err="interrupted")
+            return super().__call__(argv, foreground=foreground)
+
+    run = InterruptedPull(base=False)
+    backend = launcher(None, False, authority=tmp_path / "authority", run=run)
+    backend.store.initialize()
+    app = ui(backend)
+    release = next(
+        item for item in backend.runtimes().releases() if item.runtime.family == "radiance"
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
+            await pilot.press("enter")
+            await wait_until(
+                pilot, lambda: "Pinned base download required" in rendered(app), "readiness"
+            )
+            await pilot.press("enter")
+            await wait_until(pilot, lambda: "Approve build only" in rendered(app), "review")
+            review = app.screen
+            assert isinstance(review, ReviewScreen)
+            assert review.submission is not None
+            approved = review.submission.review
+            (pull,) = [step for step in approved.steps if step.kind == "pull-base"]
+            assert approved.target == release.id
+            assert not any(step.kind in {"start", "verify"} for step in approved.steps)
+
+            assert await click_action(pilot, "#review-build")
+            await wait_until(pilot, lambda: review.receipt is not None, "admission receipt")
+            assert review.receipt is not None
+            (job,) = backend.jobs.recent()
+            observed = await asyncio.to_thread(backend.run_worker, job.id, job.revision)
+            assert observed.state == JobState.UNCERTAIN
+            await wait_until(
+                pilot, lambda: "uncertain" in rendered(app).casefold(), "uncertain Job"
+            )
+            assert await click_action(pilot, "#review-job")
+            await wait_until(pilot, lambda: app.screen.id == "job", "original Job details")
+
+            assert job.id in rendered(app)
+            await pilot.press("f")
+            assert app.screen.id == "job"
+            assert "Review failed…" not in rendered(app)
+            receipt = backend.operations().inspect_submission(review.receipt.submission_id)
+            assert receipt is not None
+            assert receipt.job_id == job.id
+            assert receipt.digest == approved.digest
+            assert pulls == [pull.target]
+            assert [item.id for item in backend.jobs.recent()] == [job.id]
+
+    asyncio.run(exercise())
+    assert not run.effects
+    assert not backend.runtimes().release(release.id).installations
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)

@@ -154,6 +154,7 @@ class Versions(Inspection[Family]):
             self.app.push_screen(
                 ReleasePicker(
                     self.reads,
+                    self.commands,
                     self.workspace,
                     self.snapshot,
                     family=self.family.key,

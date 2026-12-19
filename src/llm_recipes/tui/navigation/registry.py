@@ -712,6 +712,7 @@ ACTIONS = (
     ),
     *(_open("more", "More…", "ctrl+o", Placement.MORE, owner) for owner in INSPECTIONS),
     *(_authenticate(owner) for owner in INSPECTIONS),
+    _authenticate("details"),
     *(
         _open("help", "Help", "question_mark,ctrl+p", Placement.HINT, owner)
         for owner in INSPECTIONS
@@ -882,7 +883,7 @@ def _validate_route(item: Action) -> None:
         expected = _back(owner)
     elif item.command == "refresh" and owner in ("shell", *INSPECTIONS):
         expected = _refresh(owner)
-    elif item.command == "authenticate" and owner in ("shell", *INSPECTIONS):
+    elif item.command == "authenticate" and owner in ("shell", "details", *INSPECTIONS):
         expected = _authenticate(owner)
     elif owner == "review" and item.command in (
         "prepare",

@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
+from typing import Self
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -19,6 +20,7 @@ from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import MenuOptions
 from llm_recipes.tui.observations.reads import Reads, explain
+from llm_recipes.tui.reviews.presentation import build_readiness
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 
@@ -57,10 +59,23 @@ def build_review(
     )
 
 
+class ReleaseConfirmation(PointerButton):
+    def __init__(self, label: str, choices: OptionList) -> None:
+        super().__init__(label, id="picker-choose")
+        self.choices = choices
+
+    def press(self) -> Self:
+        # Queue the highlighted option, not a button event that could resolve to a new row.
+        if not self.disabled and self.display:
+            self.choices.action_select()
+        return self
+
+
 class ReleasePicker(ResourcePicker):
     def __init__(
         self,
         reads: Reads,
+        commands: JobCommands,
         workspace: RuntimeWorkspace,
         snapshot: Snapshot,
         *,
@@ -73,6 +88,7 @@ class ReleasePicker(ResourcePicker):
         self.release_options = MenuOptions()
         self.choices = self.release_options
         self.reads = reads
+        self.commands = commands
         self.workspace = workspace
         self.snapshot = snapshot
         self.build = build
@@ -84,8 +100,11 @@ class ReleasePicker(ResourcePicker):
         self.releases: tuple[Release, ...] = ()
         self.matches: tuple[Release, ...] = ()
         self.field = Input(placeholder="Filter releases", compact=True, id="release-filter")
+        self.readiness_target: Target | None = None
+        self.readiness = Static(Text(""))
+        self.readiness.styles.height = 3
         self.status = Static("Reading runtime releases…", classes="status")
-        self.confirm = PointerButton("Review build" if build else "Choose", id="picker-choose")
+        self.confirm = ReleaseConfirmation("Review build" if build else "Choose", self.choices)
         self.confirm.disabled = True
 
     def compose(self) -> ComposeResult:
@@ -93,6 +112,7 @@ class ReleasePicker(ResourcePicker):
             yield Static(self.heading, classes="title")
             yield self.field
             yield self.choices
+            yield self.readiness
             yield self.status
             with Horizontal(classes="draft-actions"):
                 yield PointerButton("Back", id="picker-back")
@@ -121,6 +141,8 @@ class ReleasePicker(ResourcePicker):
 
     def reload(self) -> None:
         self.begin_read()
+        self.readiness_target = None
+        self.readiness.update(Text("Reading runtime releases…"))
 
         def query() -> tuple[Release, ...]:
             if (
@@ -156,7 +178,7 @@ class ReleasePicker(ResourcePicker):
         runtime = release.runtime
         return f"{runtime.family} {runtime.release} {runtime.bundle}".casefold()
 
-    def refresh_choices(self) -> None:
+    def refresh_choices(self, *, filtering: bool = False) -> None:
         term = self.field.value.strip().casefold()
         self.matches = tuple(
             release for release in self.releases if term in self.release_search_text(release)
@@ -181,13 +203,13 @@ class ReleasePicker(ResourcePicker):
                     self.selected and not self.selected.revision and release.id == self.selected.key
                 )
             ),
-            0 if self.selected is None and self.matches else None,
+            0 if self.matches and (filtering or self.selected is None) else None,
         )
         self.present_choice()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input is self.field:
-            self.refresh_choices()
+            self.refresh_choices(filtering=True)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         if (
@@ -212,6 +234,33 @@ class ReleasePicker(ResourcePicker):
                 "Select a listed release." if self.selected is None else "Selection unavailable."
             )
         self.status.update(message)
+        if not self.pending:
+            self.read_readiness(release)
+
+    def read_readiness(self, release: Release | None) -> None:
+        target = self.target(release) if release else None
+        if not self.active or (target is not None and target == self.readiness_target):
+            return
+        self.readiness_target = target
+        if not release:
+            self.readiness.update(Text(""))
+            return
+        self.readiness.update(Text("Checking build readiness…"))
+        selection = Selection(release, Strategy.BUILD)
+
+        def show(result: Review | Problem) -> None:
+            if self.active and self.readiness_target == target:
+                text = (
+                    f"Build readiness unavailable: {explain(result)}"
+                    if isinstance(result, Problem)
+                    else build_readiness(result)
+                )
+                self.readiness.update(Text(text, no_wrap=True, overflow="ellipsis"))
+
+        self.reads.start(
+            partial(self.workspace.preview, selection, self.commands.operations, self.snapshot),
+            show,
+        )
 
     def choose(self, index: int | None) -> None:
         if not self.active or self.pending or index is None or not 0 <= index < len(self.matches):
@@ -231,6 +280,7 @@ class ReleasePicker(ResourcePicker):
     def use_release(self, release: Release) -> None:
         target = self.target(release)
         self.begin_read()
+        self.readiness_target = None
 
         def query() -> Target:
             observed = self.workspace.release(release.id)
@@ -269,6 +319,7 @@ def build_picker(
 ) -> ReleasePicker:
     return ReleasePicker(
         reads,
+        commands,
         workspace,
         snapshot,
         build=lambda release: build_review(
