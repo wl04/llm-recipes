@@ -1,6 +1,7 @@
 """Build decisions stay visible and safe as the review reflows."""
 
 import asyncio
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -87,6 +88,47 @@ def test_build_review_shows_first_blocker_when_revised_work_needs_comparison(
             text = rendered(app)
             assert "Blocked: Disk limit exceeded" in text
             assert "Approve build only" not in text
+            assert "No model start or GPU verification" in text
+            assert review.viewport.max_scroll_y == 0
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+
+
+def test_build_review_keeps_safety_hint_visible_after_wrapped_daemon_change(tmp_path: Path) -> None:
+    backend = launcher(
+        None,
+        False,
+        authority=tmp_path / "authority",
+        host=Hardware(tmp_path),
+        run=External(base=False),
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            review = await open_build(app, pilot)
+            assert review.submission
+            original = review.submission.review
+            facts = dict(original.facts)
+            identity = json.loads(str(facts["identity"]))
+            engine = json.loads(identity["engine"])
+            identity["build_mode"] = (
+                "Build the packaged release using the verified inputs and the pinned base image."
+            )
+            for digit in ("1", "2"):
+                engine["daemon"] = digit * 36
+                identity["engine"] = json.dumps(engine)
+                facts["identity"] = json.dumps(identity)
+                review.show_review(replace(original, facts=tuple(facts.items())))
+                await pilot.pause()
+
+            await pilot.press("v", "escape")
+
+            text = rendered(app)
+            assert "Approve build only" in text
+            assert "Docker daemon" in text
             assert "No model start or GPU verification" in text
             assert review.viewport.max_scroll_y == 0
 

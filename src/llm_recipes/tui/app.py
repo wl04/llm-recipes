@@ -511,6 +511,49 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if self.context.owner == "shell" and self.table.selected:
             self.present()
 
+    def present_profiles(
+        self, table: InventoryTable, body: Text, message: str, tone: str
+    ) -> tuple[Text, str, str]:
+        self.profile_title.display = not self.filters[table.scope].display
+        snapshot = table.snapshot
+        row = table.selected
+        self.selection_title.display = bool(row)
+        if self.welcome and self.first_use.display:
+            self.heading.show_target("Get started", "Empty library")
+            if not table.loading:
+                if self.welcome.blockers:
+                    message, tone = plain(self.welcome.blockers[0]), "warning"
+                else:
+                    message = "Storage verified. Use the arrow keys, then Enter to choose."
+                if snapshot and snapshot.offline:
+                    message = f"Offline / {message}"
+            return Text(introductory(self.welcome)), message, tone
+
+        count = len(snapshot.rows) if snapshot else 0
+        state = f"{count} profile" + ("s" if count != 1 else "")
+        if table.loading:
+            state = "Refreshing"
+        elif not snapshot or snapshot.problem or not snapshot.fresh:
+            state = "Unverified"
+        elif table.filter_text:
+            state = "Filtered"
+        self.heading.show_target("Library", state)
+        if row:
+            marker = "" if table.has_focus else "Selected  "
+            self.selection_title.update(Text(marker + plain(row.label), overflow="fold"))
+            if (
+                snapshot
+                and not snapshot.blockers
+                and not table.reason
+                and "service" in dict(row.details)
+            ):
+                body = profile_facts(
+                    row,
+                    self.get_theme_variable_defaults()["launcher-muted"],
+                    roomy=self.size.width >= 120,
+                )
+        return body, message, tone
+
     def present(self) -> None:
         table = self.table
         body, message, tone = summary(table)
@@ -522,41 +565,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.tabs.set_class(profiles, "-profiles")
         self.bar.set_class(profiles, "-frame")
         if profiles:
-            self.profile_title.display = not self.filters[table.scope].display
-            count = len(table.snapshot.rows) if table.snapshot else 0
-            state = f"{count} profile" + ("s" if count != 1 else "")
-            if table.loading:
-                state = "Refreshing"
-            elif not table.snapshot or table.snapshot.problem or not table.snapshot.fresh:
-                state = "Unverified"
-            elif table.filter_text:
-                state = "Filtered"
-            self.heading.show_target("Library", state)
-            row = table.selected
-            self.selection_title.display = bool(row)
-            if row:
-                self.selection_title.update(Text(plain(row.label), no_wrap=True))
-                if (
-                    table.snapshot
-                    and not table.snapshot.blockers
-                    and not table.reason
-                    and "service" in dict(row.details)
-                ):
-                    body = profile_facts(
-                        row,
-                        self.get_theme_variable_defaults()["launcher-muted"],
-                        roomy=self.size.width >= 120,
-                    )
-        if self.welcome and table.scope == Workspace.PROFILES and self.first_use.display:
-            self.heading.show_target("Get started", "Empty library")
-            body = Text(introductory(self.welcome))
-            if not table.loading:
-                if self.welcome.blockers:
-                    message, tone = plain(self.welcome.blockers[0]), "warning"
-                else:
-                    message = "Storage verified. Use the arrow keys, then Enter to choose."
-                if table.snapshot and table.snapshot.offline:
-                    message = f"Offline / {message}"
+            body, message, tone = self.present_profiles(table, body, message, tone)
         if self.filters[table.scope].display:
             self.bar.present(Context("filter"), "Clear the field to see all rows. Esc: Back")
             return

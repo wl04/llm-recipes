@@ -29,6 +29,7 @@ TabbedContent.-extra-tall #profiles ScreenHeading { height: 4; padding-top: 1; }
 #profiles-table { padding-top: 1; background: $panel; }
 #profiles-table, #first-use { background-tint: transparent; }
 #profile-title, #selection-title { height: 2; color: $secondary; text-style: bold; }
+#selection-title { height: auto; margin-bottom: 1; }
 #profile-title { padding: 1 2 0 2; }
 Screen.-wide #profiles { padding: 1 4; }
 Screen.-wide TabbedContent.-extra-wide #profiles { padding: 1 8; }
@@ -113,3 +114,5 @@ ReviewScreen.-wide #build-effects-panel { margin: 0 3 0 0; }
 ReviewScreen.-wide .build-cost { margin-top: 1; }
 ReviewScreen.-wide #build-notes { margin-top: 1; }
 ReviewScreen.-decision VerticalScroll { width: 100%; }
+ReviewScreen.-compact BuildDecision.-notice .build-panel { min-height: 0; padding-top: 0; }
+ReviewScreen.-compact BuildDecision.-notice .build-caption { margin-bottom: 0; }

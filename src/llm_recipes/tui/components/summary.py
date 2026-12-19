@@ -11,7 +11,7 @@ def profile_facts(row: Row, muted: str, *, roomy: bool) -> Text:
     """Keep ambiguous labels intact and leave the complete record in Details."""
     details = dict(row.details)
     model, separator, runtime = plain(row.summary).partition(" / ")
-    lines = []
+    lines: list[tuple[str, str]] = []
     if separator and " / " not in runtime:
         lines.extend((("Model", model), ("Runtime", runtime)))
     else:
