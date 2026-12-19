@@ -2,9 +2,36 @@
 
 from rich.text import Text
 
-from llm_recipes.application.contracts import Workspace
+from llm_recipes.application.contracts import Row, Workspace
 from llm_recipes.tui.components.inventory import InventoryTable, plain
 from llm_recipes.tui.workspaces.instances.identity import identity, launch_summary
+
+
+def profile_facts(row: Row, muted: str, *, roomy: bool) -> Text:
+    """Keep ambiguous labels intact and leave the complete record in Details."""
+    details = dict(row.details)
+    model, separator, runtime = plain(row.summary).partition(" / ")
+    lines: list[tuple[str, str]] = []
+    if separator and " / " not in runtime:
+        lines.extend((("Model", model), ("Runtime", runtime)))
+    else:
+        lines.append(("Resources", plain(row.summary)))
+    if "verification" in details:
+        lines.append(("Inference", plain(details["verification"])))
+    if "service" in details:
+        service = plain(details["service"])
+        port = service.partition(" / ")[0].removeprefix("127.0.0.1:")
+        if service.startswith("127.0.0.1:") and port.isdecimal():
+            lines.append(("Port", f"{port} · loopback"))
+        else:
+            lines.append(("Service", service))
+    result = Text()
+    for label, value in lines:
+        if result:
+            result.append("\n\n" if roomy else "\n")
+        result.append(f"{label:<15}", style=muted)
+        result.append(value)
+    return result
 
 
 def summary(table: InventoryTable) -> tuple[Text, str, str]:

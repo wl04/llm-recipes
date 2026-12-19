@@ -1,7 +1,7 @@
 """Present ordered effects and evidence without recomputing preparation policy."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from difflib import unified_diff
 
 from llm_recipes.application.runtimes.docker_build import build_flags
@@ -133,31 +133,46 @@ def _network(review: Review) -> str:
     return "not planned"
 
 
-def build_panels(review: Review) -> tuple[str, str]:
+@dataclass(frozen=True)
+class BuildPanels:
+    caption: str
+    effects: tuple[str, ...]
+    mode: str
+    disk: str
+    transfer: str
+    docker: str
+    allowed: bool
+    recheck: str
+
+
+def build_panels(review: Review) -> BuildPanels:
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     route = _build_engine(review).get("route")
-    changes = [f"Changes on {build_daemon(review)}"]
-    for index, step in enumerate(review.steps, 1):
-        changes.append(f"{index}. {BUILD_EFFECTS.get(step.kind, step.kind)}")
+    changes = [
+        f"{index}   {plain(BUILD_EFFECTS.get(step.kind, step.kind))}"
+        for index, step in enumerate(review.steps, 1)
+    ]
     if not review.steps:
         changes.append("No work proposed" if review.blockers else "Reuse the verified image")
-    elif isinstance(identity, dict) and isinstance(mode := identity.get("build_mode"), str):
-        changes.append(mode)
+    mode = identity.get("build_mode") if isinstance(identity, dict) else None
     transfer = size(facts.get("transfer_bytes"))
     peak = _disk(facts.get("peak_disk"))
-    docker = {
-        "direct": "Docker: Allowed at review (direct)",
-        "cached": "Docker: Allowed at review (cached)",
-    }.get(str(route), "Docker: Access not confirmed")
-    access = (
-        "Cost and access",
-        f"Peak disk: {peak} / Disk free: unknown",
-        f"Transfer: {transfer} / network {_network(review)}",
-        docker,
-        "May expire; rechecked at execution" if route == "cached" else "Rechecked at execution",
+    allowed = route in ("direct", "cached")
+    return BuildPanels(
+        caption=f"Changes on {plain(build_daemon(review))}",
+        effects=tuple(changes),
+        mode=plain(mode) if review.steps and isinstance(mode, str) else "",
+        disk=f"Peak disk: {peak} / Disk free: unknown",
+        transfer=f" Transfer: {transfer} / network {_network(review)}",
+        docker=f"   Docker: Allowed at review ({route})"
+        if allowed
+        else "   Docker: Access not confirmed",
+        allowed=allowed,
+        recheck="May expire; rechecked at execution"
+        if route == "cached"
+        else "Rechecked at execution",
     )
-    return "\n".join(map(plain, changes)), "\n".join(map(plain, access))
 
 
 def build_details(review: Review, platform: str) -> str:

@@ -258,7 +258,7 @@
 | shell.rename | Rename… | shell | selection | ctrl+u | secondary | rename | origin | Refresh inventory |
 | shell.results | Results… | shell | collection | ctrl+t | secondary | results | origin | Refresh inventory |
 | shell.runtimes | Runtimes | shell | workspace | — | tab | runtimes | retain selection | Choose tab |
-| shell.start | Start… | shell | selection | g | primary | review | origin | Refresh inventory |
+| shell.start | Review start | shell | selection | g | primary | review | origin | Refresh inventory |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
 | shell.variants | Variants… | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
 | shell.verify | Verify inference… | shell | selection | h | secondary | review | origin | Refresh inventory |

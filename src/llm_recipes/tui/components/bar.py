@@ -10,6 +10,7 @@ from textual.containers import Horizontal, Vertical
 from textual.geometry import Offset
 from textual.widgets import Button, Static
 
+from llm_recipes.tui.components.frame import frame_margin
 from llm_recipes.tui.navigation.registry import DECISIONS, Action, Context, Placement, owned
 
 
@@ -170,6 +171,10 @@ class ActionBar(Vertical):
         for button in self.buttons:
             button.pointer_press.cancel()
 
+    def on_mount(self) -> None:
+        if self.has_class("-frame"):
+            self.row.styles.padding = (0, frame_margin(self.app.size.width))
+
     def on_resize(self) -> None:
         self.cancel_pointer_presses()
         self.update_layout()
@@ -181,10 +186,26 @@ class ActionBar(Vertical):
             if item.id not in self.context.inline_actions
             and item.availability(self.context) is not False
         )
+        margin = frame_margin(self.size.width) if self.has_class("-frame") else 0
+        self.row.styles.padding = (0, margin)
+        self.status.styles.padding = (0, margin + 1)
+        overflow = tuple(key for key, _ in self.context.disabled_reasons)
+        if self.context.inline_actions:
+            overflow += ("shell.install", "shell.filter")
+        elif any(
+            item.id == "shell.start" and item.availability(self.context) for item in applicable
+        ):
+            overflow += (
+                "shell.new",
+                "shell.import",
+                "shell.export",
+                "shell.duplicate",
+                "shell.remove",
+            )
         self.layout_result = arrange(
             applicable,
-            self.row.content_size.width,
-            unavailable=tuple(key for key, _ in self.context.disabled_reasons),
+            self.size.width - 2 * margin,
+            unavailable=overflow,
             context=self.context,
         )
         recommended = None

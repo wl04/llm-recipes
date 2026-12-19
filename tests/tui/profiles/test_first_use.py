@@ -193,7 +193,7 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             assert not backend.jobs.recent()
             await capture(app, pilot, samples, "welcome")
             if pointer:
-                assert await pilot.click("#first-use", offset=(3, 2))
+                assert await pilot.click("#first-use", offset=(3, 4))
             else:
                 await pilot.press("n")
             await settle(pilot)

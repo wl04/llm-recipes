@@ -18,15 +18,20 @@ from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.storage import StorageApp
+from scripts.ui_preview import load_screens
+from scripts.ui_preview.contract import contract
+from scripts.ui_preview.layout import render
+from scripts.ui_preview.review import DESIGN
 from tests.instances.external import External, Hardware
 from tests.tui.profiles.test_editor import ui
-from tests.tui.reviews.visual import FIXTURES, measure
+from tests.tui.reviews.visual import FIXTURES, compare, measure
 from tests.tui.reviews.visual_report import REVISION
 from tests.tui.shell.test_shell import (
     BREAKPOINTS,
     PRINCIPAL,
     Catalog,
     check_bar,
+    click_action,
     rendered,
     screen_text,
 )
@@ -132,12 +137,12 @@ def screen_color(review: ReviewScreen, x: int, y: int, *, foreground: bool = Fal
 
 def review_palette(review: ReviewScreen, mode: str, svg: str) -> dict[str, dict[str, str]]:
     palette = reference_palette(mode)
-    summary = review.query_one("#review-summary").content_region
+    summary = review.query_one("#build-effects").content_region
     actions = review.query_one(ActionBar).content_region
     back = review.query_one("#review-back").content_region
     approve = review.query_one("#review-build").content_region
     samples = {
-        "canvas": ("bg", (0, 0), False),
+        "canvas": ("bg", (0, 1), False),
         "summary surface": ("panel", (summary.x, summary.y), False),
         "summary text": ("text", (summary.x, summary.y), True),
         "action bar": ("bar", (actions.right - 1, actions.bottom - 1), False),
@@ -252,7 +257,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             entry_svg = capture("B00")
             entry = check_bar(app, snapshot=entry_svg)
             assert app.first_use.region.bottom <= app.bar.region.y
-            assert "Choose a starting point" in entry
+            assert "What would you like to do?" in entry
             assert "Packaged runtimes" in entry
             assert "Enter Choose" in entry
             assert "Enter Details" not in entry
@@ -395,8 +400,9 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 "1",
                 "Desk",
                 "Prepared",
-                "Atlas Desk / Q6_K / Strata v0.2.33 / port 8080",
-                actions=("start",),
+                "Atlas Desk · Q6_K / Strata v0.2.33",
+                (("service", "127.0.0.1:8080 / desk"), ("verification", "No launch evidence")),
+                actions=("prepare", "start"),
             ),
             Row("b", "2", "Code", "Needs an image", "Atlas Code / Radiance"),
         )
@@ -414,8 +420,20 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             )
             svg = capture("W01", profiles)
             assert "Needs an image" in check_bar(profiles, snapshot=svg)
+            facts = " ".join(screen_text(svg).split())
+            assert "Model Atlas Desk · Q6_K" in facts
+            assert "Runtime Strata v0.2.33" in facts
+            assert "Inference No launch evidence" in facts
+            assert "Port 8080" in facts
+            assert profiles.query_one("#shell-start").has_class("-recommended")
+            assert "g Review start" in facts
+            assert "New profile" not in facts
             cell = caption_cell(svg, "Profiles", profiles.tabs.region)
             assert profiles.screen.get_style_at(*cell).underline
+            await pilot.press("tab")
+            assert "Selected" in rendered(profiles)
+            assert await click_action(pilot, "#shell-new")
+            await wait_until(pilot, lambda: profiles.screen.id == "editor", "new profile from More")
 
         path = Path("/lab/models")
         location = StorageLocation(path, 256 * 1024**3, "ext4", path.parent, 1, 2)
@@ -426,6 +444,22 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert chooser.focused is chooser.field
             assert "Initialize" in screen_text(capture("X04N", chooser))
         print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
+        deck = load_screens(DESIGN / "screens.toml")
+        for key in ("B00", "W01", "B02"):
+            name = "B02-focused" if key == "B02" else key
+            painted = json.loads((artifacts / f"{name}.json").read_text())
+            expected = contract(render(deck[key], *size))
+            # The store has no display alias; approval names the full execution target.
+            title = {
+                "W01": "Library",
+                "B02": "Build radiance / v2.10.1 / linux/amd64 / gfx1201",
+            }.get(key)
+            if title:
+                x, y, width, _ = expected["roles"]["title"][0]
+                expected["roles"]["title"] = [(x, y, width, title)]
+            differences = compare(expected, painted, mono=mode == "mono")
+            for role, message in differences.items():
+                gaps.append(f"{key} {role}: {message}")
         if gaps:
             pytest.fail("\n".join(gaps), pytrace=False)
 

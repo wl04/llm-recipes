@@ -253,6 +253,35 @@ def test_filter_restores_exact_selection_after_clearing_an_empty_match(
     asyncio.run(run())
 
 
+@pytest.mark.layout
+def test_profiles_reflow_selected_facts_after_narrowing_the_workspace() -> None:
+    catalog = Catalog()
+    catalog.rows = (
+        Row(
+            "a",
+            "1",
+            "Desk",
+            "Prepared",
+            "Atlas / Strata",
+            (("service", "127.0.0.1:8080 / desk"), ("verification", "No evidence")),
+        ),
+    )
+    app = LauncherApp(catalog)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert "loopback" in rendered(app)
+
+            await pilot.resize_terminal(80, 24)
+
+            assert "loopback" in rendered(app)
+            assert app.summary_panes[Workspace.PROFILES].max_scroll_y == 0
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_inventory_click_only_selects_and_marks_identity_when_focus_moves(
     size: tuple[int, int],
