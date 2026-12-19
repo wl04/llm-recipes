@@ -16,6 +16,7 @@ _DARK = Theme(
     warning="#ffcd78",
     error="#ffaaa3",
     variables={
+        "launcher-title": "#ffffff",
         "launcher-bar": "#202e3e",
         "launcher-muted": "#a6b8cc",
         "launcher-selected": "#264147",
@@ -40,6 +41,7 @@ _LIGHT = Theme(
     error="#a01f39",
     dark=False,
     variables={
+        "launcher-title": "#0b2033",
         "launcher-bar": "#e1e8f0",
         "launcher-muted": "#485d71",
         "launcher-selected": "#c7e7de",
