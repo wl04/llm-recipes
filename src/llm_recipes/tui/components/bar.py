@@ -43,9 +43,10 @@ def arrange(
     ]
     cells = sum(button_width(item, context) for item in visible)
     if has_more:
+        hints = sum(button_width(a, context) for a in visible if a.placement == Placement.HINT)
         for placement in (Placement.SECONDARY, Placement.HINT):
             for item in reversed(visible.copy()):
-                if cells <= width:
+                if cells <= width or (placement == Placement.SECONDARY and cells - hints <= width):
                     break
                 if item.placement == placement:
                     visible.remove(item)

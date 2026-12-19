@@ -69,6 +69,17 @@ def test_arrange_blocks_confirmation_and_preserves_back_when_dialog_too_small() 
     assert not layout.overflow
 
 
+def test_arrange_keeps_secondary_action_when_only_help_needs_overflow() -> None:
+    back, steps, resume, more, help_action = (
+        lookup(f"job.{name}") for name in ("back", "steps", "resume_queued", "more", "help")
+    )
+
+    layout = arrange((back, steps, resume, more, help_action), 70)
+
+    assert layout.visible == (back, steps, resume, more)
+    assert layout.overflow == (help_action,)
+
+
 def test_arrange_counts_binding_cells_before_placing_a_wide_label() -> None:
     more = lookup("shell.more")
     action = replace(lookup("shell.filter"), binding="ctrl+f", label="Café 界")
