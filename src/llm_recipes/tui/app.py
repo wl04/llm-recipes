@@ -879,7 +879,12 @@ class LauncherApp(App[None], inherit_bindings=False):
         elif item.destination == "more":
             dialog = More(self.bar.layout_result.overflow, self.context)
         elif item.destination == "help":
-            dialog = Dialog("help", choices=help_options(self.context))
+            hint = (
+                "On the tab strip, press Left or Right to switch workspaces."
+                if self.context.owner == "shell"
+                else ""
+            )
+            dialog = Dialog("help", text=hint, choices=help_options(self.context))
         else:
             text = details(table.selected) if item.requires_row and table.selected else ""
             dialog = Dialog(item.destination, text=text)

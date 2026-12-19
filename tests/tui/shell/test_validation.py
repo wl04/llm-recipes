@@ -5,6 +5,14 @@ import pytest
 from llm_recipes.tui.navigation.registry import ACTIONS, Action, Placement, lookup, validate
 
 
+def test_actions_omit_shortcuts_reserved_or_aliased_by_the_terminal() -> None:
+    unavailable = {"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "f10", "f11", "ctrl+h"}
+
+    declared = {key for item in ACTIONS for key in item.keys}
+
+    assert declared.isdisjoint(unavailable), declared & unavailable
+
+
 @pytest.mark.parametrize("identifier", ["shell.profiles", "guard.quit", "quit.confirm"])
 def test_validate_rejects_missing_routes_when_initial_or_guard_view_is_reachable(
     identifier: str,

@@ -3,12 +3,13 @@ from dataclasses import replace
 
 import pytest
 
-from llm_recipes.application.contracts import Row
+from llm_recipes.application.contracts import Row, Workspace
 from llm_recipes.domain.contracts import Review, Step
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.instances.services import SECOND, service
 from tests.tui.instances.test_endpoints import BINDING, Endpoints, plan
 from tests.tui.instances.test_lifecycle import Live
+from tests.tui.navigation import select_workspace
 from tests.tui.reviews.test_review import Planner
 from tests.tui.shell.test_shell import rendered
 
@@ -21,7 +22,8 @@ def test_instance_refuses_same_port_and_model_when_launch_replaced_before_dispat
         services, planner = Live(), Planner()
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "down")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("down")
             replacement = service(replace(SECOND, container="c" * 64), 8112)
             services.rows = (replace(replacement, actions=("stop", "connect")),)
 
@@ -47,7 +49,8 @@ def test_stop_disables_approval_when_launch_revision_changes_during_review() -> 
         )
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "down", "s")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("down", "s")
             planner.plan = replace(planner.plan, facts=(("revision", "launch-2"),))
 
             await pilot.click("#review-stop")
@@ -68,7 +71,8 @@ def test_rebind_refuses_replacement_when_picker_observation_changes(change: str)
         planner.plan = plan("endpoints.rebind")
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "e", "b")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("e", "b")
             if change == "profile":
                 services.profiles = replace(
                     services.profiles, rows=(Row("old", "2", "code", "ready"),)

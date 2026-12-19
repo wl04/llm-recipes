@@ -17,6 +17,7 @@ from tests.models.fixtures import gguf
 from tests.models.import_fixture import cached_manifest
 from tests.tui.instances.test_managed import settle
 from tests.tui.models.test_discover import setup_models
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_until
 
@@ -46,7 +47,7 @@ def test_rename_updates_selected_model_without_available_source(
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
             assert ui.table.selected
             assert ui.table.selected.key == row.key

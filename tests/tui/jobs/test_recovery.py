@@ -7,11 +7,12 @@ from threading import Event
 import pytest
 from textual.widgets import OptionList
 
-from llm_recipes.application.contracts import Job, JobState, Progress, Request
+from llm_recipes.application.contracts import Job, JobState, Progress, Request, Workspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.jobs.test_detail import Jobs
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import check_bar, rendered
 from tests.tui.waits import wait_until
 
@@ -93,7 +94,8 @@ def test_check_access_observes_work_claimed_during_a_failed_probe(tmp_path: Path
             authenticate=lambda: pytest.fail("Prompted after another worker claimed the Job"),
         )
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "enter", "k")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "k")
             await app.workers.wait_for_complete()
 
             assert "Running" in rendered(app)
@@ -149,7 +151,8 @@ def test_resume_requires_a_separate_authentication_and_run_for_the_same_job(
 
     async def run() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "enter", "g")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "g")
             assert not challenges
             assert "Check session access" in check_bar(app)
             assert "--foreground" not in rendered(app)
@@ -235,7 +238,8 @@ def test_resume_displays_the_refusal_and_leaves_the_job_queued(
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "enter", "k", "x")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "k", "x")
             await app.workers.wait_for_complete()
             assert message in rendered(app)
             assert "Authenticate Docker" not in rendered(app)
@@ -272,7 +276,8 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             try:
-                await pilot.press("alt+5", "enter", "k", "x", "x")
+                await select_workspace(pilot, app, Workspace.JOBS)
+                await pilot.press("enter", "k", "x", "x")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
                 assert "Keep the launcher open" in rendered(app)
                 await pilot.press("ctrl+o")
@@ -340,7 +345,8 @@ def test_resume_preserves_read_only_mode_without_operations() -> None:
         jobs = Jobs()
         app = LauncherApp(jobs)
         async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter", "u", "x", "c")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "u", "x", "c")
 
             assert app.screen.id == "details"
             assert "Engine" in rendered(app)
@@ -360,7 +366,8 @@ def test_resume_names_exact_upstream_step_and_blocks_offline_launch() -> None:
             jobs, operations=jobs, run_here=lambda job: jobs.resume(job.id, job.revision)
         )
         async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter", "u", "x")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "u", "x")
 
             assert "Offline" in rendered(app)
             assert "pull: image:v1 / upstream required" in rendered(app)
@@ -376,7 +383,8 @@ def test_resume_shows_external_claim_when_revision_changes_during_more() -> None
         jobs = Jobs()
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "enter", "ctrl+o")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "ctrl+o")
             assert app.screen.id == "more"
             jobs.job = replace(
                 jobs.job,
@@ -412,7 +420,8 @@ def test_more_enables_quit_and_removes_cancel_when_the_worker_finishes() -> None
         app = LauncherApp(jobs, operations=jobs, run_here=run_here, check_access=lambda job: job)
         async with app.run_test(size=(80, 24)) as pilot:
             try:
-                await pilot.press("alt+5", "enter", "k", "x")
+                await select_workspace(pilot, app, Workspace.JOBS)
+                await pilot.press("enter", "k", "x")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
                 await pilot.press("ctrl+o")
                 assert "Cancel job" in rendered(app)
@@ -442,7 +451,8 @@ def test_cancel_rejects_lost_revision_when_confirmation_resizes() -> None:
         jobs = Jobs()
         app = LauncherApp(jobs, operations=jobs)
         async with app.run_test() as pilot:
-            await pilot.press("alt+5", "enter", "c", "tab")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter", "c", "tab")
             await pilot.resize_terminal(79, 24)
             await pilot.press("enter")
             assert not jobs.commands

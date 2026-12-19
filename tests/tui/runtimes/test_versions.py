@@ -21,6 +21,7 @@ from tests.instances.external import External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import install
 from tests.runtimes.test_workspace import release_row, workspace
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_until
 
@@ -210,7 +211,7 @@ def test_build_resumes_same_packaged_job_when_detached_access_fails(
     async def exercise() -> None:
         async with asyncio.timeout(15), ui.run_test(size=size) as pilot:
             await ui.workers.wait_for_complete()
-            await pilot.press("alt+3")
+            await select_workspace(pilot, ui, Workspace.RUNTIMES)
             await ui.workers.wait_for_complete()
             await pilot.press("b", "enter")
             await ui.workers.wait_for_complete()
@@ -220,7 +221,7 @@ def test_build_resumes_same_packaged_job_when_detached_access_fails(
             assert screen.submission is not None
             submission_id = screen.submission.id
             assert await pilot.click("#review-build")
-            await ui.workers.wait_for_complete()
+            await wait_until(pilot, lambda: "View job" in check_bar(ui), "admitted build job")
             assert await pilot.click("#review-job")
             await ui.workers.wait_for_complete()
             (queued,) = backend.jobs.recent()
@@ -285,7 +286,8 @@ def test_run_here_observes_the_normal_workers_claim_when_the_action_is_stale(
 
     async def run() -> None:
         async with asyncio.timeout(15), ui.run_test(size=size) as pilot:
-            await pilot.press("alt+3", "b", "enter")
+            await select_workspace(pilot, ui, Workspace.RUNTIMES)
+            await pilot.press("b", "enter")
             await wait_until(pilot, lambda: "Approve build only" in rendered(ui), "build review")
             screen = ui.screen
             assert isinstance(screen, ReviewScreen)

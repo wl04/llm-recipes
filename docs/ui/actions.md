@@ -69,10 +69,10 @@
 | editor.preset | Apply Compact | editor | form | f6 | secondary | preset | stay | Check selection |
 | editor.projector | Projector… | editor | form | f7 | secondary | picker | origin | Check selection |
 | editor.quit | Quit… | editor | dialog | ctrl+q | overflow | quit | origin | Back |
-| editor.rank | Compare variants… | editor | form | f11 | secondary | picker | origin | Check selection |
+| editor.rank | Compare variants… | editor | form | — | secondary | picker | origin | Check selection |
 | editor.refresh | Refresh | editor | dialog | r | overflow | refresh | stay | Retry refresh |
 | editor.release | Runtime… | editor | form | f3 | secondary | picker | origin | Check selection |
-| editor.reset | Reset options… | editor | form | f10 | secondary | reset | stay | Check selection |
+| editor.reset | Reset options… | editor | form | — | secondary | reset | stay | Check selection |
 | editor.save | Save | editor | form | ctrl+s | primary | save | stay | Check selection |
 | editor.settings | Settings… | editor | form | f5 | secondary | settings | stay | Check selection |
 | endpoints.authenticate | Authenticate and inspect | endpoints | interactive-required | a | primary | authenticate | stay | Retry inspection |
@@ -217,34 +217,34 @@
 | shell.import_gguf | Import Model | shell | collection | alt+i | primary | import_gguf | origin | Refresh inventory |
 | shell.install | Install runtime… | shell | collection | t | secondary | bundle | origin | Refresh inventory |
 | shell.instance_details | Details | shell | instance | i | secondary | details | origin | Refresh instances |
-| shell.instances | Instances | shell | workspace | alt+4 | tab | instances | retain selection | Choose tab |
+| shell.instances | Instances | shell | workspace | — | tab | instances | retain selection | Choose tab |
 | shell.job | Open job | shell | row | enter | primary | job | origin | Back |
 | shell.job_abandon | Abandon absent attempt | shell | collection | — | overflow | job_abandon | stay | Return to recent Jobs |
 | shell.job_acknowledge | Dismiss result | shell | collection | — | overflow | job_acknowledge | stay | Return to recent Jobs |
 | shell.job_attention | Needs attention | shell | collection | ctrl+a | secondary | job_attention | stay | Return to recent Jobs |
 | shell.job_check | Check submission | shell | collection | ctrl+k | primary | job_check | stay | Return to recent Jobs |
-| shell.job_history | Search retained history | shell | collection | ctrl+h | secondary | job_history | stay | Return to recent Jobs |
+| shell.job_history | Search retained history | shell | collection | — | secondary | job_history | stay | Return to recent Jobs |
 | shell.job_lookup | Find CLI receipt… | shell | collection | ctrl+l | overflow | job_lookup | stay | Return to recent Jobs |
 | shell.job_next | Next page | shell | collection | ctrl+right | secondary | job_next | stay | Return to recent Jobs |
 | shell.job_previous | Previous page | shell | collection | ctrl+left | overflow | job_previous | stay | Return to recent Jobs |
 | shell.job_query | Search | shell | collection | ctrl+f | primary | job_query | stay | Return to recent Jobs |
 | shell.job_recent | Back | shell | collection | escape | back | job_recent | stay | Return to recent Jobs |
-| shell.jobs | Jobs | shell | workspace | alt+5 | tab | jobs | retain selection | Choose tab |
+| shell.jobs | Jobs | shell | workspace | — | tab | jobs | retain selection | Choose tab |
 | shell.logs | Logs | shell | instance | enter | primary | logs | origin | Refresh instances |
 | shell.manage | Manage resources… | shell | collection | ctrl+g | secondary | manage | origin | Refresh inventory |
-| shell.models | Models | shell | workspace | alt+2 | tab | models | retain selection | Choose tab |
+| shell.models | Models | shell | workspace | — | tab | models | retain selection | Choose tab |
 | shell.monitor | Monitor… | shell | selection | z | secondary | monitor | origin | Refresh inventory |
 | shell.more | More… | shell | workspace | ctrl+o | more | more | origin | Back |
 | shell.new | New profile… | shell | collection | n | primary | editor | origin | Refresh inventory |
 | shell.preparation | View job | shell | selection | j | primary | job | origin | Refresh inventory |
 | shell.prepare | Prepare… | shell | preparable profile | p | primary | review | origin | Refresh profiles |
-| shell.profiles | Profiles | shell | workspace | alt+1 | tab | profiles | retain selection | Choose tab |
+| shell.profiles | Profiles | shell | workspace | — | tab | profiles | retain selection | Choose tab |
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |
 | shell.refresh | Refresh | shell | workspace | r | overflow | refresh | stay | Retry refresh |
 | shell.remove | Remove profile… | shell | selection | delete | secondary | remove | origin | Refresh inventory |
 | shell.rename | Rename… | shell | selection | ctrl+u | secondary | rename | origin | Refresh inventory |
 | shell.results | Results… | shell | collection | ctrl+t | secondary | results | origin | Refresh inventory |
-| shell.runtimes | Runtimes | shell | workspace | alt+3 | tab | runtimes | retain selection | Choose tab |
+| shell.runtimes | Runtimes | shell | workspace | — | tab | runtimes | retain selection | Choose tab |
 | shell.start | Start… | shell | selection | g | primary | review | origin | Refresh inventory |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
 | shell.variants | Variants… | shell | selection | f | secondary | artifacts | origin | Refresh inventory |

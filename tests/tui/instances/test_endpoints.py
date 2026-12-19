@@ -8,6 +8,7 @@ from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
 from tests.tui.instances.services import Services
+from tests.tui.navigation import select_workspace
 from tests.tui.reviews.test_review import Planner
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
@@ -62,7 +63,7 @@ def test_release_reviews_reserved_service_and_returns_from_job_when_no_instances
         planner.plan = plan("endpoints.release")
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+4")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
             assert "No instances" in check_bar(app)
             await pilot.click("#shell-endpoints")
             await app.workers.wait_for_complete()
@@ -105,7 +106,8 @@ def test_rebind_reviews_only_chosen_revision_when_profile_labels_collide(
         planner.plan = plan("endpoints.rebind")
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+4", "e", "b")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("e", "b")
             assert app.screen.id == "picker"
             await pilot.press("escape")
             assert not planner.previews
@@ -146,7 +148,8 @@ def test_reconcile_excludes_reassignment_when_client_edit_interrupted() -> None:
         planner.plan = plan("endpoints.reconcile")
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "e", "b", "l")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("e", "b", "l")
             assert app.screen.id == "endpoints"
             assert not planner.previews
             await pilot.press("e")
@@ -180,7 +183,8 @@ def test_rebind_refuses_unsafe_selection_when_authority_or_service_unavailable(
             services.bindings = replace(services.bindings, problem=Reason.DENIED)
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "e", "b", "enter")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("e", "b", "enter")
 
             assert app.screen.id != "review"
             assert not planner.previews

@@ -24,6 +24,7 @@ from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
 from tests.tui.instances.test_managed import activate
 from tests.tui.jobs.test_detail import Jobs
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, click_action, rendered
 
 
@@ -342,7 +343,8 @@ def test_retry_failed_approves_exact_subset_from_job_detail(
         planner.plan = replace(planner.job.review, steps=(Step("build", "tag2"),))
         app = LauncherApp(planner, operations=planner)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+5", "enter")
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter")
             original = app.screen
             await activate(pilot, pointer, "#job-retry_failed", "f")
             assert "tag2" in rendered(app)

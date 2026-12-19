@@ -6,7 +6,7 @@ import pytest
 from textual.widgets import Input
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import JobState, Request
+from llm_recipes.application.contracts import JobState, Request, Workspace
 from llm_recipes.application.models.workspace import Registration
 from llm_recipes.bootstrap import launcher
 from llm_recipes.tui.components.picker import ResourcePicker
@@ -16,6 +16,7 @@ from tests.instances.external import External, Hardware
 from tests.instances.test_runtime import approve, install, preview
 from tests.models.import_fixture import cached_manifest
 from tests.tui.instances.test_managed import settle
+from tests.tui.navigation import select_workspace
 from tests.tui.profiles.test_editor import select, ui
 from tests.tui.waits import wait_until
 
@@ -44,7 +45,7 @@ def test_artifacts_refreshes_selected_variant_consumers_after_profile_save(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("alt+2")
+            await select_workspace(pilot, app, Workspace.MODELS)
             await settle(pilot)
             origin = app.table.target
             assert origin

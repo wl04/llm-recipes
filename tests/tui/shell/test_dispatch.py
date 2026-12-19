@@ -6,21 +6,21 @@ from textual.widgets import OptionList
 from llm_recipes.application.contracts import Workspace
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.dialogs import More, Result
-from llm_recipes.tui.navigation.registry import ACTIONS, Context, Placement, owned
+from llm_recipes.tui.navigation.registry import ACTIONS, Context, Placement
 from tests.contracts.test_interfaces import Inventory
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, Catalog, check_bar, rendered
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
-def test_dispatch_focuses_each_workspace_when_tab_shortcuts_used(size: tuple[int, int]) -> None:
+def test_dispatch_focuses_each_workspace_when_tabs_used_by_keyboard(size: tuple[int, int]) -> None:
     async def run() -> None:
         app = LauncherApp(Catalog())
         async with app.run_test(size=size) as pilot:
-            for item in owned("shell"):
-                if item.placement == Placement.TAB:
-                    await pilot.press(item.binding)
-                    assert app.tabs.active == item.destination
-                    assert app.focused is app.table
+            for workspace in Workspace:
+                await select_workspace(pilot, app, workspace)
+                assert app.tabs.active == workspace
+                assert app.focused is app.table
             await pilot.press("shift+tab", "left", "tab")
             assert app.tabs.active == "instances"
             assert app.focused is app.table
@@ -38,11 +38,13 @@ def test_help_leaves_commands_inert_and_restores_pointer_focus(size: tuple[int, 
             await pilot.click("#shell-help")
             assert app.screen.id == "help"
             assert "Details" in check_bar(app)
+            assert "On the tab strip, press Left or Right to switch workspaces." in rendered(app)
             previous = len(catalog.calls)
             menu = app.screen.query_one(OptionList)
 
             await pilot.click(menu, offset=(2, menu.get_option_index("shell.details")))
-            await pilot.press("enter", "r", "ctrl+q", "alt+4", "ctrl+o")
+            await pilot.press("enter", "r", "ctrl+q", "ctrl+o")
+            assert not await pilot.click(app.tabs.get_tab(Workspace.INSTANCES))
 
             assert app.screen.id == "help"
             assert len(catalog.calls) == previous
@@ -163,7 +165,8 @@ def test_help_explains_disabled_details_when_contract_inspection_denied() -> Non
     async def run() -> None:
         app = LauncherApp(Inventory())
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "enter")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("enter")
             assert "denied" in rendered(app)
             assert "No instances" not in rendered(app)
             assert app.check_action("invoke", ("shell.details",)) is None

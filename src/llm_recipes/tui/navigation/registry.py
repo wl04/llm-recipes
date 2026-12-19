@@ -167,12 +167,12 @@ class Action:
         return ""
 
 
-def _tab(scope: Workspace, number: int) -> Action:
+def _tab(scope: Workspace) -> Action:
     return Action(
         f"shell.{scope}",
         "shell",
         scope.title(),
-        f"alt+{number}",
+        "",
         Placement.TAB,
         "workspace",
         destination=scope,
@@ -404,11 +404,11 @@ WORKSPACE_ACTIONS = (
     _form("editor", "device", "Device…", "f4", "picker"),
     _form("editor", "settings", "Settings…", "f5"),
     _form("editor", "preset", "Apply Compact", "f6"),
-    _form("editor", "rank", "Compare variants…", "f11", "picker"),
+    _form("editor", "rank", "Compare variants…", "", "picker"),
     _form("editor", "projector", "Projector…", "f7", "picker"),
     _form("editor", "mtp", "MTP…", "f8", "picker"),
     _form("editor", "draft", "Draft model…", "f9", "picker"),
-    _form("editor", "reset", "Reset options…", "f10"),
+    _form("editor", "reset", "Reset options…", ""),
     _form("editor", "import_gguf", "Import Model", "alt+i", "import_gguf"),
     _form("editor", "install", "Install runtime…", "ctrl+t", "bundle"),
     *(
@@ -453,7 +453,7 @@ WORKSPACE_ACTIONS = (
     _entry("monitor", "Monitor…", "z", "monitor", Workspace.INSTANCES, row=True),
     _job_mode("recent", "Back", "escape", Placement.BACK),
     _job_mode("attention", "Needs attention", "ctrl+a"),
-    _job_mode("history", "Search retained history", "ctrl+h"),
+    _job_mode("history", "Search retained history"),
     _job_mode("lookup", "Find CLI receipt…", "ctrl+l", Placement.OVERFLOW),
     _job_mode("query", "Search", "ctrl+f", Placement.PRIMARY),
     _job_mode("check", "Check submission", "ctrl+k", Placement.PRIMARY),
@@ -551,7 +551,7 @@ STORAGE_ACTIONS = (
 
 ACTIONS = (
     *STORAGE_ACTIONS,
-    *(_tab(scope, number) for number, scope in enumerate(Workspace, 1)),
+    *(_tab(scope) for scope in Workspace),
     *(_back(dialog) for dialog in DIALOGS),
     *WORKSPACE_ACTIONS,
     Action(
@@ -818,7 +818,7 @@ def _destination(item: Action) -> Action:
     if owner in INSPECTIONS and item.destination == "more":
         return lookup(f"{owner}.more")
     if item.placement == Placement.TAB and item.destination in ROOTS:
-        return _tab(Workspace(item.destination), ROOTS.index(item.destination) + 1)
+        return _tab(Workspace(item.destination))
     if owner == "guard":
         return lookup("guard.quit")
     if item.id in (

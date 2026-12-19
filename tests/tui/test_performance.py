@@ -18,7 +18,9 @@ from tests.benchmarks.test_workflow import Child, install
 from tests.instances.external import External
 from tests.instances.test_lifecycle import prepared, ready, start
 from tests.tui.instances.test_managed import settle
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 def shell(backend: Launcher) -> LauncherApp:
@@ -57,7 +59,8 @@ def test_shell_opens_exact_report_from_borrowed_benchmark_job(
             assert await pilot.click("#benchmark-target #label")
             await pilot.press("home", "down", "enter")
             assert "Borrow" in rendered(app)
-            await pilot.press("escape", "alt+4")
+            await pilot.press("escape")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
             await settle(pilot)
             await pilot.press("k")
             await settle(pilot)
@@ -74,7 +77,7 @@ def test_shell_opens_exact_report_from_borrowed_benchmark_job(
             check_bar(app)
             assert not child.calls
             assert await pilot.click("#review-benchmark")
-            await settle(pilot)
+            await wait_until(pilot, lambda: "View job" in rendered(app), "admitted benchmark job")
             await pilot.press("j")
             await settle(pilot)
             assert isinstance(app.screen, JobDetail)
@@ -100,7 +103,7 @@ def test_shell_opens_exact_report_from_borrowed_benchmark_job(
             await settle(pilot)
             assert app.table.target
             assert app.table.target.key == instance.key
-            await pilot.press("alt+5")
+            await select_workspace(pilot, app, Workspace.JOBS)
             await settle(pilot)
             await pilot.press("ctrl+t")
             await settle(pilot)
@@ -130,7 +133,7 @@ def test_shell_reviews_functional_inference_separately_from_monitoring(tmp_path:
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+4")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
             await settle(pilot)
             await pilot.press("z")
             await settle(pilot)
@@ -169,7 +172,7 @@ def test_shell_reviews_exact_history_scope_without_removing_records(tmp_path: Pa
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5")
+            await select_workspace(pilot, app, Workspace.JOBS)
             await settle(pilot)
             await pilot.press("ctrl+g")
             await settle(pilot)

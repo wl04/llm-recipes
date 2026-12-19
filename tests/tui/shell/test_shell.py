@@ -13,6 +13,7 @@ from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.navigation.registry import Placement, lookup
 from tests.contracts.test_interfaces import Inventory
+from tests.tui.navigation import select_workspace
 
 PRINCIPAL = [(120, 30), (80, 24)]
 BREAKPOINTS = [(160, 45)]
@@ -201,13 +202,14 @@ def test_details_restore_exact_key_or_show_loss_when_observation_changes(
             assert app.screen.id == "details"
             assert "exact" in check_bar(app)
             before = list(catalog.calls)
-            await pilot.press("r", "question_mark", "alt+2")
+            await pilot.press("r", "question_mark")
             await pilot.click(offset=(3, size[1] - 1))
             assert app.screen.id == "details"
             assert catalog.calls == before
             catalog.rows = tuple(reversed(catalog.rows))
             await pilot.click("#details-back")
-            await pilot.press("alt+3", "alt+1")
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await select_workspace(pilot, app, Workspace.PROFILES)
             await pilot.click("#shell-details")
             assert "exact" in rendered(app)
             catalog.store = "replacement"
@@ -233,7 +235,9 @@ def test_filter_restores_exact_selection_after_clearing_an_empty_match(
             await pilot.press("down", "/", "z", "enter")
             assert app.table.selected is None
             assert "No matches" in check_bar(app)
-            await pilot.press("enter", "alt+2", "alt+1")
+            await pilot.press("enter")
+            await select_workspace(pilot, app, Workspace.MODELS)
+            await select_workspace(pilot, app, Workspace.PROFILES)
             assert "No matches" in rendered(app)
 
             await pilot.press("/", "x", "escape")
@@ -297,7 +301,7 @@ def test_filter_retains_draft_and_blocks_covered_actions_during_resize(
                 assert "80\u00d724" in screen
                 assert "120\u00d730" in screen
                 assert f"{width}\u00d7{height}" in screen
-                await pilot.press("r", "escape", "alt+3", "enter")
+                await pilot.press("r", "escape", "enter")
                 await pilot.click(offset=(3, height - 1))
                 assert len(app.screen_stack) == 2
                 await pilot.resize_terminal(*size)

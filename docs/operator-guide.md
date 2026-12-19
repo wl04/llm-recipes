@@ -108,7 +108,7 @@ Uninstall removes only the verified stable command. It does not uninstall Docker
 
 ## Terminal reference
 
-Start at 120×30. The minimum is 80×24. Below that size, enlarge the terminal to resume. Use Tab and Shift+Tab for focus, arrows to select, Enter for the focused control and Esc for Back. Press `Ctrl+O` for More where available. In storage recovery, use `Alt+I` to inspect storage. Use `Ctrl+P` for read-only Help while typing. Outside a text field, `?` also opens Help where shown. The lower bar shows status and actions for the active view. A `^` in a shortcut means Ctrl. Check the focus marker and words as well as color. See the [action reference](ui/actions.md) and [navigation diagram](ui/navigation.md).
+Start at 120×30. The minimum is 80×24. Below that size, enlarge the terminal to resume. Use Tab and Shift+Tab for focus, arrows to select, Enter for the focused control and Esc for Back. To switch workspaces, click a tab or focus the tab strip and press Left or Right. Press `Ctrl+O` for More where available. In storage recovery, use `Alt+I` to inspect storage. Use `Ctrl+P` for read-only Help while typing. Outside a text field, `?` also opens Help where shown. The lower bar shows status and actions for the active view. A `^` in a shortcut means Ctrl. Check the focus marker and words as well as color. See the [action reference](ui/actions.md) and [navigation diagram](ui/navigation.md).
 
 These examples use synthetic data, not workstation results:
 

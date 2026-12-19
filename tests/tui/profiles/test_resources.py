@@ -7,6 +7,7 @@ from llm_recipes.application.contracts import Workspace
 from tests.instances.external import External
 from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
+from tests.tui.navigation import select_workspace
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import check_bar
 
@@ -37,8 +38,11 @@ def test_editor_preserves_draft_across_registration_and_workspace_returns(tmp_pa
             await settle(pilot)
             assert app.table.target
             assert app.table.target.key == profile.id
-            for tab, key, screen in (("alt+3", "v", "versions"), ("alt+2", "f", "artifacts")):
-                await pilot.press(tab)
+            for workspace, key, screen in (
+                (Workspace.RUNTIMES, "v", "versions"),
+                (Workspace.MODELS, "f", "artifacts"),
+            ):
+                await select_workspace(pilot, app, workspace)
                 await settle(pilot)
                 origin = app.table.target
                 await pilot.press(key)

@@ -18,6 +18,7 @@ from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External
 from tests.instances.test_cli import call
 from tests.instances.test_lifecycle import prepared, start
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
 
@@ -123,7 +124,7 @@ def test_instances_preserve_launch_through_logs_connect_and_reviewed_stop_after_
             if pointer:
                 await pilot.click(ui.tabs.get_tab("instances"))
             else:
-                await pilot.press("alt+4")
+                await select_workspace(pilot, ui, Workspace.INSTANCES)
             await settle(pilot)
             assert ui.table.selected == launch
             check_bar(ui)
@@ -184,7 +185,7 @@ def test_instances_show_launch_details_and_safe_stop_review_at_breakpoints(
 
     async def exercise() -> None:
         async with ui.run_test(size=size) as pilot:
-            await pilot.press("alt+4")
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
             await settle(pilot)
             launch = ui.table.selected
             assert launch is not None
@@ -213,7 +214,7 @@ def test_logs_refresh_paused_launch_only_on_explicit_request_after_resize(tmp_pa
 
     async def exercise() -> None:
         async with ui.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+4")
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
             await settle(pilot)
             await pilot.press("enter")
             await settle(pilot)
@@ -251,7 +252,7 @@ def test_stop_blocks_covered_confirmation_when_terminal_shrinks(tmp_path: Path) 
 
     async def exercise() -> None:
         async with ui.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+4")
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
             await settle(pilot)
             await pilot.press("s")
             await settle(pilot)
@@ -314,7 +315,7 @@ def test_logs_hide_multiline_cookie_values_from_cli_and_display(
 
     async def exercise() -> str:
         async with ui.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+4")
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
             await settle(pilot)
             await activate(pilot, False, "#shell-logs", "enter")
             assert ui.screen.id == "logs"

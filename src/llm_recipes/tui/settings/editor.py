@@ -36,10 +36,7 @@ def unmet_requirements(setting: Setting, values: dict[str, Scalar]) -> Options:
 class SettingsEditor(ModalScreen[Options]):
     """Return a validated draft on Apply. The synchronous domain validator raises Problem."""
 
-    BINDINGS: ClassVar[list[BindingType]] = [
-        ("escape", "back", "Back"),
-        ("ctrl+enter", "apply", "Apply draft"),
-    ]
+    BINDINGS: ClassVar[list[BindingType]] = [("escape", "back", "Back")]
 
     def __init__(
         self, descriptors: tuple[Setting, ...], draft: Options, validate: Callable[[Options], None]
@@ -91,7 +88,7 @@ class SettingsEditor(ModalScreen[Options]):
 
     def refresh_fields(self) -> None:
         self.discard.display = False
-        self.status.update("Esc: Back / Ctrl+Enter: Apply draft")
+        self.status.update("Esc: Back / Focus Apply draft and press Enter")
         self.render_fields(*self.read_fields())
 
     def read_fields(self) -> tuple[dict[str, Scalar], dict[str, Problem]]:

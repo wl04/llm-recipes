@@ -3,9 +3,11 @@ from dataclasses import replace
 
 import pytest
 
+from llm_recipes.application.contracts import Workspace
 from llm_recipes.tui.app import LauncherApp
 from tests.tui.instances.test_endpoints import BINDING, Endpoints
 from tests.tui.instances.test_lifecycle import Live
+from tests.tui.navigation import select_workspace
 from tests.tui.reviews.test_review import Planner
 from tests.tui.shell.test_shell import BREAKPOINTS, check_bar, rendered
 
@@ -22,7 +24,8 @@ def test_render_preserves_plain_output_and_focus_without_color(
         app = LauncherApp(services, instances=services, operations=Planner())
         app.theme = theme
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+4", "down", "enter")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("down", "enter")
             screen = rendered(app)
             assert "Loading [bold]" in screen
             assert "[31m" not in screen
@@ -51,7 +54,8 @@ def test_endpoints_disable_actions_when_reservation_identity_incomplete() -> Non
         services.bindings = replace(services.bindings, rows=(row,))
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "e", "l")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("e", "l")
 
             assert app.screen.id == "endpoints"
             assert "unavailable" in rendered(app)

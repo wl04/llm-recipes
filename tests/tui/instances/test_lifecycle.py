@@ -4,11 +4,12 @@ from dataclasses import replace
 import pytest
 from textual.widgets import Static
 
-from llm_recipes.application.contracts import Connection, InstanceKey, Request
+from llm_recipes.application.contracts import Connection, InstanceKey, Request, Workspace
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
 from tests.tui.instances.services import FIRST, SECOND, Services, service
+from tests.tui.navigation import select_workspace
 from tests.tui.reviews.test_review import Planner
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
 
@@ -56,7 +57,7 @@ def test_instances_show_launch_revision_and_elapsed_without_readiness_while_load
         services = Services()
         app = LauncherApp(services, instances=services, operations=Planner())
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+4")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
 
             screen = rendered(app)
             assert "Launch: coding r7" in screen
@@ -90,7 +91,8 @@ def test_stop_reviews_exact_launch_and_recovers_receipt_when_response_lost(
         )
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+4", "down", "s")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("down", "s")
             assert app.screen.id == "review"
             assert app.focused is app.screen.query_one("#review-back")
             assert SECOND.container in rendered(app)
@@ -129,7 +131,8 @@ def test_connect_presents_selectable_examples_and_evidence_for_exact_launch(
         services, planner = Live(), Planner()
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("alt+4", "down")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("down")
             await pilot.click("#shell-connect")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -158,7 +161,8 @@ def test_connect_withholds_examples_and_pi_when_descriptor_changes(change: str) 
         services, planner = Live(), Planner()
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "down", "c")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("down", "c")
             assert "Configure Pi" in rendered(app)
             if change == "replacement":
                 services.rows = (service(FIRST, 8112),)
@@ -195,7 +199,8 @@ def test_pi_requires_new_decision_when_client_file_changes() -> None:
         )
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "down", "c")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("down", "c")
             await pilot.click("#connect-pi")
             assert "Add binding" in rendered(app)
             assert planner.previews[-1][0] == Request(
@@ -223,7 +228,8 @@ def test_connect_offers_discovery_without_writes_when_pi_not_available() -> None
         services.rows = (replace(services.rows[1], actions=("connect",)),)
         app = LauncherApp(services, instances=services, operations=planner)
         async with app.run_test() as pilot:
-            await pilot.press("alt+4", "c", "p")
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("c", "p")
 
             assert "discovery" in rendered(app)
             assert "Configure Pi" not in rendered(app)
