@@ -9,6 +9,7 @@ from typing import Literal
 
 from llm_recipes.application.diagnostics import Check
 from llm_recipes.application.runtimes.bundles import check_reference, check_sha256
+from llm_recipes.application.runtimes.docker_build import build_flags
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.docker import usage
 from llm_recipes.infrastructure.docker.policy import LABEL, Launch, Mount, Route
@@ -299,10 +300,7 @@ class Docker:
             image = self._query(
                 engine,
                 "build",
-                "--quiet",
-                "--pull=false",
-                "--platform=linux/amd64",
-                "--network=default" if network else "--network=none",
+                *build_flags(network=network),
                 "--label",
                 f"{LABEL}={operation}",
                 "--label",

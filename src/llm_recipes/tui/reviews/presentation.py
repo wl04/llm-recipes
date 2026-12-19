@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict
 from difflib import unified_diff
 
+from llm_recipes.application.runtimes.docker_build import build_flags
 from llm_recipes.domain.contracts import Review, Step, canonical
 from llm_recipes.tui.components.inventory import plain
 
@@ -182,11 +183,13 @@ def build_details(review: Review, platform: str) -> str:
         )
     )
     if build:
-        network = "default" if "network" in build.access else "none"
+        flags = " ".join(build_flags(network="network" in build.access))
         lines.extend(
             (
                 "Build context: verified package; path resolved by the worker",
-                f"Build network: {network}; exact flags supplied by the worker",
+                "Build flags:",
+                flags,
+                "Build labels: resolved by the worker",
             )
         )
     lines.extend(f"Blocked: {reason}" for reason in review.blockers)

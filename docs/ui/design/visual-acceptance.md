@@ -23,7 +23,7 @@ Pair the captures with the gallery built from Proposal C revision `901394a000f61
 
 The build review uses only recorded facts. It reports Docker free space as unknown when the plan does not measure it.
 
-**B03 approved deviation:** Details shows the reviewed platform, daemon, byte counts and build network policy instead of a literal context path and command line. The worker resolves the path and arguments; the review does not present them as approved inputs.
+**B03 approved deviation:** Details shows the reviewed platform, daemon, byte counts and fixed Docker build flags. It does not show the literal context path or full command line. The worker resolves the path and build labels; the review does not present them as approved inputs.
 
 | Reference | Mounted evidence |
 | --- | --- |

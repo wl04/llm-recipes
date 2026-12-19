@@ -330,7 +330,10 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "s Hide details" in detail_text
             assert "Docker: daemon-a / linux/amd64" in detail_text
             assert "Build context: verified package; path resolved by the worker" in detail_text
-            assert "Build network: none" in detail_text
+            flags = "--quiet --pull=false --platform=linux/amd64 --network=none"
+            assert f"Build flags:\n{flags}" in detail_text
+            assert flags not in initial
+            assert "Build labels: resolved by the worker" in detail_text
             assert "171798694583 B" in detail_text
             region = app.screen.find_widget(detail_panel).visible_region
             evidence = visible_evidence(details, region)
