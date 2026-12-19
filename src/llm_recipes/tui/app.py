@@ -570,6 +570,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         return body, message, tone
 
     def present(self) -> None:
+        if not self.screen_stack:
+            return
         table = self.table
         body, message, tone = summary(table)
         if browser := self.browsing_jobs:
