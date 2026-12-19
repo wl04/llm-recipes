@@ -9,14 +9,23 @@ from llm_recipes.tui.app import LauncherApp
 from tests.tui.waits import wait_until
 
 
-async def focus_control(pilot: Pilot[None], control: Widget, *, key: str = "tab") -> None:
-    """Cycle through focusable controls without replacing the user focus path."""
+async def focus_control(pilot: Pilot[None], control: Widget, *, key: str | None = None) -> None:
+    """Use the shorter keyboard route unless the caller specifies a direction."""
     screen = control.screen
     start = screen.focused
-    for _ in range(len(screen.focus_chain)):
+    if start is control:
+        return
+    chain = screen.focus_chain
+    if key is None:
+        key = "tab"
+        if start is not None and start in chain and control in chain:
+            forward = (chain.index(control) - chain.index(start)) % len(chain)
+            if forward > len(chain) - forward:
+                key = "shift+tab"
+    for _ in range(len(chain)):
+        await pilot.press(key)
         if screen.focused is control:
             return
-        await pilot.press(key)
         if screen.focused is start:
             break
     assert screen.focused is control, f"Could not reach {control} with {key}"
