@@ -38,6 +38,8 @@ On an empty store, offer local model import, runtime installation, profile creat
 
 ## Acceptance matrix
 
+For Proposal C, use the [visual acceptance gate](../ui/design/visual-acceptance.md) in addition to the interaction checks below.
+
 | Geometry | Required evidence |
 | --- | --- |
 | 120×30 and 80×24 | At **both** sizes use [Pilot](https://textual.textualize.io/guide/testing/) with keyboard and mouse on every primary path, overflow, Back, Help, typing, scrolling and confirmation. Check visible labels, focus, clipping, hit targets and inert covered actions. At minimum size scroll the body independently; at 120×30 show a useful summary. |

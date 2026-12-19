@@ -64,7 +64,7 @@ Investigate one child issue without editing files or publishing. Keep the plan p
 2. Describe the proposed journey and observable acceptance criteria. Sketch the interaction if it helps the maintainer assess a UI change.
 3. Identify services and components to reuse. Compare alternatives where trade-offs matter. Recommend the simplest approach and justify any extra screen, abstraction or dependency.
 4. List the affected modules and contracts, dependencies, overlapping work and non-goals. Give the implementation steps in order.
-5. Specify which regression tests should fail first, then cover success, refusal, recovery and stale state. List required checks and any separate workstation validation.
+5. Specify which regression tests should fail first, then cover success, refusal, recovery and stale state. For UI work, name the Proposal C screen IDs, fixture states and [visual acceptance checks](design/visual-acceptance.md). List separate workstation validation.
 
 State risks and open decisions. For an assigned implementation, use the [Proposal C baseline](design/README.md) and the [shared controls](design/foundation.md). Missing examples are test cases for the working UI, not a request for another prototype. A planning-only request does not authorize edits. Publication requires explicit permission.
 
@@ -73,15 +73,15 @@ State risks and open decisions. For an assigned implementation, use the [Proposa
 1. Verify the assignment against the current child issue, design revision and code. Work only in the assigned paths. Coordinate shared files and generated references with the integration lead. Ask before changing scope, approval boundaries or public contracts.
 2. Reproduce the problem with a failing test before changing behavior. Keep the CLI and TUI on shared typed services. Never execute displayed commands. Keep target, state, first blocker and next action together. Preserve approval, identity and recovery boundaries.
 3. Run [focused local checks](../project-instructions.md#checks) for the change. For interaction changes, test keyboard and pointer at 80×24 and 120×30. Check visible controls, focus, Back, stale targets and actual effects. Follow the [acceptance matrix](../architecture/terminal.md#acceptance-matrix). Regenerate affected references through their generators.
-4. Inspect the diff and obtain fresh independent review. Include rendered evidence for UI changes. Use `Refs #43` and `Refs #N` while acceptance remains. Stop at the authorized boundary.
+4. Inspect the diff and obtain fresh independent review. For UI changes, pair production captures with their Proposal C references, run the visual acceptance checks, and get approval for material deviations. Use `Refs #43` and `Refs #N` while acceptance remains. Stop at the authorized boundary.
 
 ### Review
 
-Compare the diff with its base and the issue criteria. Trace the actual user path, including refusal and recovery. Look for required shell commands, hidden controls, unnecessary dialogs, stale targets, duplicate effects and regressions in CLI parity. Report findings by severity with file/line evidence, reproduction steps and missing checks. Do not edit or publish.
+Compare the diff with its base and the issue criteria. Trace the actual user path, including refusal and recovery. Look for required shell commands, hidden controls, unnecessary dialogs, stale targets, duplicate effects and regressions in CLI parity. Compare visual hierarchy, palette, focus, and decision-critical content with the referenced Proposal C screens. Treat material deviations without approval as blockers. Report findings by severity with file/line evidence, reproduction steps and missing checks. Do not edit or publish.
 
 ### Accept
 
-Follow both outcomes in #43: the local coding agent and BetterBench. Cover a model-free build, typed import with an interrupted reply, profile preparation, start, stop and restart. Check explicit decisions and exact targets across handoffs. Report **intent → visible action → service effect → recovery**. Separate CPU results from authorized [workstation checks](https://github.com/wl04/llm-recipes/issues/5). A green CPU gate alone does not complete #43.
+Follow both outcomes in #43: the local coding agent and BetterBench. Cover a model-free build, typed import with an interrupted reply, profile preparation, start, stop and restart. Check explicit decisions and exact targets across handoffs. Report **intent → visible action → service effect → recovery**. Separate CPU results from authorized [workstation checks](https://github.com/wl04/llm-recipes/issues/5). Before accepting #43, complete the visual acceptance gate for the shared shell, storage and Quit, and both MVP journeys. A green CPU gate alone does not complete #43.
 
 ## Handoff for the next session
 

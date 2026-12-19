@@ -30,6 +30,8 @@ For the [shared foundation review](foundation.md), open `index.html?foundation`.
 
 ## Textual acceptance plan
 
+Use the [visual acceptance gate](visual-acceptance.md) to compare production captures with the Proposal C references and approve material deviations.
+
 Use three reference layouts for Proposal C. Run the primary keyboard and pointer journeys at 80×24 and 120×30. Check wide layouts at 160×45. Keep dark, light and monochrome coverage. Intermediate sizes must reflow without a separate test suite for each one.
 
 The foundation task aligns the [terminal acceptance matrix](../../architecture/terminal.md#acceptance-matrix) and [shared Textual test sizes](../../../tests/tui/shell/test_shell.py). Keep focused checks for crossing the minimum width and height. The resize guard must block covered input and restore the draft and focus without replaying an action.
