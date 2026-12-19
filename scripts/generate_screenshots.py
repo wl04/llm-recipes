@@ -204,10 +204,13 @@ async def capture(root: Path) -> dict[str, bytes]:
         await pilot.press("p")
         await settle(pilot, wait_for_idle=True)
         images["preparation"] = screenshot(app, "Approve preparation", "build-image", "Transfer:")
-        await pilot.press("escape", "alt+4")
+        await pilot.press("escape")
+        assert await pilot.click(app.tabs.get_tab("instances"))
+        await pilot.press("tab")
         await settle(pilot, wait_for_idle=True)
         images["blocked"] = screenshot(app, "Inspection unavailable", "foreground authentication")
-        await pilot.press("alt+5")
+        assert await pilot.click(app.tabs.get_tab("jobs"))
+        await pilot.press("tab")
         await settle(pilot, wait_for_idle=True)
         app.reads.stop()
         report = reports.report
@@ -266,13 +269,15 @@ async def capture(root: Path) -> dict[str, bytes]:
     app.theme = "textual-light"
     with patch.object(detail, "time", SimpleNamespace(time=lambda: 1_750_000_125)):
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("alt+5", "enter")
+            assert await pilot.click(app.tabs.get_tab("jobs"))
+            await pilot.press("tab", "enter")
             await settle(pilot, wait_for_idle=True)
             images["running-job"] = screenshot(app, "Elapsed: 125s", "Building image", "More…")
     app = LauncherApp(services, instances=services)
     app.theme = "textual-light"
     async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.press("alt+4", "enter")
+        assert await pilot.click(app.tabs.get_tab("instances"))
+        await pilot.press("tab", "enter")
         await settle(pilot, wait_for_idle=True)
         images["logs"] = screenshot(app, "Logs", "Ready for requests", "Following")
     return images

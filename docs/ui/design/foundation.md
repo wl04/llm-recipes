@@ -4,7 +4,7 @@ Open **Shared foundation** in the gallery. Use the four section buttons to jump 
 
 ## Five workspaces
 
-- **W01 / W01A / L00.** Click a workspace or use Alt+1–5. Arrows select in the list. Tab and Shift+Tab move focus in reading order. Enter acts on focus, not on the filled recommendation. When focus leaves a row, mark its identity **Selected**. A click on a row selects it; a labeled action opens its destination.
+- **W01 / W01A / L00.** Click a workspace tab, or focus the tab strip and use Left or Right. Arrows select in the list. Tab and Shift+Tab move focus in reading order. Enter acts on focus, not on the filled recommendation. When focus leaves a row, mark its identity **Selected**. A click on a row selects it; a labeled action opens its destination.
 - **W01F → W01Z.** Keep the filter with its workspace. Esc discards only the filter edit. Clearing and applying restores the prior selection if it still exists. Never act on a hidden row.
 - **W01R / W01E.** A missing target leaves no selection. A failed read keeps a visibly unverified snapshot, with target actions disabled. Ignore late reads for another view, store, target, draft or refresh. Never select a replacement by name or position.
 - **W02–W05, W04E, B00, X04.** Keep one workspace strip and one lower bar. An empty workspace can still have related resources. Offer setup only for verified empty storage. A failed store read offers recovery, not initialization.

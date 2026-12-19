@@ -256,7 +256,7 @@ state = "2 profiles"
 tone = "idle"
 hint = "Prepared, not running. Review the saved profile before starting."
 actions = "!g Review start|u Edit|/ Filter|Enter Details"
-note = "Arrows select a profile. Enter opens its details. The filled action recommends a separate start review. Alt+1–5 or a tab click switches workspaces and restores each selection."
+note = "Arrows select a profile. Enter opens its details. The filled action recommends a separate start review. A tab click or Left and Right on the focused tab strip switches workspaces and restores each selection."
 related = "W01A L00 W01M W01H W01F W01R"
 root = true
 [[Workspaces.W01.panels]]
@@ -458,7 +458,7 @@ target = "Instances"
 state = "No instances"
 tone = "idle"
 hint = "Start from a saved profile. A reserved port is not a running service."
-actions = "!^Alt+1 Profiles|e Manage endpoints"
+actions = "!^e Manage endpoints"
 note = "This is an empty workspace, not a new library. Profiles restores its own selection. Never start automatically or present Logs, Verify or Stop for a reservation."
 related = "W01 W04 B00"
 root = true
@@ -1821,8 +1821,8 @@ target = "Model import  /  lab-01"
 state = "History cleared"
 tone = "warn"
 hint = "The original submission is still recorded."
-actions = "!^Alt+2 Inspect models|s Details"
-note = "No different job may stand in for the missing record. A matching display name alone cannot establish success."
+actions = "^s Details"
+note = "No different job may stand in for the missing record. Use the Models tab to inspect the inventory. A matching display name alone cannot establish success."
 related = "I15 I12"
 [[Recovery.I14.panels]]
 title = "The import was accepted, not necessarily completed"
@@ -1894,7 +1894,7 @@ overlay = true
 [[Controls.W01H.panels]]
 title = "Navigate"
 rows = [
-    { label = "Alt+1–5", value = "Switch workspace", column = 14 },
+    { label = "Left/Right", value = "Switch focused tab", column = 14 },
     { label = "Arrows", value = "Select a row", column = 14 },
     { label = "Tab", value = "Next control", column = 14 },
     { label = "Shift+Tab", value = "Previous control", column = 14 },
