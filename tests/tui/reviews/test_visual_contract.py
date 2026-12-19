@@ -133,7 +133,7 @@ def test_measure_distinguishes_focused_primary_from_decorative_underline(mono: b
     screen.focused.region.contains.side_effect = lambda x, y: y == 4
     action = "> Approve build"
     normal = Style(bgcolor=palette["bg"])
-    primary = Style(bgcolor=palette["accent"], underline=True)
+    primary = Style(bgcolor=palette["accent"], reverse=mono)
 
     def style_at(x: int, y: int) -> Style:
         if y == 4 and x < len(action):

@@ -14,16 +14,22 @@ def amount(value: int | None) -> str:
     return f"{value:,} B"
 
 
-def introductory(welcome: Welcome) -> str:
-    devices = ", ".join(f"{g.gfx} {amount(g.vram_bytes)}" for g in welcome.devices)
-    return "\n".join(
-        (
-            f"GPU       {plain(devices) or 'Unavailable'}",
-            f"Memory    {amount(welcome.memory)}",
-            f"Storage   {amount(welcome.free)} free",
-            *(plain(blocker) for blocker in welcome.blockers),
+def introductory(welcome: Welcome, *, wide: bool) -> str:
+    memory = amount(welcome.memory)
+    storage = f"{amount(welcome.free)} free"
+    cards = [f"{plain(g.gfx)} · {amount(g.vram_bytes)}" for g in welcome.devices]
+    gpu = cards[0] if cards else "Unavailable"
+    if len(cards) > 1:
+        lines = [f"Memory  {memory}     Storage  {storage}"]
+        lines.extend(
+            f"{plain(device.pci)}    {card} VRAM"
+            for device, card in zip(welcome.devices, cards, strict=True)
         )
-    )
+    elif wide:
+        lines = [f"{'GPU':40}{'Memory':24}Storage", f"{gpu:40}{memory:24}{storage}"]
+    else:
+        lines = [f"GPU       {gpu}", f"Memory    {memory}", f"Storage   {storage}"]
+    return "\n".join([*lines, *map(plain, welcome.blockers)])
 
 
 def _total(items: tuple[Allocation, ...]) -> int | None:

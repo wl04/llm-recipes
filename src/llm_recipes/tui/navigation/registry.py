@@ -118,11 +118,7 @@ class Action:
         label = self.label_for(context)
         if not self.keys:
             return label
-        key = self.keys[0]
-        badge = (
-            f"^{key[-1].upper()}" if key.startswith("ctrl+") and len(key) == 6 else display_key(key)
-        )
-        return f"{badge} {label}"
+        return f"{display_key(self.keys[0])} {label}"
 
     def availability(self, current: Context) -> bool | None:
         if self.owner != current.owner:
@@ -592,9 +588,9 @@ STORAGE_ACTIONS = (
     ),
     _storage_recovery("inspect", "Inspect storage", "alt+i"),
     _storage_recovery("review", "Review save", "ctrl+d"),
-    _storage_recovery("save-registered", "Save registered location", "ctrl+w"),
+    _storage_recovery("save-registered", "Save location", "ctrl+w"),
     _storage_recovery("continue", "Continue to Profiles", "ctrl+n", destination="profiles"),
-    _storage_recovery("session", "Use for this session", "ctrl+u", destination="profiles"),
+    _storage_recovery("session", "Session only", "ctrl+u", destination="profiles"),
     _storage_recovery("recheck", "Recheck", "r", placement=Placement.SECONDARY),
     _storage_recovery("back", "Back", "ctrl+b", placement=Placement.BACK),
     _open("more", "More…", "ctrl+o", Placement.MORE, "storage"),

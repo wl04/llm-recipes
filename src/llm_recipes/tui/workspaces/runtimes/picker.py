@@ -87,7 +87,7 @@ class ReleasePicker(ResourcePicker):
     ReleasePicker #release-body.-wide OptionList { width: 1fr; }
     ReleasePicker #release-body.-wide #release-preview { width: 1fr; margin-left: 1; }
     ReleasePicker #picker-choose {
-        background: $accent; color: $launcher-on-primary; text-style: underline;
+        background: $accent; color: $launcher-on-primary; text-style: bold;
     }
     ReleasePicker #picker-choose:focus { background: $primary; color: $launcher-on-focus; }
     ReleasePicker #picker-choose:disabled { background: $panel; color: $launcher-muted; }

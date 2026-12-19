@@ -440,7 +440,7 @@ def test_tui_saves_the_verified_store_after_settings_publication_fails(
                 await pilot.press("ctrl+d")
             await settle(pilot)
             text = rendered(ui)
-            assert "Save registered location" in text
+            assert "Save location" in text
             assert "Setting: settings.toml" in text
             assert "Configuration directory:" in text
             assert not settings.exists()
@@ -487,7 +487,7 @@ def test_tui_uses_only_the_verified_registered_location_for_this_session(
                 return
             await pilot.press("alt+i")
             await settle(pilot)
-            assert "Use for this session" in rendered(ui)
+            assert "Session only" in rendered(ui)
             if size == (80, 24):
                 assert await pilot.click("#storage-session")
             else:
@@ -531,10 +531,10 @@ def test_tui_rechecks_instead_of_opening_profiles_when_override_appears_during_h
             await settle(pilot)
             if entering:
                 assert "Correct the conflicting data path from settings.toml" in rendered(ui)
-                assert "Use for this session" not in rendered(ui)
+                assert "Session only" not in rendered(ui)
                 await pilot.press("escape")
             else:
-                assert "Use for this session" in rendered(ui)
+                assert "Session only" in rendered(ui)
                 await pilot.press("ctrl+u")
                 await ui.workers.wait_for_complete()
                 entering = True
@@ -565,7 +565,7 @@ def test_tui_leaves_settings_untouched_when_review_is_cancelled_after_resize(
             await settle(pilot)
             await pilot.press("ctrl+d")
             await settle(pilot)
-            assert "Save registered location" in rendered(ui)
+            assert "Save location" in rendered(ui)
             assert ui.focused is not None
             assert ui.focused.id == "storage-back"
             for small in ((79, 24), (80, 23)):
@@ -576,7 +576,7 @@ def test_tui_leaves_settings_untouched_when_review_is_cancelled_after_resize(
                 assert not store.roots.config.exists()
                 await pilot.resize_terminal(*size)
                 await settle(pilot)
-                assert "Save registered location" in rendered(ui)
+                assert "Save location" in rendered(ui)
                 assert ui.focused is not None
                 assert ui.focused.id == "storage-back"
             assert await pilot.click("#storage-back")
@@ -618,7 +618,7 @@ def test_tui_refuses_to_bypass_conflicting_configuration_on_startup(
             text = rendered(ui)
             assert "Registered data:" in text
             assert "Recheck" in text
-            assert "Use for this session" not in text
+            assert "Session only" not in text
             assert "Review save" not in text
             await pilot.press("ctrl+u", "ctrl+w", "ctrl+n", "escape")
 

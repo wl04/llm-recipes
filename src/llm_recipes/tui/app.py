@@ -402,6 +402,9 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 self.reads.stop()
                 self.push_screen(ResizeGuard())
             return
+        if self.welcome and self.first_use.display:
+            facts = introductory(self.welcome, wide=self.size.width >= 120)
+            self.summaries[Workspace.PROFILES].update(Text(facts))
         if isinstance(self.screen, QuitDialog) and self.screen.compact:
             self.reads.stop()
             self.screen.dismiss()
@@ -518,6 +521,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         snapshot = table.snapshot
         row = table.selected
         self.selection_title.display = bool(row)
+        pane = self.summary_panes[table.scope]
+        if pane.has_class("-multi-gpu") and not self.first_use.display:
+            pane.remove_class("-multi-gpu")
+            pane.styles.max_height = None
         if self.welcome and self.first_use.display:
             self.heading.show_target("Get started", "Empty library")
             if not table.loading:
@@ -527,7 +534,15 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                     message = "Storage verified. Use the arrow keys, then Enter to choose."
                 if snapshot and snapshot.offline:
                     message = f"Offline / {message}"
-            return Text(introductory(self.welcome)), message, tone
+            self.selection_title.display = True
+            count = len(self.welcome.devices)
+            self.selection_title.update(
+                f"This device · {count} GPUs" if count > 1 else "This device"
+            )
+            pane.set_class(count > 1, "-multi-gpu")
+            pane.styles.max_height = count + 2 + len(self.welcome.blockers) if count > 1 else None
+            facts = introductory(self.welcome, wide=self.size.width >= 120)
+            return Text(facts), message, tone
 
         count = len(snapshot.rows) if snapshot else 0
         state = f"{count} profile" + ("s" if count != 1 else "")

@@ -408,7 +408,7 @@ def test_back_discards_unresolved_dependent_edit_after_resize(
             await pilot.press("tab")
             assert app.focused is reset
             assert reset.styles.text_style.reverse
-            assert reset.styles.text_style.underline
+            assert not reset.styles.text_style.underline
             await pilot.press("shift+tab")
             assert app.focused is control
 

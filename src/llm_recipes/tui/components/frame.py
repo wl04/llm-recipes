@@ -49,7 +49,7 @@ class WorkspaceStrip(Horizontal):
     WorkspaceStrip { height: 1; background: $launcher-bar; }
     WorkspaceStrip Static { width: auto; height: 1; padding: 0 1; color: $launcher-muted; }
     WorkspaceStrip .current {
-        color: $accent; background: $launcher-selected; text-style: bold underline;
+        color: $accent; background: $launcher-selected; text-style: bold;
     }
     """
 

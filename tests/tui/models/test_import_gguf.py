@@ -1249,10 +1249,10 @@ def test_import_returns_the_registered_variant_to_the_unsaved_originating_profil
             assert finished.state == JobState.SUCCEEDED
             model = str(dict(finished.progress[-1].outputs)["model"])
             ((_, variant),) = backend.editor().materials.models.catalog.get(model).inputs
-            await wait_for_text(pilot, "Succeeded")
+            await wait_for_text(pilot, "Use this model")
             assert ui.screen is screen
             assert not editor.selected
-            assert "Use this model" in rendered(ui)
+            assert "Succeeded" in check_bar(ui)
             await use_action(pilot, "use_model", pointer=not lost_reply)
             await wait_until(pilot, lambda: ui.screen is editor, "return to profile draft")
 
