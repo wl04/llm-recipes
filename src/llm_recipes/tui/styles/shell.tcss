@@ -88,3 +88,28 @@ SettingsEditor .setting-reset:focus { text-style: reverse underline; }
 .draft-actions { height: 1; }
 .draft-actions Button { height: 1; border: none; }
 .draft-actions Button:focus { text-style: reverse underline; }
+
+ReviewScreen WorkspaceStrip, ReviewScreen ScreenHeading { display: none; }
+ReviewScreen.-decision .dialog {
+    width: 100%; height: 100%;
+    max-width: 100%; max-height: 100%; padding: 0; background: $background;
+}
+ReviewScreen.-decision WorkspaceStrip, ReviewScreen.-decision ScreenHeading { display: block; }
+ReviewScreen.-decision .title { display: none; }
+ReviewScreen.-decision #review-summary { height: auto; color: $warning; }
+ReviewScreen BuildDecision, ReviewScreen #build-panels, ReviewScreen BuildDecision Static {
+    height: auto;
+}
+ReviewScreen BuildDecision { margin-top: 2; }
+ReviewScreen BuildDecision.-notice { margin-top: 0; }
+ReviewScreen .build-panel { height: auto; min-height: 7; padding: 1 2 0 2; background: $panel; }
+ReviewScreen #build-effects-panel { margin-bottom: 1; }
+ReviewScreen .build-caption { color: $secondary; text-style: bold; margin-bottom: 1; }
+ReviewScreen #build-recheck { padding-left: 11; }
+ReviewScreen #build-notes { padding-left: 2; }
+ReviewScreen.-wide #build-panels { layout: horizontal; margin-right: 1; }
+ReviewScreen.-wide .build-panel { width: 1fr; min-height: 9; }
+ReviewScreen.-wide #build-effects-panel { margin: 0 3 0 0; }
+ReviewScreen.-wide .build-cost { margin-top: 1; }
+ReviewScreen.-wide #build-notes { margin-top: 1; }
+ReviewScreen.-decision VerticalScroll { width: 100%; }

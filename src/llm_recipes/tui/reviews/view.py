@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
@@ -21,6 +22,7 @@ from llm_recipes.application.jobs.recovery import (
     RecoveryState,
 )
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action, Context
@@ -85,6 +87,63 @@ class InstallationDetails(Inspection[str]):
         self.present(f"Verified installation\n\n{result}", "Read only", "success")
 
 
+class BuildDecision(Vertical):
+    """Keep the complete decision visible when a notice occupies the footer or heading."""
+
+    def __init__(self) -> None:
+        self.full_target = Static()
+        self.caption = Static(classes="build-caption")
+        self.effects = Static(id="build-effects")
+        self.disk = Static()
+        self.transfer = Static(classes="build-cost")
+        self.docker = Static(classes="build-cost")
+        self.recheck = Static(id="build-recheck")
+        self.notes = Static(id="build-notes")
+        changes = Vertical(
+            self.caption, self.effects, id="build-effects-panel", classes="build-panel"
+        )
+        costs = Vertical(
+            Static("Cost and access", classes="build-caption"),
+            self.disk,
+            self.transfer,
+            self.docker,
+            self.recheck,
+            id="build-costs-panel",
+            classes="build-panel",
+        )
+        super().__init__(self.full_target, Vertical(changes, costs, id="build-panels"), self.notes)
+        self.steps: tuple[str, ...] = ()
+        self.mode = ""
+        self.hint = ""
+
+    def show_review(self, review: Review, target: str) -> None:
+        self.full_target.update(Text(target))
+        panels = build_panels(review)
+        self.caption.update(Text(panels.caption))
+        self.steps = panels.effects
+        self.disk.update(Text(panels.disk))
+        self.transfer.update(Text(panels.transfer))
+        self.docker.update(Text(panels.docker))
+        self.docker.set_class(panels.allowed, "success")
+        self.recheck.update(Text(panels.recheck))
+        self.mode = panels.mode
+        estimate = "Estimates can differ from actual usage. " if review.warnings else ""
+        self.hint = estimate + "No model start or GPU verification"
+
+    def reflow(self, columns: int, *, hint_in_bar: bool, notice: bool) -> None:
+        width = columns - 2 * frame_margin(columns)
+        heading_width = cell_len(f" Build {self.full_target.content} Review ")
+        self.full_target.display = heading_width > width
+        self.set_class(notice or self.full_target.display, "-notice")
+        separator = "\n\n" if columns >= 120 else "\n"
+        self.effects.update(Text(separator.join(self.steps)))
+        notes = [self.mode]
+        if not hint_in_bar:
+            notes.append(self.hint)
+        self.notes.update(Text("\n".join(filter(None, notes))))
+        self.notes.display = any(notes)
+
+
 class ReviewScreen(Inspection[Review]):
     BINDINGS = bindings("review")
     AUTO_FOCUS = "#review-back"
@@ -92,13 +151,6 @@ class ReviewScreen(Inspection[Review]):
     ReviewScreen.-build .dialog {
         width: 100%; max-width: 112; height: 100%; max-height: 34; padding: 0 2;
     }
-    ReviewScreen #build-decision { height: auto; }
-    ReviewScreen #build-notes { height: auto; }
-    ReviewScreen #build-panels { height: auto; margin: 1 0; }
-    ReviewScreen #build-panels Static { height: auto; }
-    ReviewScreen #build-panels.-wide { layout: horizontal; }
-    ReviewScreen #build-panels.-wide Static { width: 1fr; }
-    ReviewScreen #build-panels.-wide #build-effects { margin-right: 2; }
     """
 
     def __init__(
@@ -154,11 +206,8 @@ class ReviewScreen(Inspection[Review]):
         self.body = Static(id="review-summary")
         self.evidence = Static(id="review-details")
         self.evidence.display = False
-        self.build_effects = Static(id="build-effects")
-        self.build_costs = Static(id="build-costs")
-        panels = Vertical(self.build_effects, self.build_costs, id="build-panels")
-        self.build_notes = Static(id="build-notes")
-        self.build_decision = Vertical(panels, self.build_notes, id="build-decision")
+        self.build_heading = ScreenHeading()
+        self.build_decision = BuildDecision()
         self.build_decision.display = False
         self.details_return: tuple[Context, Widget | None, Offset] | None = None
         self.viewport = VerticalScroll(self.body, self.build_decision, self.evidence)
@@ -166,15 +215,33 @@ class ReviewScreen(Inspection[Review]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
+            if self.action == "build":
+                yield WorkspaceStrip("Runtimes")
+                yield self.build_heading
             yield Static(self.heading, classes="title")
             yield self.viewport
             yield self.bar
 
-    def on_resize(self) -> None:
-        self.query_one("#build-panels").set_class(self.app.size.width >= 120, "-wide")
-        super().on_resize()
-
     def present_bar(self) -> None:
+        if self.action == "build":
+            decision = self.build_decision.display
+            self.set_class(decision, "-decision")
+            self.bar.set_class(decision, "-frame")
+            columns = self.app.size.width
+            margin = frame_margin(columns)
+            self.viewport.styles.padding = (0, margin if decision else 0)
+            if decision:
+                self.build_heading.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
+                hint_in_bar = (
+                    "build" in self.context.actions and not self.changes and not self.offline
+                )
+                self.body.display = bool(self.body.content)
+                self.build_decision.reflow(
+                    columns, hint_in_bar=hint_in_bar, notice=self.body.display
+                )
+                if hint_in_bar:
+                    self.bar.present(self.context, self.build_decision.hint)
+                    return
         if self.details_return is not None:
             self.bar.present(self.context, "Read only / Details returns to the review")
         else:
@@ -342,17 +409,15 @@ class ReviewScreen(Inspection[Review]):
         self.evidence.update(Text(technical))
         self.viewport.scroll_to(y=0, animate=False)
         if build:
-            effects, costs = build_panels(review)
-            self.build_effects.update(Text(effects))
-            self.build_costs.update(Text(costs))
+            target = self.subject or plain(review.target)
+            self.build_heading.show_target(f"Build {target}", "Review")
+            self.build_decision.show_review(review, target)
             self.build_decision.display = True
-            self.build_notes.display = bool(review.warnings)
-            self.build_notes.update(Text("Estimates can differ from actual usage. See Details."))
-            text = f"{self.subject or plain(review.target)}\nNo model start or GPU verification."
+            text = ""
             if self.build_changes:
                 first, *remaining = self.build_changes
                 more = f" / {len(remaining)} more in Details" if remaining else ""
-                text += f"\n{first}{more}"
+                text = f"{first}{more}"
         else:
             text = summary(review, self.retry is not None)
         if self.subject and not build:
@@ -368,6 +433,8 @@ class ReviewScreen(Inspection[Review]):
                 )
             )
         if self.changes and not self.changes_seen:
+            if build and review.blockers:
+                text = f"Blocked: {plain(review.blockers[0])}\n{text}"
             self.present(
                 text,
                 "Review changed / view changes before deciding",
@@ -392,7 +459,7 @@ class ReviewScreen(Inspection[Review]):
                     missing_base = any(step.kind == "pull-base" for step in review.steps)
                     if blocker.startswith("Offline:") and missing_base:
                         blocker = "The pinned base is missing and offline mode blocks the pull"
-                    text = f"{text}\nBlocked: {blocker}"
+                    text = f"Blocked: {blocker}\n{text}".rstrip("\n")
                 self.present(text, blocker, "warning", actions=("expand",))
             return
         self.present(

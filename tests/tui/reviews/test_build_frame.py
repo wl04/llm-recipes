@@ -1,0 +1,94 @@
+"""Build decisions stay visible and safe as the review reflows."""
+
+import asyncio
+from dataclasses import replace
+from pathlib import Path
+
+from textual.geometry import Region
+from textual.pilot import Pilot
+
+from llm_recipes.bootstrap import launcher
+from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.reviews.view import ReviewScreen
+from tests.instances.external import External, Hardware
+from tests.tui.profiles.test_editor import ui
+from tests.tui.shell.test_shell import rendered
+from tests.tui.waits import wait_until
+
+
+async def open_build(app: LauncherApp, pilot: Pilot[None]) -> ReviewScreen:
+    await wait_until(pilot, lambda: app.focused is app.first_use, "first-use options")
+    await pilot.press("enter")
+    await wait_until(pilot, lambda: "Pinned base download required" in rendered(app), "plan")
+    await pilot.press("enter")
+    await wait_until(pilot, lambda: "Approve build only" in rendered(app), "build review")
+    review = app.screen
+    assert isinstance(review, ReviewScreen)
+    return review
+
+
+def test_build_review_keeps_decision_panels_visible_when_resized(tmp_path: Path) -> None:
+    backend = launcher(
+        None,
+        False,
+        authority=tmp_path / "authority",
+        host=Hardware(tmp_path),
+        run=External(base=False),
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            review = await open_build(app, pilot)
+
+            for size, changes, costs in (
+                ((80, 24), Region(2, 5, 76, 7), Region(2, 13, 76, 7)),
+                ((120, 30), Region(4, 5, 54, 9), Region(61, 5, 54, 9)),
+                ((160, 45), Region(8, 6, 70, 9), Region(81, 6, 70, 9)),
+            ):
+                await pilot.resize_terminal(*size)
+
+                assert review.query_one("#build-effects-panel").region == changes
+                assert review.query_one("#build-costs-panel").region == costs
+                assert review.viewport.max_scroll_y == 0
+                assert app.focused is review.query_one("#review-back")
+                text = rendered(app)
+                assert "No model start or GPU verification" in text
+                assert "Rechecked at execution" in text
+                assert "Wrap the pinned Radiance base image" in text
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+
+
+def test_build_review_shows_first_blocker_when_revised_work_needs_comparison(
+    tmp_path: Path,
+) -> None:
+    backend = launcher(
+        None,
+        False,
+        authority=tmp_path / "authority",
+        host=Hardware(tmp_path),
+        run=External(base=False),
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            review = await open_build(app, pilot)
+            assert review.submission
+            blocked = replace(review.submission.review, blockers=("Disk limit exceeded",))
+
+            review.show_review(blocked)
+            await wait_until(pilot, lambda: "View changes" in rendered(app), "revised decision")
+
+            text = rendered(app)
+            assert "Blocked: Disk limit exceeded" in text
+            assert "Approve build only" not in text
+            assert "No model start or GPU verification" in text
+            assert review.viewport.max_scroll_y == 0
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
