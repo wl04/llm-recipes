@@ -119,8 +119,10 @@ def _records(
 
 def _registration_proof(model: Resource) -> str:
     # Registration receipts bind the immutable graph, not subsequent catalog renames.
-    source = Path(str(document(model.payload.encode())["source"]))
-    return replace(model, label=source.name, revision=1).fingerprint
+    source = document(model.payload.encode()).get("source")
+    if not isinstance(source, str) or not Path(source).is_absolute():
+        raise Problem(Reason.CHANGED, "Invalid model registration source", model.id)
+    return replace(model, label=Path(source).name, revision=1).fingerprint
 
 
 def publish_missing(
@@ -311,20 +313,25 @@ class Models:
         publish_missing(self.catalog, records, model_name=name)
         return (("model", model.id), ("proof", proof))
 
+    def registered_model(self, key: str, proof: str) -> Resource:
+        """Resolve the exact model recorded by a registration step."""
+        model = self.catalog.get(key)
+        if model.kind != Kind.MODEL or _registration_proof(model) != proof:
+            raise Problem(Reason.CHANGED, "Model registration changed", key)
+        return model
+
     def recover_registration(self, intent: str) -> Options:
         """Match recorded registration evidence without publishing new resources."""
         expected = intent
         try:
             key, proof = self.registration(intent)
             expected = key
-            model = self.catalog.get(key)
+            self.registered_model(key, proof)
         except Problem as error:
             # A missing store or authority is not evidence that this effect is absent.
             if error.reason == Reason.MISSING and error.resource != expected:
                 raise Problem(Reason.UNAVAILABLE, error.detail, remedy=error.remedy) from error
             raise
-        if model.kind != Kind.MODEL or _registration_proof(model) != proof:
-            raise Problem(Reason.CHANGED, "Model registration changed")
         return (("model", key), ("proof", proof))
 
     def perform(self, step: Step, intent: str, *, recover: bool = False) -> Options:

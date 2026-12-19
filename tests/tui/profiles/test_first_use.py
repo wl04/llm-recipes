@@ -26,6 +26,7 @@ from tests.instances.test_runtime import preview
 from tests.runtimes.test_workspace import RUNTIMES
 from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import activate, settle
+from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import select, ui
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_for_profile, wait_until
@@ -90,7 +91,9 @@ async def register_model(
     assert dialog.id == "import_gguf"
     dialog.query_one(Input).value = shlex.quote(str(source))
     await pilot.press("enter")
-    await wait_until(pilot, lambda: "Review import" in rendered(app), "model import review")
+    await wait_until(
+        pilot, lambda: "Choose a transfer mode" in rendered(app), "model import review"
+    )
     assert source.name in rendered(app)
     assert not backend.jobs.recent()
 
@@ -102,7 +105,12 @@ async def register_model(
         await pilot.press("enter")
     await wait_until(pilot, lambda: "Transfer: Symlink" in rendered(app), "symlink preview")
     assert not backend.jobs.recent()
-    await activate(pilot, pointer, "#import_gguf-approve", "ctrl+s")
+    if pointer:
+        assert await click_action(pilot, "#import_gguf-review_symlink")
+        assert await click_action(pilot, "#import_gguf-approve_symlink")
+    else:
+        await activate_action(pilot, app, "import_gguf.review_symlink")
+        await activate_action(pilot, app, "import_gguf.approve_symlink")
     await wait_until(pilot, lambda: "Queued" in rendered(app), "queued import")
     (job,) = backend.jobs.recent()
     assert job.review.operation == "models.import"

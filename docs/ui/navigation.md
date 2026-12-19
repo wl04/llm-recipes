@@ -87,10 +87,13 @@ flowchart LR
     v_export -->|"More…"| v_more
     v_filter -->|"Help"| v_help
     v_guard -->|"Quit…"| v_quit
+    v_import_gguf -->|"Details"| v_details
     v_import_gguf -->|"Help"| v_help
     v_import_gguf -->|"View job"| v_job
+    v_import_gguf -->|"View model"| v_artifacts
     v_import_gguf -->|"More…"| v_more
     v_import_gguf -->|"Quit…"| v_quit
+    v_import_gguf -->|"Use this model"| v_editor
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"Help"| v_help
     v_job -->|"View instance"| v_logs
@@ -178,6 +181,7 @@ flowchart LR
 
 | Source | Action | Destination |
 | --- | --- | --- |
+| artifacts | artifacts.back | import_gguf |
 | artifacts | artifacts.back | models |
 | artifacts | artifacts.help | help |
 | artifacts | artifacts.more | more |
@@ -207,6 +211,7 @@ flowchart LR
 | connect | connect.more | more |
 | connect | connect.pi | review |
 | connect | resize | guard |
+| details | details.back | import_gguf |
 | details | details.back | instances |
 | details | details.back | jobs |
 | details | details.back | models |
@@ -339,10 +344,13 @@ flowchart LR
 | import_gguf | import_gguf.back | editor |
 | import_gguf | import_gguf.back | models |
 | import_gguf | import_gguf.back | profiles |
+| import_gguf | import_gguf.details | details |
 | import_gguf | import_gguf.help | help |
 | import_gguf | import_gguf.job | job |
+| import_gguf | import_gguf.model | artifacts |
 | import_gguf | import_gguf.more | more |
 | import_gguf | import_gguf.quit | quit |
+| import_gguf | import_gguf.use_model | editor |
 | import_gguf | resize | guard |
 | instances | resize | guard |
 | instances | shell.benchmark | benchmark |

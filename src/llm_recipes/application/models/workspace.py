@@ -3,8 +3,9 @@
 from dataclasses import asdict, dataclass, replace
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
+from llm_recipes.application.contracts import Job, JobState
 from llm_recipes.application.models import ModelFile
-from llm_recipes.application.models.importing import Members, read_import_members
+from llm_recipes.application.models.importing import IMPORT, REGISTER, Members, read_import_members
 from llm_recipes.application.models.local import local_file
 from llm_recipes.application.models.naming import registered_variant_name
 from llm_recipes.application.models.registration import Models
@@ -34,6 +35,52 @@ class Registration:
     verified: bool = False
     failure: Problem | None = None
     import_links: Members = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ImportedVariant:
+    store: str
+    model: Resource
+    variant: Resource
+
+
+def completed_import(models: Models, job: Job, *, verify_files: bool = False) -> ImportedVariant:
+    """Resolve a successful import by the exact registration step output."""
+    if (
+        job.state != JobState.SUCCEEDED
+        or job.review.operation != IMPORT
+        or job.review.store != models.store
+        or len(job.review.steps) != len(job.progress)
+    ):
+        raise Problem(Reason.CHANGED, "Job is not a completed import for this store", job.id)
+    outputs = [
+        (step.target, dict(progress.outputs))
+        for step, progress in zip(job.review.steps, job.progress, strict=True)
+        if step.kind == REGISTER and progress.state == "succeeded"
+    ]
+    if len(outputs) != 1:
+        raise Problem(Reason.MISSING, "Exact import registration output is unavailable", job.id)
+    destination, output = outputs[0]
+    key, proof = output.get("model"), output.get("proof")
+    if not isinstance(key, str) or not isinstance(proof, str):
+        raise Problem(Reason.MISSING, "Exact import registration output is unavailable", job.id)
+    model = models.registered_model(key, proof)
+    if (
+        len(model.inputs) != 1
+        or model.inputs[0][0] != "variant"
+        or document(model.payload.encode()).get("source") != destination
+    ):
+        raise Problem(Reason.CHANGED, "Imported model no longer matches the registered target", key)
+    variant = models.catalog.get(model.inputs[0][1])
+    if variant.kind != Kind.VARIANT:
+        raise Problem(Reason.CHANGED, "Imported variant is unavailable", variant.id)
+    if verify_files:
+        observed = registration(models, model.id, verify=True)
+        if observed.failure:
+            raise observed.failure
+        if not observed.verified or tuple(v.record for v in observed.variants) != (variant,):
+            raise Problem(Reason.CHANGED, "Imported files changed during verification", variant.id)
+    return ImportedVariant(models.store, model, variant)
 
 
 def _file(catalog: Resources, name: str, key: str, *, imported: bool) -> ModelFile:

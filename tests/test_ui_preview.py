@@ -163,7 +163,7 @@ def test_matrix_binds_screens_actions_and_files_to_the_review_packet(preview: Pa
 
     assert set(packet["designs"]) == pins
     assert packet["source"] == "c92671e57377c69a53ca03953a220948f3044edd"
-    assert digest == "33fe097eea3a402909604a6d5d0de5e1dc10d728b9873a151aeae97c86ca3502"
+    assert digest == "5ed217adee007b79804c106e5c3b977bd6f12fbe360a2b54f4652c1dea2e53e7"
     for feature in features:
         assert feature["pins"] or feature["missing"]
         if feature["missing"]:
