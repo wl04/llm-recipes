@@ -61,11 +61,18 @@ def collect(suite: Path, lane: str) -> list[str]:
 
 
 def test_collection_assigns_each_case_once_across_all_ci_lanes(suite: Path) -> None:
+    service_modules = ("tui/runtimes/test_versions.py", "tui/test_storage_setup.py")
+    for path in service_modules:
+        module = suite / "tests" / path
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text("def test_journey(): pass\n")
     expected = Counter(collect(suite, "all"))
 
     selected = {lane: collect(suite, lane) for lane in LANES}
 
-    assert len(expected) == 12
+    assert len(expected) == 14
+    for path in service_modules:
+        assert f"tests/{path}::test_journey" in selected["tui-services"]
     assert Counter(case for cases in selected.values() for case in cases) == expected
     for lane, path in LANES.items():
         assert f"tests/{path}::test_case" in selected[lane]

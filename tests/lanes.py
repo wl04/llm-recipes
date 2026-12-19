@@ -59,9 +59,13 @@ def purpose(item: pytest.Item) -> str:
             return "layout"
         case ["tui", "benchmark", "test_descriptor.py"] | ["tui", "manage", "test_selection.py"]:
             return "integration"
-        case ["tui", "benchmark" | "instances" | "results", *_]:
+        case [
+            "tui",
+            "benchmark" | "instances" | "results" | "runtimes" | "test_storage_setup.py",
+            *_,
+        ]:
             return "tui-services"
-        case ["tui", "models" | "profiles" | "runtimes" | "test_storage_setup.py", *_]:
+        case ["tui", "models" | "profiles", *_]:
             return "tui-resources"
         case ["tui", "jobs" | "manage" | "observations" | "reviews" | "settings" | "shell", *_]:
             return "tui-controls"
