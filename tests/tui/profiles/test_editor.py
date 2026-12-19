@@ -314,6 +314,37 @@ def test_editor_keeps_unsaved_input_when_another_client_updates_profile(tmp_path
     assert backend.profiles().get(profile.id).revision == 2
 
 
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_reset_options_keeps_overrides_until_confirmed(
+    size: tuple[int, int], tmp_path: Path
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    overrides = (("context", 4096),)
+    backend.profiles().edit(profile.id, 1, replace(profile.draft, settings=overrides))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            context = app.screen.query_one("#profile-context", Input)
+
+            await activate_action(pilot, app, "editor.reset")
+            await settle(pilot)
+
+            assert "Clear overrides" in rendered(app)
+            assert context.value == "4096"
+
+            await activate_action(pilot, app, "editor.reset")
+            await settle(pilot)
+
+            assert context.value == ""
+            assert backend.profiles().get(profile.id).draft.settings == overrides
+
+    asyncio.run(exercise())
+
+
 def test_comparison_preserves_overrides_and_requires_explicit_variant_selection(
     tmp_path: Path,
 ) -> None:
