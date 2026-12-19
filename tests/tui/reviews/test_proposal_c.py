@@ -10,17 +10,27 @@ from xml.etree import ElementTree
 import pytest
 from rich.cells import cell_len
 from textual.geometry import Region
+from textual.widgets import OptionList
 
 from llm_recipes.bootstrap import launcher
+from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar
 from llm_recipes.tui.reviews.view import ReviewScreen
 from tests.instances.external import External, Hardware
 from tests.tui.profiles.test_editor import ui
-from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered, screen_text
+from tests.tui.shell.test_shell import (
+    BREAKPOINTS,
+    PRINCIPAL,
+    Catalog,
+    check_bar,
+    rendered,
+    screen_text,
+)
 from tests.tui.waits import wait_until
 
 PALETTE = Path(__file__).resolve().parents[3] / "scripts/ui_preview/templates/terminal.css"
 SVG_TEXT = "{http://www.w3.org/2000/svg}text"
+DESIGN_REVISION = "901394a000f61095bce5141046cb04d41f490694"
 
 
 def painted_runs(svg: str) -> Iterator[tuple[int, int, str]]:
@@ -71,8 +81,10 @@ def review_gaps(svg: str, columns: int) -> list[str]:
     text = " ".join(screen_text(svg).casefold().split())
     information = {
         "peak disk estimate": ("disk peak", "peak disk"),
+        "available space": ("disk free", "gib free"),
         "download estimate": ("download:", "transfer:"),
-        "Docker access": ("allowed now", "access: direct"),
+        "Docker access at review": ("allowed at review", "allowed now"),
+        "Docker access can change": ("rechecked at execution", "can expire"),
     }
     gaps = [
         f"B02: not visible before approval: {label}"
@@ -168,9 +180,9 @@ def test_review_audit_checks_panel_placement_when_decision_content_is_visible(
         <text x="10" y="66">Download the missing pinned base</text>
         <text x="10" y="84">Build and install the image locally</text>
         <text x="{cost_x}" y="{cost_y}">Cost and access</text>
-        <text x="{cost_x}" y="{cost_y + 18}">Disk peak: 160 GiB</text>
+        <text x="{cost_x}" y="{cost_y + 18}">Disk peak: 160 GiB / Disk free: unknown</text>
         <text x="{cost_x}" y="{cost_y + 36}">Download: size unknown</text>
-        <text x="{cost_x}" y="{cost_y + 54}">Docker: Allowed now</text>
+        <text x="{cost_x}" y="{cost_y + 54}">Allowed at review, rechecked at execution</text>
     </svg>'''
 
     gaps = review_gaps(svg, columns)
@@ -184,7 +196,6 @@ def test_review_audit_checks_panel_placement_when_decision_content_is_visible(
 def test_build_review_reports_visual_conformance_for_an_uncached_base(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    pytestconfig: pytest.Config,
     size: tuple[int, int],
     mode: str,
 ) -> None:
@@ -203,15 +214,62 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
     app = ui(backend)
     app.theme = "textual-light" if mode == "light" else "textual-dark"
 
-    async def exercise() -> list[str]:
+    async def exercise() -> None:
         artifacts = tmp_path / f"{size[0]}x{size[1]}-{mode}"
         artifacts.mkdir()
+        references = ("W01", "B00", "B01", "B02", "B03", "X12C")
+        (artifacts / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "design_revision": DESIGN_REVISION,
+                    "frames": {key: f"C-{key}-{size[0]}" for key in references},
+                    "fixtures": {
+                        "W01": "Profiles with two synthetic inventory rows",
+                        "build": "Empty initialized store, packaged Radiance, uncached pinned base",
+                    },
+                    "terminal": size,
+                    "mode": mode,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        def capture(key: str, source: LauncherApp = app) -> str:
+            svg = source.export_screenshot(title=f"{key} / {size[0]}x{size[1]} / {mode}")
+            (artifacts / f"{key}.svg").write_text(svg, encoding="utf-8")
+            return svg
+
         async with app.run_test(size=size) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
-            await pilot.press("enter")
+            entry_svg = capture("B00")
+            entry = check_bar(app, snapshot=entry_svg)
+            assert app.first_use.region.bottom <= app.bar.region.y
+            assert "Choose a starting point" in entry
+            assert "Packaged runtimes" in entry
+            assert "Enter Choose" in entry
+            assert "Enter Details" not in entry
+            assert "then Enter to choose" in entry
+            cell = caption_cell(entry_svg, "Packaged runtimes", app.first_use.content_region)
+            assert app.screen.get_style_at(*cell).underline
+            if mode == "light":
+                assert await pilot.click("#shell-details")
+            else:
+                await pilot.press("enter")
             await wait_until(
                 pilot, lambda: "Pinned base download required" in rendered(app), "uncached plan"
             )
+            picker = capture("B01")
+            picker_text = screen_text(picker)
+            assert "Release and availability" in picker_text
+            assert "Review build" in picker_text
+            choices = app.screen.query_one(OptionList).region
+            preview = app.screen.query_one("#release-preview").region
+            if size[0] >= 120:
+                assert choices.right <= preview.x
+            else:
+                assert choices.bottom <= preview.y
             await pilot.press("enter")
             await wait_until(pilot, lambda: "Approve build" in rendered(app), "build review")
             review = app.screen
@@ -227,10 +285,12 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             approve = review.query_one("#review-build")
             assert app.focused is review.query_one("#review-back")
             assert app.no_color == (mode == "mono")
-            summary = app.export_screenshot(title="B02 / uncached packaged runtime")
-            (artifacts / "B02.svg").write_text(summary, encoding="utf-8")
+            summary = capture("B02")
             initial = check_bar(app, snapshot=summary)
             assert release.runtime.release in initial
+            assert "daemon-a" in initial
+            assert "Estimates can differ from actual usage" in initial
+            assert "Warning: For an installed runtime" not in initial
             assert "Approve build" in initial
             assert "Esc Back" in initial
 
@@ -257,8 +317,24 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await pilot.press("s")
             assert app.screen is review
             assert detail_panel.display
-            details = app.export_screenshot(title="B03 / explicit build details")
-            (artifacts / "B03.svg").write_text(details, encoding="utf-8")
+            await pilot.press("enter")
+            if approve.display:
+                await pilot.click(approve)
+            assert app.screen is review
+            assert review.receipt is None
+            assert not backend.jobs.recent()
+            assert not approve.display
+            assert "Read only" in rendered(app)
+            details = capture("B03")
+            detail_text = screen_text(details)
+            assert "s Hide details" in detail_text
+            assert "Docker: daemon-a / linux/amd64" in detail_text
+            assert "Build context: verified package; path resolved by the worker" in detail_text
+            flags = "--quiet --pull=false --platform=linux/amd64 --network=none"
+            assert f"Build flags:\n{flags}" in detail_text
+            assert flags not in initial
+            assert "Build labels: resolved by the worker" in detail_text
+            assert "171798694583 B" in detail_text
             region = app.screen.find_widget(detail_panel).visible_region
             evidence = visible_evidence(details, region)
             if not evidence:
@@ -267,17 +343,40 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 gaps.append("B03: the exact bundle digest is not visible in Details")
             if base_digest not in evidence:
                 gaps.append("B03: the exact pinned-base digest is not visible in Details")
-            if approve.display and not approve.disabled:
-                gaps.append("B03: approval is available while viewing read-only Details")
-            await pilot.press("s")
+            await pilot.press("escape")
+            assert app.screen is review
             assert not detail_panel.display
-        print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
-        for gap in gaps:
-            print(gap)
-        return gaps
+            assert app.focused is review.query_one("#review-back")
+            assert await pilot.click("#review-expand")
+            assert detail_panel.display
+            assert not approve.display
+            assert await pilot.click("#review-back")
+            assert not detail_panel.display
+            await pilot.press("escape", "escape")
+            assert app.screen is app.screen_stack[0]
 
-    gaps = asyncio.run(exercise())
+            await pilot.press("ctrl+q")
+            await wait_until(pilot, lambda: "Quit launcher" in rendered(app), "clean Quit")
+            quit_view = check_bar(app, snapshot=capture("X12C"))
+            assert "No unsaved changes" in quit_view
+            assert "No unfinished jobs" in quit_view
+            assert "Running services are not stopped" in quit_view
+            assert "> Esc Stay" in quit_view
+            await pilot.press("escape")
+            assert app.screen is app.screen_stack[0]
+
+        profiles = LauncherApp(Catalog())
+        profiles.theme = app.theme
+        async with profiles.run_test(size=size) as pilot:
+            await wait_until(pilot, lambda: "Beta" in rendered(profiles), "saved profiles")
+            svg = capture("W01", profiles)
+            assert "Beta" in check_bar(profiles, snapshot=svg)
+            cell = caption_cell(svg, "Profiles", profiles.tabs.region)
+            assert profiles.screen.get_style_at(*cell).underline
+        print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
+        if gaps:
+            pytest.fail("\n".join(gaps), pytrace=False)
+
+    asyncio.run(exercise())
     assert not backend.jobs.recent()
     assert not external.effects
-    if gaps and pytestconfig.getoption("proposal_c"):
-        pytest.fail("\n".join(gaps), pytrace=False)

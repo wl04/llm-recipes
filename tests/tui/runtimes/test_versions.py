@@ -78,12 +78,16 @@ async def check_build_review(app: LauncherApp, pilot: Pilot[None], bundle: str) 
     assert app.focused is app.screen.query_one("#review-back")
     text = check_bar(app)
     assert "Approve build only" in text
-    assert bundle in text
-    await pilot.press("shift+tab", "end")
-    effects = rendered(app)
-    assert "pull-base" in effects
-    assert "build-image" in effects
-    assert "Transfer: unknown" in effects
+    assert bundle not in text
+    assert "Download the missing pinned base" in text
+    assert "Build and install the image" in text
+    assert "Transfer: unknown" in text
+
+    await pilot.press("s")
+    assert bundle in rendered(app)
+    assert "Approve build only" not in rendered(app)
+    await pilot.press("s")
+    assert app.focused is app.screen.query_one("#review-back")
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
@@ -149,7 +153,7 @@ def test_release_picker_shows_the_offline_blocker_before_review(
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
             await pilot.press("enter")
             await wait_until(
-                pilot, lambda: "Blocked: Offline: missing" in rendered(app), "offline blocker"
+                pilot, lambda: "Blocked: Offline: pinned base" in rendered(app), "offline blocker"
             )
             text = rendered(app)
             assert "Docker: daemon-a" in text
@@ -305,7 +309,8 @@ def test_release_picker_distinguishes_registered_bundles_with_the_same_version(
     backend = launcher(None, False, authority=tmp_path / "authority", run=External(base=True))
     backend.store.initialize()
     release = next(r for r in backend.runtimes().releases() if r.runtime.family == "radiance")
-    other_digest = "1" * 64
+    original_digest = release.runtime.bundle
+    other_digest = original_digest[:24] + "1" * 16 + original_digest[40:]
     bundles = (
         replace(release, registered=True),
         replace(
@@ -323,14 +328,15 @@ def test_release_picker_distinguishes_registered_bundles_with_the_same_version(
             await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
             await pilot.press("enter")
             await wait_until(pilot, lambda: other_digest in rendered(app), "second bundle digest")
-            assert release.runtime.bundle in rendered(app)
+            initial = rendered(app)
+            assert original_digest in initial
+            assert "Release and availability" in initial
             picker = app.screen
             assert isinstance(picker, ReleasePicker)
-            picker.field.value = other_digest[:12]
-            await wait_until(
-                pilot, lambda: release.runtime.bundle not in rendered(app), "digest filter"
-            )
+            picker.field.value = other_digest[24:40]
+            await wait_until(pilot, lambda: original_digest not in rendered(app), "digest filter")
             assert other_digest in rendered(app)
+            assert picker.selected == picker.target(bundles[1])
 
     asyncio.run(exercise())
     assert not backend.jobs.recent()
@@ -459,9 +465,85 @@ def test_profile_build_changes_draft_only_after_explicit_use_release(tmp_path: P
     assert run.effects == ["build"]
 
 
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize(
+    ("change", "delta"),
+    [
+        ("base", "Removed: Download the missing pinned base"),
+        ("access", "Docker access: direct → cached"),
+    ],
+)
+def test_build_review_keeps_the_delta_visible_after_inspecting_revised_work(
+    tmp_path: Path, size: tuple[int, int], change: str, delta: str
+) -> None:
+    run = External(base=change == "access")
+    cached = False
+
+    def docker(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        assert not foreground
+        if argv == ("/usr/bin/sudo", "-V"):
+            return Result(0, "Sudo version 1.9.17p2")
+        if argv[0] == "/usr/bin/docker" and cached:
+            return Result(1, err="permission denied")
+        if argv[:4] == ("/usr/bin/sudo", "-n", "-N", "--"):
+            assert cached
+            return run(argv[4:])
+        return run(argv)
+
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=docker
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        nonlocal cached
+        async with app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await pilot.press("b", "enter")
+            await wait_until(pilot, lambda: "Approve build only" in rendered(app), "first review")
+            if change == "base":
+                run.base = True
+            else:
+                cached = True
+
+            await pilot.press("r")
+            await wait_until(pilot, lambda: "View changes" in rendered(app), "changed review")
+            assert not backend.jobs.recent()
+            await pilot.press("v")
+            assert delta in rendered(app)
+            assert "Approve build only" not in rendered(app)
+            await pilot.press("escape")
+            assert delta in rendered(app)
+            app.save_screenshot("build-delta.svg", path=str(tmp_path))
+            if cached:
+                assert "Docker: Allowed at review (cached)" in rendered(app)
+                assert "May expire; rechecked at execution" in rendered(app)
+            else:
+                await pilot.press("s")
+                assert "Peak disk: ~160.00 GiB → ~128.00 GiB" in rendered(app)
+                assert "Transfer: unknown → 0 B" in rendered(app)
+                assert "Approve build only" not in rendered(app)
+                app.save_screenshot("build-delta-details.svg", path=str(tmp_path))
+                await pilot.press("escape")
+            assert not backend.jobs.recent()
+            assert await click_action(pilot, "#review-build")
+            await wait_until(pilot, lambda: "View job" in rendered(app), "changed review receipt")
+            (job,) = backend.jobs.recent()
+            assert [step.kind for step in job.review.steps] == [
+                "register-packaged-bundle",
+                "build-image",
+            ]
+
+    asyncio.run(exercise())
+    assert not run.effects
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
 @pytest.mark.parametrize("stale", [False, True], ids=["matching-image", "changed-image"])
 def test_build_inspects_only_the_installation_from_its_completed_receipt(
-    tmp_path: Path, stale: bool
+    tmp_path: Path, size: tuple[int, int], stale: bool
 ) -> None:
     run = External(base=True)
     backend = launcher(
@@ -471,7 +553,7 @@ def test_build_inspects_only_the_installation_from_its_completed_receipt(
     app = ui(backend)
 
     async def exercise() -> None:
-        async with asyncio.timeout(20), app.run_test(size=(120, 30)) as pilot:
+        async with asyncio.timeout(20), app.run_test(size=size) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
             await pilot.press("b", "enter")
             await wait_until(pilot, lambda: "Approve build only" in rendered(app), "review")
@@ -483,6 +565,11 @@ def test_build_inspects_only_the_installation_from_its_completed_receipt(
             assert completed.state == JobState.SUCCEEDED
             await wait_until(pilot, lambda: "Succeeded" in rendered(app), "completed build")
             assert app.screen is review
+            assert "Build completed on daemon-a" in rendered(app)
+            assert "No model was started or tested." in rendered(app)
+            assert app.focused is review.query_one("#review-back")
+            assert "View installation" in check_bar(app)
+            app.save_screenshot("B08.svg", path=str(tmp_path))
             if stale:
                 run.bundle = "0" * 64
             expected = "Installation unavailable" if stale else "Verified installation"
@@ -715,10 +802,12 @@ def test_build_reviews_packaged_release_from_a_fresh_runtime_list(
             assert "Approve build only" in rendered(app)
             text = rendered(app)
             assert "Wrap the pinned Radiance base image" in text
-            assert "docker.io/stilldeadcode/radiance@sha256:" in text
-            await pilot.press("shift+tab", "end")
-            assert "register-packaged-bundle" in rendered(app)
-            assert "build-image" in rendered(app)
+            assert "Register the verified package" in text
+            assert "Build and install the image" in text
+            assert "Download the missing pinned base" not in text
+            assert "docker.io/stilldeadcode/radiance@sha256:" not in text
+            await pilot.press("s")
+            assert "Pinned base SHA-256:" in rendered(app)
 
     asyncio.run(run_ui())
     assert not run.effects

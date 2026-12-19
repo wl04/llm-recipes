@@ -7,7 +7,7 @@ from textual.pilot import Pilot
 from textual.widgets import Input, Static
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import Workspace
+from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import DEVICE, External, Hardware
@@ -103,11 +103,24 @@ def test_quit_lists_the_runtime_draft_alongside_the_parent_profile_edits(tmp_pat
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     size: tuple[int, int],
 ) -> None:
     run = External()
     backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
     backend.store.initialize()
+    observe = Launcher.observe
+
+    def observe_with_detached_job(
+        launcher: Launcher, scope: Workspace, subject: str = ""
+    ) -> Snapshot:
+        snapshot = observe(launcher, scope, subject)
+        if scope != Workspace.JOBS:
+            return snapshot
+        job = Row("job-814", "2", "Copy Atlas Desk", "running")
+        return replace(snapshot, rows=(job,))
+
+    monkeypatch.setattr(Launcher, "observe", observe_with_detached_job)
     app = ui(backend)
 
     async def exercise() -> None:
@@ -124,8 +137,15 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
                 await pilot.press("ctrl+q")
                 await settle(pilot)
 
-                assert "Unsaved profile edits" in check_bar(app)
+                text = check_bar(app)
+                assert "Unsaved profile edits" in text
+                assert "Detached jobs continue" in text
+                assert "Copy Atlas Desk" in text
+                assert "Quit and discard" in text
+                assert ("> Esc Back" if compact else "> Esc Stay") in text
                 assert app.focused is app.screen.query_one("#quit-back")
+                name = "X10Q" if compact else "X13"
+                app.save_screenshot(f"{name}.svg", path=str(tmp_path))
                 await pilot.press("escape")
                 if compact:
                     await pilot.resize_terminal(*size)

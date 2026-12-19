@@ -39,7 +39,14 @@ def _check_storage_preview(ui: App[None], proposed: Path) -> Input:
     field = ui.query_one(Input)
     assert field.value == str(proposed)
     text = check_bar(ui)
-    for item in ("Welcome to llm-recipes", "Available space", "Filesystem", "Initialize"):
+    for item in (
+        "Data directory",
+        "Storage preview",
+        "Available space",
+        "Filesystem",
+        "Initialize",
+        "Cancel",
+    ):
         assert item in text
     return field
 
@@ -101,7 +108,7 @@ def test_tui_initializes_once_and_opens_profiles_with_selected_storage(
 
 
 @pytest.mark.layout
-@pytest.mark.parametrize("size", BREAKPOINTS)
+@pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
 def test_storage_shows_preview_and_focuses_path_at_breakpoints(
     tmp_path: Path, host: External, size: tuple[int, int]
 ) -> None:
@@ -115,6 +122,10 @@ def test_storage_shows_preview_and_focuses_path_at_breakpoints(
             field = _check_storage_preview(ui, proposed)
             assert "[red] AI" in rendered(ui)
             assert ui.query_one("#storage-initialize").display
+            assert field.region.bottom <= ui.query_one("#storage-summary").region.y
+            preview = "".join(rendered(ui).split())
+            assert f"Spacemeasuredat:{tmp_path}" in preview
+            ui.save_screenshot("storage-chooser.svg", path=str(tmp_path))
             assert await pilot.click("#storage-edit")
             assert ui.focused is field
 

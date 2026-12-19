@@ -21,8 +21,10 @@ class Effects:
     edits: tuple[str, ...]
     jobs: tuple[tuple[str, str, str], ...] | None
 
-    def describe(self) -> str:
-        lines = [*self.edits] or ["No unsaved changes."]
+    def describe(self, store: str) -> str:
+        lines = ["Edits will be lost", *map(plain, self.edits)]
+        if not self.edits:
+            lines = ["No unsaved changes."]
         if self.jobs is None:
             lines.append("Detached jobs may continue. Check Jobs after reopening.")
         elif self.jobs:
@@ -31,6 +33,9 @@ class Effects:
             lines.append(plain(f"{label} · {key} · {state}"))
             if len(self.jobs) > 1:
                 lines.append(f"And {len(self.jobs) - 1} other unfinished jobs.")
+            lines.append(plain(f"Store: {store}"))
+        else:
+            lines.append("No unfinished jobs.")
         lines.append("Running services are not stopped.")
         return "\n".join(lines)
 
@@ -91,6 +96,7 @@ class QuitDialog(Dialog):
             self.refuse(reason)
             return
         self.description = "Checking jobs…"
+        self.notice = "Checking quit effects"
         self.present_bar()
 
         def apply(snapshot: Snapshot | Problem | None) -> None:
@@ -101,14 +107,14 @@ class QuitDialog(Dialog):
                 return
             jobs = unfinished(snapshot, self.store) if snapshot else None
             self.effects = Effects(self.edits(), jobs)
-            self.description = self.effects.describe()
-            self.notice = "Esc: Back"
-            if confirm and (self.effects != previous or size != self.app.size):
+            self.description = self.effects.describe(self.store)
+            self.notice = "Quit does not save changes or cancel work."
+            changed = self.effects != previous or size != self.app.size
+            if confirm and changed:
                 self.notice = "Effects changed. Review again."
-            elif confirm and self.fits() and not self.bar.layout_result.blocked:
-                self.app.exit()
-                return
             self.present_bar()
+            if confirm and not changed and self.fits() and not self.bar.layout_result.blocked:
+                self.app.exit()
 
         if self.jobs and self.store:
             self.reads.start(self.jobs, apply)
@@ -131,8 +137,21 @@ class QuitDialog(Dialog):
     def present_bar(self) -> None:
         fits = self.fits()
         notice = self.notice if fits else "Resize to quit safely"
-        self.body.update(Text(self.description if fits else "Resize to quit safely"))
-        self.bar.present(Context("quit", quit_blocked=not fits or self.effects is None), notice)
+        text = Text(self.description if fits else notice)
+        text.stylize("bold", 0, len(text.plain.split("\n", 1)[0]))
+        self.body.update(text)
+        effects = self.effects
+        warning = not fits or effects is None or effects.jobs is None or bool(effects.edits)
+        self.bar.present(
+            Context(
+                "quit",
+                quit_blocked=not fits or effects is None,
+                quit_stay=fits and effects is not None and not undersized(self.app.size),
+                quit_discard=bool(effects and effects.edits),
+            ),
+            notice,
+            "warning" if warning else "normal",
+        )
 
     def dispatch(self, item: Action) -> None:
         if self.app.screen is not self or item.availability(self.bar.context) is not True:

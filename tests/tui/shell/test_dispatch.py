@@ -144,7 +144,8 @@ def test_more_requests_safe_quit_from_pointer_and_keyboard(size: tuple[int, int]
             assert app.screen.id == "quit"
             assert "Detached jobs continue" in " ".join(rendered(app).split())
             assert app.focused is app.screen.query_one("#quit-back")
-            check_bar(app)
+            assert "> Esc Stay" in check_bar(app)
+            assert "Quit launcher" in check_bar(app)
             await pilot.press("enter")
             assert len(app.screen_stack) == 1
             await pilot.press("ctrl+o")

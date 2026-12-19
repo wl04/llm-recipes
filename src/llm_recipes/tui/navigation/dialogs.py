@@ -34,7 +34,7 @@ class Result:
 
 def option(item: Action, context: Context) -> Option:
     reason = item.reason(context)
-    label = f"{item.label}    {item.shortcut}".rstrip()
+    label = f"{item.label_for(context)}    {item.shortcut}".rstrip()
     if reason:
         label += f"    Disabled: {reason}"
     # Keep unavailable entries inspectable with arrows and pointer. More checks eligibility.

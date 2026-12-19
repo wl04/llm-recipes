@@ -1,5 +1,6 @@
 """Select an exact runtime release without admitting work."""
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -24,7 +25,7 @@ from llm_recipes.tui.reviews.presentation import build_readiness
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 
-from .presentation import row, subject
+from .presentation import row
 
 
 def build_review(
@@ -53,7 +54,11 @@ def build_review(
         snapshot.offline,
         partial(workspace.preview, selection, commands.operations, snapshot),
         operation="runtimes.build",
-        subject=subject(selection),
+        subject=plain(
+            f"{release.runtime.family} / {release.runtime.release} / "
+            f"{release.runtime.platform} / {release.runtime.architecture}"
+        ),
+        build_platform=release.runtime.platform,
         guard=partial(workspace.guard, selection),
         installation=installation,
     )
@@ -72,6 +77,22 @@ class ReleaseConfirmation(PointerButton):
 
 
 class ReleasePicker(ResourcePicker):
+    DEFAULT_CSS = """
+    ReleasePicker #release-body { height: 1fr; }
+    ReleasePicker #release-preview { height: auto; padding: 0 1; background: $panel; }
+    ReleasePicker #release-preview-title { height: 1; color: $secondary; text-style: bold; }
+    ReleasePicker #release-readiness { height: auto; max-height: 5; }
+    ReleasePicker #release-facts { height: auto; }
+    ReleasePicker #release-body.-wide { layout: horizontal; }
+    ReleasePicker #release-body.-wide OptionList { width: 1fr; }
+    ReleasePicker #release-body.-wide #release-preview { width: 1fr; margin-left: 1; }
+    ReleasePicker #picker-choose {
+        background: $accent; color: $launcher-on-primary; text-style: underline;
+    }
+    ReleasePicker #picker-choose:focus { background: $primary; color: $launcher-on-focus; }
+    ReleasePicker #picker-choose:disabled { background: $panel; color: $launcher-muted; }
+    """
+
     def __init__(
         self,
         reads: Reads,
@@ -101,8 +122,11 @@ class ReleasePicker(ResourcePicker):
         self.matches: tuple[Release, ...] = ()
         self.field = Input(placeholder="Filter releases", compact=True, id="release-filter")
         self.readiness_target: Target | None = None
-        self.readiness = Static(Text(""))
-        self.readiness.styles.height = 3
+        self.readiness = Static(id="release-readiness")
+        self.release_facts = Static(id="release-facts")
+        preview_title = Static("Release and availability", id="release-preview-title")
+        preview = Vertical(preview_title, self.readiness, self.release_facts, id="release-preview")
+        self.content = Vertical(self.choices, preview, id="release-body")
         self.status = Static("Reading runtime releases…", classes="status")
         self.confirm = ReleaseConfirmation("Review build" if build else "Choose", self.choices)
         self.confirm.disabled = True
@@ -111,8 +135,7 @@ class ReleasePicker(ResourcePicker):
         with Vertical(classes="dialog"):
             yield Static(self.heading, classes="title")
             yield self.field
-            yield self.choices
-            yield self.readiness
+            yield self.content
             yield self.status
             with Horizontal(classes="draft-actions"):
                 yield PointerButton("Back", id="picker-back")
@@ -121,6 +144,9 @@ class ReleasePicker(ResourcePicker):
     def on_mount(self) -> None:
         super().on_mount()
         self.reload()
+
+    def on_resize(self) -> None:
+        self.content.set_class(self.app.size.width >= 120, "-wide")
 
     def on_screen_suspend(self) -> None:
         self.release_options.pointer_press.cancel()
@@ -187,11 +213,15 @@ class ReleasePicker(ResourcePicker):
         self.release_options.pointer_press.cancel()
         self.confirm.pointer_press.cancel()
         self.choices.clear_options()
+        versions = Counter(
+            (release.runtime.family, release.runtime.release) for release in self.releases
+        )
         for release in self.matches:
-            info = row(release)
-            label = f"{release.runtime.family} {info.label} / {info.state} / {info.summary}"
-            label += f"\nSHA-256: {release.runtime.bundle}"
-            self.choices.add_option(Option(Text(plain(label))))
+            runtime = release.runtime
+            label = plain(f"{runtime.family} {runtime.release} / {release.state}")
+            if versions[runtime.family, runtime.release] > 1:
+                label += "\n" + plain(runtime.bundle)
+            self.choices.add_option(Option(Text(label)))
         if not self.matches:
             self.choices.add_option(Option(Text("No matching releases"), disabled=True))
         self.choices.highlighted = next(
@@ -234,6 +264,7 @@ class ReleasePicker(ResourcePicker):
                 "Select a listed release." if self.selected is None else "Selection unavailable."
             )
         self.status.update(message)
+        self.release_facts.update(Text(row(release).summary if release else ""))
         if not self.pending:
             self.read_readiness(release)
 
@@ -255,7 +286,7 @@ class ReleasePicker(ResourcePicker):
                     if isinstance(result, Problem)
                     else build_readiness(result)
                 )
-                self.readiness.update(Text(text, no_wrap=True, overflow="ellipsis"))
+                self.readiness.update(Text(text))
 
         self.reads.start(
             partial(self.workspace.preview, selection, self.commands.operations, self.snapshot),

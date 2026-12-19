@@ -67,12 +67,18 @@ def test_build_verifies_unique_image_labels_and_unmodified_reviewed_context(tmp_
 
     assert image == IMAGE
     (build,) = [cmd for cmd in registry.commands if cmd[0] == "build"]
-    assert build[-1] == str(tmp_path)
-    assert "--pull=false" in build
-    assert "--network=default" in build
-    assert f"llm-recipes.operation={OP}" in build
-    assert f"llm-recipes.bundle={BUNDLE}" in build
-    assert "--tag" not in build
+    assert build == (
+        "build",
+        "--quiet",
+        "--pull=false",
+        "--platform=linux/amd64",
+        "--network=default",
+        "--label",
+        f"llm-recipes.operation={OP}",
+        "--label",
+        f"llm-recipes.bundle={BUNDLE}",
+        str(tmp_path),
+    )
     assert docker.built(ENGINE, BUNDLE, OP) == IMAGE
     assert len([cmd for cmd in registry.commands if cmd[0] == "build"]) == 1
 
