@@ -54,8 +54,9 @@ def test_tui_blocks_writes_and_management_on_authority_conflict(
 
     async def inspect(ui: LauncherApp) -> None:
         async with ui.run_test(size=(80, 24)) as pilot:
-            for key in ("n", "alt+5", "ctrl+g"):
-                await ui.workers.wait_for_complete()
+            for scope, key in ((Workspace.PROFILES, "n"), (Workspace.JOBS, "ctrl+g")):
+                await select_workspace(pilot, ui, scope)
+                assert ui.table.scope == scope
                 assert ui.table.reason
                 assert ui.table.selected is None
                 await pilot.press(key)

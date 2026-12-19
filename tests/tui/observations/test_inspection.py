@@ -5,13 +5,14 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
-from textual.widgets import OptionList
+from textual.widgets import OptionList, Tabs
 
 from llm_recipes.application.contracts import Finding, Row, Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
-from tests.tui.navigation import focus_control, select_workspace
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, Catalog, check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 class Checks(Catalog):
@@ -153,6 +154,8 @@ def test_refresh_coalesces_manual_reads_and_discards_hidden_results_during_navig
         catalog = Slow()
         app = LauncherApp(catalog)
         async with app.run_test() as pilot:
+            await wait_until(pilot, lambda: app.focused is app.table, "initial inventory focus")
+            tab_strip = app.tabs.query_one(Tabs)
             try:
                 assert await pilot.click(app.tabs.get_tab(Workspace.INSTANCES))
                 assert await asyncio.to_thread(catalog.started.wait, 2)
@@ -160,6 +163,7 @@ def test_refresh_coalesces_manual_reads_and_discards_hidden_results_during_navig
                 assert catalog.calls.count(Workspace.INSTANCES) == 2
                 assert await pilot.click(app.tabs.get_tab(Workspace.PROFILES))
                 await pilot.pause()
+                assert app.focused is tab_strip
                 assert catalog.calls.count(Workspace.PROFILES) == 1
             finally:
                 catalog.release.set()
@@ -167,8 +171,9 @@ def test_refresh_coalesces_manual_reads_and_discards_hidden_results_during_navig
             await pilot.pause()
             assert catalog.calls.count(Workspace.PROFILES) == 2
             assert app.tables[Workspace.INSTANCES].snapshot is None
-            await focus_control(pilot, app.table)
-            assert app.focused is app.table
+            assert app.focused is tab_strip
+            await pilot.press("tab")
+            assert app.screen.focused is app.table
 
     asyncio.run(run())
 

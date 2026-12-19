@@ -43,7 +43,8 @@ def test_help_leaves_commands_inert_and_restores_pointer_focus(size: tuple[int, 
             menu = app.screen.query_one(OptionList)
 
             await pilot.click(menu, offset=(2, menu.get_option_index("shell.details")))
-            await pilot.press("enter", "r", "ctrl+q", "alt+4", "ctrl+o")
+            await pilot.press("enter", "r", "ctrl+q", "ctrl+o")
+            assert not await pilot.click(app.tabs.get_tab(Workspace.INSTANCES))
 
             assert app.screen.id == "help"
             assert len(catalog.calls) == previous

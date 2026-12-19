@@ -202,7 +202,7 @@ def test_details_restore_exact_key_or_show_loss_when_observation_changes(
             assert app.screen.id == "details"
             assert "exact" in check_bar(app)
             before = list(catalog.calls)
-            await pilot.press("r", "question_mark", "alt+2")
+            await pilot.press("r", "question_mark")
             await pilot.click(offset=(3, size[1] - 1))
             assert app.screen.id == "details"
             assert catalog.calls == before
@@ -301,7 +301,7 @@ def test_filter_retains_draft_and_blocks_covered_actions_during_resize(
                 assert "80\u00d724" in screen
                 assert "120\u00d730" in screen
                 assert f"{width}\u00d7{height}" in screen
-                await pilot.press("r", "escape", "alt+3", "enter")
+                await pilot.press("r", "escape", "enter")
                 await pilot.click(offset=(3, height - 1))
                 assert len(app.screen_stack) == 2
                 await pilot.resize_terminal(*size)

@@ -271,7 +271,7 @@ def test_approve_prevents_replay_when_command_survives_resize_and_return() -> No
             try:
                 assert await asyncio.to_thread(planner.started.wait, 2)
                 await pilot.resize_terminal(79, 24)
-                await pilot.press("enter", "p", "r", "alt+5")
+                await pilot.press("enter", "p", "r")
                 await pilot.resize_terminal(80, 24)
                 await pilot.press("escape", "p", "k")
                 assert not planner.checks

@@ -40,7 +40,7 @@ async def select_service(app: LauncherApp, pilot: Pilot[None], pointer: bool) ->
     assert "Review benchmark…" in rendered(app)
     target = app.screen.query_one("#benchmark-target")
     assert app.focused is target
-    await pilot.press("?", "ctrl+s", "alt+4")
+    await pilot.press("?", "ctrl+s")
     assert app.screen.id == "help"
     await pilot.press("escape")
     await settle(pilot)

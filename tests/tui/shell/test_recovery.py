@@ -16,7 +16,7 @@ def test_guard_blocks_root_and_revalidates_after_repeated_small_resizes() -> Non
         async with app.run_test(size=(79, 24)) as pilot:
             for size in [(80, 23), (60, 20), (79, 24)]:
                 await pilot.resize_terminal(*size)
-                await pilot.press("r", "question_mark", "alt+2", "enter")
+                await pilot.press("r", "question_mark", "enter")
                 await pilot.click(offset=(3, 0))
                 assert app.screen.id == "guard"
                 assert len(app.screen_stack) == 2
