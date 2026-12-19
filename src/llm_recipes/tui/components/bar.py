@@ -63,32 +63,34 @@ class PointerPress:
 
     def start(self) -> None:
         self._pressed = True
-        self._interrupted = False
 
     def cancel(self) -> None:
         self._interrupted |= self._pressed
         self._pressed = False
-        self._stale_release = None
 
     def filter_click(self, event: events.Click) -> None:
         offset, link = event.screen_offset, event.chain
-        starts_chain = link == 1 or self._stale_release == (offset, link - 1)
+        # A disabled control may not receive the release of the interrupted press.
+        starts_chain = (
+            link == 1
+            or self._stale_release == (offset, link - 1)
+            or (self._pressed and self._interrupted)
+        )
         if not self._pressed or not starts_chain:
             event.prevent_default()
             event.stop()
         # Textual counts a cancelled release. Use its chain, not the time when
         # the forwarded Click was constructed.
-        self._stale_release = (offset, link) if self._interrupted and starts_chain else None
+        self._stale_release = (
+            (offset, link) if self._interrupted and not self._pressed and starts_chain else None
+        )
         self._pressed = self._interrupted = False
 
 
-class ActionButton(Button):
-    def __init__(self, item: Action) -> None:
-        super().__init__(id=item.id.replace(".", "-"), compact=True, flat=True)
-        self.item = item
+class PointerButton(Button):
+    def __init__(self, label: str = "", *, id: str, flat: bool = False) -> None:
+        super().__init__(label, id=id, compact=True, flat=flat)
         self.pointer_press = PointerPress()
-        self.styles.width = button_width(item)
-        self.on_blur()
 
     def on_mouse_down(self) -> None:
         self.pointer_press.start()
@@ -101,6 +103,14 @@ class ActionButton(Button):
 
     def on_leave(self) -> None:
         self.pointer_press.cancel()
+
+
+class ActionButton(PointerButton):
+    def __init__(self, item: Action) -> None:
+        super().__init__(id=item.id.replace(".", "-"), flat=True)
+        self.item = item
+        self.styles.width = button_width(item)
+        self.on_blur()
 
     def on_focus(self) -> None:
         self.label = Text(f"> {self.item.caption}")

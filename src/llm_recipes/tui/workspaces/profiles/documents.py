@@ -15,6 +15,7 @@ from llm_recipes.application.profiles.portable import Imported
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import plain
+from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import Dialog, Result
 from llm_recipes.tui.navigation.registry import Action, lookup
 from llm_recipes.tui.observations.inspection import Inspection, bindings
@@ -34,6 +35,7 @@ class Document(Inspection[Imported]):
         action: str,
         row: Row | None,
         registration: Callable[[str], Dialog],
+        pick_release: Callable[[str], ResourcePicker] | None = None,
     ) -> None:
         view = "portable" if action == "import" else action
         super().__init__(view, reads, snapshot.offline, self.load, self.open_draft)
@@ -41,6 +43,7 @@ class Document(Inspection[Imported]):
         self.snapshot = snapshot
         self.operation = action
         self.registration = registration
+        self.pick_release = pick_release
         self.row = row
         self.field = Input(placeholder="Absolute path" if action == "import" else "New name")
         self.field.display = action != "remove"
@@ -113,7 +116,12 @@ class Document(Inspection[Imported]):
 
     def open_draft(self, imported: Imported) -> None:
         editor = Editor(
-            self.reads, self.service, self.snapshot, imported=imported, register=self.registration
+            self.reads,
+            self.service,
+            self.snapshot,
+            imported=imported,
+            register=self.registration,
+            pick_release=self.pick_release,
         )
 
         def finished(result: Result | None) -> None:

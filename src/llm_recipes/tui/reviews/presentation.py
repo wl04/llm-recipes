@@ -41,6 +41,28 @@ def step_summary(index: int, step: Step) -> str:
     )
 
 
+def build_readiness(review: Review) -> str:
+    facts = dict(review.facts)
+    identity = _unpack("identity", facts.get("identity"))
+    daemon = (identity.get("daemon") if isinstance(identity, dict) else None) or "not confirmed"
+    reuse = not review.steps and not review.blockers
+    strategy = "Reuse verified image" if reuse else "Build locally"
+    transfer = size(0 if reuse else facts.get("transfer_bytes"))
+    disk = size(0 if reuse else facts.get("peak_disk"))
+    if review.blockers:
+        status = f"Blocked: {review.blockers[0]}"
+    elif reuse:
+        status = "No build required"
+    elif any(step.kind == "pull-base" for step in review.steps):
+        status = "Pinned base download required"
+    elif any("network" in step.access for step in review.steps):
+        status = "Build needs network access"
+    else:
+        status = "No network access planned"
+    costs = f"Transfer: {transfer} / Peak disk: {disk}"
+    return "\n".join(map(plain, (f"{strategy} / Docker: {daemon}", costs, status)))
+
+
 def summary(review: Review, retry: bool) -> str:
     facts = dict(review.facts)
     lines = [plain(f"{review.operation}: {review.target}")]
@@ -56,6 +78,12 @@ def summary(review: Review, retry: bool) -> str:
         )
     elif review.operation == "runtimes.build":
         identity = _unpack("identity", facts.get("identity"))
+        if isinstance(identity, dict):
+            engine = _unpack("identity", identity.get("engine"))
+            if isinstance(engine, dict):
+                lines.append(
+                    plain(f"Docker: {engine.get('daemon')} / access: {engine.get('route')}")
+                )
         if isinstance(identity, dict) and isinstance(mode := identity.get("build_mode"), str):
             lines.append(plain(mode))
             resources = _unpack("resources", facts.get("resources"))

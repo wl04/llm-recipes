@@ -34,6 +34,7 @@
 | connect.more | More… | connect | dialog | ctrl+o | more | more | origin | Back |
 | connect.pi | Configure Pi… | connect | live connection | p | primary | review | origin | Inspect connection |
 | connect.refresh | Refresh | connect | dialog | r | overflow | refresh | stay | Retry refresh |
+| details.authenticate | Authenticate and inspect | details | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | details.back | Back | details | dialog | escape | back | back | origin | Restore focus |
 | details.preview | Launch preview | details | form | v | primary | preview | stay | Check selection |
 | diagnostics.authenticate | Authenticate and inspect | diagnostics | interactive-required | a | primary | authenticate | stay | Retry inspection |
@@ -186,6 +187,7 @@
 | review.expand | Resources &amp; details | review | review state | s | secondary | expand | stay | Back |
 | review.help | Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | review.install_tool | Install tool | review | review state | — | primary | install_tool | stay | Check submission |
+| review.installation | View installation | review | review state | i | primary | details | origin | Back |
 | review.job | View job | review | review state | j | primary | job | origin | Back |
 | review.more | More… | review | dialog | ctrl+o | more | more | origin | Back |
 | review.pi | Configure Pi | review | review state | — | primary | pi | stay | Check submission |
@@ -236,6 +238,7 @@
 | shell.monitor | Monitor… | shell | selection | z | secondary | monitor | origin | Refresh inventory |
 | shell.more | More… | shell | workspace | ctrl+o | more | more | origin | Back |
 | shell.new | New profile… | shell | collection | n | primary | editor | origin | Refresh inventory |
+| shell.packaged | Packaged runtimes | shell | collection | — | secondary | picker | origin | Refresh inventory |
 | shell.preparation | View job | shell | selection | j | primary | job | origin | Refresh inventory |
 | shell.prepare | Prepare… | shell | preparable profile | p | primary | review | origin | Refresh profiles |
 | shell.profiles | Profiles | shell | workspace | — | tab | profiles | retain selection | Choose tab |

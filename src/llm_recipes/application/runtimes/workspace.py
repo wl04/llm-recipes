@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from llm_recipes.application.catalog import Kind, Resource
-from llm_recipes.application.contracts import Operations, Request, Row, Snapshot
+from llm_recipes.application.contracts import Job, JobState, Operations, Request, Row, Snapshot
 from llm_recipes.application.materials import Materials
 from llm_recipes.application.preparation import Target
 from llm_recipes.application.preparation.impact import project_update
@@ -264,6 +264,15 @@ class RuntimeWorkspace:
         )
         return Family(family_id, name, availability, tuple(rows))
 
+    def releases(self, family_id: str | None = None) -> tuple[Release, ...]:
+        if family_id is not None:
+            return self.family(family_id).releases
+        return tuple(
+            release
+            for key, name in self.materials.runtime_families().items()
+            for release in self._family(key, name).releases
+        )
+
     def inventory(self) -> tuple[Row, ...]:
         rows = []
         for key, name in self.materials.runtime_families().items():
@@ -396,6 +405,53 @@ class RuntimeWorkspace:
         ):
             raise Problem(Reason.CHANGED, "Primary verification target changed")
         _guard_steps(selection, review, daemon)
+
+    def reused_installation(self, review: Review) -> Installation:
+        if (
+            review.blockers
+            or review.steps
+            or review.store != self.materials.models.store
+            or review.operation != "runtimes.build"
+        ):
+            raise Problem(Reason.CHANGED, "No verified installation in this review")
+        release = self.release(review.target)
+        facts = dict(review.facts)
+        identity = document(_text(facts.get("identity")).encode())
+        daemon = _text(identity.get("daemon"))
+        if _matches(identity, release, daemon):
+            slot = _image_slot(facts, None, daemon)
+            for item in release.installations:
+                if item.id == slot:
+                    _image_slot(facts, item, daemon)
+                    if self.installation(item.id) == item.image:
+                        return item
+        raise Problem(Reason.CHANGED, "The reviewed installation is unavailable")
+
+    def completed_installation(self, job: Job) -> Installation:
+        if (
+            job.state != JobState.SUCCEEDED
+            or job.review.store != self.materials.models.store
+            or job.review.operation != "runtimes.build"
+        ):
+            raise Problem(Reason.CHANGED, "Build result unavailable")
+        release = self.release(job.review.target)
+        for step, progress in zip(job.review.steps, job.progress, strict=True):
+            if step.kind != "build-image" or progress.state != "succeeded":
+                continue
+            outputs = dict(progress.outputs)
+            fields = dict(step.inputs)
+            if outputs.get("slot") != step.target or fields.get("bundle") != release.runtime.bundle:
+                break
+            image = "sha256:" + _text(outputs.get("proof"))
+            for item in release.installations:
+                if (
+                    item.id == step.target
+                    and item.daemon == fields.get("daemon")
+                    and item.image == image
+                    and self.installation(item.id) == image
+                ):
+                    return item
+        raise Problem(Reason.CHANGED, "The completed build's installation is unavailable")
 
     def register(
         self, source: Path, digest: str, operations: Operations, snapshot: Snapshot

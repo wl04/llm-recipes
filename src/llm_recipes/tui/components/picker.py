@@ -67,7 +67,12 @@ class ResourcePicker(ModalScreen[Target]):
         self.set_focus(self.choices)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if not event.option.disabled:
+        if (
+            event.option_list is self.choices
+            and 0 <= event.option_index < self.choices.option_count
+            and self.choices.get_option_at_index(event.option_index) is event.option
+            and not event.option.disabled
+        ):
             self.choose(event.option_index)
 
     def choose(self, index: int | None) -> None:

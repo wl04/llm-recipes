@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from importlib.resources import files
 from typing import ClassVar
 
@@ -31,7 +31,6 @@ from llm_recipes.application.contracts import (
     Observations,
     Operations,
     Request,
-    Row,
     Snapshot,
     Workspace,
 )
@@ -42,7 +41,6 @@ from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.components.inventory import InventoryTable, Target, details, plain
-from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.components.summary import summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
 from llm_recipes.tui.navigation.dialogs import (
@@ -70,12 +68,13 @@ from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation
 from llm_recipes.tui.workspaces.profiles.presentation import introductory
 from llm_recipes.tui.workspaces.resources import Resources
+from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker, build_picker
 
 WIDTHS = [(0, "-compact"), (120, "-wide")]
 HEIGHTS = [(0, "-short"), (26, "-tall")]
 
 STARTERS = (
-    ("shell.runtimes", "Packaged runtimes", "No model required"),
+    ("shell.packaged", "Packaged runtimes", "No model required"),
     ("shell.import_gguf", "Import Model", "Local files or folder"),
     ("shell.new", "New profile", "Choose a model and runtime"),
     ("shell.import", "Import profile", "Open a saved draft"),
@@ -138,6 +137,7 @@ class LauncherApp(App[None], inherit_bindings=False):
             if operations
             else None
         )
+        self.runtimes = runtimes
         self.resources = (
             Resources(self.reads, self.commands, profiles, runtimes, cleanup)
             if self.commands and profiles and runtimes
@@ -332,7 +332,11 @@ class LauncherApp(App[None], inherit_bindings=False):
             )
             + modes,
             prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
-            build=table.scope == Workspace.RUNTIMES and "runtimes.build" in actions,
+            build=(
+                self.runtimes is not None
+                and table.scope == Workspace.RUNTIMES
+                and "runtimes.build" in actions
+            ),
             interactive=(
                 not table.loading
                 and self.reads.authenticate is not None
@@ -392,7 +396,7 @@ class LauncherApp(App[None], inherit_bindings=False):
             self.screen.dismiss()
             if isinstance(self.screen, QuitDialog):
                 self.resume_quit()
-            if isinstance(self.screen, Inspection):
+            if isinstance(self.screen, (Inspection, ReleasePicker)):
                 self.screen.reload()
             elif self.context.owner == "shell" or self.screen.id == "details":
                 self.refresh_inventory()
@@ -814,6 +818,13 @@ class LauncherApp(App[None], inherit_bindings=False):
             self.focused,
         )
         self.reads.stop()
+        if item.id == "shell.packaged" or item.id == "shell.build":
+            snapshot, commands, runtimes = table.snapshot, self.commands, self.runtimes
+            if snapshot and commands and runtimes:
+                family = table.selected.key if item.id == "shell.build" and table.selected else None
+                picker = build_picker(self.reads, commands, runtimes, snapshot, family=family)
+                self.push_screen(picker, lambda _: self.restore(origin, None))
+            return
         dialog: Dialog | None
         if item.destination == "diagnostics":
             dialog = Diagnostics(self.reads, self.observations, table)
@@ -859,10 +870,6 @@ class LauncherApp(App[None], inherit_bindings=False):
                 return
         elif item.destination == "job" and self.commands and table.target and table.snapshot:
             dialog = JobDetail(self.reads, self.commands, table.target, table.snapshot.offline)
-        elif item.destination == "picker":
-            if self.context.build and table.snapshot and table.selected and self.commands:
-                self.choose_build(origin, table.snapshot, table.selected, self.commands)
-            return
         elif item.destination == "review":
             snapshot, target, commands = table.snapshot, table.target, self.commands
             if not snapshot or not target or not commands or not self.context.prepare:
@@ -889,40 +896,6 @@ class LauncherApp(App[None], inherit_bindings=False):
             text = details(table.selected) if item.requires_row and table.selected else ""
             dialog = Dialog(item.destination, text=text)
         self.push_screen(dialog, lambda result: self.restore(origin, result))
-
-    def choose_build(
-        self, origin: Origin, snapshot: Snapshot, family: Row, commands: JobCommands
-    ) -> None:
-        rows = tuple(
-            Row(key, family.revision, label, "Registered", family.label)
-            for key, label in family.releases
-        )
-        picker = ResourcePicker(replace(snapshot, rows=rows))
-
-        def chosen(target: Target | None) -> None:
-            if (
-                not target
-                or self.table.target != origin.target
-                or not self.context.build
-                or self.table.snapshot != snapshot
-                or target.store != snapshot.store
-                or target.revision != family.revision
-                or target.key not in dict(family.releases)
-            ):
-                self.restore(origin, None)
-                return
-            request = Request("runtimes.build", target.key)
-            review = ReviewScreen(
-                self.reads,
-                commands,
-                target,
-                snapshot.offline,
-                lambda: commands.operations.preview(request, snapshot),
-                operation=request.operation,
-            )
-            self.push_screen(review, lambda result: self.restore(origin, result))
-
-        self.push_screen(picker, chosen)
 
     def restore(self, origin: Origin, result: Result | None) -> None:
         table = self.table

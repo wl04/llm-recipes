@@ -430,6 +430,7 @@ WORKSPACE_ACTIONS = (
     _form("artifacts", "new", "New profile…", "n", "editor"),
     _form("artifacts", "check", "Verify files", "f"),
     _form("artifacts", "repair", "Review repair…", "e", "discover"),
+    _entry("packaged", "Packaged runtimes", "", "picker", Workspace.PROFILES),
     _entry("versions", "Versions…", "v", "versions", Workspace.RUNTIMES, row=True),
     _entry("install", "Install runtime…", "t", "bundle", Workspace.PROFILES, Workspace.RUNTIMES),
     _form("bundle", "register", "Review bundle…", "ctrl+s", "review", primary=True),
@@ -699,8 +700,19 @@ ACTIONS = (
     _open("job", "View job", "j", Placement.PRIMARY, "review"),
     _review("expand", "Resources & details", "s"),
     _review("changes", "View changes", "v"),
+    Action(
+        "review.installation",
+        "review",
+        "View installation",
+        "i",
+        Placement.PRIMARY,
+        "review state",
+        destination="details",
+        returns="origin",
+    ),
     *(_open("more", "More…", "ctrl+o", Placement.MORE, owner) for owner in INSPECTIONS),
     *(_authenticate(owner) for owner in INSPECTIONS),
+    _authenticate("details"),
     *(
         _open("help", "Help", "question_mark,ctrl+p", Placement.HINT, owner)
         for owner in INSPECTIONS
@@ -796,18 +808,13 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
         if item.destination
         for source in _sources(item)
     ]
-    # Choosing a build replaces the picker.
-    origins = {source for source, key, view in routes if view == "picker" and key == "shell.build"}
     result = set(routes)
     for item in actions:
         if item.command and item.returns == "origin":
             for origin, _, view in routes:
                 if view != item.owner:
                     continue
-                if view == "review" and origin == "picker":
-                    result.update((view, item.id, src) for src in origins)
-                else:
-                    result.add((view, item.id, origin))
+                result.add((view, item.id, origin))
     for view in ("storage", *ROOTS, *DIALOGS):
         result.update(((view, "resize", "guard"), ("guard", "restore", view)))
     return tuple(sorted(result))
@@ -831,6 +838,7 @@ def _destination(item: Action) -> Action:
         "endpoints.rebind",
         "endpoints.release",
         "endpoints.reconcile",
+        "review.installation",
     ):
         return lookup(item.id)
     if owner == "shell" and item.destination == "picker":
@@ -875,7 +883,7 @@ def _validate_route(item: Action) -> None:
         expected = _back(owner)
     elif item.command == "refresh" and owner in ("shell", *INSPECTIONS):
         expected = _refresh(owner)
-    elif item.command == "authenticate" and owner in ("shell", *INSPECTIONS):
+    elif item.command == "authenticate" and owner in ("shell", "details", *INSPECTIONS):
         expected = _authenticate(owner)
     elif owner == "review" and item.command in (
         "prepare",
