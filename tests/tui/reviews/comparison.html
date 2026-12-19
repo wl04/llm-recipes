@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proposal C · visual contract</title>
+<style>
+/* PALETTE */
+body { background: #303642; color: #eee; font: 15px system-ui; margin: 1.5em }
+a { color: #9debd8 }
+nav { display: grid; grid-template-columns: repeat(9, 1fr); gap: .8em; overflow: auto }
+article { display: grid; grid-template-columns: 1fr 1fr; gap: 1vw }
+article > div { container-type: inline-size }
+pre { line-height: 1.204; padding: 0; border-radius: 0; margin: 1rem 0 }
+img { display: block; width: 100%; margin: 1rem 0 }
+li { overflow-wrap: anywhere }
+section:not(:target), body:has(section:target) header { display: none }
+@media(max-width: 1150px) {
+  article { display: block }
+  nav { grid-template-columns: repeat(3, 1fr) }
+}
+</style>
+<header id="top">
+<h1>Proposal C · visual contract</h1>
+<p>Choose a capture. Counts indicate mismatched properties, not visual approval.</p>
+<nav><!-- LINKS --></nav>
+</header>
+<p>Isolated fixtures. Zero-based (column, row, width, height or text). Mono simulates NO_COLOR;
+SVG colors do not represent a monochrome terminal. Ignore obsolete Alt shortcuts.</p>
+<!-- PAIRS -->
+</html>

@@ -47,6 +47,7 @@ def test_generate_links_all_offline_views_without_a_browser(preview: Path) -> No
         "launch.html",
         "overview.html",
         "frames.txt",
+        "contracts.json",
         "matrix.html",
         "matrix.json",
         "roadmap.html",
@@ -150,6 +151,32 @@ def test_gallery_preserves_cells_and_one_focus_for_every_pinned_state(preview: P
         lines = unescape(re.sub("<[^>]*>", "", markup)).splitlines()
         assert [len(line) for line in lines] == [width] * sizes[width], key
         assert markup.count('class="focus') == 1, key
+
+
+def test_generate_exports_panel_and_action_geometry_for_build_review(preview: Path) -> None:
+    contracts = json.loads((preview / "contracts.json").read_text())
+
+    frame = contracts["C-B02-120"]
+
+    assert frame["size"] == [120, 30]
+    assert frame["panels"] == [[4, 5, 54, 9], [61, 5, 54, 9]]
+    assert frame["roles"]["current"][0][3] == "Runtimes"
+    assert frame["roles"]["badge"][0][3] == "Review"
+    assert frame["roles"]["primary"][0][1] == 29
+    assert frame["roles"]["focus"] == frame["roles"]["primary"]
+    assert contracts["C-B02-80"]["panels"] == [[2, 5, 76, 7], [2, 13, 76, 7]]
+
+
+def test_generate_separates_new_store_from_unreadable_store(preview: Path) -> None:
+    contracts = json.loads((preview / "contracts.json").read_text())
+
+    setup = contracts["C-X04N-80"]["roles"]
+
+    assert "current" not in setup
+    assert setup["focus"][0][3] == "/lab/models"
+    assert setup["primary"][0][3] == "Ctrl+S Initialize"
+    assert "Cancel" in compact_frame(preview, "X04N")
+    assert "Initialize" not in compact_frame(preview, "X04")
 
 
 def test_matrix_binds_screens_actions_and_files_to_the_review_packet(preview: Path) -> None:

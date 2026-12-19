@@ -34,13 +34,13 @@ title = "First use and storage recovery"
 kind = "Keep"
 current = "First-run preview, registered-store inspection, session use and reviewed settings repair exist. No relocation."
 mvp = "Review the storage path on first use. Offer recovery for an existing store, never initialization after a failed read."
-pins = "X04 B00"
+pins = "X04N X04 B00"
 cli = "paths · init · tui"
 actions = "storage.back storage.cancel storage.continue storage.edit storage.help storage.initialize storage.inspect storage.quit storage.recheck storage.reset storage.review storage.save-registered storage.session"
 code = "tui/storage.py:131 tui/storage.py:216 cli/__init__.py"
 tests = "tui/test_storage_setup.py database/test_storage_setup.py"
 proof = "Simulate publication failure, changed configuration and cancel. Assert session use writes nothing and retries cannot reinitialize."
-missing = "New store, inspect, use for session, review save, successful handoff and conflicting configuration."
+missing = "Inspect, use for session, review save, successful handoff and conflicting configuration."
 
 [features.BAR]
 issue = 48

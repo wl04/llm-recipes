@@ -12,12 +12,16 @@ from rich.cells import cell_len
 from textual.geometry import Region
 from textual.widgets import OptionList
 
+from llm_recipes.application.contracts import Row, StorageLocation
 from llm_recipes.bootstrap import launcher
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar
 from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.storage import StorageApp
 from tests.instances.external import External, Hardware
 from tests.tui.profiles.test_editor import ui
+from tests.tui.reviews.visual import FIXTURES, measure
+from tests.tui.reviews.visual_report import REVISION
 from tests.tui.shell.test_shell import (
     BREAKPOINTS,
     PRINCIPAL,
@@ -30,7 +34,6 @@ from tests.tui.waits import wait_until
 
 PALETTE = Path(__file__).resolve().parents[3] / "scripts/ui_preview/templates/terminal.css"
 SVG_TEXT = "{http://www.w3.org/2000/svg}text"
-DESIGN_REVISION = "901394a000f61095bce5141046cb04d41f490694"
 
 
 def painted_runs(svg: str) -> Iterator[tuple[int, int, str]]:
@@ -217,16 +220,15 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
     async def exercise() -> None:
         artifacts = tmp_path / f"{size[0]}x{size[1]}-{mode}"
         artifacts.mkdir()
-        references = ("W01", "B00", "B01", "B02", "B03", "X12C")
+        references = (*FIXTURES, "B03")
         (artifacts / "manifest.json").write_text(
             json.dumps(
                 {
-                    "design_revision": DESIGN_REVISION,
+                    "design_revision": REVISION,
+                    "supplemental": {"X04N": "proposed storage reference"},
                     "frames": {key: f"C-{key}-{size[0]}" for key in references},
-                    "fixtures": {
-                        "W01": "Profiles with two synthetic inventory rows",
-                        "build": "Empty initialized store, packaged Radiance, uncached pinned base",
-                    },
+                    "alternate_focus": {"B02-focused.svg": "B02 after Tab from Back"},
+                    "fixtures": {**FIXTURES, "B03": "B02 read-only Details"},
                     "terminal": size,
                     "mode": mode,
                 },
@@ -236,9 +238,13 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             encoding="utf-8",
         )
 
-        def capture(key: str, source: LauncherApp = app) -> str:
+        def capture(key: str, source: LauncherApp | StorageApp = app) -> str:
             svg = source.export_screenshot(title=f"{key} / {size[0]}x{size[1]} / {mode}")
             (artifacts / f"{key}.svg").write_text(svg, encoding="utf-8")
+            if key in FIXTURES or key == "B02-focused":
+                palette = reference_palette("light" if mode == "light" else "dark")
+                actual = measure(source.screen, painted_runs(svg), palette, mono=mode == "mono")
+                (artifacts / f"{key}.json").write_text(json.dumps(actual), encoding="utf-8")
             return svg
 
         async with app.run_test(size=size) as pilot:
@@ -259,6 +265,15 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 await pilot.press("enter")
             await wait_until(
                 pilot, lambda: "Pinned base download required" in rendered(app), "uncached plan"
+            )
+            await pilot.press("shift+tab", *"rad", "tab")
+            await wait_until(
+                pilot,
+                lambda: (
+                    app.screen.query_one(OptionList).option_count == 1
+                    and "Pinned base download required" in rendered(app)
+                ),
+                "filtered Radiance plan",
             )
             picker = capture("B01")
             picker_text = screen_text(picker)
@@ -314,6 +329,12 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                     if values["expected"] != values["observed"]
                 )
 
+            # The gallery shows approval after navigation, not the initial safe focus.
+            await pilot.press("tab")
+            assert app.focused is approve
+            capture("B02-focused")
+            await pilot.press("shift+tab")
+            assert app.focused is review.query_one("#review-back")
             await pilot.press("s")
             assert app.screen is review
             assert detail_panel.display
@@ -365,14 +386,45 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await pilot.press("escape")
             assert app.screen is app.screen_stack[0]
 
-        profiles = LauncherApp(Catalog())
+        catalog = Catalog()
+        editor = backend.editor()
+        catalog.store = editor.materials.models.store
+        catalog.rows = (
+            Row(
+                "a",
+                "1",
+                "Desk",
+                "Prepared",
+                "Atlas Desk / Q6_K / Strata v0.2.33 / port 8080",
+                actions=("start",),
+            ),
+            Row("b", "2", "Code", "Needs an image", "Atlas Code / Radiance"),
+        )
+        profiles = LauncherApp(
+            catalog,
+            operations=backend.operations(spawn=lambda *_: None),
+            profiles=editor,
+            runtimes=backend.runtimes(),
+            instances=backend.instances(),
+        )
         profiles.theme = app.theme
         async with profiles.run_test(size=size) as pilot:
-            await wait_until(pilot, lambda: "Beta" in rendered(profiles), "saved profiles")
+            await wait_until(
+                pilot, lambda: "Needs an image" in rendered(profiles), "saved profiles"
+            )
             svg = capture("W01", profiles)
-            assert "Beta" in check_bar(profiles, snapshot=svg)
+            assert "Needs an image" in check_bar(profiles, snapshot=svg)
             cell = caption_cell(svg, "Profiles", profiles.tabs.region)
             assert profiles.screen.get_style_at(*cell).underline
+
+        path = Path("/lab/models")
+        location = StorageLocation(path, 256 * 1024**3, "ext4", path.parent, 1, 2)
+        chooser = StorageApp(path, lambda _: location, lambda _: pytest.fail("unexpected write"))
+        chooser.theme = app.theme
+        async with chooser.run_test(size=size) as pilot:
+            await wait_until(pilot, lambda: chooser.selection == location, "new store preview")
+            assert chooser.focused is chooser.field
+            assert "Initialize" in screen_text(capture("X04N", chooser))
         print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
         if gaps:
             pytest.fail("\n".join(gaps), pytrace=False)

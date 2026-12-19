@@ -4,10 +4,31 @@ Treat a material visual deviation as an acceptance blocker until it is fixed or 
 
 ## Evidence and criteria
 
-1. Name the Proposal C screen ID, design revision, production commit, fixture state, terminal size and theme. Use isolated CPU fixtures. For a state without a frame, such as the normal data-store chooser, name the shared patterns it must follow. Do not use the unreadable-store reference (X04) for a verified empty store.
+1. Name the Proposal C screen ID, design revision, production commit, fixture state, terminal size and theme. Use isolated CPU fixtures. For a state without a frame, name the shared patterns it must follow. Do not use the unreadable-store reference (X04) for a verified empty store.
 2. Pair actual Textual captures with the reference at 80×24 and 120×30. Check the 160×45 reflow. Compare groupings, density, target and state, the first blocker, and primary and safe exit actions. Decision-critical facts must be visible before approval without scrolling. Put technical evidence behind explicit Details. Check focus, hit targets, and the distinction between Back, Quit and cancellation.
 3. Check dark and light against the [reference palette](../../../scripts/ui_preview/templates/terminal.css). Track surfaces, text, selected rows, focus, primary actions and state colors by semantic role. Record expected and observed values for material palette deviations. If the maintainer approves a terminal-specific substitute, record the approval with the affected expectation. In monochrome, verify that text and focus cues convey state and priority without color. `NO_COLOR` SVGs show simulated cue evidence only. They use truecolor export and do not establish the palette of a monochrome terminal.
 4. Require independent review for a material change to layout, emphasis or palette. Record approved deviations with their screen ID and reason. Do not change the reference or accept a production snapshot merely to make a check pass.
+
+## Reproduce a paired comparison
+
+From a clean checkout with the locked development environment, run:
+
+```sh
+.venv-launcher/bin/python -m tests.tui.reviews.visual_report
+```
+
+Open `dist/proposal-c/index.html` offline. Choose a screen, width and theme. The left side uses the [gallery renderer](../../../scripts/ui_preview/layout.py); the right side shows the mounted Textual SVG with local fonts and no window decoration. Inspect `dist/proposal-c/comparison.json` for the revision, fixture, reference hash, expected and observed geometry, and differences. Keep the patch with any evidence marked as local edits. Do not commit the report.
+
+The command runs the existing mounted audit. It rejects a failed audit or incomplete matrix. Use `--strict` to also return a nonzero status for visual differences. This comparison is diagnostic, not a replacement for the required `layout` checks. The comparison covers W01, B00, B01, B02, X12C and the proposed X04N at all three sizes in dark, light and simulated monochrome. X04N is a supplemental design for review, not part of the pinned revision.
+
+B02 compares the reference to the state after Tab moves focus to approval. Expand **Initial safe Back focus** to inspect the entry state. The test returns focus to Back without approving anything. B01 filters for `rad` and uses the available packaged release, not an invented second match. W01 uses synthetic profile rows and real action availability checks. The header and action checks compare normalized fixture labels, not arbitrary substrings.
+
+The [preview generator](README.md) exports `contracts.json` from the rendered grid. Coordinates start at zero. A panel is `[column, row, width, height]`; each semantic span is `[column, row, width, text]`. The mounted probe reads painted text and computed styles, not declared CSS or widget existence. It measures connected surface runs, not widget bounds. A color mismatch can also cause a missing surface or role.
+
+- Compare panel counts and rectangles, heading positions and badge alignment with a one-cell tolerance. Check the navigation and action strips and the hint row at their exact rows. Check the current tab, focus and primary emphasis separately.
+- In monochrome, inspect the text rows and non-color cues, not palette or panel colors. A highlighted cell is not proof of keyboard focus. Keep the interaction checks.
+- Review meaning, label/value alignment, spacing, clipping and interaction manually alongside the measured differences. Never restore obsolete shortcuts, invent measurements, or move focus from Back to approval to match a frame. Keep these differences visible in review.
+- Use shared layout components. A continuous centered dialog is not equivalent to a workspace with separate panels. Check the mounted geometry before changing selectors or adding overrides.
 
 ## Automated checks
 
@@ -30,7 +51,7 @@ The build review uses only recorded facts. It reports Docker free space as unkno
 | W01, B00, B01, B02, B03, X12C | Saved profiles and an uncached packaged build on an empty initialized store. The audit exports captures at each size and theme. B02 checks the painted palette, and B03 checks exact digests and read-only controls. |
 | B07, X14 | The job recovery test captures a running pinned-base download and Quit refusal. It checks the current stage, unknown transfer size, elapsed time, and Back. |
 | B08 | The runtime receipt test captures a completed build. It checks Back focus, the installation action and revalidation of the receipt-bound image. |
-| Normal data-store chooser | The storage preview test captures an uninitialized location. Compare with the shared form and lower-bar patterns, not X04. |
+| X04N (proposed) | The audit mounts the normal chooser with a simulated new path. The storage preview test also exercises an isolated uninitialized location. X04 covers a failed read only. |
 | X12, X13, X10Q | Quit interaction tests capture a known detached job and the combined effects of unsaved edits and detached work, with and without the resize guard. Other tests cover uncertain work and refusal when effects do not fit. |
 
 A passing automated check is not visual approval. Keep any approved deviations with the paired evidence and review the affected production captures before regenerating the documentation screenshots.

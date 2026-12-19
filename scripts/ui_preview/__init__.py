@@ -6,6 +6,7 @@ import tomllib
 from html import escape
 from pathlib import Path
 
+from .contract import contract
 from .layout import Line, Panel, Sheet, render
 from .review import DESIGN, TEMPLATES, add_review, load_review, screen_scope
 
@@ -51,6 +52,7 @@ def generate(destination: Path) -> None:
                 foundation.setdefault(key, feature.title)
     style = (TEMPLATES / "terminal.css").read_text()
     metadata = {}
+    contracts = {}
     grids = []
     proof = []
     overview = {}
@@ -66,6 +68,7 @@ def generate(destination: Path) -> None:
         for width, height in SIZES.items():
             frame = render(sheet, width, height)
             grids.append(f'<pre id="C-{key}-{width}" hidden>{frame.html}</pre>')
+            contracts[f"C-{key}-{width}"] = contract(frame)
             proof.append(f"{key}   {width}x{height}   {sheet.title}\n{frame.plain}\n{sheet.note}\n")
             if width == 80 and key in OVERVIEW:
                 overview[key] = (
@@ -93,6 +96,7 @@ def generate(destination: Path) -> None:
             .replace("/* TERMINAL_CSS */", style)
             .replace("<!-- FRAMES -->", "".join(overview[key] for key in OVERVIEW))
         ),
+        "contracts.json": json.dumps(contracts, ensure_ascii=False) + "\n",
         "frames.txt": "\n".join(proof),
     }
     add_review(pages, deck, source, features, plan)
