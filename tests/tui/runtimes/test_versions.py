@@ -814,9 +814,16 @@ def test_build_reviews_packaged_release_from_a_fresh_runtime_list(
     assert not backend.store.roots.data.joinpath("bundles").exists()
 
 
-@pytest.mark.parametrize("size", PRINCIPAL)
-@pytest.mark.parametrize("pointer", [False, True])
-@pytest.mark.parametrize("sudo_rs", [False, True], ids=["sudo", "sudo-rs"])
+# Both sudo implementations report the same refusal. Cover every pair of size, input and sudo.
+@pytest.mark.parametrize(
+    ("size", "pointer", "sudo_rs"),
+    [
+        pytest.param((120, 30), False, False, id="sudo-keyboard-120x30"),
+        pytest.param((120, 30), True, True, id="sudo-rs-pointer-120x30"),
+        pytest.param((80, 24), False, True, id="sudo-rs-keyboard-80x24"),
+        pytest.param((80, 24), True, False, id="sudo-pointer-80x24"),
+    ],
+)
 def test_build_resumes_same_packaged_job_when_detached_access_fails(
     tmp_path: Path,
     size: tuple[int, int],

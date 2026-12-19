@@ -322,7 +322,8 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             (instance,) = backend.observe(Workspace.INSTANCES).rows
             container = str(dict(instance.details)["container"])
             assert dict(job.progress[0].outputs)["container"] == container
-            assert "View job" in rendered(app)
+            await wait_until(pilot, lambda: "View job" in rendered(app), "View job action")
+            assert "View job" in check_bar(app)
             await activate(pilot, pointer, "#review-job", "j")
             assert app.screen.id == "job"
             detail = str(app.screen.query_one("VerticalScroll Static", Static).content)
