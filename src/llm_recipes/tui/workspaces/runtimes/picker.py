@@ -17,6 +17,7 @@ from llm_recipes.application.runtimes.acquisition import Strategy
 from llm_recipes.application.runtimes.workspace import Release, RuntimeWorkspace, Selection
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.bar import PointerButton
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import MenuOptions
@@ -78,14 +79,38 @@ class ReleaseConfirmation(PointerButton):
 
 class ReleasePicker(ResourcePicker):
     DEFAULT_CSS = """
-    ReleasePicker #release-body { height: 1fr; }
-    ReleasePicker #release-preview { height: auto; padding: 0 1; background: $panel; }
-    ReleasePicker #release-preview-title { height: 1; color: $secondary; text-style: bold; }
+    ReleasePicker ScreenHeading { margin-top: 1; }
+    ReleasePicker #release-body { height: 1fr; margin-top: 1; }
+    ReleasePicker #release-list, ReleasePicker #release-preview { background: $panel; }
+    ReleasePicker #release-list { height: 7; padding-top: 1; margin-bottom: 1; }
+    ReleasePicker #release-search { height: 1; padding: 0 2; margin-bottom: 1; }
+    ReleasePicker #release-search Static { width: auto; margin-right: 1; }
+    ReleasePicker #release-search Static.-list-focus { text-style: bold reverse; }
+    ReleasePicker #release-search Static, ReleasePicker #release-preview-title {
+        height: 1; color: $secondary; text-style: bold;
+    }
+    ReleasePicker #release-filter { width: 1fr; height: 1; border: none; background: $panel; }
+    ReleasePicker #release-filter:focus { background: $primary; color: $launcher-on-focus; }
+    ReleasePicker OptionList, ReleasePicker OptionList:focus {
+        height: 1fr; border: none; padding: 0; background: $panel; background-tint: transparent;
+    }
+    ReleasePicker #release-list OptionList > .option-list--option { padding: 0 2; }
+    ReleasePicker #release-preview { height: 9; padding: 1 2 0 2; }
+    ReleasePicker #release-preview-title { margin-bottom: 1; }
     ReleasePicker #release-readiness { height: auto; max-height: 5; }
     ReleasePicker #release-facts { height: auto; }
     ReleasePicker #release-body.-wide { layout: horizontal; }
-    ReleasePicker #release-body.-wide OptionList { width: 1fr; }
-    ReleasePicker #release-body.-wide #release-preview { width: 1fr; margin-left: 1; }
+    ReleasePicker #release-body.-wide #release-list { width: 1fr; height: 9; margin: 0 3 0 0; }
+    ReleasePicker #release-body.-wide #release-preview { width: 1fr; }
+    ReleasePicker #release-actions { height: 1; background: $launcher-bar; }
+    ReleasePicker #release-actions Button { width: auto; min-width: 0; height: 1; border: none; }
+    ReleasePicker #picker-back {
+        text-style: none; width: 10; margin-right: 2; background: $launcher-bar;
+    }
+    ReleasePicker:nocolor #picker-back:focus, ReleasePicker:nocolor #release-filter:focus {
+        text-style: bold reverse;
+    }
+    ReleasePicker #picker-back:focus { background: $primary; color: $launcher-on-focus; }
     ReleasePicker #picker-choose {
         background: $accent; color: $launcher-on-primary; text-style: bold;
     }
@@ -124,29 +149,60 @@ class ReleasePicker(ResourcePicker):
         self.readiness_target: Target | None = None
         self.readiness = Static(id="release-readiness")
         self.release_facts = Static(id="release-facts")
-        preview_title = Static("Release and availability", id="release-preview-title")
-        preview = Vertical(preview_title, self.readiness, self.release_facts, id="release-preview")
-        self.content = Vertical(self.choices, preview, id="release-body")
+        self.banner = ScreenHeading()
+        self.preview_title = Static("Release and availability", id="release-preview-title")
+        self.list_caption = Static("Releases   Filter:")
+        search = Horizontal(self.list_caption, self.field, id="release-search")
+        releases = Vertical(search, self.choices, id="release-list")
+        preview = Vertical(
+            self.preview_title, self.readiness, self.release_facts, id="release-preview"
+        )
+        self.content = Vertical(releases, preview, id="release-body")
+        self.actions = Horizontal(id="release-actions")
         self.status = Static("Reading runtime releases…", classes="status")
         self.confirm = ReleaseConfirmation("Review build" if build else "Choose", self.choices)
         self.confirm.disabled = True
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
-            yield Static(self.heading, classes="title")
-            yield self.field
-            yield self.content
-            yield self.status
-            with Horizontal(classes="draft-actions"):
-                yield PointerButton("Back", id="picker-back")
-                yield self.confirm
+        yield WorkspaceStrip("Runtimes")
+        yield self.banner
+        yield self.content
+        yield self.status
+        with self.actions:
+            yield PointerButton("Esc Back", id="picker-back")
+            yield self.confirm
+
+    def on_descendant_focus(self) -> None:
+        self.update_action()
+
+    @property
+    def highlighted_release(self) -> Release | None:
+        index = self.choices.highlighted
+        return self.matches[index] if index is not None and 0 <= index < len(self.matches) else None
+
+    def update_action(self) -> None:
+        release = self.highlighted_release
+        self.list_caption.set_class(self.focused is self.choices and release is None, "-list-focus")
+        use = self.for_profile and release is not None and release.registered
+        label = "Use release" if use else "Review build" if self.build else "Choose"
+        can_enter = not self.confirm.disabled and self.focused in (self.choices, self.confirm)
+        prefix = "Enter " if can_enter else ""
+        self.confirm.label = prefix + label
 
     def on_mount(self) -> None:
         super().on_mount()
         self.reload()
 
     def on_resize(self) -> None:
-        self.content.set_class(self.app.size.width >= 120, "-wide")
+        columns = self.app.size.width
+        margin = frame_margin(columns)
+        wide = columns >= 120
+        self.content.set_class(wide, "-wide")
+        top = 2 if wide else 1
+        self.content.styles.margin = (top, margin + int(wide), 0, margin)
+        self.banner.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
+        self.actions.styles.padding = (0, margin)
+        self.status.styles.padding = (0, margin + 1)
 
     def on_screen_suspend(self) -> None:
         self.release_options.pointer_press.cancel()
@@ -159,6 +215,7 @@ class ReleasePicker(ResourcePicker):
             self.restore_confirmation = True
             self.set_focus(self.choices)
         self.confirm.disabled = True
+        self.update_action()
 
     def finish_read(self) -> None:
         if self.restore_confirmation and self.focused is self.choices and not self.confirm.disabled:
@@ -168,6 +225,8 @@ class ReleasePicker(ResourcePicker):
     def reload(self) -> None:
         self.begin_read()
         self.readiness_target = None
+        self.banner.show_target("Packaged runtimes", "Reading…")
+        self.preview_title.update("Release and availability")
         self.readiness.update(Text("Reading runtime releases…"))
 
         def query() -> tuple[Release, ...]:
@@ -209,6 +268,9 @@ class ReleasePicker(ResourcePicker):
         self.matches = tuple(
             release for release in self.releases if term in self.release_search_text(release)
         )
+        count = len(self.matches)
+        badge = "1 match" if count == 1 else f"{count} matches"
+        self.banner.show_target("Packaged runtimes", badge)
         self.targets = [self.target(release) for release in self.matches]
         self.release_options.pointer_press.cancel()
         self.confirm.pointer_press.cancel()
@@ -252,11 +314,9 @@ class ReleasePicker(ResourcePicker):
             self.present_choice()
 
     def present_choice(self) -> None:
-        index = self.choices.highlighted
-        release = self.matches[index] if index is not None and index < len(self.matches) else None
-        use = self.for_profile and release is not None and release.registered
+        release = self.highlighted_release
         self.confirm.disabled = self.pending or release is None
-        self.confirm.label = "Use release" if use else "Review build" if self.build else "Choose"
+        self.update_action()
         if release:
             message = "No model required. Choosing a release does not build it."
         else:
@@ -273,6 +333,7 @@ class ReleasePicker(ResourcePicker):
         if not self.active or (target is not None and target == self.readiness_target):
             return
         self.readiness_target = target
+        self.preview_title.update("Release and availability")
         if not release:
             self.readiness.update(Text(""))
             return
@@ -281,11 +342,11 @@ class ReleasePicker(ResourcePicker):
 
         def show(result: Review | Problem) -> None:
             if self.active and self.readiness_target == target:
-                text = (
-                    f"Build readiness unavailable: {explain(result)}"
-                    if isinstance(result, Problem)
-                    else build_readiness(result)
-                )
+                if isinstance(result, Problem):
+                    text = f"Build readiness unavailable: {explain(result)}"
+                else:
+                    strategy, text = build_readiness(result)
+                    self.preview_title.update(strategy)
                 self.readiness.update(Text(text))
 
         self.reads.start(

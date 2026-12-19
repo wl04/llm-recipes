@@ -306,14 +306,62 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             )
             picker = capture("B01")
             picker_text = screen_text(picker)
-            assert "Release and availability" in picker_text
-            assert "Review build" in picker_text
+            for label in (
+                "Packaged runtimes",
+                "1 match",
+                "Releases",
+                "Build locally",
+                "daemon-a",
+                "Pinned base download required",
+                "Transfer: unknown",
+                "Peak disk:",
+                "Images recorded: 0",
+                "Profiles: 0",
+                "Esc Back",
+                "Enter Review build",
+            ):
+                assert label in picker_text
+            caption_cell(picker, "rad", app.screen.query_one("#release-filter").region)
+            assert app.focused is app.screen.query_one(OptionList)
+            for selector in ("#picker-back", "#picker-choose"):
+                button = app.screen.query_one(selector)
+                assert button.region.y == size[1] - 1
+                assert app.screen.get_widget_at(*button.region.offset)[0] is button
+            action = app.screen.query_one("#picker-choose")
+            cell = caption_cell(picker, "Review build", action.region)
+            action_style = app.screen.get_style_at(*cell)
+            assert action_style.bold
+            assert not action_style.underline
+            assert not action_style.reverse
             choices = app.screen.query_one(OptionList).region
+            assert caption_cell(picker, "radiance", choices)[0] == choices.x + 2
             preview = app.screen.query_one("#release-preview").region
             if size[0] >= 120:
                 assert choices.right <= preview.x
             else:
                 assert choices.bottom <= preview.y
+            if size[0] == 80:
+                if mode == "mono":
+                    await pilot.press("tab")
+                    assert app.focused is app.screen.query_one("#picker-back")
+                    back = measure(
+                        app.screen,
+                        painted_runs(app.export_screenshot()),
+                        reference_palette("dark"),
+                        mono=True,
+                    )
+                    assert back["roles"]["primary"][0][3].strip() == "Review build"
+                    assert back["roles"]["focus"][0][3].strip() == "Esc Back"
+                    await pilot.press("shift+tab")
+                await pilot.press("shift+tab", "z", "tab")
+                assert "No matching releases" in rendered(app)
+                assert app.focused is app.screen.query_one(OptionList)
+                assert action.disabled
+                search = app.screen.query_one("#release-search").region
+                cue = caption_cell(app.export_screenshot(), "Releases", search)
+                assert app.screen.get_style_at(*cue).reverse
+                await pilot.press("shift+tab", "backspace", "tab")
+                await wait_until(pilot, lambda: not action.disabled, "filtered release restored")
             await pilot.press("enter")
             await wait_until(pilot, lambda: "Approve build" in rendered(app), "build review")
             review = app.screen
@@ -471,7 +519,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Initialize" in screen_text(capture("X04N", chooser))
         print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
         deck = load_screens(DESIGN / "screens.toml")
-        for key in ("B00", "W01", "B02"):
+        for key in ("B00", "W01", "B01", "B02"):
             name = "B02-focused" if key == "B02" else key
             painted = json.loads((artifacts / f"{name}.json").read_text())
             expected = contract(render(deck[key], *size))
@@ -482,6 +530,17 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 wide = size[0] >= 120
                 expected["panels"].append((x, top, width, 6 if wide else 4))
                 expected["roles"]["caption"].append((x + 2, top + int(wide), 11, "This device"))
+            if key == "B01":
+                # One real match occupies the first row. Back precedes the review action.
+                roles = expected["roles"]
+                x, y, width, _ = roles["badge"][0]
+                roles["badge"] = [(x, y, width, "1 match")]
+                x, y, width, _ = roles["focus"][0]
+                roles["focus"] = [(x, y - 2, width, "radiance v2.10.1 / Available")]
+                x, y, width, _ = roles["caption"][0]
+                roles["caption"][0] = (x, y, width, "Releases   Filter:")
+                x, y, width, label = roles["primary"][0]
+                roles["primary"] = [(x + 12, y, width, label)]
             # The store has no display alias; approval names the full execution target.
             title = {
                 "W01": "Library",

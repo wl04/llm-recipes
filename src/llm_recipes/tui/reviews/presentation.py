@@ -42,7 +42,7 @@ def step_summary(index: int, step: Step) -> str:
     )
 
 
-def build_readiness(review: Review) -> str:
+def build_readiness(review: Review) -> tuple[str, str]:
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     daemon = (identity.get("daemon") if isinstance(identity, dict) else None) or "not confirmed"
@@ -55,7 +55,7 @@ def build_readiness(review: Review) -> str:
         missing_base = any(step.kind == "pull-base" for step in review.steps)
         if blocker.startswith("Offline:") and missing_base:
             blocker = "Offline: pinned base download required"
-        status = f"Blocked: {blocker}"
+        status = blocker
     elif reuse:
         status = "No build required"
     elif any(step.kind == "pull-base" for step in review.steps):
@@ -64,8 +64,9 @@ def build_readiness(review: Review) -> str:
         status = "Build needs network access"
     else:
         status = "No network access planned"
-    costs = f"Transfer: {transfer}\nPeak disk: {disk}"
-    return "\n".join((*map(plain, (f"{strategy} / Docker: {daemon}", status)), costs))
+    state = "Blocked" if review.blockers else "Status" if reuse else "Network"
+    rows = (("Docker", daemon), (state, status), ("Transfer", transfer), ("Peak disk", disk))
+    return strategy, "\n".join(f"{label:>9}: {plain(value)}" for label, value in rows)
 
 
 BUILD_EFFECTS = {

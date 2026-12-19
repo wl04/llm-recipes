@@ -330,7 +330,8 @@ def test_release_picker_distinguishes_registered_bundles_with_the_same_version(
             await wait_until(pilot, lambda: other_digest in rendered(app), "second bundle digest")
             initial = rendered(app)
             assert original_digest in initial
-            assert "Release and availability" in initial
+            assert "2 matches" in initial
+            assert "Images recorded:" in initial
             picker = app.screen
             assert isinstance(picker, ReleasePicker)
             picker.field.value = other_digest[24:40]
