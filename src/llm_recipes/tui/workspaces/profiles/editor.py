@@ -48,7 +48,7 @@ class Editor(Inspection[Choices]):
     Editor Horizontal.entry { height: 2; }
     Editor .entry Static { width: 12; }
     Editor .entry Input { width: 1fr; }
-    Editor .entry Input:focus { background: $boost; text-style: bold underline; }
+    Editor .entry Input:focus { background: $boost; text-style: bold; }
     Editor #profile-estimate { height: auto; }
     Editor .selectors { height: auto; max-height: 5; }
     """

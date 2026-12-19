@@ -260,10 +260,34 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "What would you like to do?" in entry
             assert "Packaged runtimes" in entry
             assert "Enter Choose" in entry
+            assert "Ctrl+O More" in entry
+            device = app.query_one("#profiles .summary")
+            choices = app.query_one("#profiles .inventory").region
+            assert "This device" in entry
+            assert device.region.x == choices.x
+            assert device.region.width == choices.width
+            assert device.region.y == choices.bottom + 1
+            assert device.region.bottom <= app.bar.region.y - 1
+            labels = [
+                caption_cell(entry_svg, label, device.region)[1]
+                for label in ("GPU", "Memory", "Storage")
+            ]
+            assert len(set(labels)) == (3 if size[0] == 80 else 1)
+            assert "GiB free" in entry
             assert "Enter Details" not in entry
             assert "then Enter to choose" in entry
             cell = caption_cell(entry_svg, "Packaged runtimes", app.first_use.content_region)
-            assert app.screen.get_style_at(*cell).underline
+            selected = app.screen.get_style_at(*cell)
+            assert selected.bold
+            assert not selected.underline
+            assert selected.bgcolor != app.screen.get_style_at(cell[0], cell[1] + 2).bgcolor
+            for point in (
+                caption_cell(entry_svg, "Profiles", app.tabs.region),
+                caption_cell(entry_svg, "Enter Choose", app.bar.region),
+            ):
+                style = app.screen.get_style_at(*point)
+                assert not style.underline
+                assert bool(style.reverse) == (mode == "mono")
             if mode == "light":
                 assert await pilot.click("#shell-details")
             else:
@@ -429,7 +453,9 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "g Review start" in facts
             assert "New profile" not in facts
             cell = caption_cell(svg, "Profiles", profiles.tabs.region)
-            assert profiles.screen.get_style_at(*cell).underline
+            primary = profiles.screen.get_style_at(*cell)
+            assert not primary.underline
+            assert bool(primary.reverse) == (mode == "mono")
             await pilot.press("tab")
             assert "Selected" in rendered(profiles)
             assert await click_action(pilot, "#shell-new")
@@ -449,6 +475,13 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             name = "B02-focused" if key == "B02" else key
             painted = json.loads((artifacts / f"{name}.json").read_text())
             expected = contract(render(deck[key], *size))
+            if key == "B00":
+                # The device panel shares the menu width and follows a one-row gap.
+                x, y, width, height = expected["panels"][0]
+                top = y + height + 1
+                wide = size[0] >= 120
+                expected["panels"].append((x, top, width, 6 if wide else 4))
+                expected["roles"]["caption"].append((x + 2, top + int(wide), 11, "This device"))
             # The store has no display alias; approval names the full execution target.
             title = {
                 "W01": "Library",

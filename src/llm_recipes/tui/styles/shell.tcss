@@ -1,8 +1,8 @@
 Screen { background: $background; color: $foreground; }
 TabbedContent, TabPane { height: 1fr; padding: 0; }
-Tabs { background: $launcher-bar; }
+Tabs { height: 1; background: $launcher-bar; }
 Tab { color: $launcher-muted; }
-Tab.-active { background: $launcher-selected; color: $accent; text-style: bold underline; }
+Tab.-active { background: $launcher-selected; color: $accent; text-style: bold; }
 Tabs:focus-within Tab.-active { background: $primary; color: $launcher-on-focus; }
 TabPane { padding: 1 2; }
 .inventory, .summary { height: 1fr; background: $panel; }
@@ -15,9 +15,9 @@ InventoryTable { height: 1fr; scrollbar-gutter: stable; background: $panel; }
 InventoryTable > .datatable--header { background: $launcher-bar; text-style: bold; }
 InventoryTable > .datatable--cursor { background: $launcher-selected; color: $foreground; }
 InventoryTable:focus > .datatable--cursor {
-    background: $primary; color: $launcher-on-focus; text-style: bold underline;
+    background: $primary; color: $launcher-on-focus; text-style: bold;
 }
-TabbedContent.-profiles Tabs { height: 1; padding: 0 2; }
+TabbedContent.-profiles Tabs { padding: 0 2; }
 TabbedContent.-profiles Tab { padding: 0 1; }
 Screen.-wide TabbedContent.-profiles Tabs { padding: 0 4; }
 Screen.-wide TabbedContent.-profiles.-extra-wide Tabs { padding: 0 8; }
@@ -36,17 +36,27 @@ Screen.-wide TabbedContent.-extra-wide #profiles { padding: 1 8; }
 Screen.-wide #profiles .inventory { height: 11; margin: 0 3 0 0; }
 Screen.-wide #profiles .summary { height: 11; }
 Screen.-wide TabbedContent.-extra-wide #profiles .inventory { margin-right: 4; }
-Screen.-wide TabbedContent.-extra-wide.-welcome #profiles .inventory { margin-right: 0; }
+Screen.-wide TabbedContent.-welcome #profiles .inventory { margin: 0 0 1 0; }
+Screen.-wide TabbedContent.-extra-wide.-welcome #profiles .inventory { margin: 0 0 1 0; }
 TabbedContent.-welcome #profiles { layout: vertical; align-horizontal: center; }
 TabbedContent.-welcome #profiles .inventory {
     width: 100%; max-width: 94; height: 11; margin: 0 0 1 0;
 }
 TabbedContent.-welcome #profiles .summary {
-    width: 100%; max-width: 94; height: 1fr; background: $background;
-    padding: 0 2; color: $launcher-muted;
+    width: 100%; max-width: 94; height: 4; padding: 0 2; color: $launcher-muted;
 }
+TabbedContent.-welcome #selection-title { margin: 0; }
+Screen.-wide TabbedContent.-welcome #profiles .summary { height: 6; padding: 1 2; }
+Screen.-wide TabbedContent.-welcome #selection-title { margin-bottom: 1; }
+Screen.-wide.-short TabbedContent.-welcome #profiles .summary { height: 4; padding: 0 2; }
+Screen TabbedContent.-welcome #profiles .summary.-multi-gpu,
+Screen.-wide.-short TabbedContent.-welcome #profiles .summary.-multi-gpu {
+    height: 1fr; padding: 0 2;
+}
+TabbedContent.-welcome #profiles .summary.-multi-gpu #selection-title { dock: top; margin: 0; }
 #first-use { height: 7; margin-top: 1; border: none; padding: 0; background: $panel; }
 #first-use:focus { border: none; }
+OptionList:focus > .option-list--option-highlighted { text-style: bold; }
 #first-use > .option-list--option { padding: 0; background: $panel; }
 #first-use > .option-list--separator { color: $panel; background: $panel; }
 #job-search { height: 1; margin: 0 1; }
@@ -65,12 +75,20 @@ ActionButton {
     border: none; background: $launcher-bar; color: $foreground;
 }
 ActionButton.-recommended {
-    background: $accent; color: $launcher-on-primary; text-style: bold underline;
+    background: $accent; color: $launcher-on-primary; text-style: bold;
 }
-ActionButton:focus { background: $primary; color: $launcher-on-focus; text-style: bold underline; }
+ActionButton:focus { background: $primary; color: $launcher-on-focus; text-style: bold; }
 ActionBar.-frame .status { background: $background; }
 ActionBar.-frame ActionButton.-recommended:focus {
-    background: $accent; color: $launcher-on-primary; text-style: bold underline;
+    background: $accent; color: $launcher-on-primary; text-style: bold;
+}
+Screen:nocolor Tab.-active, Screen:nocolor WorkspaceStrip .current,
+InventoryTable:nocolor:focus > .datatable--cursor,
+OptionList:nocolor:focus > .option-list--option-highlighted,
+Screen:nocolor ActionBar ActionButton.-recommended, Screen:nocolor ActionBar ActionButton:focus,
+Screen:nocolor ActionBar.-frame ActionButton.-recommended:focus,
+ReleasePicker:nocolor #picker-choose:focus, Editor:nocolor .entry Input:focus {
+    text-style: bold reverse;
 }
 ActionButton:disabled { opacity: 1; color: $launcher-muted; text-style: italic; }
 Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; background: $background; }
@@ -85,10 +103,10 @@ Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; back
 #logs .dialog { width: 100%; max-width: 100%; height: 100%; }
 #logs RichLog { height: 1fr; color: $text; background: $surface; }
 SettingsEditor Field { height: auto; margin-bottom: 1; }
-SettingsEditor .setting-reset:focus { text-style: reverse underline; }
+SettingsEditor .setting-reset:focus { text-style: reverse; }
 .draft-actions { height: 1; }
 .draft-actions Button { height: 1; border: none; }
-.draft-actions Button:focus { text-style: reverse underline; }
+.draft-actions Button:focus { text-style: reverse; }
 
 ReviewScreen WorkspaceStrip, ReviewScreen ScreenHeading { display: none; }
 ReviewScreen.-decision .dialog {

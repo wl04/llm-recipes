@@ -275,8 +275,8 @@
 | storage.recheck | Recheck | storage | storage recovery | r | secondary | recheck | stay | Inspect storage again |
 | storage.reset | Reset path | storage | first run | ctrl+r | overflow | reset | stay | Restore proposed path |
 | storage.review | Review save | storage | storage recovery | ctrl+d | primary | review | stay | Inspect storage again |
-| storage.save-registered | Save registered location | storage | storage recovery | ctrl+w | primary | save-registered | stay | Inspect storage again |
-| storage.session | Use for this session | storage | storage recovery | ctrl+u | primary | profiles | enter launcher | Inspect storage again |
+| storage.save-registered | Save location | storage | storage recovery | ctrl+w | primary | save-registered | stay | Inspect storage again |
+| storage.session | Session only | storage | storage recovery | ctrl+u | primary | profiles | enter launcher | Inspect storage again |
 | versions.authenticate | Authenticate and inspect | versions | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | versions.back | Back | versions | dialog | escape | back | back | origin | Restore focus |
 | versions.build | Build only… | versions | form | b | secondary | review | origin | Check selection |

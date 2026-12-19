@@ -168,7 +168,7 @@ flowchart LR
     v_storage -->|"Initialize"| v_profiles
     v_storage -->|"More…"| v_more
     v_storage -->|"Quit…"| v_quit
-    v_storage -->|"Use for this session"| v_profiles
+    v_storage -->|"Session only"| v_profiles
     v_versions -->|"Build only…"| v_review
     v_versions -->|"Build and verify…"| v_review
     v_versions -->|"Help"| v_help

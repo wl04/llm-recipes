@@ -24,7 +24,7 @@ _DARK = Theme(
         "launcher-on-primary": "#0d2929",
         "block-cursor-background": "#c2d9ff",
         "block-cursor-foreground": "#10233c",
-        "block-cursor-text-style": "bold underline",
+        "block-cursor-text-style": "bold",
     },
 )
 _LIGHT = Theme(
@@ -49,7 +49,7 @@ _LIGHT = Theme(
         "launcher-on-primary": "#ffffff",
         "block-cursor-background": "#183e70",
         "block-cursor-foreground": "#ffffff",
-        "block-cursor-text-style": "bold underline",
+        "block-cursor-text-style": "bold",
     },
 )
 

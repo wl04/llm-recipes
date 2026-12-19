@@ -179,6 +179,7 @@ def test_tabs_render_all_inventories_without_horizontal_scroll_at_supported_size
                 await pilot.pause()
 
                 assert tabs.active == scope
+                assert tabs.query_one("Tabs").region.height == 1
                 assert catalog.calls[-1] == scope
                 table = tabs.get_pane(scope).query_one(DataTable)
                 assert table.max_scroll_x == 0

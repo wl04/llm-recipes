@@ -13,7 +13,7 @@ from textual.widgets import Input, Static
 
 from llm_recipes.adapters import strata
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import Job, JobState, Request, Workspace
+from llm_recipes.application.contracts import GPU, Job, JobState, Request, Workspace
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Review
@@ -30,6 +30,69 @@ from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import select, ui
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_for_profile, wait_until
+
+
+@pytest.mark.layout
+def test_first_use_lists_each_gpu_with_its_own_vram_after_resize(tmp_path: Path) -> None:
+    class MultiGPU(Hardware):
+        def gpus(self) -> tuple[GPU, ...]:
+            return tuple(
+                replace(DEVICE, pci=f"0000:0{i}:00.0", unique_id=i, vram_bytes=gib << 30)
+                for i, gib in enumerate((16, 16, 24, 32, 48, 64, 80, 96), start=1)
+            )
+
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=MultiGPU(tmp_path), run=External()
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
+            text = rendered(app)
+            assert "8 GPUs" in text
+            assert "0000:01:00.0" in text
+            assert "0000:02:00.0" in text
+            assert "0000:08:00.0" in text
+            assert "96.00 GiB" in text
+            assert "Memory" in text
+            assert "Storage" in text
+
+            await pilot.resize_terminal(80, 24)
+            pane = app.summary_panes[Workspace.PROFILES]
+            assert "8 GPUs" in rendered(app)
+            assert "0000:01:00.0" in rendered(app)
+            await pilot.press("tab")
+            assert app.focused is pane
+            await pilot.press("end")
+            await wait_until(pilot, lambda: "0000:08:00.0" in rendered(app), "last GPU")
+            assert "96.00 GiB" in rendered(app)
+            assert "8 GPUs" in rendered(app)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.layout
+def test_first_use_reflows_device_facts_when_crossing_wide_breakpoint(tmp_path: Path) -> None:
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=External()
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
+            for width, height in ((80, 24), (120, 30)):
+                await pilot.resize_terminal(width, height)
+                lines = rendered(app).splitlines()
+                gpu = next(line for line in lines if "GPU" in line)
+                assert ("Storage" in gpu) == (width == 120)
+                assert "GiB free" in rendered(app)
+                assert app.focused is app.first_use
+
+    asyncio.run(exercise())
 
 
 async def capture(app: LauncherApp, pilot: Pilot[None], directory: Path | None, stage: str) -> None:

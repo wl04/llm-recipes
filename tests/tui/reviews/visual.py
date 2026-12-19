@@ -66,7 +66,9 @@ def measure(
         emphasis = []
         for x in range(width):
             style = screen.get_style_at(x, y)
-            emphasis.append(bool(style.underline or style.reverse))
+            # OptionList renders the highlighted prompt in bold without a reverse flag.
+            option = mono and "option" in style.meta and style.bold
+            emphasis.append(bool(style.underline or style.reverse or option))
             fg, bg = style.color, style.bgcolor
             if style.reverse:
                 fg, bg = bg, fg
@@ -102,8 +104,16 @@ def measure(
             # A recommended button can also own focus. Decorative emphasis outside
             # the focused widget is never evidence of keyboard focus.
             owned = [focused.region.contains(x, y) for x in range(width)]
+            marked = y == last and "".join(
+                char for char, inside in zip(row, owned, strict=True) if inside
+            ).lstrip().startswith("> ")
             cue = [
-                owned[x] and (emphasis[x] or (not mono and backgrounds[x] == "focus"))
+                owned[x]
+                and (
+                    emphasis[x]
+                    or (not mono and backgrounds[x] == "focus")
+                    or (marked and not mono and backgrounds[x] == "accent")
+                )
                 for x in range(width)
             ]
             masks["focus"] = cue
