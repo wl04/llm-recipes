@@ -158,7 +158,7 @@ flowchart LR
     v_models -->|"Rename…"| v_rename
     v_jobs -->|"Results…"| v_results
     v_shell -->|"Runtimes"| v_runtimes
-    v_profiles -->|"Start…"| v_review
+    v_profiles -->|"Review start"| v_review
     v_instances -->|"Stop…"| v_review
     v_models -->|"Variants…"| v_artifacts
     v_instances -->|"Verify inference…"| v_review

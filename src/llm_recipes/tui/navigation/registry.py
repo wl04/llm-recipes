@@ -399,7 +399,13 @@ WORKSPACE_ACTIONS = (
     _entry("duplicate", "Duplicate…", "y", "duplicate", Workspace.PROFILES, row=True),
     _entry("remove", "Remove profile…", "delete", "remove", Workspace.PROFILES, row=True),
     _entry(
-        "start", "Start…", "g", "review", Workspace.PROFILES, row=True, placement=Placement.PRIMARY
+        "start",
+        "Review start",
+        "g",
+        "review",
+        Workspace.PROFILES,
+        row=True,
+        placement=Placement.PRIMARY,
     ),
     _entry(
         "preparation",

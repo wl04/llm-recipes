@@ -17,9 +17,37 @@ InventoryTable > .datatable--cursor { background: $launcher-selected; color: $fo
 InventoryTable:focus > .datatable--cursor {
     background: $primary; color: $launcher-on-focus; text-style: bold underline;
 }
-#first-use-title { height: 1; padding: 0 1; margin: 1 1 0 1; color: $secondary; text-style: bold; }
-#first-use { height: auto; margin: 1; border: none; padding: 0; background: $panel; }
+TabbedContent.-profiles Tabs { height: 1; padding: 0 2; }
+TabbedContent.-profiles Tab { padding: 0 1; }
+Screen.-wide TabbedContent.-profiles Tabs { padding: 0 4; }
+Screen.-wide TabbedContent.-profiles.-extra-wide Tabs { padding: 0 8; }
+#profiles { padding: 1 2; }
+#profiles ScreenHeading { dock: top; height: 3; }
+TabbedContent.-extra-tall #profiles ScreenHeading { height: 4; padding-top: 1; }
+#profiles .inventory { height: 6; padding-bottom: 1; }
+#profiles .summary { height: 8; }
+#profiles-table { padding-top: 1; background: $panel; }
+#profiles-table, #first-use { background-tint: transparent; }
+#profile-title, #selection-title { height: 2; color: $secondary; text-style: bold; }
+#profile-title { padding: 1 2 0 2; }
+Screen.-wide #profiles { padding: 1 4; }
+Screen.-wide TabbedContent.-extra-wide #profiles { padding: 1 8; }
+Screen.-wide #profiles .inventory { height: 11; margin: 0 3 0 0; }
+Screen.-wide #profiles .summary { height: 11; }
+Screen.-wide TabbedContent.-extra-wide #profiles .inventory { margin-right: 4; }
+Screen.-wide TabbedContent.-extra-wide.-welcome #profiles .inventory { margin-right: 0; }
+TabbedContent.-welcome #profiles { layout: vertical; align-horizontal: center; }
+TabbedContent.-welcome #profiles .inventory {
+    width: 100%; max-width: 94; height: 11; margin: 0 0 1 0;
+}
+TabbedContent.-welcome #profiles .summary {
+    width: 100%; max-width: 94; height: 1fr; background: $background;
+    padding: 0 2; color: $launcher-muted;
+}
+#first-use { height: 7; margin-top: 1; border: none; padding: 0; background: $panel; }
 #first-use:focus { border: none; }
+#first-use > .option-list--option { padding: 0; background: $panel; }
+#first-use > .option-list--separator { color: $panel; background: $panel; }
 #job-search { height: 1; margin: 0 1; }
 .summary Static { height: auto; }
 ActionBar { height: 2; dock: bottom; background: $launcher-bar; }
@@ -39,6 +67,10 @@ ActionButton.-recommended {
     background: $accent; color: $launcher-on-primary; text-style: bold underline;
 }
 ActionButton:focus { background: $primary; color: $launcher-on-focus; text-style: bold underline; }
+ActionBar.-frame .status { background: $background; }
+ActionBar.-frame ActionButton.-recommended:focus {
+    background: $accent; color: $launcher-on-primary; text-style: bold underline;
+}
 ActionButton:disabled { opacity: 1; color: $launcher-muted; text-style: italic; }
 Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; background: $background; }
 .dialog { width: 90%; max-width: 90; height: 80%; padding: 0 1; background: $panel; }

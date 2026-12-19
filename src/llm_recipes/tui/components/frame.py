@@ -47,7 +47,7 @@ class WorkspaceStrip(Horizontal):
 
     DEFAULT_CSS = """
     WorkspaceStrip { height: 1; background: $launcher-bar; }
-    WorkspaceStrip Static { width: auto; height: 1; padding: 0 2; color: $launcher-muted; }
+    WorkspaceStrip Static { width: auto; height: 1; padding: 0 1; color: $launcher-muted; }
     WorkspaceStrip .current {
         color: $accent; background: $launcher-selected; text-style: bold underline;
     }
@@ -60,7 +60,7 @@ class WorkspaceStrip(Horizontal):
     def compose(self) -> ComposeResult:
         for scope in Workspace:
             label = lookup(f"shell.{scope}").label
-            yield Static(label, classes="current" if label == self.current else "")
+            yield Static(f" {label} ", classes="current" if label == self.current else "")
 
     def on_resize(self) -> None:
         self.styles.padding = (0, frame_margin(self.app.size.width))

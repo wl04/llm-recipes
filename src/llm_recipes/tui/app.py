@@ -41,8 +41,9 @@ from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.appearance import LauncherAppearance
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
+from llm_recipes.tui.components.frame import ScreenHeading
 from llm_recipes.tui.components.inventory import InventoryTable, Target, details, plain
-from llm_recipes.tui.components.summary import summary
+from llm_recipes.tui.components.summary import profile_facts, summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
 from llm_recipes.tui.navigation.dialogs import (
     Dialog,
@@ -149,29 +150,31 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             if instances is not None or self.commands is not None
             else None
         )
-        self.tabs = TabbedContent(initial="profiles")
+        self.tabs = TabbedContent(initial="profiles", classes="-profiles")
         self.tables = {scope: InventoryTable(scope) for scope in Workspace}
         self.filters = {
             scope: Input(placeholder=f"Filter {scope.title()}", classes="workspace-filter")
             for scope in Workspace
         }
         self.filter_origin: Widget | None = None
-        self.first_use = OptionList(
-            *(
-                Option(Text.assemble((f"{label:<22}", "bold"), hint), id=identifier)
-                for identifier, label, hint in STARTERS
-            ),
-            id="first-use",
-        )
+        self.heading = ScreenHeading()
+        self.tables[Workspace.PROFILES].show_header = False
+        choices: list[Option | None] = []
+        for identifier, label, hint in STARTERS:
+            if choices:
+                choices.append(None)
+            choices.append(Option(Text(f"  {label:<25}{hint}"), id=identifier))
+        self.first_use = OptionList(*choices, id="first-use")
         self.first_use.display = False
-        self.first_use_title = Static("Choose a starting point", id="first-use-title")
-        self.first_use_title.display = False
+        self.profile_title = Static("Saved profiles", id="profile-title")
+        self.selection_title = Static(id="selection-title")
         self.job_browser = JobBrowser(recovery) if recovery and self.commands else None
         self.recent_job_focus: Widget | None = None
         self.summaries = {scope: Static() for scope in Workspace}
         self.summary_panes = {scope: VerticalScroll(classes="summary") for scope in Workspace}
         self.summary_selections: dict[Workspace, tuple[InventoryTable, str, str | None]] = {}
         self.bar = ActionBar("shell", "filter")
+        self.bar.add_class("-frame")
         self.first_read = True
 
     def get_default_screen(self) -> RootScreen:
@@ -180,18 +183,22 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
     def compose(self) -> ComposeResult:
         with self.tabs:
             for scope in Workspace:
-                with TabPane(lookup(f"shell.{scope}").label, id=scope):
+                with TabPane(f" {lookup(f'shell.{scope}').label} ", id=scope):
+                    if scope == Workspace.PROFILES:
+                        yield self.heading
                     with Vertical(classes="inventory"):
                         self.filters[scope].display = False
                         yield self.filters[scope]
                         if scope == Workspace.PROFILES:
-                            yield self.first_use_title
+                            yield self.profile_title
                             yield self.first_use
                         yield self.tables[scope]
                         if scope == Workspace.JOBS and self.job_browser:
                             yield self.job_browser.field
                             yield self.job_browser.table
                     with self.summary_panes[scope]:
+                        if scope == Workspace.PROFILES:
+                            yield self.selection_title
                         yield self.summaries[scope]
         yield self.bar
 
@@ -379,6 +386,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             self.action_invoke(item.id)
 
     def on_resize(self) -> None:
+        self.tabs.set_class(self.size.width >= 160, "-extra-wide")
+        self.tabs.set_class(self.size.height >= 45, "-extra-tall")
         self.call_later(self.check_size)
 
     def check_size(self) -> None:
@@ -461,7 +470,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             if table.scope == Workspace.PROFILES:
                 show_choices = self.welcome is not None and not table.filter_text
                 self.first_use.display = show_choices
-                self.first_use_title.display = show_choices
+                self.tabs.set_class(show_choices, "-welcome")
+                self.profile_title.update(
+                    "What would you like to do?" if show_choices else "Saved profiles"
+                )
                 table.display = not show_choices
             if self.locate and not snapshot.problem and snapshot.fresh:
                 target, self.locate = self.locate, None
@@ -506,8 +518,38 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             body, message, tone = browser.summary()
             if browser.origin and browser.origin.offline:
                 message = f"Offline / {message}"
+        profiles = table.scope == Workspace.PROFILES
+        self.tabs.set_class(profiles, "-profiles")
+        self.bar.set_class(profiles, "-frame")
+        if profiles:
+            self.profile_title.display = not self.filters[table.scope].display
+            count = len(table.snapshot.rows) if table.snapshot else 0
+            state = f"{count} profile" + ("s" if count != 1 else "")
+            if table.loading:
+                state = "Refreshing"
+            elif not table.snapshot or table.snapshot.problem or not table.snapshot.fresh:
+                state = "Unverified"
+            elif table.filter_text:
+                state = "Filtered"
+            self.heading.show_target("Library", state)
+            row = table.selected
+            self.selection_title.display = bool(row)
+            if row:
+                self.selection_title.update(Text(plain(row.label), no_wrap=True))
+                if (
+                    table.snapshot
+                    and not table.snapshot.blockers
+                    and not table.reason
+                    and "service" in dict(row.details)
+                ):
+                    body = profile_facts(
+                        row,
+                        self.get_theme_variable_defaults()["launcher-muted"],
+                        roomy=self.size.width >= 120,
+                    )
         if self.welcome and table.scope == Workspace.PROFILES and self.first_use.display:
-            body = Text.assemble(("Empty library\n\n", "bold"), introductory(self.welcome))
+            self.heading.show_target("Get started", "Empty library")
+            body = Text(introductory(self.welcome))
             if not table.loading:
                 if self.welcome.blockers:
                     message, tone = plain(self.welcome.blockers[0]), "warning"

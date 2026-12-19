@@ -167,8 +167,13 @@ class InventoryTable(DataTable[Text]):
                 else ("Select a row", "Unavailable", "Previous selection unavailable", "")
             )
             cells = tuple(
-                Text(plain(value), no_wrap=True, overflow="ellipsis")
-                for value in values[: len(labels)]
+                Text(
+                    plain(value),
+                    no_wrap=True,
+                    overflow="ellipsis",
+                    justify="right" if label == "State" and self.id == "profiles-table" else "left",
+                )
+                for label, value in zip(labels, values[: len(labels)], strict=True)
             )
             if columns_changed or keys_changed:
                 self.add_row(*cells, key=row.key if row else None)

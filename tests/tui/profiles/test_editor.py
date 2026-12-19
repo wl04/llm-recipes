@@ -182,7 +182,7 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
             assert "Empty library" in screen
 
             if pointer:
-                await pilot.click("#first-use", offset=(3, index))
+                await pilot.click("#first-use", offset=(3, index * 2))
             else:
                 await pilot.press(*(["down"] * index), "enter")
             await settle(pilot)
@@ -211,7 +211,7 @@ def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Pat
             assert "gfx1201" in screen
             assert "free" in screen
             check_bar(app)
-            assert await pilot.click("#first-use", offset=(3, 2))
+            assert await pilot.click("#first-use", offset=(3, 4))
             await settle(pilot)
             assert app.screen.id == "editor"
             await pilot.press("escape")
