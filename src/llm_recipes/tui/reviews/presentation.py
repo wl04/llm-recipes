@@ -49,7 +49,6 @@ class BuildReadiness:
     inputs: str
     state: str
     status: str
-    costs: str
 
 
 def build_readiness(review: Review) -> BuildReadiness:
@@ -58,8 +57,6 @@ def build_readiness(review: Review) -> BuildReadiness:
     daemon = (identity.get("daemon") if isinstance(identity, dict) else None) or "not confirmed"
     reuse = not review.steps and not review.blockers
     strategy = "Reuse verified image" if reuse else "Build locally"
-    transfer = size(0 if reuse else facts.get("transfer_bytes"))
-    disk = _disk(0 if reuse else facts.get("peak_disk"))
     if review.blockers:
         blocker = review.blockers[0]
         missing_base = any(step.kind == "pull-base" for step in review.steps)
@@ -80,14 +77,7 @@ def build_readiness(review: Review) -> BuildReadiness:
         inputs = "Verified package"
     elif any(step.kind == "build-image" for step in review.steps):
         inputs = "Registered bundle"
-    return BuildReadiness(
-        strategy,
-        plain(daemon),
-        inputs,
-        state,
-        plain(status),
-        f"Transfer: {transfer}   Peak disk: {disk}",
-    )
+    return BuildReadiness(strategy, plain(daemon), inputs, state, plain(status))
 
 
 BUILD_EFFECTS = {
@@ -131,8 +121,12 @@ def build_delta(previous: Review, current: Review) -> tuple[str, ...]:
         ("Docker daemon", old_engine.get("daemon"), new_engine.get("daemon")),
         ("Docker access", old_engine.get("route"), new_engine.get("route")),
         ("Docker version", old_engine.get("version"), new_engine.get("version")),
-        ("Peak disk", _disk(old_facts.get("peak_disk")), _disk(new_facts.get("peak_disk"))),
-        ("Transfer", size(old_facts.get("transfer_bytes")), size(new_facts.get("transfer_bytes"))),
+        ("Disk peak", _disk(old_facts.get("peak_disk")), _disk(new_facts.get("peak_disk"))),
+        (
+            "Download size",
+            size(old_facts.get("transfer_bytes")),
+            size(new_facts.get("transfer_bytes")),
+        ),
         ("Network", _network(previous), _network(current)),
     )
     changes.extend(
@@ -185,11 +179,9 @@ def build_panels(review: Review) -> BuildPanels:
         caption=f"Changes on {plain(build_daemon(review))}",
         effects=tuple(changes),
         mode=plain(mode) if review.steps and isinstance(mode, str) else "",
-        disk=f"Peak disk: {peak} / Disk free: unknown",
-        transfer=f" Transfer: {transfer} / network {_network(review)}",
-        docker=f"   Docker: Allowed at review ({route})"
-        if allowed
-        else "   Docker: Access not confirmed",
+        disk=f"{peak} / Disk free: unknown",
+        transfer=f"{transfer} / network {_network(review)}",
+        docker=f"Allowed at review ({route})" if allowed else "Access not confirmed",
         allowed=allowed,
         recheck="May expire; rechecked at execution"
         if route == "cached"
@@ -215,8 +207,8 @@ def build_details(review: Review, platform: str) -> str:
     lines.extend(
         (
             f"Docker: {build_daemon(review)} / {platform or 'platform not recorded'}",
-            f"Peak disk: {size(facts.get('peak_disk'))} / Disk free: unknown",
-            f"Transfer: {size(facts.get('transfer_bytes'))}",
+            f"Disk peak: {size(facts.get('peak_disk'))} / Disk free: unknown",
+            f"Download size: {size(facts.get('transfer_bytes'))}",
         )
     )
     if build:

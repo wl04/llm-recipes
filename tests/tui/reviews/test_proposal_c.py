@@ -90,7 +90,7 @@ def review_gaps(svg: str, columns: int) -> list[str]:
     information = {
         "peak disk estimate": ("disk peak", "peak disk"),
         "available space": ("disk free", "gib free"),
-        "download estimate": ("download:", "transfer:"),
+        "download estimate": ("download:", "download size"),
         "Docker access at review": ("allowed at review", "allowed now"),
         "Docker access can change": ("rechecked at execution", "can expire"),
     }
@@ -313,14 +313,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 "Build locally",
                 "daemon-a",
                 "Pinned base download required",
-                "Transfer: unknown",
-                "Peak disk: ~160.00 GiB",
-                "Images recorded: 0",
                 "No model required. No profiles use this release.",
                 "Esc Back",
                 "Enter Review build",
             ):
                 assert label in picker_text
+            extras = ("Transfer:", "Peak disk:", "Disk peak", "Images recorded:", "Download size")
+            for detail in extras:
+                assert detail not in picker_text
             caption_cell(picker, "rad", app.screen.query_one("#release-filter").region)
             assert app.focused is app.screen.query_one(OptionList)
             for selector in ("#picker-back", "#picker-choose"):
@@ -399,6 +399,28 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert app.no_color == (mode == "mono")
             summary = capture("B02")
             initial = check_bar(app, snapshot=summary)
+            costs = review.query_one("#build-costs-panel").region
+            for index, (name, value) in enumerate(
+                (
+                    ("Disk peak", "~160.00 GiB"),
+                    ("Download size", "unknown / network required"),
+                    ("Docker", "Allowed at review (direct)"),
+                )
+            ):
+                line = costs.y + 3 + index * (2 if size[0] >= 120 else 1)
+                assert caption_cell(summary, name, costs) == (costs.x + 2, line)
+                assert caption_cell(summary, value, costs) == (costs.x + 17, line)
+                if picker_colors:
+                    ink = review.get_style_at(costs.x + 2, line).color
+                    assert ink
+                    assert ink.get_truecolor().hex == picker_colors["quiet"]
+            allowed = review.get_style_at(*caption_cell(summary, "Allowed at review", costs))
+            assert allowed.bold
+            if picker_colors:
+                assert allowed.color
+                assert allowed.color.get_truecolor().hex == picker_colors["good"]
+            assert "Disk free: unknown" in initial
+            assert "Rechecked at execution" in initial
             assert release.runtime.release in initial
             assert "daemon-a" in initial
             assert "Estimates can differ from actual usage" in initial

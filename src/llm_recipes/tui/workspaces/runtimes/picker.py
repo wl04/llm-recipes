@@ -100,7 +100,6 @@ class ReleasePicker(ResourcePicker):
     ReleasePicker #release-preview { height: 9; padding: 1 2 0 2; }
     ReleasePicker #release-preview-title { margin-bottom: 1; }
     ReleasePicker #release-readiness { height: auto; max-height: 6; }
-    ReleasePicker #release-facts { height: 1; color: $launcher-muted; }
     ReleasePicker #release-body.-wide { layout: horizontal; }
     ReleasePicker #release-body.-wide #release-list { width: 1fr; height: 9; margin: 0 3 0 0; }
     ReleasePicker #release-body.-wide #release-preview { width: 1fr; }
@@ -152,7 +151,6 @@ class ReleasePicker(ResourcePicker):
         self.field = Input(placeholder="Filter releases", compact=True, id="release-filter")
         self.readiness_target: Target | None = None
         self.readiness = Static(id="release-readiness")
-        self.release_facts = Static(id="release-facts")
         self.banner = ScreenHeading()
         self.preview_title = Static("Release and availability", id="release-preview-title")
         self.list_caption = Static("Releases   Filter:")
@@ -169,7 +167,6 @@ class ReleasePicker(ResourcePicker):
         yield WorkspaceStrip("Runtimes")
         yield self.banner
         yield self.content
-        yield self.release_facts
         yield self.status
         with self.actions:
             yield PointerButton("Esc Back", id="picker-back")
@@ -206,7 +203,6 @@ class ReleasePicker(ResourcePicker):
         self.banner.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
         self.actions.styles.padding = (0, margin)
         self.status.styles.padding = (0, margin + 1)
-        self.release_facts.styles.padding = (0, margin + 1)
 
     def on_screen_suspend(self) -> None:
         self.release_options.pointer_press.cancel()
@@ -217,7 +213,6 @@ class ReleasePicker(ResourcePicker):
         self.pending = True
         self.readiness_target = None
         self.preview_title.update("Release and availability")
-        self.release_facts.update("")
         self.readiness.update("Checking runtime releases…")
         if self.focused is self.confirm:
             self.restore_confirmation = True
@@ -365,8 +360,6 @@ class ReleasePicker(ResourcePicker):
             return
         self.readiness_target = target
         self.preview_title.update("Release and availability")
-        images = f"Images recorded: {len(release.installations)}" if release else ""
-        self.release_facts.update(images)
         if not release:
             self.readiness.update(Text(""))
             return
@@ -381,7 +374,6 @@ class ReleasePicker(ResourcePicker):
                 plan = build_readiness(result)
                 self.preview_title.update(plan.strategy)
                 self.readiness.update(self.readiness_rows(plan))
-                self.release_facts.update(Text(f"{plan.costs}   {images}"))
 
         self.reads.start(
             partial(self.workspace.preview, selection, self.commands.operations, self.snapshot),

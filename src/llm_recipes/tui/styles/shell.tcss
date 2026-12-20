@@ -125,7 +125,7 @@ ReviewScreen BuildDecision.-notice { margin-top: 0; }
 ReviewScreen .build-panel { height: auto; min-height: 7; padding: 1 2 0 2; background: $panel; }
 ReviewScreen #build-effects-panel { margin-bottom: 1; }
 ReviewScreen .build-caption { color: $secondary; text-style: bold; margin-bottom: 1; }
-ReviewScreen #build-recheck { padding-left: 11; }
+ReviewScreen #build-recheck { padding-left: 15; }
 ReviewScreen #build-notes { padding-left: 2; }
 ReviewScreen.-wide #build-panels { layout: horizontal; margin-right: 1; }
 ReviewScreen.-wide .build-panel { width: 1fr; min-height: 9; }

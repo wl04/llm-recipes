@@ -121,10 +121,11 @@ class BuildDecision(Vertical):
         panels = build_panels(review)
         self.caption.update(Text(panels.caption))
         self.steps = panels.effects
-        self.disk.update(Text(panels.disk))
-        self.transfer.update(Text(panels.transfer))
-        self.docker.update(Text(panels.docker))
-        self.docker.set_class(panels.allowed, "success")
+        muted = self.app.get_theme_variable_defaults()["launcher-muted"]
+        success = f"bold {self.app.current_theme.success}" if panels.allowed else ""
+        self.disk.update(Text.assemble(("Disk peak".ljust(15), muted), panels.disk))
+        self.transfer.update(Text.assemble(("Download size".ljust(15), muted), panels.transfer))
+        self.docker.update(Text.assemble(("Docker".ljust(15), muted), (panels.docker, success)))
         self.recheck.update(Text(panels.recheck))
         self.mode = panels.mode
         estimate = "Estimates can differ from actual usage. " if review.warnings else ""

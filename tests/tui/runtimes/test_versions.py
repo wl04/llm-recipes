@@ -81,7 +81,7 @@ async def check_build_review(app: LauncherApp, pilot: Pilot[None], bundle: str) 
     assert bundle not in text
     assert "Download the missing pinned base" in text
     assert "Build and install the image" in text
-    assert "Transfer: unknown" in text
+    assert "Download size unknown / network required" in " ".join(text.split())
 
     await pilot.press("s")
     assert bundle in rendered(app)
@@ -162,8 +162,8 @@ def test_release_picker_shows_the_offline_blocker_before_review(
             text = rendered(app)
             assert "Docker daemon-a" in picker_text(app)
             assert "Build locally" in text
-            assert "Transfer:" in text
-            assert "Peak disk:" in text
+            assert "Transfer:" not in text
+            assert "Peak disk:" not in text
             assert app.screen.id == "picker"
 
     asyncio.run(exercise())
@@ -335,7 +335,7 @@ def test_release_picker_distinguishes_registered_bundles_with_the_same_version(
             initial = rendered(app)
             assert original_digest in initial
             assert "2 matches" in initial
-            assert "Images recorded:" in initial
+            assert "Images recorded:" not in initial
             picker = app.screen
             assert isinstance(picker, ReleasePicker)
             picker.field.value = other_digest[24:40]
@@ -393,7 +393,7 @@ def test_picker_keeps_network_visible_when_daemon_wraps(tmp_path: Path, daemon: 
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
             await pilot.press("enter")
             await pilot.press("shift+tab", *"rad", "tab")
-            await wait_until(pilot, lambda: "Peak disk:" in rendered(app), "build estimates")
+            await wait_until(pilot, lambda: "Verified package" in rendered(app), "inputs")
 
             for width in (120, 80, 160):
                 await pilot.resize_terminal(width, 30)
@@ -431,7 +431,7 @@ def test_release_picker_hides_previous_facts_when_selection_changes_during_looku
                 for_profile=True,
             )
             await app.push_screen(picker)
-            await wait_until(pilot, lambda: "Peak disk:" in rendered(app), "registered release")
+            await wait_until(pilot, lambda: "daemon-a" in rendered(app), "registered release")
             assert "Use release" in rendered(app)
             assert "Radiance" in rendered(app)
             original = picker.highlighted_release
@@ -446,12 +446,12 @@ def test_release_picker_hides_previous_facts_when_selection_changes_during_looku
                 text = rendered(app)
                 assert "Radiance" in text
                 assert "Strata" not in text
-                assert "Peak disk:" not in text
-                assert "Images recorded:" not in text
+                assert "Checking runtime releases…" in text
+                assert "Inputs" not in text
                 assert "daemon-a" not in text
             finally:
                 finish.set()
-            await wait_until(pilot, lambda: "Peak disk:" in rendered(app), "new release preview")
+            await wait_until(pilot, lambda: "daemon-a" in rendered(app), "new release preview")
             assert app.screen is picker
 
     asyncio.run(exercise())
@@ -606,12 +606,12 @@ def test_build_review_keeps_the_delta_visible_after_inspecting_revised_work(
             assert delta in rendered(app)
             app.save_screenshot("build-delta.svg", path=str(tmp_path))
             if cached:
-                assert "Docker: Allowed at review (cached)" in rendered(app)
+                assert "Docker Allowed at review (cached)" in " ".join(rendered(app).split())
                 assert "May expire; rechecked at execution" in rendered(app)
             else:
                 await pilot.press("s")
-                assert "Peak disk: ~160.00 GiB → ~128.00 GiB" in rendered(app)
-                assert "Transfer: unknown → 0 B" in rendered(app)
+                assert "Disk peak: ~160.00 GiB → ~128.00 GiB" in rendered(app)
+                assert "Download size: unknown → 0 B" in rendered(app)
                 assert "Approve build only" not in rendered(app)
                 app.save_screenshot("build-delta-details.svg", path=str(tmp_path))
                 await pilot.press("escape")
