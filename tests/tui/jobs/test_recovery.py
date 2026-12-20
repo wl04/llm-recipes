@@ -38,6 +38,8 @@ def test_quit_requires_a_fresh_decision_when_work_changes_during_confirmation(
             assert "Build" in rendered(app)
             if not compact:
                 assert "Esc Stay" in check_bar(app)
+                assert "queued" in rendered(app)
+                assert "Work will continue" not in rendered(app)
                 assert app.focused is app.screen.query_one("#quit-back")
                 app.save_screenshot("X12.svg", path=str(tmp_path))
 

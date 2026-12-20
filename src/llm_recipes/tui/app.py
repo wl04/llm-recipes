@@ -247,6 +247,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             compact=isinstance(origin, ResizeGuard),
             reads=self.reads,
             edits=self.unsaved_edits,
+            workspace=self.table.scope if origin is self.screen_stack[0] else None,
             store=snapshot.store if snapshot else "",
             jobs=lambda: self.observations.observe(Workspace.JOBS),
             blocker=self.quit_blocker,

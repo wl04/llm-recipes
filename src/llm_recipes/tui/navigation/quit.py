@@ -9,6 +9,7 @@ from textual.containers import Vertical
 from textual.widgets import Static
 
 from llm_recipes.application.contracts import JobState, Snapshot, Workspace
+from llm_recipes.application.models.importing import IMPORT
 from llm_recipes.domain.contracts import Problem
 from llm_recipes.tui.components.frame import ScreenHeading, frame_margin
 from llm_recipes.tui.components.inventory import plain
@@ -18,25 +19,40 @@ from llm_recipes.tui.observations.reads import Reads
 
 
 @dataclass(frozen=True, slots=True)
+class PendingJob:
+    key: str
+    operation: str
+    state: str
+    target: str
+
+    @property
+    def label(self) -> str:
+        if self.operation == IMPORT and self.target:
+            return plain(self.target)
+        return plain(self.operation)
+
+
+@dataclass(frozen=True, slots=True)
 class Effects:
     edits: tuple[str, ...]
-    jobs: tuple[tuple[str, str, str], ...] | None
+    jobs: tuple[PendingJob, ...] | None
 
     def describe(self, store: str) -> str:
         return "\n".join((*self.edit_lines(), *self.work_lines(store)))
 
     def edit_lines(self) -> list[str]:
         if self.edits:
-            return ["Edits will be lost", *map(plain, self.edits)]
+            lines = (plain(line) for edit in self.edits for line in edit.splitlines())
+            return ["Edits will be lost", *lines]
         return ["No unsaved changes."]
 
     def work_lines(self, store: str) -> list[str]:
         if self.jobs is None:
             lines = ["Detached jobs may continue. Check Jobs after reopening."]
         elif self.jobs:
-            key, label, state = self.jobs[0]
-            lines = ["Detached jobs continue"]
-            lines.append(plain(f"{label} · {key} · {state}"))
+            job = self.jobs[0]
+            lines = ["Detached jobs continue" if self.running else "Quit does not cancel work."]
+            lines.append(plain(f"{job.label} · {job.key} · {job.state}"))
             if len(self.jobs) > 1:
                 lines.append(f"And {len(self.jobs) - 1} other unfinished jobs.")
             lines.append(plain(f"Store: {store}"))
@@ -46,6 +62,10 @@ class Effects:
         return lines
 
     @property
+    def running(self) -> bool:
+        return bool(self.jobs and len(self.jobs) == 1 and self.jobs[0].state == JobState.RUNNING)
+
+    @property
     def state(self) -> str:
         if self.edits:
             return "Unsaved"
@@ -53,10 +73,12 @@ class Effects:
             return "Jobs unknown"
         if not self.jobs:
             return "No active jobs"
+        if self.running:
+            return "1 running job"
         return "1 unfinished job" if len(self.jobs) == 1 else f"{len(self.jobs)} unfinished jobs"
 
 
-def unfinished(snapshot: Snapshot | Problem, store: str) -> tuple[tuple[str, str, str], ...] | None:
+def unfinished(snapshot: Snapshot | Problem, store: str) -> tuple[PendingJob, ...] | None:
     if (
         isinstance(snapshot, Problem)
         or snapshot.scope != Workspace.JOBS
@@ -67,7 +89,11 @@ def unfinished(snapshot: Snapshot | Problem, store: str) -> tuple[tuple[str, str
     ):
         return None
     active = {state for state in JobState if not state.terminal}
-    return tuple((row.key, row.label, row.state) for row in snapshot.rows if row.state in active)
+    return tuple(
+        PendingJob(row.key, row.label, row.state, row.summary)
+        for row in snapshot.rows
+        if row.state in active
+    )
 
 
 class QuitDialog(Dialog):
@@ -80,6 +106,7 @@ class QuitDialog(Dialog):
         edits: Callable[[], tuple[str, ...]],
         reads: Reads,
         store: str = "",
+        workspace: Workspace | None = None,
         jobs: Callable[[], Snapshot] | None = None,
         blocker: Callable[[], str] | None = None,
     ) -> None:
@@ -88,6 +115,7 @@ class QuitDialog(Dialog):
         self.edits = edits
         self.reads = reads
         self.store = store
+        self.workspace = workspace
         self.jobs = jobs
         self.blocker = blocker
         self.effects: Effects | None = None
@@ -132,12 +160,16 @@ class QuitDialog(Dialog):
             jobs = unfinished(snapshot, self.store) if snapshot else None
             self.effects = Effects(self.edits(), jobs)
             self.description = self.effects.describe(self.store)
-            if jobs:
-                self.notice = "Quit does not cancel work. Check Jobs after reopening."
+            if jobs and self.effects.edits:
+                noun = "the job" if len(jobs) == 1 else "the jobs"
+                self.notice = f"Stay to review the edits. Quitting will not cancel {noun}."
+            elif jobs:
+                self.notice = f"Reopen Jobs in {plain(self.store)} to check progress."
             elif self.effects.edits:
                 self.notice = "Stay to review the edits. Quit discards them."
             else:
-                self.notice = "Stay to return to the launcher."
+                origin = self.workspace.value.title() if self.workspace else "the launcher"
+                self.notice = f"Stay to return to {origin}."
             changed = self.effects != previous or size != self.app.size
             if confirm and changed:
                 self.notice = "Effects changed. Review again."
@@ -186,25 +218,53 @@ class QuitDialog(Dialog):
     def sections(self) -> tuple[Text, Text | None]:
         effects = self.effects
         title = "Close the launcher?"
-        color = self.app.current_theme.secondary
+        theme = self.app.current_theme
 
-        def section(heading: str, lines: list[str]) -> Text:
+        def section(heading: str, *lines: str | Text, warning: bool = False) -> Text:
             text = Text(heading)
-            text.stylize(f"bold {color}")
-            text.append("\n\n" + "\n".join(lines))
+            text.stylize(f"bold {theme.warning if warning else theme.secondary}")
+            for line in lines:
+                text.append("\n\n")
+                text.append(line)
             return text
 
         if effects is None:
-            return section(title, [self.description]), None
+            return section(title, self.description), None
         edits = effects.edit_lines()
-        work = effects.work_lines(self.store)
+        if effects.jobs is None:
+            work = effects.work_lines(self.store)
+            if effects.edits:
+                return section(edits[0], *edits[1:], *work, warning=True), None
+            return section(title, *edits, *work), None
+        if not effects.jobs:
+            if effects.edits:
+                return section(edits[0], *edits[1:], warning=True), None
+            return section(title, *edits, "Running services are not stopped by Quit."), None
+
+        job = effects.jobs[0]
+        key, store = plain(job.key), plain(self.store)
+        label = job.label
+        if not effects.running:
+            label += f"  ·  {plain(job.state)}"
+        if len(effects.jobs) > 1:
+            label += f"  ·  +{len(effects.jobs) - 1} other unfinished"
         if effects.edits:
-            if effects.jobs:
-                return section(edits[0], edits[1:]), section(work[0], work[1:])
-            return section(edits[0], edits[1:] + work), None
-        if effects.jobs:
-            return section(work[0], work[1:] + edits), None
-        return section(title, edits + work), None
+            heading = "Work will continue" if effects.running else "Quit will not cancel work"
+            progress = f"Reopen Jobs in {store} for progress."
+            return (
+                section(edits[0], *edits[1:], warning=True),
+                section(heading, f"{label}  ·  {key}", progress),
+            )
+
+        heading = "Quit will not cancel work"
+        if effects.running:
+            heading = (
+                "The import will keep running" if job.operation == IMPORT else "Work will continue"
+            )
+        muted = self.app.get_theme_variable_defaults()["launcher-muted"]
+        identity = Text.assemble((f"{'Job':<14}", muted), f"{key}  ·  {store}")
+        operation = Text.assemble((f"{'Operation':<14}", muted), label)
+        return section(heading, identity, operation, *edits), None
 
     def present_frame(self, fits: bool, notice: str) -> None:
         effects = self.effects

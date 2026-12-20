@@ -88,7 +88,7 @@ def test_quit_lists_the_runtime_draft_alongside_the_parent_profile_edits(tmp_pat
             await settle(pilot)
 
             screen = check_bar(app)
-            assert "Unsaved profile edits" in screen
+            assert "Unsaved profile settings" in screen
             assert "Unsaved bundle edits" in screen
             assert field.value not in screen
             await pilot.press("escape")
@@ -138,8 +138,9 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
                 await settle(pilot)
 
                 text = check_bar(app)
-                assert "Unsaved profile edits" in text
-                assert "Detached jobs continue" in text
+                assert "Unsaved profile settings" in text
+                assert "This new profile will not be saved." in text
+                assert ("Detached jobs continue" if compact else "Work will continue") in text
                 assert "Copy Atlas Desk" in text
                 assert "Quit and discard" in text
                 assert ("Esc Back" if compact else "Esc Stay") in text
@@ -300,6 +301,28 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
     asyncio.run(exercise())
     assert backend.jobs.recent() == jobs
     assert not run.effects
+
+
+def test_quit_identifies_saved_profile_when_draft_name_changes(tmp_path: Path) -> None:
+    backend, profile = selected(tmp_path, External())
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            app.screen.query_one("#profile-name", Input).value = "Renamed draft"
+
+            await pilot.press("ctrl+q")
+            await settle(pilot)
+
+            text = " ".join(check_bar(app).split())
+            assert f"{profile.draft.name} · Unsaved profile settings" in text
+            assert "The saved profile stays unchanged." in text
+            assert "Quit and discard" in text
+
+    asyncio.run(exercise())
 
 
 def test_editor_keeps_unsaved_input_when_another_client_updates_profile(tmp_path: Path) -> None:

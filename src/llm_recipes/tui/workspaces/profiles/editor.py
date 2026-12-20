@@ -457,7 +457,13 @@ class Editor(Inspection[Choices]):
     @property
     def exit_warning(self) -> str:
         if self.initial and self.initial != self.fingerprint():
-            return "Unsaved profile edits will be lost."
+            if self.previous:
+                name = plain(self.previous.draft.name)
+                consequence = "The saved profile stays unchanged."
+            else:
+                name = plain(self.name_input.value).strip() or "New profile"
+                consequence = "This new profile will not be saved."
+            return f"{name}  ·  Unsaved profile settings\n{consequence}"
         return ""
 
     def dispatch(self, item: Action) -> None:
