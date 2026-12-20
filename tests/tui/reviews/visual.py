@@ -13,6 +13,7 @@ FIXTURES = {
     "B00": "Empty initialized store. Hardware and available space are fixture-dependent.",
     "B01": "Filter rad. One packaged Radiance match rather than the two example versions.",
     "B02": "Uncached Radiance on daemon-a. Unknown free space. Tab from Back, no approval.",
+    "B03": "Read-only inputs for the same Radiance build. Worker resolves paths and labels.",
     "X12C": "Clean Quit from Profiles. No edits or unfinished jobs.",
     "X04N": "New path /lab/models, simulated ext4 with 256 GiB available. No filesystem writes.",
 }
@@ -64,11 +65,13 @@ def measure(
         captions = []
         titles = []
         emphasis = []
+        bold = []
         for x in range(width):
             style = screen.get_style_at(x, y)
             # OptionList renders the highlighted prompt in bold without a reverse flag.
             option = mono and "option" in style.meta and style.bold
             emphasis.append(bool(style.underline or style.reverse or option))
+            bold.append(bool(style.bold))
             fg, bg = style.color, style.bgcolor
             if style.reverse:
                 fg, bg = bg, fg
@@ -99,14 +102,20 @@ def measure(
             if y == 0:
                 masks["current"] = emphasis
             elif y == last:
-                masks["primary"] = emphasis.copy()
+                # Bold can mark the primary action without implying keyboard focus.
+                primary = emphasis.copy()
+                if focused is not None and not focused.has_class("-recommended"):
+                    for x in range(width):
+                        if focused.region.contains(x, y):
+                            primary[x] = bold[x] = False
+                masks["primary"] = primary if any(primary) else bold
         if focused is not None:
             # A recommended button can also own focus. Decorative emphasis outside
             # the focused widget is never evidence of keyboard focus.
             owned = [focused.region.contains(x, y) for x in range(width)]
             marked = y == last and "".join(
                 char for char, inside in zip(row, owned, strict=True) if inside
-            ).lstrip().startswith("> ")
+            ).lstrip().startswith(("> ", "Enter "))
             cue = [
                 owned[x]
                 and (
@@ -117,8 +126,6 @@ def measure(
                 for x in range(width)
             ]
             masks["focus"] = cue
-            if y == last and mono and not focused.has_class("-recommended"):
-                masks["primary"] = [emphasis[x] and not owned[x] for x in range(width)]
         else:
             masks.pop("focus", None)
         for role, flags in masks.items():
@@ -141,7 +148,6 @@ def measure(
 ALIASES = {
     "changes on daemon-a": "changes on lab-docker",
     "1 match": "2 matches",
-    "approve build only": "enter approve build",
     "approve build": "enter approve build",
     "review build": "enter review build",
     "^s initialize": "ctrl+s initialize",

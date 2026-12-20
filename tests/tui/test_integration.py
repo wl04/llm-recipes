@@ -400,7 +400,7 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(
             await ui.workers.wait_for_complete()
             await pilot.press("enter")
             await ui.workers.wait_for_complete()
-            assert "Choose runtime release" in rendered(ui)
+            assert "Packaged runtimes" in rendered(ui)
             await pilot.press(*(["down"] * index), "enter")
             await ui.workers.wait_for_complete()
             await pilot.pause()
@@ -408,7 +408,7 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(
             assert isinstance(screen, ReviewScreen)
             assert screen.submission is not None
             assert screen.submission.review == preview
-            assert "Approve build only" in rendered(ui)
+            assert "Approve build" in rendered(ui)
             assert "Approve preparation" not in rendered(ui)
             assert ui.focused is screen.query_one("#review-back")
             assert not scheduled

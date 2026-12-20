@@ -19,7 +19,7 @@ From a clean checkout with the locked development environment, run:
 
 Open `dist/proposal-c/index.html` offline. Choose a screen, width and theme. The left side uses the [gallery renderer](../../../scripts/ui_preview/layout.py); the right side shows the mounted Textual SVG with local fonts and no window decoration. Inspect `dist/proposal-c/comparison.json` for the revision, fixture, reference hash, expected and observed geometry, and differences. Keep the patch with any evidence marked as local edits. Do not commit the report.
 
-The command runs the existing mounted audit. It rejects a failed audit or incomplete matrix. Use `--strict` to also return a nonzero status for visual differences. This comparison is diagnostic, not a replacement for the required `layout` checks. The comparison covers W01, B00, B01, B02, X12C and the proposed X04N at all three sizes in dark, light and simulated monochrome. X04N is a supplemental design for review, not part of the pinned revision.
+The command runs the existing mounted audit. It rejects a failed audit or incomplete matrix. Use `--strict` to also return a nonzero status for visual differences. This comparison is diagnostic, not a replacement for the required `layout` checks. The comparison covers W01, B00, B01, B02, B03, X12C and the proposed X04N at all three sizes in dark, light and simulated monochrome. X04N is a supplemental design for review, not part of the pinned revision.
 
 B02 compares the reference to the state after Tab moves focus to approval. Expand **Initial safe Back focus** to inspect the entry state. The test returns focus to Back without approving anything. B01 filters for `rad` and uses the available packaged release, not an invented second match. W01 uses synthetic profile rows and real action availability checks. The header and action checks compare normalized fixture labels, not arbitrary substrings.
 
@@ -44,7 +44,11 @@ Pair the captures with the gallery built from Proposal C revision `901394a000f61
 
 The build review uses only recorded facts. It reports Docker free space as unknown when the plan does not measure it.
 
-**B03 approved deviation:** Details shows the reviewed platform, daemon, byte counts and fixed Docker build flags. It does not show the literal context path or full command line. The worker resolves the path and build labels; the review does not present them as approved inputs.
+**B01 approved deviations:** Show the actual filtered count and release state. The `rad` fixture has one available release in the first row. The filter is an editable field, not a `/` binding. Show the selection action first in the footer. Tab from the list reaches Esc Back before the selection action. Show Enter only when it activates that selection. The workspace strip is context only; do not advertise workspace shortcuts, More or Help in this picker. Show the observed Docker target, inputs, network requirement or blocker, and profile usage. Keep download and disk estimates in B02 before approval, not in the picker footer. Selecting a release does not approve a build.
+
+**B02:** Keep the platform and GPU architecture beside the release title. Show the actual build strategy, network requirement, Docker access route and execution-time recheck. Enter appears on **Approve build** only while it has focus. Back has initial focus. Use reverse video for monochrome focus and bold for the unfocused primary action.
+
+**B03 approved deviation:** Details shows the reviewed platform, daemon, byte counts and fixed Docker build flags. It does not show the literal context path or full command line. The worker resolves the path and build labels; the review does not present them as approved inputs. Scroll the panel for warnings and the full review. Activating **Hide details** or **Back** returns to Back rather than restoring approval under a repeated Enter key.
 
 | Reference | Mounted evidence |
 | --- | --- |

@@ -44,6 +44,21 @@ def screen_text(snapshot: str) -> str:
     return "".join(node.text or "" for node in nodes).replace("\xa0", " ")
 
 
+def check_review_recommendation(app: LauncherApp, selector: str) -> None:
+    """Check that the primary key keeps its contrast and only Back shows focus."""
+    screen = app.screen
+    assert app.focused is screen.query_one("#review-back")
+    button = screen.query_one(selector).region
+    key = screen.get_style_at(button.x + 2, button.y)
+    label = screen.get_style_at(button.x + 4, button.y)
+    assert key.color == label.color
+    assert label.bold
+    assert not label.reverse
+    if app.no_color:
+        back = app.focused.region
+        assert screen.get_style_at(back.x + 2, back.y).reverse
+
+
 def check_bar(app: App[None], *, snapshot: str | None = None) -> str:
     bar = app.screen.query_one(ActionBar)
     assert bar.region.height == 2

@@ -42,30 +42,42 @@ def step_summary(index: int, step: Step) -> str:
     )
 
 
-def build_readiness(review: Review) -> str:
+@dataclass(frozen=True)
+class BuildReadiness:
+    strategy: str
+    daemon: str
+    inputs: str
+    state: str
+    status: str
+
+
+def build_readiness(review: Review) -> BuildReadiness:
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     daemon = (identity.get("daemon") if isinstance(identity, dict) else None) or "not confirmed"
     reuse = not review.steps and not review.blockers
     strategy = "Reuse verified image" if reuse else "Build locally"
-    transfer = size(0 if reuse else facts.get("transfer_bytes"))
-    disk = size(0 if reuse else facts.get("peak_disk"))
     if review.blockers:
         blocker = review.blockers[0]
         missing_base = any(step.kind == "pull-base" for step in review.steps)
         if blocker.startswith("Offline:") and missing_base:
             blocker = "Offline: pinned base download required"
-        status = f"Blocked: {blocker}"
+        status = blocker
     elif reuse:
         status = "No build required"
     elif any(step.kind == "pull-base" for step in review.steps):
-        status = "Pinned base download required"
+        status = "Pinned base required"
     elif any("network" in step.access for step in review.steps):
         status = "Build needs network access"
     else:
         status = "No network access planned"
-    costs = f"Transfer: {transfer}\nPeak disk: {disk}"
-    return "\n".join((*map(plain, (f"{strategy} / Docker: {daemon}", status)), costs))
+    state = "Blocked" if review.blockers else "Status" if reuse else "Network"
+    inputs = "Verified image" if reuse else "Not confirmed"
+    if any(step.kind == "register-packaged-bundle" for step in review.steps):
+        inputs = "Verified package"
+    elif any(step.kind == "build-image" for step in review.steps):
+        inputs = "Registered bundle"
+    return BuildReadiness(strategy, plain(daemon), inputs, state, plain(status))
 
 
 BUILD_EFFECTS = {
@@ -109,8 +121,12 @@ def build_delta(previous: Review, current: Review) -> tuple[str, ...]:
         ("Docker daemon", old_engine.get("daemon"), new_engine.get("daemon")),
         ("Docker access", old_engine.get("route"), new_engine.get("route")),
         ("Docker version", old_engine.get("version"), new_engine.get("version")),
-        ("Peak disk", _disk(old_facts.get("peak_disk")), _disk(new_facts.get("peak_disk"))),
-        ("Transfer", size(old_facts.get("transfer_bytes")), size(new_facts.get("transfer_bytes"))),
+        ("Disk peak", _disk(old_facts.get("peak_disk")), _disk(new_facts.get("peak_disk"))),
+        (
+            "Download size",
+            size(old_facts.get("transfer_bytes")),
+            size(new_facts.get("transfer_bytes")),
+        ),
         ("Network", _network(previous), _network(current)),
     )
     changes.extend(
@@ -123,7 +139,8 @@ def build_delta(previous: Review, current: Review) -> tuple[str, ...]:
 
 def _disk(value: object) -> str:
     if type(value) is int and value >= 1 << 30:
-        return f"~{value / (1 << 30):,.2f} GiB"
+        gib = f"{value / (1 << 30):,.2f}".removesuffix(".00")
+        return f"~{gib} GiB"
     return size(value)
 
 
@@ -163,23 +180,21 @@ def build_panels(review: Review) -> BuildPanels:
         caption=f"Changes on {plain(build_daemon(review))}",
         effects=tuple(changes),
         mode=plain(mode) if review.steps and isinstance(mode, str) else "",
-        disk=f"Peak disk: {peak} / Disk free: unknown",
-        transfer=f" Transfer: {transfer} / network {_network(review)}",
-        docker=f"   Docker: Allowed at review ({route})"
-        if allowed
-        else "   Docker: Access not confirmed",
+        disk=f"{peak}  ·  Disk free: unknown",
+        transfer=f"Size {transfer}  ·  network {_network(review)}",
+        docker="Allowed now · can expire" if allowed else "Access not confirmed",
         allowed=allowed,
-        recheck="May expire; rechecked at execution"
-        if route == "cached"
+        recheck=f"{str(route).title()} · rechecked at execution"
+        if allowed
         else "Rechecked at execution",
     )
 
 
-def build_details(review: Review, platform: str) -> str:
+def build_details(review: Review, platform: str) -> tuple[tuple[str, ...], str]:
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     resources = _unpack("resources", facts.get("resources"))
-    lines = ["Technical details / exact build inputs"]
+    lines: list[str] = []
     if isinstance(identity, dict) and isinstance(bundle := identity.get("bundle"), str):
         lines.extend(("Bundle SHA-256:", bundle))
     if isinstance(resources, list):
@@ -190,26 +205,21 @@ def build_details(review: Review, platform: str) -> str:
                     _, separator, digest = reference.partition("@sha256:")
                     lines.extend(("Pinned base SHA-256:", digest) if separator else (reference,))
     build = next((step for step in review.steps if step.kind == "build-image"), None)
+    if build:
+        lines.append("Context   Verified package · worker resolves path and labels")
     lines.extend(
         (
-            f"Docker: {build_daemon(review)} / {platform or 'platform not recorded'}",
-            f"Peak disk: {size(facts.get('peak_disk'))} / Disk free: unknown",
-            f"Transfer: {size(facts.get('transfer_bytes'))}",
+            f"Docker    {build_daemon(review)} · {platform or 'platform not recorded'}",
+            f"Peak      {size(facts.get('peak_disk'))} estimated · Disk free: unknown",
         )
     )
     if build:
         flags = " ".join(build_flags(network="network" in build.access))
-        lines.extend(
-            (
-                "Build context: verified package; path resolved by the worker",
-                "Build flags:",
-                flags,
-                "Build labels: resolved by the worker",
-            )
-        )
-    lines.extend(f"Blocked: {reason}" for reason in review.blockers)
-    lines.extend(f"Warning: {warning}" for warning in review.warnings)
-    return "\n".join((*map(plain, lines), "", details(review)))
+        lines.append(f"Flags     {flags}")
+    lines.append(f"Download  {size(facts.get('transfer_bytes'))}")
+    notes = [f"Blocked: {plain(reason)}" for reason in review.blockers]
+    notes.extend(f"Warning: {plain(warning)}" for warning in review.warnings)
+    return tuple(map(plain, lines)), "\n".join((*notes, "", details(review)))
 
 
 def summary(review: Review, retry: bool) -> str:

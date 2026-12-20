@@ -7,6 +7,7 @@ from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.content import Content
 from textual.geometry import Offset
 from textual.widgets import Button, Static
 
@@ -25,6 +26,8 @@ BAR_ORDER = (Placement.BACK, Placement.PRIMARY, Placement.SECONDARY, Placement.M
 
 
 def button_width(item: Action, context: Context | None = None) -> int:
+    if item.id == "review.build":
+        return cell_len(f"Enter {item.label}") + 2
     return cell_len(item.caption_for(context)) + 4  # Focus marker and Button's two text cells.
 
 
@@ -97,9 +100,25 @@ class PointerPress:
 
 
 class PointerButton(Button):
+    highlight_key = False
+
     def __init__(self, label: str = "", *, id: str, flat: bool = False) -> None:
         super().__init__(label, id=id, compact=True, flat=flat)
         self.pointer_press = PointerPress()
+
+    def render(self) -> Content:
+        assert isinstance(self.label, Content)
+        if (
+            not self.highlight_key
+            or self.has_focus
+            or self.disabled
+            or self.app.no_color
+            or self.has_class("-recommended")
+        ):
+            return self.label
+        color = self.app.get_theme_variable_defaults()["launcher-key"]
+        key, _, _ = self.label.plain.partition(" ")
+        return self.label.stylize(f"bold {color}", 0, len(key))
 
     def on_mouse_down(self) -> None:
         self.pointer_press.start()
@@ -120,23 +139,28 @@ class ActionButton(PointerButton):
         self.item = item
         self.action_caption = item.caption
         self.styles.width = button_width(item)
+        self.framed = False
         self.on_blur()
 
     def on_focus(self) -> None:
-        self.label = Text(f"> {self.action_caption}")
+        if self.item.id == "review.build":
+            self.label = Text(f"Enter {self.action_caption}")
+        elif not self.framed:
+            self.label = Text(f"> {self.action_caption}")
 
     def on_blur(self) -> None:
-        self.label = Text(f"  {self.action_caption}")
+        self.label = Text(self.action_caption if self.framed else f"  {self.action_caption}")
 
-    def present(self, context: Context) -> None:
+    def present(self, context: Context, *, framed: bool = False) -> None:
         caption = self.item.caption_for(context)
-        if self.action_caption != caption:
+        if self.action_caption != caption or self.framed != framed:
+            self.framed = framed
+            self.highlight_key = framed and bool(self.item.keys)
             self.action_caption = caption
             self.styles.width = button_width(self.item, context)
+            self.on_blur()
             if self.has_focus:
                 self.on_focus()
-            else:
-                self.on_blur()
 
 
 class ActionBar(Vertical):
@@ -225,9 +249,10 @@ class ActionBar(Vertical):
                 ),
                 None,
             )
+        framed = self.has_class("-frame") and self.context.owner == "review"
         for button in self.buttons:
             button.display = button.item in self.layout_result.visible
-            button.present(self.context)
+            button.present(self.context, framed=framed)
             button.disabled = button.item.availability(self.context) is not True
             button.set_class(button.item == recommended, "-recommended")
             button.tooltip = Text(reason) if (reason := button.item.reason(self.context)) else None

@@ -148,7 +148,7 @@ The CLI reconstructs the preview from the current inputs. If a different writer 
 
 In **Profiles**, select a preparable row and press `p`. Use **Details** to inspect the plan. **Approve preparation** submits exactly that review. If material facts change, use **View changes** and make a new decision. **Check submission** looks up an unanswered submission without creating work. Keep the displayed submission ID for lookup if you leave the application. **History cleared** confirms earlier admission and disposition even though the detail is gone.
 
-In **Runtimes**, select a family and press `b` for **Build only**. Choose an exact release, inspect the build steps, then select **Approve build only**. This operation does not require a profile or a model. Build only is never a fallback for a blocked preparation.
+In **Runtimes**, select a family and press `b` for **Build only**. Choose an exact release, inspect the build steps, then select **Approve build**. This operation does not require a profile or a model. Build only is never a fallback for a blocked preparation.
 
 Use `jobs retry ID --revision N` or **Jobs → Review failed…** for a confirmed failure. Review the recalculated costs and submit separately. Retry does not run the remaining unstarted steps. An offline retry can use completed, verified inputs but cannot repeat a failed download. If a failed producer or a required input changed, review the full operation instead. The launcher retains the parent detail while an admitted retry needs it.
 

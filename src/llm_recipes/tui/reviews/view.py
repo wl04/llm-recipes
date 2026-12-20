@@ -11,7 +11,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.geometry import Offset
 from textual.widget import Widget
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
 from llm_recipes.application.contracts import Job, JobState, Receipt
 from llm_recipes.application.jobs.recovery import (
@@ -121,14 +121,15 @@ class BuildDecision(Vertical):
         panels = build_panels(review)
         self.caption.update(Text(panels.caption))
         self.steps = panels.effects
-        self.disk.update(Text(panels.disk))
-        self.transfer.update(Text(panels.transfer))
-        self.docker.update(Text(panels.docker))
-        self.docker.set_class(panels.allowed, "success")
+        muted = self.app.get_theme_variable_defaults()["launcher-muted"]
+        success = f"bold {self.app.current_theme.success}" if panels.allowed else ""
+        self.disk.update(Text.assemble(("Disk peak".ljust(15), muted), panels.disk))
+        self.transfer.update(Text.assemble(("Download".ljust(15), muted), panels.transfer))
+        self.docker.update(Text.assemble(("Docker".ljust(15), muted), (panels.docker, success)))
         self.recheck.update(Text(panels.recheck))
         self.mode = panels.mode
-        estimate = "Estimates can differ from actual usage. " if review.warnings else ""
-        self.hint = estimate + "No model start or GPU verification"
+        estimate = "Disk use may be higher. " if review.warnings else ""
+        self.hint = estimate + "No model will start or run tests."
 
     def reflow(self, columns: int, *, hint_in_bar: bool, notice: bool) -> None:
         width = columns - 2 * frame_margin(columns)
@@ -169,6 +170,7 @@ class ReviewScreen(Inspection[Review]):
         purpose: str = "",
         installation: Callable[[Review, Job | None], str] | None = None,
         build_platform: str = "",
+        build_architecture: str = "",
     ) -> None:
         super().__init__("review", reads, offline, preview, self.show_review)
         self.commands = commands
@@ -187,6 +189,7 @@ class ReviewScreen(Inspection[Review]):
         self.installation = installation
         self.subject = subject
         self.build_platform = build_platform
+        self.build_detail = " · ".join(filter(None, (build_platform, build_architecture)))
         self.pinned = pinned
         self.intent: Intent = (target.store, "retry" if retry else operation, target.key)
         self.scope = (
@@ -202,6 +205,8 @@ class ReviewScreen(Inspection[Review]):
         self.absent_attempt: Attempt | None = None
         self.changes = ""
         self.build_changes: tuple[str, ...] = ()
+        self.build_inputs: tuple[str, ...] = ()
+        self.build_notes = ""
         self.changes_seen = False
         self.body = Static(id="review-summary")
         self.evidence = Static(id="review-details")
@@ -225,13 +230,21 @@ class ReviewScreen(Inspection[Review]):
     def present_bar(self) -> None:
         if self.action == "build":
             decision = self.build_decision.display
-            self.set_class(decision, "-decision")
-            self.bar.set_class(decision, "-frame")
+            expanded = self.details_return is not None
+            self.set_class(decision or expanded, "-decision")
+            self.set_class(expanded, "-inputs")
+            self.bar.set_class(decision or expanded, "-frame")
             columns = self.app.size.width
             margin = frame_margin(columns)
             self.viewport.styles.padding = (0, margin if decision else 0)
-            if decision:
+            if decision or expanded:
                 self.build_heading.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
+            if expanded:
+                self.present_build_inputs(columns, margin)
+                return
+            self.viewport.styles.width = None
+            self.viewport.styles.margin = None
+            if decision:
                 hint_in_bar = (
                     "build" in self.context.actions and not self.changes and not self.offline
                 )
@@ -242,10 +255,25 @@ class ReviewScreen(Inspection[Review]):
                 if hint_in_bar:
                     self.bar.present(self.context, self.build_decision.hint)
                     return
-        if self.details_return is not None:
-            self.bar.present(self.context, "Read only / Details returns to the review")
-        else:
-            super().present_bar()
+        super().present_bar()
+
+    def present_build_inputs(self, columns: int, margin: int) -> None:
+        width = max(1, min(94, columns - 2 * margin))
+        self.viewport.styles.width = width
+        self.viewport.styles.margin = (2, 0, 0, (columns - width) // 2)
+        separator = "\n\n" if columns >= 120 else "\n"
+        caption = Text(
+            "Technical details  ·  build inputs", f"bold {self.app.current_theme.secondary}"
+        )
+        evidence = Text.assemble(caption, "\n\n")
+        if self.changes:
+            evidence.append("What changed\n" + "\n".join(self.build_changes) + "\n\n")
+        evidence.append(separator.join(self.build_inputs))
+        evidence.append(f"\n\n{self.build_notes}")
+        if self.changes:
+            evidence.append(f"\n\n{self.changes}")
+        self.evidence.update(evidence)
+        self.bar.present(self.context, "Read only. Return to the review to approve.")
 
     def reset_build_view(self) -> None:
         self.details_return = None
@@ -253,13 +281,21 @@ class ReviewScreen(Inspection[Review]):
         self.body.display = True
         self.evidence.display = False
 
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if self.details_return is not None and event.button.id in ("review-expand", "review-back"):
+            # A repeated Enter on Hide details must not land on approval.
+            context, focus, scroll = self.details_return
+            if focus is not None and focus.id == "review-build":
+                self.details_return = context, self.query_one("#review-back"), scroll
+
     def toggle_build_details(self) -> None:
         if self.details_return is None:
             self.details_return = self.context, self.focused, self.viewport.scroll_offset
             self.context = replace(self.context, actions=("expand",), build_details=True)
             self.body.display = self.build_decision.display = False
             self.evidence.display = True
-            self.set_focus(self.viewport, scroll_visible=False)
+            self.present_bar()
+            self.set_focus(self.query_one("#review-expand"), scroll_visible=False)
             self.viewport.scroll_home(animate=False, immediate=True)
         else:
             self.context, focus, scroll = self.details_return
@@ -268,9 +304,11 @@ class ReviewScreen(Inspection[Review]):
             self.body.display = self.build_decision.display = True
             if "changes" in self.context.actions and self.changes_seen and self.submission:
                 self.show_review(self.submission.review)
+            self.present_bar()
+            if focus is None or not focus.display or focus.disabled:
+                focus = self.query_one("#review-back")
             self.set_focus(focus, scroll_visible=False)
             self.viewport.scroll_to(*scroll, animate=False)
-        self.present_bar()
         self.refresh_bindings()
 
     def restore(self, result: Result | None) -> None:
@@ -402,16 +440,15 @@ class ReviewScreen(Inspection[Review]):
         else:
             previous.review = review
         build = self.action == "build"
-        technical = build_details(review, self.build_platform) if build else details(review)
-        if build and self.changes:
-            delta = "\n".join(self.build_changes)
-            technical = f"What changed\n{delta}\n\n{technical}\n\n{self.changes}"
-        self.evidence.update(Text(technical))
+        if build:
+            self.build_inputs, self.build_notes = build_details(review, self.build_platform)
+        else:
+            self.evidence.update(Text(details(review)))
         self.viewport.scroll_to(y=0, animate=False)
         if build:
             target = self.subject or plain(review.target)
-            self.build_heading.show_target(f"Build {target}", "Review")
-            self.build_decision.show_review(review, target)
+            self.build_heading.show_target(f"Build {target}", "Review", detail=self.build_detail)
+            self.build_decision.show_review(review, f"{target}   {self.build_detail}".rstrip())
             self.build_decision.display = True
             text = ""
             if self.build_changes:
@@ -721,7 +758,7 @@ class ReviewScreen(Inspection[Review]):
                     time.time(),
                     expanded=False,
                     guidance=guidance,
-                    subject=self.subject if build else "",
+                    subject=f"{self.subject}   {self.build_detail}".rstrip() if build else "",
                 ),
                 STATUS[result.state],
                 tone,

@@ -90,6 +90,17 @@ Screen:nocolor ActionBar.-frame ActionButton.-recommended:focus,
 ReleasePicker:nocolor #picker-choose:focus, Editor:nocolor .entry Input:focus {
     text-style: bold reverse;
 }
+ReviewScreen.-decision ActionBar.-frame ActionButton.-recommended { text-style: bold; }
+ReviewScreen.-decision ActionBar.-frame ActionButton.-recommended:focus {
+    background: $primary; color: $launcher-on-focus;
+}
+ReviewScreen.-decision ActionBar.-frame #review-build:focus {
+    background: $accent; color: $launcher-on-primary;
+}
+ReviewScreen.-decision:nocolor ActionBar.-frame ActionButton:focus,
+ReviewScreen.-decision:nocolor ActionBar.-frame ActionButton.-recommended:focus {
+    text-style: bold reverse;
+}
 ActionButton:disabled { opacity: 1; color: $launcher-muted; text-style: italic; }
 Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; background: $background; }
 .dialog { width: 90%; max-width: 90; height: 80%; padding: 0 1; background: $panel; }
@@ -125,7 +136,7 @@ ReviewScreen BuildDecision.-notice { margin-top: 0; }
 ReviewScreen .build-panel { height: auto; min-height: 7; padding: 1 2 0 2; background: $panel; }
 ReviewScreen #build-effects-panel { margin-bottom: 1; }
 ReviewScreen .build-caption { color: $secondary; text-style: bold; margin-bottom: 1; }
-ReviewScreen #build-recheck { padding-left: 11; }
+ReviewScreen #build-recheck { padding-left: 15; }
 ReviewScreen #build-notes { padding-left: 2; }
 ReviewScreen.-wide #build-panels { layout: horizontal; margin-right: 1; }
 ReviewScreen.-wide .build-panel { width: 1fr; min-height: 9; }
@@ -133,5 +144,12 @@ ReviewScreen.-wide #build-effects-panel { margin: 0 3 0 0; }
 ReviewScreen.-wide .build-cost { margin-top: 1; }
 ReviewScreen.-wide #build-notes { margin-top: 1; }
 ReviewScreen.-decision VerticalScroll { width: 100%; }
+ReviewScreen.-inputs ActionButton { text-style: none; }
+ReviewScreen.-inputs ActionButton:focus { text-style: bold; }
+ReviewScreen.-inputs VerticalScroll {
+    max-height: 13; background: $panel; scrollbar-size-vertical: 1;
+}
+ReviewScreen.-inputs.-wide VerticalScroll { max-height: 21; }
+ReviewScreen.-inputs #review-details { height: auto; padding: 1 1 1 2; }
 ReviewScreen.-compact BuildDecision.-notice .build-panel { min-height: 0; padding-top: 0; }
 ReviewScreen.-compact BuildDecision.-notice .build-caption { margin-bottom: 0; }

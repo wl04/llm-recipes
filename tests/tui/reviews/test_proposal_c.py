@@ -90,7 +90,7 @@ def review_gaps(svg: str, columns: int) -> list[str]:
     information = {
         "peak disk estimate": ("disk peak", "peak disk"),
         "available space": ("disk free", "gib free"),
-        "download estimate": ("download:", "transfer:"),
+        "download estimate": ("download:", "download size"),
         "Docker access at review": ("allowed at review", "allowed now"),
         "Docker access can change": ("rechecked at execution", "can expire"),
     }
@@ -225,15 +225,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
     async def exercise() -> None:
         artifacts = tmp_path / f"{size[0]}x{size[1]}-{mode}"
         artifacts.mkdir()
-        references = (*FIXTURES, "B03")
         (artifacts / "manifest.json").write_text(
             json.dumps(
                 {
                     "design_revision": REVISION,
                     "supplemental": {"X04N": "proposed storage reference"},
-                    "frames": {key: f"C-{key}-{size[0]}" for key in references},
+                    "frames": {key: f"C-{key}-{size[0]}" for key in FIXTURES},
                     "alternate_focus": {"B02-focused.svg": "B02 after Tab from Back"},
-                    "fixtures": {**FIXTURES, "B03": "B02 read-only Details"},
+                    "fixtures": FIXTURES,
                     "terminal": size,
                     "mode": mode,
                 },
@@ -293,27 +292,101 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             else:
                 await pilot.press("enter")
             await wait_until(
-                pilot, lambda: "Pinned base download required" in rendered(app), "uncached plan"
+                pilot, lambda: "Pinned base required" in rendered(app), "uncached plan"
             )
             await pilot.press("shift+tab", *"rad", "tab")
             await wait_until(
                 pilot,
                 lambda: (
                     app.screen.query_one(OptionList).option_count == 1
-                    and "Pinned base download required" in rendered(app)
+                    and "Pinned base required" in rendered(app)
                 ),
                 "filtered Radiance plan",
             )
             picker = capture("B01")
             picker_text = screen_text(picker)
-            assert "Release and availability" in picker_text
-            assert "Review build" in picker_text
+            for label in (
+                "Packaged runtimes",
+                "1 match",
+                "Releases",
+                "Build locally",
+                "daemon-a",
+                "Pinned base required",
+                "No model required. No profiles use this release.",
+                "Esc Back",
+                "Enter Review build",
+            ):
+                assert label in picker_text
+            extras = ("Transfer:", "Peak disk:", "Disk peak", "Images recorded:", "Download size")
+            for detail in extras:
+                assert detail not in picker_text
+            caption_cell(picker, "rad", app.screen.query_one("#release-filter").region)
+            assert app.focused is app.screen.query_one(OptionList)
+            for selector in ("#picker-back", "#picker-choose"):
+                button = app.screen.query_one(selector)
+                assert button.region.y == size[1] - 1
+                assert app.screen.get_widget_at(*button.region.offset)[0] is button
+            action = app.screen.query_one("#picker-choose")
+            cell = caption_cell(picker, "Review build", action.region)
+            action_style = app.screen.get_style_at(*cell)
+            assert action_style.bold
+            assert not action_style.underline
+            assert not action_style.reverse
             choices = app.screen.query_one(OptionList).region
+            first_x, first_y = caption_cell(picker, "Radiance", choices)
+            assert first_x == choices.x + 2
+            assert caption_cell(picker, "Available", choices) == (choices.right - 11, first_y)
+            assert action.region.right <= app.screen.query_one("#picker-back").region.x
             preview = app.screen.query_one("#release-preview").region
+            picker_colors = reference_palette(mode) if mode != "mono" else None
+            if picker_colors:
+                back_region = app.screen.query_one("#picker-back").region
+                esc = app.screen.get_style_at(*caption_cell(picker, "Esc", back_region))
+                assert esc.bold
+                assert esc.color
+                assert esc.color.get_truecolor().hex == picker_colors["key"]
+            for index, (name, value) in enumerate(
+                (("Docker", "daemon-a"), ("Inputs", "Verified package"), ("Network", "Pinned base"))
+            ):
+                line = preview.y + 3 + index * 2
+                assert caption_cell(picker, name, preview) == (preview.x + 2, line)
+                assert caption_cell(picker, value, preview) == (preview.x + 17, line)
+                if picker_colors:
+                    ink = app.screen.get_style_at(preview.x + 2, line).color
+                    assert ink
+                    assert ink.get_truecolor().hex == picker_colors["quiet"]
+            cell = caption_cell(picker, "Verified package", preview)
+            verified = app.screen.get_style_at(*cell)
+            assert verified.bold
+            if picker_colors:
+                assert verified.color
+                assert verified.color.get_truecolor().hex == picker_colors["good"]
             if size[0] >= 120:
                 assert choices.right <= preview.x
             else:
                 assert choices.bottom <= preview.y
+            if size[0] == 80:
+                if mode == "mono":
+                    await pilot.press("tab")
+                    assert app.focused is app.screen.query_one("#picker-back")
+                    back = measure(
+                        app.screen,
+                        painted_runs(app.export_screenshot()),
+                        reference_palette("dark"),
+                        mono=True,
+                    )
+                    assert back["roles"]["primary"][0][3].strip() == "Review build"
+                    assert back["roles"]["focus"][0][3].strip() == "Esc Back"
+                    await pilot.press("shift+tab")
+                await pilot.press("shift+tab", "z", "tab")
+                assert "No matching releases" in rendered(app)
+                assert app.focused is app.screen.query_one(OptionList)
+                assert action.disabled
+                search = app.screen.query_one("#release-search").region
+                cue = caption_cell(app.export_screenshot(), "Releases", search)
+                assert app.screen.get_style_at(*cue).reverse
+                await pilot.press("shift+tab", "backspace", "tab")
+                await wait_until(pilot, lambda: not action.disabled, "filtered release restored")
             await pilot.press("enter")
             await wait_until(pilot, lambda: "Approve build" in rendered(app), "build review")
             review = app.screen
@@ -331,21 +404,46 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert app.no_color == (mode == "mono")
             summary = capture("B02")
             initial = check_bar(app, snapshot=summary)
-            assert release.runtime.release in initial
+            costs = review.query_one("#build-costs-panel").region
+            for index, (name, value) in enumerate(
+                (
+                    ("Disk peak", "~160 GiB  ·  Disk free: unknown"),
+                    ("Download", "Size unknown  ·  network required"),
+                    ("Docker", "Allowed now · can expire"),
+                )
+            ):
+                line = costs.y + 3 + index * (2 if size[0] >= 120 else 1)
+                assert caption_cell(summary, name, costs) == (costs.x + 2, line)
+                assert caption_cell(summary, value, costs) == (costs.x + 17, line)
+                if picker_colors:
+                    ink = review.get_style_at(costs.x + 2, line).color
+                    assert ink
+                    assert ink.get_truecolor().hex == picker_colors["quiet"]
+            allowed = review.get_style_at(*caption_cell(summary, "Allowed now", costs))
+            assert allowed.bold
+            if picker_colors:
+                assert allowed.color
+                assert allowed.color.get_truecolor().hex == picker_colors["good"]
+            assert "Disk free: unknown" in initial
+            assert "Direct · rechecked at execution" in initial
+            assert "Build Radiance  v2.10.1" in initial
+            assert "linux/amd64 · gfx1201" in initial
             assert "daemon-a" in initial
-            assert "Estimates can differ from actual usage" in initial
+            assert "Disk use may be higher. No model will start or run tests." in initial
+            assert "Enter Approve" not in initial
             assert "Warning: For an installed runtime" not in initial
             assert "Approve build" in initial
             assert "Esc Back" in initial
 
             gaps = review_gaps(summary, size[0])
             if mode == "mono":
-                if "> Esc Back" not in initial:
-                    gaps.append("B02: safe exit focus is not marked without color")
+                back_button = review.query_one("#review-back")
+                point = caption_cell(summary, "Esc", back_button.region)
+                assert review.get_style_at(*point).reverse
                 cell = caption_cell(summary, "Approve", approve.content_region)
                 style = review.get_style_at(*cell)
-                if not (style.underline or style.reverse):
-                    gaps.append("B02: primary action lacks a non-color emphasis cue")
+                assert style.bold
+                assert not style.reverse
             else:
                 colors = review_palette(review, mode, summary)
                 (artifacts / "B02-palette.json").write_text(
@@ -361,15 +459,30 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             # The gallery shows approval after navigation, not the initial safe focus.
             await pilot.press("tab")
             assert app.focused is approve
-            capture("B02-focused")
+            focused = capture("B02-focused")
+            footer = screen_text(focused).strip().splitlines()[-1]
+            assert "Enter Approve build" in footer
+            assert "only" not in footer
+            assert ">" not in footer
+            if picker_colors:
+                for key in ("Esc", "s", "Ctrl+O", "?"):
+                    region = (
+                        review.query_one("#review-expand").region
+                        if key == "s"
+                        else review.bar.region
+                    )
+                    point = caption_cell(focused, key, region)
+                    key_style = review.get_style_at(*point)
+                    assert key_style.bold
+                    assert key_style.color
+                    assert key_style.color.get_truecolor().hex == picker_colors["key"]
             await pilot.press("shift+tab")
             assert app.focused is review.query_one("#review-back")
+            assert "Enter Approve" not in rendered(app)
             await pilot.press("s")
             assert app.screen is review
             assert detail_panel.display
-            await pilot.press("enter")
-            if approve.display:
-                await pilot.click(approve)
+            assert app.focused is review.query_one("#review-expand")
             assert app.screen is review
             assert review.receipt is None
             assert not backend.jobs.recent()
@@ -378,12 +491,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             details = capture("B03")
             detail_text = screen_text(details)
             assert "s Hide details" in detail_text
-            assert "Docker: daemon-a / linux/amd64" in detail_text
-            assert "Build context: verified package; path resolved by the worker" in detail_text
+            assert "Technical details  ·  build inputs" in detail_text
+            assert "Read only. Return to the review to approve." in detail_text
+            assert "Docker    daemon-a · linux/amd64" in detail_text
+            assert "Context   Verified package · worker resolves path and labels" in detail_text
             flags = "--quiet --pull=false --platform=linux/amd64 --network=none"
-            assert f"Build flags:\n{flags}" in detail_text
+            assert f"Flags     {flags}" in detail_text
             assert flags not in initial
-            assert "Build labels: resolved by the worker" in detail_text
+            assert "Download  unknown" in detail_text
             assert "171798694583 B" in detail_text
             region = app.screen.find_widget(detail_panel).visible_region
             evidence = visible_evidence(details, region)
@@ -393,6 +508,13 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 gaps.append("B03: the exact bundle digest is not visible in Details")
             if base_digest not in evidence:
                 gaps.append("B03: the exact pinned-base digest is not visible in Details")
+            await pilot.press("shift+tab", "shift+tab")
+            assert app.focused is review.viewport
+            await pilot.press("enter", "pagedown")
+            assert review.viewport.scroll_y > 0
+            assert not approve.display
+            assert review.receipt is None
+            assert not backend.jobs.recent()
             await pilot.press("escape")
             assert app.screen is review
             assert not detail_panel.display
@@ -400,6 +522,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert await pilot.click("#review-expand")
             assert detail_panel.display
             assert not approve.display
+            assert review.viewport.scroll_y == 0
+            assert release.runtime.bundle in rendered(app)
             assert await pilot.click("#review-back")
             assert not detail_panel.display
             await pilot.press("escape", "escape")
@@ -471,7 +595,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Initialize" in screen_text(capture("X04N", chooser))
         print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
         deck = load_screens(DESIGN / "screens.toml")
-        for key in ("B00", "W01", "B02"):
+        for key in ("B00", "W01", "B01", "B02", "B03"):
             name = "B02-focused" if key == "B02" else key
             painted = json.loads((artifacts / f"{name}.json").read_text())
             expected = contract(render(deck[key], *size))
@@ -482,14 +606,19 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 wide = size[0] >= 120
                 expected["panels"].append((x, top, width, 6 if wide else 4))
                 expected["roles"]["caption"].append((x + 2, top + int(wide), 11, "This device"))
-            # The store has no display alias; approval names the full execution target.
-            title = {
-                "W01": "Library",
-                "B02": "Build radiance / v2.10.1 / linux/amd64 / gfx1201",
-            }.get(key)
-            if title:
+            if key == "B01":
+                # One real match occupies the first row.
+                roles = expected["roles"]
+                x, y, width, _ = roles["badge"][0]
+                roles["badge"] = [(x, y, width, "1 match")]
+                x, y, width, _ = roles["focus"][0]
+                roles["focus"] = [(x, y - 2, width, "Radiance v2.10.1 Available")]
+                x, y, width, _ = roles["caption"][0]
+                roles["caption"][0] = (x, y, width, "Releases   Filter:")
+            if key == "W01":
+                # The store has no display alias.
                 x, y, width, _ = expected["roles"]["title"][0]
-                expected["roles"]["title"] = [(x, y, width, title)]
+                expected["roles"]["title"] = [(x, y, width, "Library")]
             differences = compare(expected, painted, mono=mode == "mono")
             for role, message in differences.items():
                 gaps.append(f"{key} {role}: {message}")
