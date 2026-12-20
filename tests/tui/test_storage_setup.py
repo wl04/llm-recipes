@@ -86,6 +86,7 @@ def test_tui_initializes_once_and_opens_profiles_with_selected_storage(
                 assert await pilot.click(field)
                 assert ui.focused is field
                 field.value = str(selected)
+                await pilot.press("end")
                 await pilot.pause()
                 await ui.workers.wait_for_complete()
                 await pilot.pause()
@@ -122,6 +123,9 @@ def test_storage_shows_preview_and_focuses_path_at_breakpoints(
             field = _check_storage_preview(ui, proposed)
             assert ui.focused is field
             assert field.region.height == 1
+            assert field.selected_text == ""
+            await pilot.press("end", "shift+left")
+            assert field.selected_text == "I"
             assert ui.query_one("#storage-initialize").display
             directory = ui.query_one("#storage-directory").region
             preview = ui.query_one("#storage-preview").region

@@ -124,7 +124,9 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
                 with Vertical(id="storage-directory", classes="storage-panel"):
                     yield Static("Data directory", classes="setup-heading")
                     self.field = Input(
-                        value=self.proposed, placeholder="Absolute path to an empty directory"
+                        value=self.proposed,
+                        placeholder="Absolute path to an empty directory",
+                        select_on_focus=False,
                     )
                     yield self.field
                     yield Static("Use a new or empty directory.", classes="setup-note")
