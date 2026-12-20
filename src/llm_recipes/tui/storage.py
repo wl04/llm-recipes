@@ -65,7 +65,10 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
         #storage .storage-panel Static { padding: 0 2; }
         #storage.-wide .setup-note { margin-top: 1; }
         #storage Input { height: 1; border: none; padding: 0 2; background: $launcher-bar; }
-        #storage Input:focus { background: $primary; color: $launcher-on-focus; text-style: bold; }
+        #storage Input:focus {
+            background: $primary; background-tint: transparent;
+            color: $launcher-on-focus; text-style: bold;
+        }
         #storage Input:focus > .input--selection {
             background: $launcher-on-focus; color: $primary;
         }
@@ -124,7 +127,9 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
                 with Vertical(id="storage-directory", classes="storage-panel"):
                     yield Static("Data directory", classes="setup-heading")
                     self.field = Input(
-                        value=self.proposed, placeholder="Absolute path to an empty directory"
+                        value=self.proposed,
+                        placeholder="Absolute path to an empty directory",
+                        select_on_focus=False,
                     )
                     yield self.field
                     yield Static("Use a new or empty directory.", classes="setup-note")

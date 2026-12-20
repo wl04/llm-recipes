@@ -17,6 +17,8 @@ FIXTURES = {
     "B07": "Radiance pinned pull held at the CPU boundary. Worker outside the launcher session.",
     "B08": "Same receipt after the worker finishes on daemon-a. Back retains focus.",
     "X12C": "Clean Quit from Profiles. No edits or unfinished jobs.",
+    "X12": "Quit with an import of /lab/Atlas Desk.gguf running in the fixture store. No edits.",
+    "X13": "Unsaved profile name and the same running job. Stay restores the editor.",
     "X04N": "New path /lab/models, simulated ext4 with 256 GiB available. No filesystem writes.",
 }
 

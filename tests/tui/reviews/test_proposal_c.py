@@ -4,15 +4,16 @@ import asyncio
 import json
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
 from rich.cells import cell_len
 from textual.geometry import Region
-from textual.widgets import OptionList
+from textual.widgets import Input, OptionList
 
-from llm_recipes.application.contracts import Row, StorageLocation
+from llm_recipes.application.contracts import Row, Snapshot, StorageLocation, Workspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar
@@ -23,6 +24,7 @@ from scripts.ui_preview.contract import contract
 from scripts.ui_preview.layout import render
 from scripts.ui_preview.review import DESIGN
 from tests.instances.external import External, Hardware
+from tests.instances.test_prepare import selected as saved_profile
 from tests.tui.navigation import focus_control
 from tests.tui.profiles.test_editor import ui
 from tests.tui.reviews.test_build_progress import running_build
@@ -533,13 +535,16 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert app.screen is app.screen_stack[0]
 
             await pilot.press("ctrl+q")
-            await wait_until(pilot, lambda: "Quit launcher" in rendered(app), "clean Quit")
+            await wait_until(pilot, lambda: "No active jobs" in rendered(app), "clean Quit")
             quit_view = check_bar(app, snapshot=capture("X12C"))
             assert "No unsaved changes" in quit_view
-            assert "No unfinished jobs" in quit_view
-            assert "Running services are not stopped" in quit_view
+            assert "No unfinished jobs" not in quit_view
+            assert "Running services are not stopped by Quit." in quit_view
+            assert f"Stay to return to {app.table.scope.value.title()}." in quit_view
             assert "Esc Stay" in quit_view
             assert app.focused is app.screen.query_one("#quit-back")
+            assert "No active jobs" in quit_view
+            assert app.focused.region.bottom == size[1]
             stay = app.focused.region
             point = caption_cell(app.export_screenshot(), "Esc", stay)
             focus_style = app.screen.get_style_at(*point)
@@ -549,14 +554,29 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await pilot.press("escape")
             assert app.screen is app.screen_stack[0]
 
-        catalog = Catalog()
-        editor = backend.editor()
+        class ProfileCatalog(Catalog):
+            def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+                if scope == Workspace.JOBS:
+                    job = Row("job-814", "2", "models.import", "running", "/lab/Atlas Desk.gguf")
+                    return Snapshot(scope, self.store, "2", 0, (job,))
+                return super().observe(scope, subject)
+
+        catalog = ProfileCatalog()
+        profile_root = tmp_path / "profiles"
+        profile_root.mkdir()
+        for kind in ("STATE", "CACHE", "CONFIG", "DATA"):
+            monkeypatch.setenv(f"XDG_{kind}_HOME", str(profile_root / kind.lower()))
+        profile_backend, original = saved_profile(profile_root, External())
+        desk = profile_backend.profiles().edit(
+            original.id, original.revision, replace(original.draft, name="Desk")
+        )
+        editor = profile_backend.editor()
         catalog.store = editor.materials.models.store
         catalog.rows = (
             Row(
-                "a",
-                "1",
-                "Desk",
+                desk.id,
+                str(desk.revision),
+                desk.draft.name,
                 "Prepared",
                 "Atlas Desk · Q6_K / Strata v0.2.33",
                 (("service", "127.0.0.1:8080 / desk"), ("verification", "No launch evidence")),
@@ -566,16 +586,33 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
         )
         profiles = LauncherApp(
             catalog,
-            operations=backend.operations(spawn=lambda *_: None),
+            operations=profile_backend.operations(spawn=lambda *_: None),
             profiles=editor,
-            runtimes=backend.runtimes(),
-            instances=backend.instances(),
+            runtimes=profile_backend.runtimes(),
+            instances=profile_backend.instances(),
         )
         profiles.theme = app.theme
         async with profiles.run_test(size=size) as pilot:
             await wait_until(
                 pilot, lambda: "Needs an image" in rendered(profiles), "saved profiles"
             )
+            await pilot.press("ctrl+q")
+            await wait_until(pilot, lambda: "job-814" in rendered(profiles), "detached job")
+            job_svg = capture("X12", profiles)
+            pending = check_bar(profiles, snapshot=job_svg)
+            assert "The import will keep running" in pending
+            assert f"Reopen Jobs in {catalog.store} to check progress." in pending
+            panel = profiles.screen.query_one("#quit-effects").region
+            job_x, job_y = caption_cell(job_svg, "job-814", panel)
+            assert caption_cell(job_svg, "Job", panel) == (panel.x + 2, job_y)
+            assert caption_cell(job_svg, "Operation", panel) == (panel.x + 2, job_y + 2)
+            assert caption_cell(job_svg, "Import /lab/Atlas Desk.gguf", panel) == (job_x, job_y + 2)
+            assert caption_cell(job_svg, "No unsaved changes.", panel)[1] == job_y + 4
+            assert profiles.focused is profiles.screen.query_one("#quit-back")
+            assert "1 running job" in pending
+            assert profiles.focused.region.bottom == size[1]
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Needs an image" in rendered(profiles), "return")
             svg = capture("W01", profiles)
             assert "Needs an image" in check_bar(profiles, snapshot=svg)
             facts = " ".join(screen_text(svg).split())
@@ -612,6 +649,49 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "> g Review start" not in focused_bar
             assert await click_action(pilot, "#shell-new")
             await wait_until(pilot, lambda: profiles.screen.id == "editor", "new profile from More")
+            await wait_until(pilot, lambda: not profiles.screen.query_one(Input).disabled, "draft")
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Needs an image" in rendered(profiles), "return")
+            await pilot.press("u")
+            await wait_until(
+                pilot,
+                lambda: (
+                    profiles.screen.id == "editor"
+                    and profiles.screen.query_one("#profile-name", Input).value == "Desk"
+                ),
+                "edit Desk",
+            )
+            field = profiles.screen.query_one("#profile-name", Input)
+            field.focus()
+            await pilot.press("end", "x", "ctrl+q")
+            await wait_until(pilot, lambda: "job-814" in rendered(profiles), "edits and job")
+            combined_svg = capture("X13", profiles)
+            combined = check_bar(profiles, snapshot=combined_svg)
+            facts = " ".join(combined.split())
+            assert "Desk · Unsaved profile settings" in facts
+            assert "The saved profile stays unchanged." in combined
+            assert "Work will continue" in combined
+            assert "Import /lab/Atlas Desk.gguf · job-814" in facts
+            assert "Stay to review the edits. Quitting will not cancel the job." in combined
+            assert "Quit and discard" in combined
+            assert profiles.focused is profiles.screen.query_one("#quit-back")
+            assert profiles.focused.region.bottom == size[1]
+            edits = profiles.screen.query_one("#quit-effects").region
+            work = profiles.screen.query_one("#quit-work").region
+            warning = caption_cell(combined_svg, "Edits will be lost", edits)
+            if mode != "mono":
+                ink = profiles.screen.get_style_at(*warning).color
+                assert ink
+                assert ink.get_truecolor().hex == reference_palette(mode)["warn"]
+            guidance = visible_evidence(combined_svg, work).replace(" ", "")
+            assert f"ReopenJobsin{catalog.store}forprogress." in guidance
+            if size[0] == 80:
+                assert edits.bottom + 1 == work.y
+            else:
+                assert edits.right + 3 == work.x
+            await pilot.press("escape")
+            assert profiles.focused is field
+            assert field.value == "Deskx"
 
         path = Path("/lab/models")
         location = StorageLocation(path, 256 * 1024**3, "ext4", path.parent, 1, 2)
@@ -630,6 +710,13 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Ctrl+P Help" in storage
             assert "F2 Edit path" not in storage
             assert chooser.field.region.height == 1
+            path_row = chooser.field.region
+            path_style = chooser.screen.get_style_at(path_row.x + 2, path_row.y)
+            if mode == "mono":
+                assert path_style.reverse
+            else:
+                assert path_style.bgcolor
+                assert path_style.bgcolor.get_truecolor().hex == reference_palette(mode)["focus"]
             assert chooser.bar.region.bottom == size[1]
         for kind in ("STATE", "CACHE", "CONFIG", "DATA"):
             monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path / "progress" / kind.lower()))

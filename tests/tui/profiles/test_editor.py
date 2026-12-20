@@ -1,13 +1,15 @@
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 from textual.pilot import Pilot
 from textual.widgets import Input, Static
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import Row, Snapshot, Workspace
+from llm_recipes.application.contracts import GPU, Row, Snapshot, Workspace
+from llm_recipes.application.profiles import Draft, Profile, Profiles
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import DEVICE, External, Hardware
@@ -15,7 +17,7 @@ from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
-from tests.tui.waits import wait_for_profile
+from tests.tui.waits import wait_for_profile, wait_until
 
 
 def ui(backend: Launcher) -> LauncherApp:
@@ -88,7 +90,7 @@ def test_quit_lists_the_runtime_draft_alongside_the_parent_profile_edits(tmp_pat
             await settle(pilot)
 
             screen = check_bar(app)
-            assert "Unsaved profile edits" in screen
+            assert "Unsaved profile settings" in screen
             assert "Unsaved bundle edits" in screen
             assert field.value not in screen
             await pilot.press("escape")
@@ -110,6 +112,7 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
     backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
     backend.store.initialize()
     observe = Launcher.observe
+    source = "/lab/models/large/variants/atlas/desk/quantized/gguf/Atlas Desk.gguf"
 
     def observe_with_detached_job(
         launcher: Launcher, scope: Workspace, subject: str = ""
@@ -117,7 +120,7 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
         snapshot = observe(launcher, scope, subject)
         if scope != Workspace.JOBS:
             return snapshot
-        job = Row("job-814", "2", "Copy Atlas Desk", "running")
+        job = Row("job-814", "2", "models.import", "running", source)
         return replace(snapshot, rows=(job,))
 
     monkeypatch.setattr(Launcher, "observe", observe_with_detached_job)
@@ -138,9 +141,13 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
                 await settle(pilot)
 
                 text = check_bar(app)
-                assert "Unsaved profile edits" in text
-                assert "Detached jobs continue" in text
-                assert "Copy Atlas Desk" in text
+                assert "Unsaved profile settings" in text
+                assert "This new profile will not be saved." in text
+                assert ("Detached jobs continue" if compact else "Work will continue") in text
+                assert "Import" in text
+                assert "/lab/models" in text
+                assert "Desk.gguf" in text, text
+                assert "job-814" in text
                 assert "Quit and discard" in text
                 assert ("Esc Back" if compact else "Esc Stay") in text
                 assert app.focused is app.screen.query_one("#quit-back")
@@ -300,6 +307,75 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
     asyncio.run(exercise())
     assert backend.jobs.recent() == jobs
     assert not run.effects
+
+
+def test_quit_blocks_exit_when_resize_covers_a_pending_profile_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    app = ui(backend)
+    started, release = Event(), Event()
+    edit = Profiles.edit
+
+    def delayed_edit(
+        service: Profiles, key: str, revision: int, draft: Draft, *, expected_hardware: GPU | None
+    ) -> Profile:
+        started.set()
+        assert release.wait(10)
+        return edit(service, key, revision, draft, expected_hardware=expected_hardware)
+
+    monkeypatch.setattr(Profiles, "edit", delayed_edit)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            app.screen.query_one("#profile-name", Input).value = "Renamed"
+            await pilot.pause()
+            await wait_until(pilot, lambda: "Eligible:" in rendered(app), "save enabled")
+            try:
+                await pilot.press("ctrl+s")
+                assert await asyncio.to_thread(started.wait, 2), rendered(app)
+
+                await pilot.resize_terminal(79, 24)
+                await pilot.press("ctrl+q")
+
+                assert "profile save" in rendered(app)
+                assert "stays unchanged" not in rendered(app)
+                assert not app.screen.query_one("#quit-confirm").display
+            finally:
+                release.set()
+            await settle(pilot)
+            assert not app.screen.query_one("#quit-confirm").display
+            await pilot.press("escape")
+            await pilot.resize_terminal(80, 24)
+            await settle(pilot)
+            assert backend.profiles().get(profile.id).draft.name == "Renamed"
+
+    asyncio.run(exercise())
+
+
+def test_quit_identifies_saved_profile_when_draft_name_changes(tmp_path: Path) -> None:
+    backend, profile = selected(tmp_path, External())
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            app.screen.query_one("#profile-name", Input).value = "Renamed draft"
+
+            await pilot.press("ctrl+q")
+            await settle(pilot)
+
+            text = " ".join(check_bar(app).split())
+            assert f"{profile.draft.name} · Unsaved profile settings" in text
+            assert "The saved profile stays unchanged." in text
+            assert "Quit and discard" in text
+
+    asyncio.run(exercise())
 
 
 def test_editor_keeps_unsaved_input_when_another_client_updates_profile(tmp_path: Path) -> None:

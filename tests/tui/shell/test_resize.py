@@ -64,6 +64,25 @@ def test_quit_withholds_confirmation_when_all_effects_do_not_fit() -> None:
     asyncio.run(run())
 
 
+def test_quit_withholds_confirmation_when_job_exceeds_the_full_frame() -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        catalog.rows = (Row("job1", "1", "界" * 600, "running"),)
+        app = LauncherApp(catalog)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+
+            await pilot.press("ctrl+q")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Resize to quit safely" in check_bar(app)
+            assert not app.screen.query_one("#quit-confirm").display
+            assert app.focused is app.screen.query_one("#quit-back")
+
+    asyncio.run(run())
+
+
 def test_guard_prioritizes_resize_instructions_when_only_one_line_fits() -> None:
     async def run() -> None:
         app = LauncherApp(Catalog())

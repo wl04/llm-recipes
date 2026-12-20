@@ -51,7 +51,7 @@ def report(source: Path, destination: Path, revision: str) -> int:
         for key in sorted(FIXTURES.keys() - {"X04N"})
         for width, height in SIZES.items()
     )
-    digest = "04e825931255bb76ee3880be80c0987cc48bf7cf4c7f3b390cba92d5cc458b03"
+    digest = "2e69ee613c3147c76f8e5e132ef04bb16496831bbe4cbf5a821abae2db48be5f"
     if sha256((css + baseline).encode()).hexdigest() != digest:
         raise ValueError(f"Reference markup or palette differs from {REVISION}")
     sections = []
