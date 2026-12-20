@@ -156,7 +156,7 @@ def row(feature: Feature, deck: dict[str, Sheet], source: str) -> str:
       <td><b class="gate">{"Partial" if feature.gate == "Hold" else "Illustrated"}</b>
         <div class="pins">{pins or "No design yet"}</div>{missing}
         <details><summary>Acceptance tests</summary>
-        <p>{escape(feature.proof)}</p><b>Test anchors</b><p>{links(feature.tests, "tests")}</p>
+        <p>{escape(feature.proof)}</p><b>Historical tests</b><p>{links(feature.tests, "tests")}</p>
         </details></td></tr>"""
 
 

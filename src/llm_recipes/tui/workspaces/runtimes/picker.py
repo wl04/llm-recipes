@@ -19,7 +19,7 @@ from llm_recipes.application.runtimes.acquisition import Strategy
 from llm_recipes.application.runtimes.workspace import Release, RuntimeWorkspace, Selection
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.bar import PointerButton
-from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import MenuOptions
@@ -97,6 +97,7 @@ class ReleasePicker(ResourcePicker):
         height: 1fr; border: none; padding: 0; background: $panel; background-tint: transparent;
     }
     ReleasePicker #release-list OptionList > .option-list--option { padding: 0 2; }
+    ReleasePicker #release-list OptionList > .option-list--separator { color: $panel; }
     ReleasePicker #release-preview { height: 9; padding: 1 2 0 2; }
     ReleasePicker #release-preview-title { margin-bottom: 1; }
     ReleasePicker #release-readiness { height: auto; max-height: 6; }
@@ -149,7 +150,9 @@ class ReleasePicker(ResourcePicker):
         self.releases: tuple[Release, ...] = ()
         self.matches: tuple[Release, ...] = ()
         self.field = Input(placeholder="Filter releases", compact=True, id="release-filter")
+        self.spaced_options = False
         self.readiness_target: Target | None = None
+        self.readiness_plan: BuildReadiness | None = None
         self.readiness = Static(id="release-readiness")
         self.banner = ScreenHeading()
         self.preview_title = Static("Release and availability", id="release-preview-title")
@@ -202,7 +205,11 @@ class ReleasePicker(ResourcePicker):
         self.content.set_class(wide, "-wide")
         top = 2 if wide else 1
         self.content.styles.margin = (top, margin + int(wide), 0, margin)
-        self.banner.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
+        self.banner.align_below_strip(columns)
+        with self.choices.prevent(OptionList.OptionHighlighted):
+            self.render_options(resizing=True)
+        if self.readiness_plan is not None:
+            self.readiness.update(self.readiness_rows(self.readiness_plan))
         self.actions.styles.padding = (0, margin)
         self.status.styles.padding = (0, margin + 1)
 
@@ -214,6 +221,7 @@ class ReleasePicker(ResourcePicker):
     def begin_read(self) -> None:
         self.pending = True
         self.readiness_target = None
+        self.readiness_plan = None
         self.preview_title.update("Release and availability")
         self.readiness.update("Checking runtime releases…")
         if self.focused is self.confirm:
@@ -274,24 +282,7 @@ class ReleasePicker(ResourcePicker):
         badge = "1 match" if count == 1 else f"{count} matches"
         self.banner.show_target("Packaged runtimes", badge)
         self.targets = [self.target(release) for release in self.matches]
-        self.release_options.pointer_press.cancel()
-        self.confirm.pointer_press.cancel()
-        self.choices.clear_options()
-        versions = Counter(
-            (release.runtime.family, release.runtime.release) for release in self.releases
-        )
-        for release in self.matches:
-            runtime = release.runtime
-            family = FAMILY_NAMES.get(runtime.family, runtime.family)
-            line = Table.grid(expand=True, padding=(0, 1))
-            line.add_column(ratio=1)
-            line.add_column(justify="right", no_wrap=True)
-            line.add_row(Text(plain(f"{family}  {runtime.release}")), Text(release.state))
-            duplicate = versions[runtime.family, runtime.release] > 1
-            prompt = Group(line, Text(plain(runtime.bundle))) if duplicate else line
-            self.choices.add_option(Option(prompt))
-        if not self.matches:
-            self.choices.add_option(Option(Text("No matching releases"), disabled=True))
+        self.render_options()
         self.choices.highlighted = next(
             (
                 index
@@ -304,6 +295,46 @@ class ReleasePicker(ResourcePicker):
             0 if self.matches and (filtering or self.selected is None) else None,
         )
         self.present_choice()
+
+    @staticmethod
+    def release_line(release: Release) -> Text:
+        runtime = release.runtime
+        family = FAMILY_NAMES.get(runtime.family, runtime.family)
+        return Text(plain(f"{family}  {runtime.release}"))
+
+    def render_options(self, *, resizing: bool = False) -> None:
+        versions = Counter(
+            (release.runtime.family, release.runtime.release) for release in self.releases
+        )
+        # The release list has six lines below the filter. Duplicate versions include a digest.
+        spaced = (
+            roomy_rows(self.app.size)
+            and 1 < len(self.matches) <= 3
+            and len(versions) == len(self.releases)
+            and all(self.release_line(r).cell_len + 1 + len(r.state) <= 50 for r in self.matches)
+        )
+        if resizing and spaced == self.spaced_options:
+            return
+        self.spaced_options = spaced
+        highlighted = self.choices.highlighted
+        self.release_options.pointer_press.cancel()
+        self.confirm.pointer_press.cancel()
+        self.choices.clear_options()
+        for index, release in enumerate(self.matches):
+            if spaced and index:
+                self.choices.add_option(None)
+            runtime = release.runtime
+            line = Table.grid(expand=True, padding=(0, 1))
+            line.add_column(ratio=1)
+            line.add_column(justify="right", no_wrap=True)
+            line.add_row(self.release_line(release), Text(release.state))
+            duplicate = versions[runtime.family, runtime.release] > 1
+            prompt = Group(line, Text(plain(runtime.bundle))) if duplicate else line
+            self.choices.add_option(Option(prompt))
+        if not self.matches:
+            self.choices.add_option(Option(Text("No matching releases"), disabled=True))
+        if resizing:
+            self.choices.highlighted = highlighted
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input is self.field:
@@ -341,7 +372,7 @@ class ReleasePicker(ResourcePicker):
         verified = plan.inputs.startswith("Verified ")
         blocked = plan.state == "Blocked"
         # The narrowest side-by-side panel has 50 content cells, including the label.
-        compact = blocked or len(plan.daemon) > 35
+        compact = not roomy_rows(self.app.size) or blocked or len(plan.daemon) > 35
         gap = "\n" if compact else "\n\n"
         rows = Text()
         rows.append(f"{'Docker':15}", muted)
@@ -361,6 +392,7 @@ class ReleasePicker(ResourcePicker):
         if not self.active or (target is not None and target == self.readiness_target):
             return
         self.readiness_target = target
+        self.readiness_plan = None
         self.preview_title.update("Release and availability")
         if not release:
             self.readiness.update(Text(""))
@@ -374,6 +406,7 @@ class ReleasePicker(ResourcePicker):
                     self.readiness.update(Text(f"Build readiness unavailable: {explain(result)}"))
                     return
                 plan = build_readiness(result)
+                self.readiness_plan = plan
                 self.preview_title.update(plan.strategy)
                 self.readiness.update(self.readiness_rows(plan))
 

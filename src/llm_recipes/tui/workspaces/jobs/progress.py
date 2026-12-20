@@ -6,7 +6,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Static
 
 from llm_recipes.application.contracts import Job, JobState
-from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.reviews.presentation import build_daemon
 
@@ -23,15 +23,7 @@ class BuildProgress(Vertical):
     DEFAULT_CSS = """
     BuildProgress { height: 1fr; }
     BuildProgress VerticalScroll { width: 100%; }
-    BuildProgress .panels { height: auto; }
-    BuildProgress .panel { height: auto; min-height: 7; padding: 1 2 0 2; background: $panel; }
-    BuildProgress .caption { margin-bottom: 1; color: $secondary; text-style: bold; }
     BuildProgress .progress-notice { color: $warning; padding: 0 2; height: auto; }
-    BuildProgress .session { margin-top: 1; min-height: 9; }
-    BuildProgress.-side .panels { layout: horizontal; margin-right: 1; }
-    BuildProgress.-side .panel { width: 1fr; min-height: 9; }
-    BuildProgress.-side .session { margin: 0 0 0 3; }
-    BuildProgress.-success .caption, BuildProgress.-success .badge { color: $success; }
     BuildProgress.-success .session { display: none; }
     """
 
@@ -55,15 +47,21 @@ class BuildProgress(Vertical):
     def reflow(self, columns: int) -> None:
         margin = frame_margin(columns)
         success = self.has_class("-success")
-        self.heading.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
+        self.heading.align_below_strip(columns)
         inset = max(margin, (columns - 94) // 2) if success else margin
         self.scroll.styles.padding = (2 if success or columns >= 120 else 1, inset, 0, inset)
         self.set_class(columns >= 120 and not success, "-side")
+        gap = int(roomy_rows(self.app.size))
+        padding = (gap, 0, gap, 0)
+        for widget in (self.steps, self.facts):
+            grid = widget.content
+            if isinstance(grid, Table) and grid.padding != padding:
+                grid.padding = padding
+                widget.update(grid)
 
     def show_job(self, job: Job, now: float, title: str, detail: str, *, local: bool) -> None:
         success = job.state == JobState.SUCCEEDED
         self.set_class(success, "-success")
-        self.reflow(self.app.size.width)
         self.heading.show_target(title, "Succeeded" if success else "Running", detail=detail)
         self.session.update("This session" if local else "Build steps")
         stage = "Build in progress"
@@ -109,4 +107,5 @@ class BuildProgress(Vertical):
         if note:
             facts.add_row(Text(note, "" if success else muted))
         self.facts.update(facts)
+        self.reflow(self.app.size.width)
         self.display = True

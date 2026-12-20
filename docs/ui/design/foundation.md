@@ -1,33 +1,39 @@
-# Shared launcher controls · Proposal C
+# Launcher UI patterns
 
-Open **Shared foundation** in the gallery. Use the four section buttons to jump between decisions, or the arrows to follow each example. A screen shared by several features appears once, under its first feature. **All screens** keeps the current size, theme and example. These are static designs for review, not production controls.
+Choose by user task. The [terminal contract](../../architecture/terminal.md) defines behavior. Use the [visual checks](visual-acceptance.md) to verify what the operator can see and do.
 
-## Five workspaces
+## Compose the screen
 
-- **W01 / W01A / L00.** Click a workspace tab, or focus the tab strip and use Left or Right. Arrows select in the list. Tab and Shift+Tab move focus in reading order. Enter acts on focus, not on the filled recommendation. When focus leaves a row, mark its identity **Selected**. A click on a row selects it; a labeled action opens its destination.
-- **W01F → W01Z.** Keep the filter with its workspace. Esc discards only the filter edit. Clearing and applying restores the prior selection if it still exists. Never act on a hidden row.
-- **W01R / W01E.** A missing target leaves no selection. A failed read keeps a visibly unverified snapshot, with target actions disabled. Ignore late reads for another view, store, target, draft or refresh. Never select a replacement by name or position.
-- **W02–W05, W04E, B00, X04.** Keep one workspace strip and one lower bar. An empty workspace can still have related resources. Offer setup only for verified empty storage. A failed store read offers recovery, not initialization.
+| Task | Reuse | Keep specific to the task |
+| --- | --- | --- |
+| Browse a workspace (W01, B00) | [InventoryTable and Target](../../../src/llm_recipes/tui/components/inventory.py), [summary](../../../src/llm_recipes/tui/components/summary.py) | Distinguish empty, filtered, missing and unverified. Never select a replacement by name or position. |
+| Choose a resource | [ResourcePicker](../../../src/llm_recipes/tui/components/picker.py) for an exact snapshot choice | A filtered release with a live preview (B01) needs its own picker. Selecting is not approval. |
+| Review a decision (B02, B03) | [ScreenHeading and WorkspaceStrip](../../../src/llm_recipes/tui/components/frame.py), [build decision](../../../src/llm_recipes/tui/reviews/view.py) | Keep target, effects, costs, access and first blocker visible before approval. Details are read-only. |
+| Follow a build (B07, B08) | [BuildProgress](../../../src/llm_recipes/tui/workspaces/jobs/progress.py) in Review and Jobs | Report measured progress only. Distinguish session ownership from job state. Completion can use one centered panel. |
+| Edit a path (X04N) | [StorageApp](../../../src/llm_recipes/tui/storage.py) field and preview | Only a demonstrably new store enters setup. A failed read (X04) requires recovery. |
+| Protect a decision (X10, X10Q, X14) | [ResizeGuard](../../../src/llm_recipes/tui/navigation/dialogs.py) and [QuitDialog](../../../src/llm_recipes/tui/navigation/quit.py) | Measure actual effects and controls. Never expose a hidden confirmation or stack duplicate decisions. |
 
-## Resize, refresh and exit
+## Frame and emphasis
 
-- **I03 → X10 → I03.** At 80×24 stack the list and detail. At 120×30 and 160×45 use two panes where useful. Keep the header and lower bar fixed; scroll the body. Reflow between sizes without losing focus, the selected ID, checked items, draft, caret or scroll position.
-- **X10 / X10Q.** Below 80 columns or 24 rows, one guard covers the view. Show the actual dimensions and which dimension to increase. If only one line fits, prioritize `Resize to 80×24`. Allow a separate quit decision only if its effects and controls fit and the terminal is at least 40×12. Revalidate on return. Never replay input or stack confirmations.
-- **P04 → X11.** Back protects just the changed draft. Keep editing restores the field. Discard returns to the origin without changing saved data.
-- **X12C / X12 / X13 / X14.** Quit is distinct from Back, Stop and Cancel. Name any lost edits and continuing work. If the job read fails, say that detached work may continue. Recheck on confirmation. An in-session worker blocks exit until it actually leaves, even after cancellation is requested.
+- Use `frame_margin` for the workspace and footer: 2 / 4 / 8 cells at 80 / 120 / 160 columns. Use one active workspace strip. `WorkspaceStrip` on a covered route conveys context only.
+- Keep the target and state together above borderless panels. Stack related panels at 80 columns. Where two columns help at 120 and 160, align the headings and leave a three-cell gutter. Scroll the body, not the actions. Preserve identity when values wrap.
+- Use [theme roles](../../../src/llm_recipes/tui/appearance.py) and [shared styles](../../../src/llm_recipes/tui/styles/shell.tcss). Use `panel` for grouped content, `secondary` for captions, `launcher-muted` for labels, `warning` for risks and `error` for failures. State the consequence in words. Never infer severity from color alone.
+- Distinguish selection, recommendation and focus. Use `launcher-selected` for selection, `accent` for the recommended action and `primary` for focus with their contrasting foregrounds. In monochrome, use explicit state text, bold recommendation and reverse focus. No active underline or `>` marker.
+- On storage entry, preserve the caret and manual selection. Disable automatic selection and focus tint. Inspect the painted field and selected text, not just the input rectangle.
 
-## Actions, More and Help
+## Vertical rhythm
 
-- **W01M / W01H.** Use one status line: blocker first, then progress, then the relevant outcome. Below it keep Back or Close, the primary action, frequent commands, More and Help in that order. Roots omit Back. Move lower-priority commands into More before clipping any label. Never activate an incomplete confirmation.
-- **I03 / I04 / X02.** While editing, printable keys enter text, including `?`. Ctrl+P opens read-only Help. Elsewhere `?` also works. Ctrl+O opens More. Closing either restores the exact initiating control. Covered actions cannot receive input.
-- **N00 / X01 / X01D.** More runs the same checked commands as their shortcuts. Make the entire labeled target clickable. Explain unavailable commands on focus and pointer inspection. Neither Enter nor a click can run one.
-- **B07 → X01 → X08 → X06 → X09.** Put each action in the bar or More, not both. In this build, More opens the cancellation decision with focus on Keep running. A request is not a result. Preserve completed effects and show only confirmed outcomes.
+Use `roomy_rows` for independent facts, steps and short lists. At **120 columns and 30 rows or more**, leave one empty row between items. Otherwise use consecutive rows, including at 160×24. Choose the column layout separately. Below 80×24, use the resize guard.
 
-## Review and progress
+- Leave one empty row after panel headings and between stacked panels. Align the first items in comparable panels. Keep wrapped lines and continuations together. Leave space below the last item when it fits.
+- Remove gaps before hiding content. Space saved profiles only if all rows fit. Keep long inventories, multi-line release identities, logs and dense technical output compact. Keep progress spacing stable as jobs update.
+- First-use actions have fixed menu separators. Short confirmations can retain gaps when consequences and controls fit. Measure the actual content before offering approval.
 
-- **B02 → B03 / B12 → B12A.** Show effects and costs before approval. Details are read-only. A material change expires the decision, even when the plan gets cheaper. Require fresh input for the revised target. Destructive decisions start on the safe exit.
-- **I05 → I05P → I06 → I07.** Submit once for the reviewed identity and revision. Suppress repeated keys and clicks. Do not offer View job until the matching receipt and detail exist. Keep focus on Back when a receipt arrives. Show measured bytes separately from steps. Use elapsed time and a named stage when totals are unknown, as in B07.
-- **I08 → I09 / I10.** Back restores the actual origin. Neither background progress nor completion moves focus to a new command. A lost reply leads to I12 and a check by store and submission ID, never a second submission. I13 requires a matching receipt.
-- **L01 / L01D / L10.** Check the saved revision and exact launch resources again at approval. A conflict blocks Start. Do not change the port, image or device to make a stale review pass.
+## Actions and return
 
-The [feature matrix](matrix.toml) defines screen references and acceptance checks. For states without a mockup, apply these patterns and test the working interaction. Ask before changing the scope, service contract or approval boundary.
+- Declare actions in the [registry](../../../src/llm_recipes/tui/navigation/registry.py). Use [ActionBar](../../../src/llm_recipes/tui/components/bar.py) for status, placement and overflow. Render enabled shortcut keys bold and colored, ordinary labels normal. Spell out Ctrl, Alt and Shift. Show Enter only for its actual target.
+- Click or focus a workspace tab and use Left/Right. Arrows select list rows. Tab follows reading order. Keep the selected identity visible after focus moves. Esc cancels a filter edit, not the underlying draft. Do not act on hidden rows.
+- Ctrl+O opens More. Execute the same checked action from its shortcut or full pointer target. Explain disabled actions on focus and pointer inspection. Ctrl+P opens read-only Help. Outside text entry, `?` also opens Help. Restore the initiating control on return.
+- Focus Back, Stay or Keep running initially. Preserve edits, caret, selection, checked items and scroll across overlays and resize. Ignore stale reads. Below 80×24 use one guard; prioritize `Resize to 80×24` when only one line fits. Below 40×12 or when effects do not fit, block confirmation. Revalidate on return without replaying input.
+- Back protects the current draft (X11). Quit describes all affected drafts and continuing or uncertain work. Recheck before exit. A launcher-owned worker blocks exit until it leaves. Quit never saves, stops or cancels. A cancellation request is not a confirmed outcome.
+- Require a fresh decision on material change, even a lower cost. Recheck the exact revision and launch resources. Never substitute a port, image or device. Keep receipt-bound actions unavailable until the matching evidence exists. A lost reply calls for a submission check, not a retry. Never move focus to a new action on completion.

@@ -80,6 +80,8 @@ def test_report_preserves_geometry_after_json_round_trip(tmp_path: Path) -> None
     html = (tmp_path / "result/index.html").read_text()
     assert html.count("data:image/svg+xml;base64,") == 108
     assert 'id="X04N-120-light"' in html
+    assert "Supplemental · proposed X04N" in html
+    assert "Proposal C · 901394a000f6" in html
     assert 'id="X12-80-dark"' in html
     assert 'id="X13-160-mono"' in html
     assert 'id="B03-80-dark"' in html

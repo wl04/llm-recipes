@@ -64,6 +64,14 @@ def caption_cell(svg: str, caption: str, region: Region) -> tuple[int, int]:
     raise AssertionError(f"{caption!r} is not painted in {region}")
 
 
+def assert_panel_rows(
+    svg: str, region: Region, heading: str, labels: tuple[str, ...], stride: int
+) -> None:
+    first = caption_cell(svg, heading, region)[1] + 2
+    actual = [caption_cell(svg, label, region)[1] for label in labels]
+    assert actual == [first + index * stride for index in range(len(labels))], heading
+
+
 def visible_evidence(svg: str, region: Region) -> str:
     return "".join(text.strip() for x, y, text in painted_runs(svg) if region.contains(x, y))
 
@@ -299,6 +307,30 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await wait_until(
                 pilot, lambda: "Pinned base required" in rendered(app), "uncached plan"
             )
+            if size == (120, 30) and mode == "dark":
+                releases = app.screen.query_one(OptionList)
+                await pilot.press("down")
+                for height, step in ((30, 2), (24, 1), (30, 2)):
+                    await pilot.resize_terminal(120, height)
+                    await wait_until(pilot, lambda: "Verified package" in rendered(app), "inputs")
+                    unfiltered = app.export_screenshot()
+                    assert_panel_rows(
+                        unfiltered,
+                        app.screen.query_one("#release-list").region,
+                        "Releases",
+                        ("Radiance", "Strata", "TabbyAPI"),
+                        step,
+                    )
+                    assert_panel_rows(
+                        unfiltered,
+                        app.screen.query_one("#release-preview").region,
+                        "Build locally",
+                        ("Docker", "Inputs", "Network"),
+                        step,
+                    )
+                    assert releases.highlighted == 1
+                    assert app.focused is releases
+                await pilot.press("up")
             await pilot.press("shift+tab", *"rad", "tab")
             await wait_until(
                 pilot,
@@ -353,7 +385,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             for index, (name, value) in enumerate(
                 (("Docker", "daemon-a"), ("Inputs", "Verified package"), ("Network", "Pinned base"))
             ):
-                line = preview.y + 3 + index * 2
+                line = preview.y + 3 + index * (1 if size == (80, 24) else 2)
                 assert caption_cell(picker, name, preview) == (preview.x + 2, line)
                 assert caption_cell(picker, value, preview) == (preview.x + 17, line)
                 if picker_colors:
@@ -407,6 +439,25 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             approve = review.query_one("#review-build")
             assert app.focused is review.query_one("#review-back")
             assert app.no_color == (mode == "mono")
+            if size == (160, 45) and mode == "dark":
+                await pilot.resize_terminal(160, 24)
+                compact = app.export_screenshot()
+                assert_panel_rows(
+                    compact,
+                    review.query_one("#build-effects-panel").region,
+                    "Changes on",
+                    ("Register the verified", "Download the missing", "Build and install"),
+                    1,
+                )
+                assert_panel_rows(
+                    compact,
+                    review.query_one("#build-costs-panel").region,
+                    "Cost and access",
+                    ("Disk peak", "Download", "Docker"),
+                    1,
+                )
+                assert review.viewport.max_scroll_y == 0
+                await pilot.resize_terminal(*size)
             summary = capture("B02")
             initial = check_bar(app, snapshot=summary)
             costs = review.query_one("#build-costs-panel").region
@@ -615,6 +666,41 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await wait_until(pilot, lambda: "Needs an image" in rendered(profiles), "return")
             svg = capture("W01", profiles)
             assert "Needs an image" in check_bar(profiles, snapshot=svg)
+            stride = 1 if size == (80, 24) else 2
+            assert_panel_rows(
+                svg,
+                profiles.query_one("#profiles .inventory").region,
+                "Saved profiles",
+                ("Desk", "Code"),
+                stride,
+            )
+            if stride == 2:
+                x, y = caption_cell(svg, "Desk", profiles.table.region)
+                focus = profiles.screen.get_style_at(x, y)
+                spacer = profiles.screen.get_style_at(x, y + 1)
+                assert not spacer.reverse
+                if mode != "mono":
+                    assert spacer.bgcolor != focus.bgcolor
+                    assert spacer.bgcolor == profiles.screen.get_style_at(x, y + 2).bgcolor
+            assert_panel_rows(
+                svg,
+                profiles.query_one("#profiles .summary").region,
+                "Desk",
+                ("Model", "Runtime", "Inference", "Port"),
+                stride,
+            )
+            if size == (120, 30) and mode == "dark":
+                await pilot.resize_terminal(160, 24)
+                narrow = profiles.export_screenshot()
+                assert_panel_rows(
+                    narrow,
+                    profiles.query_one("#profiles .summary").region,
+                    "Desk",
+                    ("Model", "Runtime", "Inference", "Port"),
+                    1,
+                )
+                assert caption_cell(narrow, "Saved profiles", profiles.screen.region) == (10, 6)
+                await pilot.resize_terminal(*size)
             facts = " ".join(screen_text(svg).split())
             assert "Model Atlas Desk · Q6_K" in facts
             assert "Runtime Strata v0.2.33" in facts
@@ -700,7 +786,25 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
         async with chooser.run_test(size=size) as pilot:
             await wait_until(pilot, lambda: chooser.selection == location, "new store preview")
             assert chooser.focused is chooser.field
-            storage = screen_text(capture("X04N", chooser))
+            storage_svg = capture("X04N", chooser)
+            storage = screen_text(storage_svg)
+            assert_panel_rows(
+                storage_svg,
+                chooser.screen.region,
+                "Storage preview",
+                ("Filesystem", "Available", "Measured at"),
+                stride,
+            )
+            if size == (120, 30) and mode == "dark":
+                await pilot.resize_terminal(120, 24)
+                assert_panel_rows(
+                    chooser.export_screenshot(),
+                    chooser.screen.region,
+                    "Storage preview",
+                    ("Filesystem", "Available", "Measured at"),
+                    1,
+                )
+                await pilot.resize_terminal(*size)
             assert storage.count("/lab/models") == 1
             assert "New location" in storage
             assert "Measuredat/lab" in "".join(storage.split())
@@ -724,16 +828,50 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             build, pilot, finish, task = progress
             back = build.screen.query_one("#review-back")
             assert build.focused is back
-            live = check_bar(build, snapshot=capture("B07", build))
+            live_svg = capture("B07", build)
+            live = check_bar(build, snapshot=live_svg)
+            assert_panel_rows(
+                live_svg,
+                build.screen.region,
+                "Build steps",
+                ("Register package", "Download base", "Build image"),
+                stride,
+            )
+            assert_panel_rows(
+                live_svg,
+                build.screen.region,
+                "Downloading the pinned base",
+                ("1 of 3 steps complete", "Transfer size unknown"),
+                stride,
+            )
             assert "Transfer size unknown" in live
             assert "1 of 3 steps complete" in live
             assert "Build steps" in live
             assert "View installation" not in live
+            if size == (120, 30) and mode == "dark":
+                for height, expected_stride in ((29, 1), (30, 2)):
+                    await pilot.resize_terminal(120, height)
+                    assert_panel_rows(
+                        build.export_screenshot(),
+                        build.screen.region,
+                        "Build steps",
+                        ("Register package", "Download base", "Build image"),
+                        expected_stride,
+                    )
+                    assert build.focused is back
             finish.set()
             await task
             await wait_until(pilot, lambda: "Succeeded" in rendered(build), "build receipt")
             assert build.focused is back
-            done = check_bar(build, snapshot=capture("B08", build))
+            done_svg = capture("B08", build)
+            done = check_bar(build, snapshot=done_svg)
+            assert_panel_rows(
+                done_svg,
+                build.screen.region,
+                "Build completed on",
+                ("3 of 3 steps complete", "No model was started or tested."),
+                stride,
+            )
             assert "3 of 3 steps complete" in done
             assert "No model was started or tested." in done
             assert "i View installation" in done

@@ -132,21 +132,28 @@ ReviewScreen.-decision .dialog, ReviewScreen.-progress .dialog, JobDetail.-progr
 ReviewScreen.-decision WorkspaceStrip, ReviewScreen.-decision ScreenHeading { display: block; }
 ReviewScreen.-decision .title, .-progress .title { display: none; }
 ReviewScreen.-decision #review-summary { height: auto; color: $warning; }
-ReviewScreen BuildDecision, ReviewScreen #build-panels, ReviewScreen BuildDecision Static {
-    height: auto;
+ReviewScreen #build-panels, BuildProgress .panels { height: auto; }
+ReviewScreen .build-panel, BuildProgress .panel {
+    height: auto; min-height: 7; padding: 1 2 0 2; background: $panel;
 }
+ReviewScreen .build-caption, BuildProgress .caption {
+    color: $secondary; text-style: bold; margin-bottom: 1;
+}
+ReviewScreen #build-costs-panel, BuildProgress .session { margin-top: 1; }
+ReviewScreen.-wide #build-panels, BuildProgress.-side .panels {
+    layout: horizontal; margin-right: 1;
+}
+ReviewScreen.-wide .build-panel, BuildProgress.-side .panel { width: 1fr; min-height: 9; }
+ReviewScreen.-wide #build-costs-panel, BuildProgress.-side .session { margin: 0 0 0 3; }
+BuildProgress .session { min-height: 9; }
+BuildProgress.-success .caption, BuildProgress.-success .badge { color: $success; }
+ReviewScreen BuildDecision, ReviewScreen BuildDecision Static { height: auto; }
 ReviewScreen BuildDecision { margin-top: 2; }
 ReviewScreen BuildDecision.-notice { margin-top: 0; }
-ReviewScreen .build-panel { height: auto; min-height: 7; padding: 1 2 0 2; background: $panel; }
-ReviewScreen #build-effects-panel { margin-bottom: 1; }
-ReviewScreen .build-caption { color: $secondary; text-style: bold; margin-bottom: 1; }
 ReviewScreen #build-recheck { padding-left: 15; }
 ReviewScreen #build-notes { padding-left: 2; }
-ReviewScreen.-wide #build-panels { layout: horizontal; margin-right: 1; }
-ReviewScreen.-wide .build-panel { width: 1fr; min-height: 9; }
-ReviewScreen.-wide #build-effects-panel { margin: 0 3 0 0; }
-ReviewScreen.-wide .build-cost { margin-top: 1; }
-ReviewScreen.-wide #build-notes { margin-top: 1; }
+BuildDecision.-roomy .build-cost { margin-top: 1; }
+BuildDecision.-roomy #build-notes { margin-top: 1; }
 ReviewScreen.-decision VerticalScroll { width: 100%; }
 ReviewScreen.-inputs VerticalScroll {
     max-height: 13; background: $panel; scrollbar-size-vertical: 1;

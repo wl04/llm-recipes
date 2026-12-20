@@ -93,6 +93,17 @@ def test_matrix_reports_partial_coverage_without_a_design_gate(preview: Path) ->
     assert "Resolve missing MVP states before design approval" not in matrix
 
 
+def test_matrix_distinguishes_audit_links_from_live_routes_in_preview(preview: Path) -> None:
+    page = (preview / "matrix.html").read_text()
+
+    assert "Available today" not in page
+    assert "Historical audit" in page
+    assert "/blob/main/docs/ui/actions.md" in page
+    assert "/blob/main/docs/ui/navigation.md" in page
+    source = "c92671e57377c69a53ca03953a220948f3044edd"
+    assert f"/blob/{source}/src/llm_recipes/tui/storage.py#L131" in page
+
+
 def test_gallery_orders_foundation_screens_by_feature_without_duplicate_pins(preview: Path) -> None:
     gallery = (preview / "index.html").read_text()
     packet = json.loads((preview / "matrix.json").read_text())
