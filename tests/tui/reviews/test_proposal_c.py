@@ -293,14 +293,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             else:
                 await pilot.press("enter")
             await wait_until(
-                pilot, lambda: "Pinned base download required" in rendered(app), "uncached plan"
+                pilot, lambda: "Pinned base required" in rendered(app), "uncached plan"
             )
             await pilot.press("shift+tab", *"rad", "tab")
             await wait_until(
                 pilot,
                 lambda: (
                     app.screen.query_one(OptionList).option_count == 1
-                    and "Pinned base download required" in rendered(app)
+                    and "Pinned base required" in rendered(app)
                 ),
                 "filtered Radiance plan",
             )
@@ -312,7 +312,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 "Releases",
                 "Build locally",
                 "daemon-a",
-                "Pinned base download required",
+                "Pinned base required",
                 "No model required. No profiles use this release.",
                 "Esc Back",
                 "Enter Review build",
@@ -340,6 +340,12 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert action.region.right <= app.screen.query_one("#picker-back").region.x
             preview = app.screen.query_one("#release-preview").region
             picker_colors = reference_palette(mode) if mode != "mono" else None
+            if picker_colors:
+                back_region = app.screen.query_one("#picker-back").region
+                esc = app.screen.get_style_at(*caption_cell(picker, "Esc", back_region))
+                assert esc.bold
+                assert esc.color
+                assert esc.color.get_truecolor().hex == picker_colors["key"]
             for index, (name, value) in enumerate(
                 (("Docker", "daemon-a"), ("Inputs", "Verified package"), ("Network", "Pinned base"))
             ):
@@ -402,9 +408,9 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             costs = review.query_one("#build-costs-panel").region
             for index, (name, value) in enumerate(
                 (
-                    ("Disk peak", "~160.00 GiB"),
-                    ("Download size", "unknown / network required"),
-                    ("Docker", "Allowed at review (direct)"),
+                    ("Disk peak", "~160 GiB  ·  Disk free: unknown"),
+                    ("Download", "Size unknown  ·  network required"),
+                    ("Docker", "Allowed now · can expire"),
                 )
             ):
                 line = costs.y + 3 + index * (2 if size[0] >= 120 else 1)
@@ -414,28 +420,31 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                     ink = review.get_style_at(costs.x + 2, line).color
                     assert ink
                     assert ink.get_truecolor().hex == picker_colors["quiet"]
-            allowed = review.get_style_at(*caption_cell(summary, "Allowed at review", costs))
+            allowed = review.get_style_at(*caption_cell(summary, "Allowed now", costs))
             assert allowed.bold
             if picker_colors:
                 assert allowed.color
                 assert allowed.color.get_truecolor().hex == picker_colors["good"]
             assert "Disk free: unknown" in initial
-            assert "Rechecked at execution" in initial
-            assert release.runtime.release in initial
+            assert "Direct · rechecked at execution" in initial
+            assert "Build Radiance  v2.10.1" in initial
+            assert "linux/amd64 · gfx1201" in initial
             assert "daemon-a" in initial
-            assert "Estimates can differ from actual usage" in initial
+            assert "Disk use may be higher. No model will start or run tests." in initial
+            assert "Enter Approve" not in initial
             assert "Warning: For an installed runtime" not in initial
             assert "Approve build" in initial
             assert "Esc Back" in initial
 
             gaps = review_gaps(summary, size[0])
             if mode == "mono":
-                if "> Esc Back" not in initial:
-                    gaps.append("B02: safe exit focus is not marked without color")
+                back_button = review.query_one("#review-back")
+                point = caption_cell(summary, "Esc", back_button.region)
+                assert review.get_style_at(*point).reverse
                 cell = caption_cell(summary, "Approve", approve.content_region)
                 style = review.get_style_at(*cell)
-                if not (style.underline or style.reverse):
-                    gaps.append("B02: primary action lacks a non-color emphasis cue")
+                assert style.bold
+                assert not style.reverse
             else:
                 colors = review_palette(review, mode, summary)
                 (artifacts / "B02-palette.json").write_text(
@@ -451,9 +460,26 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             # The gallery shows approval after navigation, not the initial safe focus.
             await pilot.press("tab")
             assert app.focused is approve
-            capture("B02-focused")
+            focused = capture("B02-focused")
+            footer = screen_text(focused).strip().splitlines()[-1]
+            assert "Enter Approve build" in footer
+            assert "only" not in footer
+            assert ">" not in footer
+            if picker_colors:
+                for key in ("Esc", "s", "Ctrl+O", "?"):
+                    region = (
+                        review.query_one("#review-expand").region
+                        if key == "s"
+                        else review.bar.region
+                    )
+                    point = caption_cell(focused, key, region)
+                    key_style = review.get_style_at(*point)
+                    assert key_style.bold
+                    assert key_style.color
+                    assert key_style.color.get_truecolor().hex == picker_colors["key"]
             await pilot.press("shift+tab")
             assert app.focused is review.query_one("#review-back")
+            assert "Enter Approve" not in rendered(app)
             await pilot.press("s")
             assert app.screen is review
             assert detail_panel.display
@@ -581,14 +607,10 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 roles["focus"] = [(x, y - 2, width, "Radiance v2.10.1 Available")]
                 x, y, width, _ = roles["caption"][0]
                 roles["caption"][0] = (x, y, width, "Releases   Filter:")
-            # The store has no display alias; approval names the full execution target.
-            title = {
-                "W01": "Library",
-                "B02": "Build radiance / v2.10.1 / linux/amd64 / gfx1201",
-            }.get(key)
-            if title:
+            if key == "W01":
+                # The store has no display alias.
                 x, y, width, _ = expected["roles"]["title"][0]
-                expected["roles"]["title"] = [(x, y, width, title)]
+                expected["roles"]["title"] = [(x, y, width, "Library")]
             differences = compare(expected, painted, mono=mode == "mono")
             for role, message in differences.items():
                 gaps.append(f"{key} {role}: {message}")

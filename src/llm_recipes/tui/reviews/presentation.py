@@ -66,7 +66,7 @@ def build_readiness(review: Review) -> BuildReadiness:
     elif reuse:
         status = "No build required"
     elif any(step.kind == "pull-base" for step in review.steps):
-        status = "Pinned base download required"
+        status = "Pinned base required"
     elif any("network" in step.access for step in review.steps):
         status = "Build needs network access"
     else:
@@ -139,7 +139,8 @@ def build_delta(previous: Review, current: Review) -> tuple[str, ...]:
 
 def _disk(value: object) -> str:
     if type(value) is int and value >= 1 << 30:
-        return f"~{value / (1 << 30):,.2f} GiB"
+        gib = f"{value / (1 << 30):,.2f}".removesuffix(".00")
+        return f"~{gib} GiB"
     return size(value)
 
 
@@ -179,12 +180,12 @@ def build_panels(review: Review) -> BuildPanels:
         caption=f"Changes on {plain(build_daemon(review))}",
         effects=tuple(changes),
         mode=plain(mode) if review.steps and isinstance(mode, str) else "",
-        disk=f"{peak} / Disk free: unknown",
-        transfer=f"{transfer} / network {_network(review)}",
-        docker=f"Allowed at review ({route})" if allowed else "Access not confirmed",
+        disk=f"{peak}  ·  Disk free: unknown",
+        transfer=f"Size {transfer}  ·  network {_network(review)}",
+        docker="Allowed now · can expire" if allowed else "Access not confirmed",
         allowed=allowed,
-        recheck="May expire; rechecked at execution"
-        if route == "cached"
+        recheck=f"{str(route).title()} · rechecked at execution"
+        if allowed
         else "Rechecked at execution",
     )
 

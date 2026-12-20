@@ -39,6 +39,8 @@ def build_review(
     selection: Selection,
 ) -> ReviewScreen:
     release = selection.release
+    runtime = release.runtime
+    family = FAMILY_NAMES.get(runtime.family, runtime.family)
 
     def installation(review: Review, job: Job | None) -> str:
         if job:
@@ -57,11 +59,9 @@ def build_review(
         snapshot.offline,
         partial(workspace.preview, selection, commands.operations, snapshot),
         operation="runtimes.build",
-        subject=plain(
-            f"{release.runtime.family} / {release.runtime.release} / "
-            f"{release.runtime.platform} / {release.runtime.architecture}"
-        ),
-        build_platform=release.runtime.platform,
+        subject=plain(f"{family}  {runtime.release}"),
+        build_platform=runtime.platform,
+        build_architecture=runtime.architecture,
         guard=partial(workspace.guard, selection),
         installation=installation,
     )
@@ -159,6 +159,8 @@ class ReleasePicker(ResourcePicker):
         preview = Vertical(self.preview_title, self.readiness, id="release-preview")
         self.content = Vertical(releases, preview, id="release-body")
         self.actions = Horizontal(id="release-actions")
+        self.back_button = PointerButton("Esc Back", id="picker-back")
+        self.back_button.highlight_key = True
         self.status = Static("Reading runtime releases…", classes="status")
         self.confirm = ReleaseConfirmation("Review build" if build else "Choose", self.choices)
         self.confirm.disabled = True
@@ -169,7 +171,7 @@ class ReleasePicker(ResourcePicker):
         yield self.content
         yield self.status
         with self.actions:
-            yield PointerButton("Esc Back", id="picker-back")
+            yield self.back_button
             yield self.confirm
 
     def on_descendant_focus(self) -> None:

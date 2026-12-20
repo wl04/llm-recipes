@@ -124,12 +124,12 @@ class BuildDecision(Vertical):
         muted = self.app.get_theme_variable_defaults()["launcher-muted"]
         success = f"bold {self.app.current_theme.success}" if panels.allowed else ""
         self.disk.update(Text.assemble(("Disk peak".ljust(15), muted), panels.disk))
-        self.transfer.update(Text.assemble(("Download size".ljust(15), muted), panels.transfer))
+        self.transfer.update(Text.assemble(("Download".ljust(15), muted), panels.transfer))
         self.docker.update(Text.assemble(("Docker".ljust(15), muted), (panels.docker, success)))
         self.recheck.update(Text(panels.recheck))
         self.mode = panels.mode
-        estimate = "Estimates can differ from actual usage. " if review.warnings else ""
-        self.hint = estimate + "No model start or GPU verification"
+        estimate = "Disk use may be higher. " if review.warnings else ""
+        self.hint = estimate + "No model will start or run tests."
 
     def reflow(self, columns: int, *, hint_in_bar: bool, notice: bool) -> None:
         width = columns - 2 * frame_margin(columns)
@@ -170,6 +170,7 @@ class ReviewScreen(Inspection[Review]):
         purpose: str = "",
         installation: Callable[[Review, Job | None], str] | None = None,
         build_platform: str = "",
+        build_architecture: str = "",
     ) -> None:
         super().__init__("review", reads, offline, preview, self.show_review)
         self.commands = commands
@@ -188,6 +189,7 @@ class ReviewScreen(Inspection[Review]):
         self.installation = installation
         self.subject = subject
         self.build_platform = build_platform
+        self.build_detail = " · ".join(filter(None, (build_platform, build_architecture)))
         self.pinned = pinned
         self.intent: Intent = (target.store, "retry" if retry else operation, target.key)
         self.scope = (
@@ -411,8 +413,8 @@ class ReviewScreen(Inspection[Review]):
         self.viewport.scroll_to(y=0, animate=False)
         if build:
             target = self.subject or plain(review.target)
-            self.build_heading.show_target(f"Build {target}", "Review")
-            self.build_decision.show_review(review, target)
+            self.build_heading.show_target(f"Build {target}", "Review", detail=self.build_detail)
+            self.build_decision.show_review(review, f"{target}   {self.build_detail}".rstrip())
             self.build_decision.display = True
             text = ""
             if self.build_changes:
@@ -722,7 +724,7 @@ class ReviewScreen(Inspection[Review]):
                     time.time(),
                     expanded=False,
                     guidance=guidance,
-                    subject=self.subject if build else "",
+                    subject=f"{self.subject}   {self.build_detail}".rstrip() if build else "",
                 ),
                 STATUS[result.state],
                 tone,

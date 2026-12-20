@@ -728,7 +728,7 @@ ACTIONS = (
     _open("reconcile", "Reconcile…", "e", Placement.OVERFLOW, "job"),
     _open("cancel", "Cancel job…", "c", Placement.OVERFLOW, "job"),
     _review("prepare", "Approve preparation"),
-    _review("build", "Approve build only"),
+    _review("build", "Approve build"),
     _review("build_verify", "Build and verify"),
     _review("verify_image", "Verify image"),
     _review("register_bundle", "Register bundle"),

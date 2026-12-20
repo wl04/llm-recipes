@@ -188,7 +188,7 @@
 | review.authenticate | Authenticate and inspect | review | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | review.back | Back | review | dialog | escape | back | back | origin | Restore focus |
 | review.benchmark | Run benchmark | review | review state | — | primary | benchmark | stay | Check submission |
-| review.build | Approve build only | review | review state | — | primary | build | stay | Check submission |
+| review.build | Approve build | review | review state | — | primary | build | stay | Check submission |
 | review.build_verify | Build and verify | review | review state | — | primary | build_verify | stay | Check submission |
 | review.changes | View changes | review | review state | v | primary | changes | stay | Back |
 | review.check | Check submission | review | review state | k | primary | check | stay | Check submission |

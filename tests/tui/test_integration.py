@@ -408,7 +408,7 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(
             assert isinstance(screen, ReviewScreen)
             assert screen.submission is not None
             assert screen.submission.review == preview
-            assert "Approve build only" in rendered(ui)
+            assert "Approve build" in rendered(ui)
             assert "Approve preparation" not in rendered(ui)
             assert ui.focused is screen.query_one("#review-back")
             assert not scheduled

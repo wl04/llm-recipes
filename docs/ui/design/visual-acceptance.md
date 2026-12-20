@@ -46,6 +46,8 @@ The build review uses only recorded facts. It reports Docker free space as unkno
 
 **B01 approved deviations:** Show the actual filtered count and release state. The `rad` fixture has one available release in the first row. The filter is an editable field, not a `/` binding. Show the selection action first in the footer. Tab from the list reaches Esc Back before the selection action. Show Enter only when it activates that selection. The workspace strip is context only; do not advertise workspace shortcuts, More or Help in this picker. Show the observed Docker target, inputs, network requirement or blocker, and profile usage. Keep download and disk estimates in B02 before approval, not in the picker footer. Selecting a release does not approve a build.
 
+**B02:** Keep the platform and GPU architecture beside the release title. Show the actual build strategy, network requirement, Docker access route and execution-time recheck. Enter appears on **Approve build** only while it has focus. Back has initial focus. Use reverse video for monochrome focus and bold for the unfocused primary action.
+
 **B03 approved deviation:** Details shows the reviewed platform, daemon, byte counts and fixed Docker build flags. It does not show the literal context path or full command line. The worker resolves the path and build labels; the review does not present them as approved inputs.
 
 | Reference | Mounted evidence |

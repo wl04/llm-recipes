@@ -37,8 +37,12 @@ class ScreenHeading(Horizontal):
         yield self.target
         yield self.badge
 
-    def show_target(self, target: str, state: str) -> None:
-        self.target.update(Text(plain(target), no_wrap=True, overflow="ellipsis"))
+    def show_target(self, target: str, state: str, *, detail: str = "") -> None:
+        title = Text(plain(target), no_wrap=True, overflow="ellipsis")
+        if detail:
+            muted = self.app.get_theme_variable_defaults()["launcher-muted"]
+            title.append(f"   {plain(detail)}", f"not bold {muted}")
+        self.target.update(title)
         self.badge.update(Text(plain(state), no_wrap=True, overflow="ellipsis"))
 
 

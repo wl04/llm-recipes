@@ -114,7 +114,7 @@ def measure(
             owned = [focused.region.contains(x, y) for x in range(width)]
             marked = y == last and "".join(
                 char for char, inside in zip(row, owned, strict=True) if inside
-            ).lstrip().startswith("> ")
+            ).lstrip().startswith(("> ", "Enter "))
             cue = [
                 owned[x]
                 and (
@@ -147,7 +147,6 @@ def measure(
 ALIASES = {
     "changes on daemon-a": "changes on lab-docker",
     "1 match": "2 matches",
-    "approve build only": "enter approve build",
     "approve build": "enter approve build",
     "review build": "enter review build",
     "^s initialize": "ctrl+s initialize",
