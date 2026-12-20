@@ -154,9 +154,9 @@ async def capture(root: Path) -> dict[str, bytes]:
     chooser = StorageApp(location.path, lambda _: location, refuse_initialization)
     async with chooser.run_test(size=(80, 24)) as pilot:
         await chooser.workers.wait_for_complete()
-        chooser.query_one("#storage-initialize").focus()
+        assert chooser.focused is chooser.field
         await pilot.pause()
-        images["storage"] = screenshot(chooser, "604.0 GiB", "ext4", "Initialize", "Cancel")
+        images["storage"] = screenshot(chooser, "604 GiB", "ext4", "Initialize", "Cancel")
     backend = launcher(
         None, False, authority=root / "authority", host=Hardware(root), run=External()
     )

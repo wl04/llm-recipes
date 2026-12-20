@@ -573,7 +573,7 @@ STORAGE_ACTIONS = (
         "storage",
         "Edit path",
         "f2",
-        Placement.PRIMARY,
+        Placement.OVERFLOW,
         "first run",
         command="edit",
         recovery="Edit the data path",

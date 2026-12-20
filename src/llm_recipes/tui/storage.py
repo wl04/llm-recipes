@@ -25,6 +25,7 @@ from llm_recipes.domain.contracts import Problem, Reason
 
 from .appearance import LauncherAppearance
 from .components.bar import ActionBar, ActionButton
+from .components.frame import ScreenHeading, frame_margin
 from .components.inventory import plain
 from .diagnostics.view import storage_path_lines
 from .navigation.dialogs import (
@@ -50,11 +51,30 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
     CSS = (
         files("llm_recipes").joinpath("tui/styles/shell.tcss").read_text(encoding="utf-8")
         + """
-        Screen { align: center middle; }
-        #storage { height: 23; width: 100%; max-width: 90; padding: 1 2; }
-        #storage Input { margin-bottom: 1; }
-        #storage .setup-heading { height: 1; text-style: bold; color: $secondary; }
-        #storage-summary { height: 2; }
+        #storage ScreenHeading { margin-bottom: 2; }
+        #storage .badge { color: $secondary; }
+        #storage-panels { height: 1fr; }
+        #storage .storage-panel { height: 7; padding: 1 0; background: $panel; }
+        #storage-directory { margin-bottom: 1; }
+        #storage.-wide #storage-panels { layout: horizontal; margin-right: 1; }
+        #storage.-wide .storage-panel { width: 1fr; height: 9; }
+        #storage.-wide #storage-directory { margin: 0 3 0 0; }
+        #storage .setup-heading {
+            height: 1; margin-bottom: 1; text-style: bold; color: $secondary;
+        }
+        #storage .storage-panel Static { padding: 0 2; }
+        #storage.-wide .setup-note { margin-top: 1; }
+        #storage Input { height: 1; border: none; padding: 0 2; background: $launcher-bar; }
+        #storage Input:focus { background: $primary; color: $launcher-on-focus; text-style: bold; }
+        #storage Input:focus > .input--selection {
+            background: $launcher-on-focus; color: $primary;
+        }
+        #storage Input:nocolor:focus { text-style: reverse bold; }
+        #storage-summary { height: auto; text-style: bold; }
+        #storage-details { scrollbar-size-vertical: 1; }
+        #storage.-recovery #storage-directory, #storage.-recovery .setup-heading { display: none; }
+        #storage.-recovery #storage-preview { height: 1fr; margin-bottom: 1; }
+        #storage.-recovery #storage-summary { margin-bottom: 1; }
     """
     )
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -87,7 +107,8 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
         self.ready: StorageHandoff | None = None
         self.recovered: StorageHandoff | None = None
         self.inspect_started = False
-        self.title_label = Static("Choose a data store", classes="title")
+        self.heading = ScreenHeading()
+        self.body = Vertical(id="storage")
         self.saving = False
         self.summary = Static(id="storage-summary")
         self.details = Static()
@@ -97,32 +118,29 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
         return RootScreen()
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="storage", classes="dialog"):
-            yield self.title_label
-            yield Static(
-                "Choose storage for models, runtimes, conversions and reports.",
-                classes="setup-note",
-            )
-            yield Static(
-                "Use a new or empty directory. Check that your drive is mounted.",
-                classes="setup-note",
-            )
-            yield Static("Data directory", classes="setup-note setup-heading")
-            self.field = Input(
-                value=self.proposed, placeholder="Absolute path to an empty directory"
-            )
-            yield self.field
-            yield Static("Storage preview", classes="setup-note setup-heading")
-            yield self.summary
-            with VerticalScroll(id="storage-details"):
-                yield self.details
-            yield Static(
-                "Initialize saves this path. The database and settings stay separate.",
-                classes="setup-note",
-            )
-            yield self.bar
+        with self.body:
+            yield self.heading
+            with Vertical(id="storage-panels"):
+                with Vertical(id="storage-directory", classes="storage-panel"):
+                    yield Static("Data directory", classes="setup-heading")
+                    self.field = Input(
+                        value=self.proposed, placeholder="Absolute path to an empty directory"
+                    )
+                    yield self.field
+                    yield Static("Use a new or empty directory.", classes="setup-note")
+                    yield Static(
+                        "Models, runtimes, conversions and reports go here.", classes="setup-note"
+                    )
+                with Vertical(id="storage-preview", classes="storage-panel"):
+                    yield Static("Storage preview", classes="setup-heading")
+                    yield self.summary
+                    with VerticalScroll(id="storage-details"):
+                        yield self.details
+        self.bar.add_class("-frame")
+        yield self.bar
 
     def on_mount(self) -> None:
+        self.heading.show_target("Choose a data store", "New location")
         if self.initial_problem is not None:
             self.recovery_required(self.initial_problem)
 
@@ -130,6 +148,12 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
         self.reads.close()
 
     def on_resize(self) -> None:
+        width = self.size.width
+        margin = frame_margin(width)
+        self.body.styles.padding = (3 if width >= 160 else 2, margin, 0, margin)
+        self.body.set_class(width >= 120, "-wide")
+        if self.selection is not None and not self.recovering:
+            self.show_preview(self.selection)
         self.call_later(self.check_size)
 
     def check_size(self) -> None:
@@ -179,9 +203,12 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
             return
         path = Path(self.field.value)
         self.selection = None
+        self.summary.display = True
         self.summary.update("Checking location…")
-        self.details.update(Text(str(path)))
-        self.bar.present(Context("storage", "Checking location"), "Esc: Cancel")
+        self.details.update("")
+        self.bar.present(
+            Context("storage", "Checking location"), "Cancel leaves the directory unchanged."
+        )
 
         def present(result: StorageLocation | Problem) -> None:
             if Path(self.field.value) != path:
@@ -190,21 +217,33 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
                 self.refused(result)
                 return
             self.selection = result
-            self.summary.update(
-                Text(
-                    f"Filesystem: {plain(result.filesystem or 'unknown')}\n"
-                    f"Available space: {result.available / (1 << 30):,.1f} GiB"
-                )
+            self.summary.display = False
+            self.show_preview(result)
+            self.bar.present(
+                Context("storage"),
+                "Check that the drive is mounted. Cancel leaves the directory unchanged.",
             )
-            self.details.update(
-                Text(f"Storage: {plain(path)}\nSpace measured at: {plain(result.ancestor)}")
-            )
-            self.bar.present(Context("storage"), "Storage location verified")
 
         self.reads.start(lambda: preview(path), present)
 
+    def show_preview(self, location: StorageLocation) -> None:
+        muted = self.get_theme_variable_defaults()["launcher-muted"]
+        available = f"{location.available / (1 << 30):,.1f}".removesuffix(".0")
+        preview = Text()
+        for label, value in (
+            ("Filesystem", location.filesystem or "unknown"),
+            ("Available", f"{available} GiB"),
+            ("Measured at", str(location.ancestor)),
+        ):
+            if preview:
+                preview.append("\n\n" if self.body.has_class("-wide") else "\n")
+            preview.append(f"{label:<16}", muted)
+            preview.append(plain(value))
+        self.details.update(preview)
+
     def refused(self, error: Problem) -> None:
         self.selection = None
+        self.summary.display = True
         self.summary.update("Location unavailable")
         self.details.update(Text(explain(error)))
         if error.reason == Reason.UNCERTAIN:
@@ -221,10 +260,9 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
         self.report = None
         self.ready = None
         self.field.disabled = True
-        self.field.display = False
-        for note in self.query(".setup-note"):
-            note.display = False
-        self.title_label.update("Storage recovery")
+        self.body.add_class("-recovery")
+        self.summary.display = True
+        self.heading.show_target("Storage recovery", "Registered location")
         self.summary.update("Storage needs inspection")
         lines = [error.detail]
         if self.recovery_proposed is not None:
