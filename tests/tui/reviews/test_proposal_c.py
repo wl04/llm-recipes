@@ -225,15 +225,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
     async def exercise() -> None:
         artifacts = tmp_path / f"{size[0]}x{size[1]}-{mode}"
         artifacts.mkdir()
-        references = (*FIXTURES, "B03")
         (artifacts / "manifest.json").write_text(
             json.dumps(
                 {
                     "design_revision": REVISION,
                     "supplemental": {"X04N": "proposed storage reference"},
-                    "frames": {key: f"C-{key}-{size[0]}" for key in references},
+                    "frames": {key: f"C-{key}-{size[0]}" for key in FIXTURES},
                     "alternate_focus": {"B02-focused.svg": "B02 after Tab from Back"},
-                    "fixtures": {**FIXTURES, "B03": "B02 read-only Details"},
+                    "fixtures": FIXTURES,
                     "terminal": size,
                     "mode": mode,
                 },
@@ -483,9 +482,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await pilot.press("s")
             assert app.screen is review
             assert detail_panel.display
-            await pilot.press("enter")
-            if approve.display:
-                await pilot.click(approve)
+            assert app.focused is review.query_one("#review-expand")
             assert app.screen is review
             assert review.receipt is None
             assert not backend.jobs.recent()
@@ -494,12 +491,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             details = capture("B03")
             detail_text = screen_text(details)
             assert "s Hide details" in detail_text
-            assert "Docker: daemon-a / linux/amd64" in detail_text
-            assert "Build context: verified package; path resolved by the worker" in detail_text
+            assert "Technical details  ·  build inputs" in detail_text
+            assert "Read only. Return to the review to approve." in detail_text
+            assert "Docker    daemon-a · linux/amd64" in detail_text
+            assert "Context   Verified package · worker resolves path and labels" in detail_text
             flags = "--quiet --pull=false --platform=linux/amd64 --network=none"
-            assert f"Build flags:\n{flags}" in detail_text
+            assert f"Flags     {flags}" in detail_text
             assert flags not in initial
-            assert "Build labels: resolved by the worker" in detail_text
+            assert "Download  unknown" in detail_text
             assert "171798694583 B" in detail_text
             region = app.screen.find_widget(detail_panel).visible_region
             evidence = visible_evidence(details, region)
@@ -509,6 +508,13 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 gaps.append("B03: the exact bundle digest is not visible in Details")
             if base_digest not in evidence:
                 gaps.append("B03: the exact pinned-base digest is not visible in Details")
+            await pilot.press("shift+tab", "shift+tab")
+            assert app.focused is review.viewport
+            await pilot.press("enter", "pagedown")
+            assert review.viewport.scroll_y > 0
+            assert not approve.display
+            assert review.receipt is None
+            assert not backend.jobs.recent()
             await pilot.press("escape")
             assert app.screen is review
             assert not detail_panel.display
@@ -516,6 +522,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert await pilot.click("#review-expand")
             assert detail_panel.display
             assert not approve.display
+            assert review.viewport.scroll_y == 0
+            assert release.runtime.bundle in rendered(app)
             assert await pilot.click("#review-back")
             assert not detail_panel.display
             await pilot.press("escape", "escape")
@@ -587,7 +595,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Initialize" in screen_text(capture("X04N", chooser))
         print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
         deck = load_screens(DESIGN / "screens.toml")
-        for key in ("B00", "W01", "B01", "B02"):
+        for key in ("B00", "W01", "B01", "B02", "B03"):
             name = "B02-focused" if key == "B02" else key
             painted = json.loads((artifacts / f"{name}.json").read_text())
             expected = contract(render(deck[key], *size))

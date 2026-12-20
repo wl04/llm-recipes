@@ -190,11 +190,11 @@ def build_panels(review: Review) -> BuildPanels:
     )
 
 
-def build_details(review: Review, platform: str) -> str:
+def build_details(review: Review, platform: str) -> tuple[tuple[str, ...], str]:
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     resources = _unpack("resources", facts.get("resources"))
-    lines = ["Technical details / exact build inputs"]
+    lines: list[str] = []
     if isinstance(identity, dict) and isinstance(bundle := identity.get("bundle"), str):
         lines.extend(("Bundle SHA-256:", bundle))
     if isinstance(resources, list):
@@ -205,26 +205,21 @@ def build_details(review: Review, platform: str) -> str:
                     _, separator, digest = reference.partition("@sha256:")
                     lines.extend(("Pinned base SHA-256:", digest) if separator else (reference,))
     build = next((step for step in review.steps if step.kind == "build-image"), None)
+    if build:
+        lines.append("Context   Verified package · worker resolves path and labels")
     lines.extend(
         (
-            f"Docker: {build_daemon(review)} / {platform or 'platform not recorded'}",
-            f"Disk peak: {size(facts.get('peak_disk'))} / Disk free: unknown",
-            f"Download size: {size(facts.get('transfer_bytes'))}",
+            f"Docker    {build_daemon(review)} · {platform or 'platform not recorded'}",
+            f"Peak      {size(facts.get('peak_disk'))} estimated · Disk free: unknown",
         )
     )
     if build:
         flags = " ".join(build_flags(network="network" in build.access))
-        lines.extend(
-            (
-                "Build context: verified package; path resolved by the worker",
-                "Build flags:",
-                flags,
-                "Build labels: resolved by the worker",
-            )
-        )
-    lines.extend(f"Blocked: {reason}" for reason in review.blockers)
-    lines.extend(f"Warning: {warning}" for warning in review.warnings)
-    return "\n".join((*map(plain, lines), "", details(review)))
+        lines.append(f"Flags     {flags}")
+    lines.append(f"Download  {size(facts.get('transfer_bytes'))}")
+    notes = [f"Blocked: {plain(reason)}" for reason in review.blockers]
+    notes.extend(f"Warning: {plain(warning)}" for warning in review.warnings)
+    return tuple(map(plain, lines)), "\n".join((*notes, "", details(review)))
 
 
 def summary(review: Review, retry: bool) -> str:

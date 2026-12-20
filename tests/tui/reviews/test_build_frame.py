@@ -60,6 +60,66 @@ def test_build_review_keeps_decision_panels_visible_when_resized(tmp_path: Path)
                 assert "Direct · rechecked at execution" in text
                 assert "Wrap the pinned Radiance base image" in text
 
+            await pilot.press("tab")
+            approval = review.query_one("#review-build")
+            assert app.focused is approval
+            await pilot.press("s")
+            for size, panel in (
+                ((80, 24), Region(2, 5, 76, 13)),
+                ((120, 30), Region(13, 5, 94, 21)),
+                ((160, 45), Region(33, 6, 94, 21)),
+            ):
+                await pilot.resize_terminal(*size)
+
+                assert review.viewport.region == panel
+                assert review.viewport.max_scroll_x == 0
+                assert app.focused is review.query_one("#review-expand")
+                assert not approval.display
+                assert "--network=none" in rendered(app)
+
+            await pilot.press("s")
+            assert app.focused is approval
+            assert review.viewport.scroll_y == 0
+            assert "Technical details" not in rendered(app)
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+
+
+@pytest.mark.parametrize("size", [(80, 24), (120, 30)])
+@pytest.mark.parametrize("exit_keys", [("enter",), ("shift+tab", "enter")])
+def test_hide_details_prevents_approval_when_enter_repeats(
+    tmp_path: Path, size: tuple[int, int], exit_keys: tuple[str, ...]
+) -> None:
+    backend = launcher(
+        None,
+        False,
+        authority=tmp_path / "authority",
+        host=Hardware(tmp_path),
+        run=External(base=False),
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            review = await open_build(app, pilot)
+            await pilot.press("tab")
+            assert app.focused is review.query_one("#review-build")
+
+            await pilot.press("s", *exit_keys)
+            assert app.focused is review.query_one("#review-back")
+            await pilot.press("enter")
+
+            # Textual can suppress the second press on the same Back button.
+            if app.screen is review:
+                assert exit_keys == ("shift+tab", "enter")
+                assert app.focused is review.query_one("#review-back")
+                assert not review.evidence.display
+            else:
+                assert "Packaged runtimes" in rendered(app)
+            assert review.receipt is None
+
     asyncio.run(exercise())
     assert not backend.jobs.recent()
 

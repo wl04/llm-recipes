@@ -13,6 +13,7 @@ FIXTURES = {
     "B00": "Empty initialized store. Hardware and available space are fixture-dependent.",
     "B01": "Filter rad. One packaged Radiance match rather than the two example versions.",
     "B02": "Uncached Radiance on daemon-a. Unknown free space. Tab from Back, no approval.",
+    "B03": "Read-only inputs for the same Radiance build. Worker resolves paths and labels.",
     "X12C": "Clean Quit from Profiles. No edits or unfinished jobs.",
     "X04N": "New path /lab/models, simulated ext4 with 256 GiB available. No filesystem writes.",
 }

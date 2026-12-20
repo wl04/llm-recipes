@@ -144,5 +144,12 @@ ReviewScreen.-wide #build-effects-panel { margin: 0 3 0 0; }
 ReviewScreen.-wide .build-cost { margin-top: 1; }
 ReviewScreen.-wide #build-notes { margin-top: 1; }
 ReviewScreen.-decision VerticalScroll { width: 100%; }
+ReviewScreen.-inputs ActionButton { text-style: none; }
+ReviewScreen.-inputs ActionButton:focus { text-style: bold; }
+ReviewScreen.-inputs VerticalScroll {
+    max-height: 13; background: $panel; scrollbar-size-vertical: 1;
+}
+ReviewScreen.-inputs.-wide VerticalScroll { max-height: 21; }
+ReviewScreen.-inputs #review-details { height: auto; padding: 1 1 1 2; }
 ReviewScreen.-compact BuildDecision.-notice .build-panel { min-height: 0; padding-top: 0; }
 ReviewScreen.-compact BuildDecision.-notice .build-caption { margin-bottom: 0; }
