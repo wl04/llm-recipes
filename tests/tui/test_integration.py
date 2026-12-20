@@ -29,6 +29,7 @@ from tests.preparation.fixtures import Engine
 from tests.preparation.test_execution import admit, start
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import rendered
+from tests.tui.waits import wait_until
 
 
 @pytest.mark.parametrize("conflict", ["other-database", "during-startup"])
@@ -327,10 +328,14 @@ def test_retry_failed_uses_only_failed_image_with_real_job_and_recalculated_cost
             assert "Transfer: 0 B" in rendered(ui)
             assert "Peak disk: 125 B" in rendered(ui)
             assert backend.jobs.recent() == (original,)
-            await pilot.click("#review-retry")
-            await ui.workers.wait_for_complete()
+            assert await pilot.click("#review-retry")
+            await wait_until(pilot, lambda: "View job" in rendered(ui), "admitted retry job")
             await pilot.press("j")
-            await ui.workers.wait_for_complete()
+            await wait_until(
+                pilot,
+                lambda: isinstance(ui.screen, JobDetail) and ui.screen.job is not None,
+                "retry job details",
+            )
             detail = ui.screen
             assert isinstance(detail, JobDetail)
             assert detail.job is not None

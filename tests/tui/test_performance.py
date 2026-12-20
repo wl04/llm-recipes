@@ -154,8 +154,9 @@ def test_shell_reviews_functional_inference_separately_from_monitoring(tmp_path:
             assert backend.jobs.history() == before
             assert not requests
             assert await pilot.click("#review-verify")
-            await settle(pilot)
-            assert "View job" in rendered(app)
+            await wait_until(
+                pilot, lambda: "View job" in rendered(app), "admitted verification job"
+            )
 
     asyncio.run(exercise())
     (job,) = [item for item in backend.jobs.history() if item not in before]
