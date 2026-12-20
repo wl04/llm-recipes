@@ -557,7 +557,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
         class ProfileCatalog(Catalog):
             def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
                 if scope == Workspace.JOBS:
-                    job = Row("job-814", "2", "models.import", "running", "Copy Atlas Desk")
+                    job = Row("job-814", "2", "models.import", "running", "/lab/Atlas Desk.gguf")
                     return Snapshot(scope, self.store, "2", 0, (job,))
                 return super().observe(scope, subject)
 
@@ -606,7 +606,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             job_x, job_y = caption_cell(job_svg, "job-814", panel)
             assert caption_cell(job_svg, "Job", panel) == (panel.x + 2, job_y)
             assert caption_cell(job_svg, "Operation", panel) == (panel.x + 2, job_y + 2)
-            assert caption_cell(job_svg, "Copy Atlas Desk", panel) == (job_x, job_y + 2)
+            assert caption_cell(job_svg, "Import /lab/Atlas Desk.gguf", panel) == (job_x, job_y + 2)
             assert caption_cell(job_svg, "No unsaved changes.", panel)[1] == job_y + 4
             assert profiles.focused is profiles.screen.query_one("#quit-back")
             assert "1 running job" in pending
@@ -671,7 +671,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Desk · Unsaved profile settings" in facts
             assert "The saved profile stays unchanged." in combined
             assert "Work will continue" in combined
-            assert "Copy Atlas Desk · job-814" in facts
+            assert "Import /lab/Atlas Desk.gguf · job-814" in facts
             assert "Stay to review the edits. Quitting will not cancel the job." in combined
             assert "Quit and discard" in combined
             assert profiles.focused is profiles.screen.query_one("#quit-back")

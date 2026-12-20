@@ -28,7 +28,7 @@ class PendingJob:
     @property
     def label(self) -> str:
         if self.operation == IMPORT and self.target:
-            return plain(self.target)
+            return f"Import {plain(self.target)}"
         return plain(self.operation)
 
 

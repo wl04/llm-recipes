@@ -67,6 +67,7 @@ from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
 from llm_recipes.tui.workspaces.jobs.browser import JobBrowser, Mode, Page, Query
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
+from llm_recipes.tui.workspaces.profiles.editor import Editor
 from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation
 from llm_recipes.tui.workspaces.profiles.presentation import introductory
 from llm_recipes.tui.workspaces.resources import Resources
@@ -206,6 +207,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.reads.timer = self.set_interval(2, self.poll, pause=True)
 
     def quit_blocker(self) -> str:
+        if any(isinstance(screen, Editor) and screen.pending for screen in self.screen_stack):
+            return "Go Back and review the profile save result before quitting."
         commands = self.commands
         if commands and commands.running_here is not None:
             return "Keep the launcher open while the job runs. Go Back and check Jobs."
