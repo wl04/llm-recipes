@@ -42,7 +42,7 @@ def _check_storage_preview(ui: App[None], proposed: Path) -> Input:
     for item in (
         "Data directory",
         "Storage preview",
-        "Available space",
+        "Available",
         "Filesystem",
         "Initialize",
         "Cancel",
@@ -83,7 +83,7 @@ def test_tui_initializes_once_and_opens_profiles_with_selected_storage(
             visits.append("setup")
             field = _check_storage_preview(ui, roots.data)
             if custom:
-                assert await pilot.click("#storage-edit")
+                assert await pilot.click(field)
                 assert ui.focused is field
                 field.value = str(selected)
                 await pilot.pause()
@@ -120,13 +120,24 @@ def test_storage_shows_preview_and_focuses_path_at_breakpoints(
         async with ui.run_test(size=size) as pilot:
             await settle(pilot)
             field = _check_storage_preview(ui, proposed)
-            assert "[red] AI" in rendered(ui)
+            assert ui.focused is field
+            assert field.region.height == 1
             assert ui.query_one("#storage-initialize").display
-            assert field.region.bottom <= ui.query_one("#storage-summary").region.y
-            preview = "".join(rendered(ui).split())
-            assert f"Spacemeasuredat:{tmp_path}" in preview
+            directory = ui.query_one("#storage-directory").region
+            preview = ui.query_one("#storage-preview").region
+            if size[0] == 80:
+                assert directory.bottom + 1 == preview.y
+            else:
+                assert directory.y == preview.y
+                assert directory.right + 3 == preview.x
+            assert "Measured at" in rendered(ui)
+            await pilot.press("end")
+            assert "[red] AI" in rendered(ui)
             ui.save_screenshot("storage-chooser.svg", path=str(tmp_path))
-            assert await pilot.click("#storage-edit")
+            assert await pilot.click("#storage-more")
+            menu = ui.screen.query_one(OptionList)
+            menu.highlighted = menu.get_option_index("storage.edit")
+            await pilot.press("enter")
             assert ui.focused is field
 
     asyncio.run(exercise())
@@ -182,8 +193,8 @@ def test_help_treats_question_mark_as_text_only_when_the_storage_field_has_focus
             draft = f"{proposed}?"
             assert ui.focused is field
             assert field.value == draft
-            edit = ui.query_one("#storage-edit", Button)
-            edit.focus()
+            cancel = ui.query_one("#storage-cancel", Button)
+            cancel.focus()
             await pilot.pause()
 
             await pilot.press("question_mark")
@@ -194,7 +205,7 @@ def test_help_treats_question_mark_as_text_only_when_the_storage_field_has_focus
             assert ui.screen.id == "help"
             await pilot.press("escape")
 
-            assert edit.has_focus
+            assert cancel.has_focus
             assert field.value == draft
 
     asyncio.run(exercise())

@@ -620,7 +620,17 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
         async with chooser.run_test(size=size) as pilot:
             await wait_until(pilot, lambda: chooser.selection == location, "new store preview")
             assert chooser.focused is chooser.field
-            assert "Initialize" in screen_text(capture("X04N", chooser))
+            storage = screen_text(capture("X04N", chooser))
+            assert storage.count("/lab/models") == 1
+            assert "New location" in storage
+            assert "Measuredat/lab" in "".join(storage.split())
+            assert "256 GiB" in storage
+            assert "ext4" in storage
+            assert "Ctrl+S Initialize" in storage
+            assert "Ctrl+P Help" in storage
+            assert "F2 Edit path" not in storage
+            assert chooser.field.region.height == 1
+            assert chooser.bar.region.bottom == size[1]
         for kind in ("STATE", "CACHE", "CONFIG", "DATA"):
             monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path / "progress" / kind.lower()))
         async with running_build(tmp_path / "progress", size, app.theme) as progress:

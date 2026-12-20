@@ -267,7 +267,7 @@
 | storage.back | Back | storage | storage recovery | ctrl+b | back | back | stay | Inspect storage again |
 | storage.cancel | Cancel | storage | setup or recovery | escape | back | cancel | exit | Reopen launcher |
 | storage.continue | Continue to Profiles | storage | storage recovery | ctrl+n | primary | profiles | enter launcher | Inspect storage again |
-| storage.edit | Edit path | storage | first run | f2 | primary | edit | stay | Edit the data path |
+| storage.edit | Edit path | storage | first run | f2 | overflow | edit | stay | Edit the data path |
 | storage.help | Help | storage | dialog | ctrl+p,question_mark | hint | help | origin | Back |
 | storage.initialize | Initialize | storage | first run | ctrl+s | primary | profiles | enter launcher | Check storage and retry |
 | storage.inspect | Inspect storage | storage | storage recovery | alt+i | primary | inspect | stay | Inspect storage again |
