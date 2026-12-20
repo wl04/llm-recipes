@@ -225,7 +225,7 @@ class ImportModel(Inspection[Discovery]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="import-form"):
-            yield Static("Import Model", classes="title")
+            yield Static("Import model", classes="title")
             yield self.inputs
             yield self.viewport
             yield self.bar

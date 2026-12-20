@@ -32,18 +32,28 @@ class Result:
     value: str = ""
 
 
-def option(item: Action, context: Context) -> Option:
-    reason = item.reason(context)
-    label = f"{item.label_for(context)}    {item.shortcut}".rstrip()
-    if reason:
-        label += f"    Disabled: {reason}"
-    # Keep unavailable entries inspectable with arrows and pointer. More checks eligibility.
-    return Option(Text(label), id=item.id)
+class ShortcutOption(Option):
+    """Keep unavailable commands inspectable without advertising an active key."""
+
+    def __init__(self, item: Action, context: Context) -> None:
+        self.label = item.label_for(context)
+        self.shortcut = item.shortcut
+        self.reason = item.reason(context)
+        super().__init__(self.caption(), id=item.id)
+
+    def caption(self, color: str = "") -> Text:
+        text = Text(self.label)
+        if self.shortcut:
+            style = f"bold {color}" if color and not self.reason else ""
+            text.append("    ").append(self.shortcut, style)
+        if self.reason:
+            text.append(f"    Disabled: {self.reason}")
+        return text
 
 
 def help_options(context: Context) -> tuple[Option, ...]:
     return tuple(
-        option(item, context)
+        ShortcutOption(item, context)
         for item in owned(context.owner)
         if item.availability(context) is not False
     )
@@ -60,6 +70,23 @@ class MenuOptions(OptionList):
         super().__init__(*choices, markup=False, compact=True)
         self.pointer_press = PointerPress()
         self._pressed_option: int | None = None
+
+    def on_mount(self) -> None:
+        if not self.app.no_color and any(isinstance(row, ShortcutOption) for row in self.options):
+            self.paint_shortcuts()
+            self.watch(self, "highlighted", self.move_highlight, init=False)
+
+    def move_highlight(self, previous: int | None, current: int | None) -> None:
+        self.paint_shortcuts(*(i for i in (previous, current) if i is not None))
+
+    def paint_shortcuts(self, *indices: int) -> None:
+        if self.app.no_color:
+            return
+        color = self.app.get_theme_variable_defaults()["launcher-key"]
+        for index in indices or range(self.option_count):
+            if index < self.option_count and isinstance(row := self.options[index], ShortcutOption):
+                prompt = row.caption("" if index == self.highlighted else color)
+                self.replace_option_prompt_at_index(index, prompt)
 
     def on_mouse_down(self, event: events.MouseDown) -> None:
         # OptionList marks each rendered row, including its padding, with its option index.
@@ -118,7 +145,7 @@ class Dialog(ModalScreen[Result]):
             yield Static(self.view.title(), classes="title")
             if self.view in ("more", "help"):
                 if self.view == "help":
-                    yield Static("Read-only shortcuts. ^ means Ctrl. Arrows: browse   Esc: Back")
+                    yield Static("Read-only shortcuts. Arrows: browse   Esc: Back")
                     if self.text:
                         yield self.body
                 yield self.menu
@@ -167,7 +194,7 @@ class Dialog(ModalScreen[Result]):
 
 class More(Dialog):
     def __init__(self, actions: tuple[Action, ...], context: Context) -> None:
-        super().__init__("more", choices=tuple(option(item, context) for item in actions))
+        super().__init__("more", choices=tuple(ShortcutOption(item, context) for item in actions))
         self.enabled = {item.id: item for item in actions if item.availability(context) is True}
 
     def refresh_options(self, actions: tuple[Action, ...], context: Context) -> None:
@@ -175,11 +202,12 @@ class More(Dialog):
         self.enabled = {item.id: item for item in actions if item.availability(context) is True}
         self.menu.pointer_press.cancel()
         self.menu.set_options(
-            tuple(option(item, context) for item in actions)
+            tuple(ShortcutOption(item, context) for item in actions)
             or (Option(Text("No additional commands.")),)
         )
         if highlighted and highlighted.id and any(item.id == highlighted.id for item in actions):
             self.menu.highlighted = self.menu.get_option_index(highlighted.id)
+        self.menu.paint_shortcuts()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()

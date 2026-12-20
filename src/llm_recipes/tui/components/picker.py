@@ -5,15 +5,17 @@ from typing import ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import BindingType
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
 from llm_recipes.application.contracts import Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.tui.components.bar import ActionBar
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import undersized
+from llm_recipes.tui.navigation.registry import Context
 
 HEADINGS = {
     Workspace.MODELS: "Choose model variant",
@@ -51,20 +53,28 @@ class ResourcePicker(ModalScreen[Target]):
                 options.append(Option(Text(f"No {snapshot.scope}"), disabled=True))
         self.initial = self.targets.index(selected) if selected in self.targets else 0
         self.choices = OptionList(*options, markup=False, compact=True)
+        self.bar: ActionBar | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Static(self.heading, classes="title")
             yield self.choices
-            yield Static("Arrows: select / Enter: choose / Esc: Back", classes="status")
-            with Horizontal(classes="draft-actions"):
-                yield Button("Back", id="picker-back", compact=True)
-                yield Button("Choose", id="picker-choose", compact=True, disabled=not self.targets)
+            self.bar = ActionBar("picker")
+            yield self.bar
 
     def on_mount(self) -> None:
         if self.targets:
             self.choices.highlighted = self.initial
         self.set_focus(self.choices)
+        if self.bar:
+            self.watch(self.choices, "highlighted", self.present_selection_bar)
+
+    def present_selection_bar(self, index: int | None) -> None:
+        if self.bar is None:
+            return
+        available = index is not None and index < len(self.targets) and self.targets[index]
+        reasons = () if available else (("picker.choose", "Selection unavailable"),)
+        self.bar.present(Context("picker", disabled_reasons=reasons), "Use the arrows to select.")
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if (

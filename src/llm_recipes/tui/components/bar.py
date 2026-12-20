@@ -9,10 +9,19 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.geometry import Offset
-from textual.widgets import Button, Static
+from textual.widget import Widget
+from textual.widgets import Button, DataTable, Input, OptionList, Static
 
 from llm_recipes.tui.components.frame import frame_margin
-from llm_recipes.tui.navigation.registry import DECISIONS, Action, Context, Placement, owned
+from llm_recipes.tui.navigation.registry import (
+    DECISIONS,
+    FORMS,
+    Action,
+    Context,
+    Placement,
+    display_key,
+    owned,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +37,12 @@ BAR_ORDER = (Placement.BACK, Placement.PRIMARY, Placement.SECONDARY, Placement.M
 def button_width(item: Action, context: Context | None = None) -> int:
     if item.id == "review.build":
         return cell_len(f"Enter {item.label}") + 2
-    return cell_len(item.caption_for(context)) + 4  # Focus marker and Button's two text cells.
+    # Reserve the longest hint so focus changes never move a pointer target.
+    if "ctrl+p" in item.keys and (
+        item.owner in (*FORMS, "filter") or (context and context.recovery_view)
+    ):
+        return cell_len(f"Ctrl+P {item.label}") + 4
+    return cell_len(item.caption_for(context)) + 4
 
 
 def arrange(
@@ -137,30 +151,29 @@ class ActionButton(PointerButton):
     def __init__(self, item: Action) -> None:
         super().__init__(id=item.id.replace(".", "-"), flat=True)
         self.item = item
-        self.action_caption = item.caption
+        self.label = Text(item.caption)
         self.styles.width = button_width(item)
-        self.framed = False
-        self.on_blur()
 
-    def on_focus(self) -> None:
-        if self.item.id == "review.build":
-            self.label = Text(f"Enter {self.action_caption}")
-        elif not self.framed:
-            self.label = Text(f"> {self.action_caption}")
-
-    def on_blur(self) -> None:
-        self.label = Text(self.action_caption if self.framed else f"  {self.action_caption}")
-
-    def present(self, context: Context, *, framed: bool = False) -> None:
-        caption = self.item.caption_for(context)
-        if self.action_caption != caption or self.framed != framed:
-            self.framed = framed
-            self.highlight_key = framed and bool(self.item.keys)
-            self.action_caption = caption
-            self.styles.width = button_width(self.item, context)
-            self.on_blur()
-            if self.has_focus:
-                self.on_focus()
+    def present(self, context: Context, focused: Widget | None) -> None:
+        key = self.item.keys[0] if self.item.keys else ""
+        if key == "enter" and focused is not self:
+            target = Input if context.owner == "filter" else (DataTable, OptionList)
+            if self.disabled or not isinstance(focused, target):
+                key = ""
+        if self.item.id == "review.build" and focused is self:
+            key = "enter"
+        if isinstance(focused, Input) and "ctrl+p" in self.item.keys:
+            key = "ctrl+p"
+        if (
+            isinstance(focused, Input)
+            and context.recovery_view
+            and key in ("ctrl+a", "ctrl+k", "ctrl+left", "ctrl+right")
+        ):
+            # The search field owns Home, delete-to-end and word movement.
+            key = ""
+        label = self.item.label_for(context)
+        self.highlight_key = bool(key)
+        self.label = Text(f"{display_key(key)} {label}" if key else label)
 
 
 class ActionBar(Vertical):
@@ -200,12 +213,18 @@ class ActionBar(Vertical):
             button.pointer_press.cancel()
 
     def on_mount(self) -> None:
+        self.watch(self.screen, "focused", self.refresh_captions)
         if self.has_class("-frame"):
             self.row.styles.padding = (0, frame_margin(self.app.size.width))
 
     def on_resize(self) -> None:
         self.cancel_pointer_presses()
         self.update_layout()
+
+    def refresh_captions(self) -> None:
+        for button in self.buttons:
+            if button.display:
+                button.present(self.context, self.screen.focused)
 
     def update_layout(self) -> None:
         applicable = tuple(
@@ -249,13 +268,15 @@ class ActionBar(Vertical):
                 ),
                 None,
             )
-        framed = self.has_class("-frame") and self.context.owner == "review"
         for button in self.buttons:
             button.display = button.item in self.layout_result.visible
-            button.present(self.context, framed=framed)
+            if button.display:
+                button.styles.width = button_width(button.item, self.context)
             button.disabled = button.item.availability(self.context) is not True
             button.set_class(button.item == recommended, "-recommended")
             button.tooltip = Text(reason) if (reason := button.item.reason(self.context)) else None
+        if self.is_mounted:
+            self.refresh_captions()
         reason = next(
             (
                 button.item.reason(self.context)

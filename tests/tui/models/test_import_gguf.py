@@ -137,7 +137,7 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
             await settle(pilot)
             await select_workspace(pilot, ui, Workspace.MODELS)
             await settle(pilot)
-            assert "Import Model" in check_bar(ui)
+            assert "Import model" in check_bar(ui)
             if pointer:
                 assert await pilot.click("#shell-import_gguf")
             else:
@@ -894,7 +894,7 @@ def test_import_gguf_presents_the_original_job_when_reopened_during_approval(
 
             try:
                 await pilot.press("escape")
-                await wait_for_text(pilot, "Import Model")
+                await wait_for_text(pilot, "Import model")
                 await pilot.press("alt+i")
                 assert ui.screen is not original
                 assert ui.screen.query_one(Input).disabled

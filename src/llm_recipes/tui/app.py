@@ -77,7 +77,7 @@ HEIGHTS = [(0, "-short"), (26, "-tall")]
 
 STARTERS = (
     ("shell.packaged", "Packaged runtimes", "No model required"),
-    ("shell.import_gguf", "Import Model", "Local files or folder"),
+    ("shell.import_gguf", "Import model", "Local files or folder"),
     ("shell.new", "New profile", "Choose a model and runtime"),
     ("shell.import", "Import profile", "Open a saved draft"),
 )
@@ -150,7 +150,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             if instances is not None or self.commands is not None
             else None
         )
-        self.tabs = TabbedContent(initial="profiles", classes="-profiles")
+        self.tabs = TabbedContent(initial="profiles")
         self.tables = {scope: InventoryTable(scope) for scope in Workspace}
         self.filters = {
             scope: Input(placeholder=f"Filter {scope.title()}", classes="workspace-filter")
@@ -579,8 +579,6 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             if browser.origin and browser.origin.offline:
                 message = f"Offline / {message}"
         profiles = table.scope == Workspace.PROFILES
-        self.tabs.set_class(profiles, "-profiles")
-        self.bar.set_class(profiles, "-frame")
         if profiles:
             body, message, tone = self.present_profiles(table, body, message, tone)
         if self.filters[table.scope].display:

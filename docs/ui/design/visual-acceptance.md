@@ -42,6 +42,8 @@ The `layout` lane requires the mounted Proposal C audit. Run it directly to keep
 
 Pair the captures with the gallery built from Proposal C revision `901394a000f61095bce5141046cb04d41f490694`. Use each case's `manifest.json` to match its SVGs to the gallery frames. Record the production commit with the evidence, or the base commit and patch if the worktree has uncommitted changes.
 
+**Shared launcher controls:** Keep the tab strip and footer aligned when switching workspaces. Use 2, 4 and 8 cells of outer space at 80, 120 and 160 columns. Color enabled shortcut keys separately from ordinary labels. Selected menu rows, primary actions and focused controls keep their contrasting foreground. Use bold for an unfocused recommendation and reverse video for keyboard focus in monochrome. Do not use active underlines or a `>` prefix. Show Enter only for the control it activates. Advertise Ctrl+P for Help while typing.
+
 The build review uses only recorded facts. It reports Docker free space as unknown when the plan does not measure it.
 
 **B01 approved deviations:** Show the actual filtered count and release state. The `rad` fixture has one available release in the first row. The filter is an editable field, not a `/` binding. Show the selection action first in the footer. Tab from the list reaches Esc Back before the selection action. Show Enter only when it activates that selection. The workspace strip is context only; do not advertise workspace shortcuts, More or Help in this picker. Show the observed Docker target, inputs, network requirement or blocker, and profile usage. Keep download and disk estimates in B02 before approval, not in the picker footer. Selecting a release does not approve a build.

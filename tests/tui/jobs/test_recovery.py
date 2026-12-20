@@ -37,7 +37,8 @@ def test_quit_requires_a_fresh_decision_when_work_changes_during_confirmation(
             assert "job1" in check_bar(app)
             assert "Build" in rendered(app)
             if not compact:
-                assert "> Esc Stay" in check_bar(app)
+                assert "Esc Stay" in check_bar(app)
+                assert app.focused is app.screen.query_one("#quit-back")
                 app.save_screenshot("X12.svg", path=str(tmp_path))
 
             jobs.job = replace(jobs.job, state=JobState.SUCCEEDED)
@@ -331,7 +332,8 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
                 assert app.screen.id == "quit"
                 assert not app.screen.query_one("#quit-confirm").display
                 assert "Keep the launcher open" in rendered(app)
-                assert "> Esc Back" in check_bar(app)
+                assert "Esc Back" in check_bar(app)
+                assert app.focused is app.screen.query_one("#quit-back")
                 app.save_screenshot("X14.svg", path=str(tmp_path))
                 await pilot.press("escape", "enter")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "reopened job")

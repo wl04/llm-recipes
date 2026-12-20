@@ -193,6 +193,7 @@ def test_render_exposes_untrusted_diagnostics_and_focus_without_color(
             await pilot.press("enter")
             assert "exact" in rendered(app)
             await pilot.press("escape", "ctrl+q")
-            assert "> Esc Stay" in check_bar(app)
+            assert "Esc Stay" in check_bar(app)
+            assert app.focused is app.screen.query_one("#quit-back")
 
     asyncio.run(run())

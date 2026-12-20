@@ -387,7 +387,7 @@ IMPORT_MODES = (
 
 WORKSPACE_ACTIONS = (
     _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, placement=Placement.PRIMARY),
-    _entry("edit", "Edit…", "u", "editor", Workspace.PROFILES, row=True),
+    _entry("edit", "Edit", "u", "editor", Workspace.PROFILES, row=True),
     _entry("import", "Import profile…", "o", "portable", Workspace.PROFILES),
     _entry("export", "Export profile…", "x", "export", Workspace.PROFILES, row=True),
     _form("export", "confirm", "Export", "ctrl+s", primary=True),
@@ -419,7 +419,7 @@ WORKSPACE_ACTIONS = (
     _form("remove", "confirm", "Remove profile", "ctrl+s", primary=True),
     _entry(
         "import_gguf",
-        "Import Model",
+        "Import model",
         "alt+i",
         "import_gguf",
         Workspace.MODELS,
@@ -427,7 +427,7 @@ WORKSPACE_ACTIONS = (
         placement=Placement.PRIMARY,
     ),
     _entry("acquire", "Download…", "w", "discover", Workspace.MODELS),
-    _entry("variants", "Variants…", "f", "artifacts", Workspace.MODELS, row=True),
+    _entry("variants", "Variants", "f", "artifacts", Workspace.MODELS, row=True),
     _entry("rename", "Rename…", "ctrl+u", "rename", Workspace.MODELS, row=True),
     _form("rename", "confirm", "Rename", "ctrl+s", primary=True),
     _form("editor", "save", "Save", "ctrl+s", primary=True),
@@ -442,7 +442,7 @@ WORKSPACE_ACTIONS = (
     _form("editor", "mtp", "MTP…", "f8", "picker"),
     _form("editor", "draft", "Draft model…", "f9", "picker"),
     _form("editor", "reset", "Reset options…", ""),
-    _form("editor", "import_gguf", "Import Model", "alt+i", "import_gguf"),
+    _form("editor", "import_gguf", "Import model", "alt+i", "import_gguf"),
     _form("editor", "install", "Install runtime…", "ctrl+t", "bundle"),
     *(_import_mode(key, label) for key, label in IMPORT_MODES),
     *(
@@ -479,7 +479,7 @@ WORKSPACE_ACTIONS = (
     _form("artifacts", "check", "Verify files", "f"),
     _form("artifacts", "repair", "Review repair…", "e", "discover"),
     _entry("packaged", "Packaged runtimes", "", "picker", Workspace.PROFILES),
-    _entry("versions", "Versions…", "v", "versions", Workspace.RUNTIMES, row=True),
+    _entry("versions", "Versions", "v", "versions", Workspace.RUNTIMES, row=True),
     _entry("install", "Install runtime…", "t", "bundle", Workspace.PROFILES, Workspace.RUNTIMES),
     _form("bundle", "register", "Review bundle…", "ctrl+s", "review", primary=True),
     _form("versions", "select", "Choose version…", "v", "picker"),
@@ -593,7 +593,7 @@ STORAGE_ACTIONS = (
     _storage_recovery("session", "Session only", "ctrl+u", destination="profiles"),
     _storage_recovery("recheck", "Recheck", "r", placement=Placement.SECONDARY),
     _storage_recovery("back", "Back", "ctrl+b", placement=Placement.BACK),
-    _open("more", "More…", "ctrl+o", Placement.MORE, "storage"),
+    _open("more", "More", "ctrl+o", Placement.MORE, "storage"),
     _open("help", "Help", "ctrl+p,question_mark", Placement.HINT, "storage"),
     _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW, "storage"),
 )
@@ -642,11 +642,11 @@ ACTIONS = (
     _authenticate("shell"),
     _instance("connect", "Connect…", "c", "connect"),
     _instance("stop", "Stop…", "s", "review"),
-    _instance("endpoints", "Manage endpoints…", "e", "endpoints"),
+    _instance("endpoints", "Manage endpoints", "e", "endpoints"),
     _instance("instance_details", "Details", "i", "details"),
-    _open("filter", "Filter…", "/", Placement.SECONDARY),
+    _open("filter", "Filter", "/", Placement.SECONDARY),
     _open("diagnostics", "Diagnostics", "d", Placement.OVERFLOW),
-    _open("more", "More…", "ctrl+o", Placement.MORE),
+    _open("more", "More", "ctrl+o", Placement.MORE),
     _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW),
     *(
         _open("quit", "Quit…", "ctrl+q", Placement.OVERFLOW, owner)
@@ -758,7 +758,7 @@ ACTIONS = (
         returns="origin",
     ),
     _open("job", "View job", "j", Placement.PRIMARY, "review"),
-    *(_open("more", "More…", "ctrl+o", Placement.MORE, owner) for owner in INSPECTIONS),
+    *(_open("more", "More", "ctrl+o", Placement.MORE, owner) for owner in INSPECTIONS),
     *(_authenticate(owner) for owner in INSPECTIONS),
     _authenticate("details"),
     *(
@@ -791,7 +791,7 @@ ACTIONS = (
     Action(
         "filter.apply",
         "filter",
-        "Apply filter",
+        "Apply",
         "enter",
         Placement.PRIMARY,
         "dialog",
