@@ -65,7 +65,10 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
         #storage .storage-panel Static { padding: 0 2; }
         #storage.-wide .setup-note { margin-top: 1; }
         #storage Input { height: 1; border: none; padding: 0 2; background: $launcher-bar; }
-        #storage Input:focus { background: $primary; color: $launcher-on-focus; text-style: bold; }
+        #storage Input:focus {
+            background: $primary; background-tint: transparent;
+            color: $launcher-on-focus; text-style: bold;
+        }
         #storage Input:focus > .input--selection {
             background: $launcher-on-focus; color: $primary;
         }
