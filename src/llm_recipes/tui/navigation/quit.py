@@ -10,6 +10,7 @@ from textual.widgets import Static
 
 from llm_recipes.application.contracts import JobState, Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem
+from llm_recipes.tui.components.frame import ScreenHeading, frame_margin
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.navigation.dialogs import Dialog, ResizeGuard, confirmation_blocked, undersized
 from llm_recipes.tui.navigation.registry import Action, Context
@@ -22,22 +23,37 @@ class Effects:
     jobs: tuple[tuple[str, str, str], ...] | None
 
     def describe(self, store: str) -> str:
-        lines = ["Edits will be lost", *map(plain, self.edits)]
-        if not self.edits:
-            lines = ["No unsaved changes."]
+        return "\n".join((*self.edit_lines(), *self.work_lines(store)))
+
+    def edit_lines(self) -> list[str]:
+        if self.edits:
+            return ["Edits will be lost", *map(plain, self.edits)]
+        return ["No unsaved changes."]
+
+    def work_lines(self, store: str) -> list[str]:
         if self.jobs is None:
-            lines.append("Detached jobs may continue. Check Jobs after reopening.")
+            lines = ["Detached jobs may continue. Check Jobs after reopening."]
         elif self.jobs:
-            lines.append("Detached jobs continue. Check Jobs after reopening.")
             key, label, state = self.jobs[0]
+            lines = ["Detached jobs continue"]
             lines.append(plain(f"{label} · {key} · {state}"))
             if len(self.jobs) > 1:
                 lines.append(f"And {len(self.jobs) - 1} other unfinished jobs.")
             lines.append(plain(f"Store: {store}"))
         else:
-            lines.append("No unfinished jobs.")
+            lines = ["No unfinished jobs."]
         lines.append("Running services are not stopped.")
-        return "\n".join(lines)
+        return lines
+
+    @property
+    def state(self) -> str:
+        if self.edits:
+            return "Unsaved"
+        if self.jobs is None:
+            return "Jobs unknown"
+        if not self.jobs:
+            return "No active jobs"
+        return "1 unfinished job" if len(self.jobs) == 1 else f"{len(self.jobs)} unfinished jobs"
 
 
 def unfinished(snapshot: Snapshot | Problem, store: str) -> tuple[tuple[str, str, str], ...] | None:
@@ -78,11 +94,19 @@ class QuitDialog(Dialog):
         self.notice = ""
         self.description = ""
         self.panel = Vertical(classes="dialog")
+        self.heading = ScreenHeading()
+        self.cards = Vertical(id="quit-panels")
+        self.primary = Static(id="quit-effects")
+        self.work = Static(id="quit-work")
 
     def compose(self) -> ComposeResult:
         with self.panel:
             yield Static("Close the launcher?", classes="title")
             yield self.body
+            yield self.heading
+            with self.cards:
+                yield self.primary
+                yield self.work
             yield self.bar
 
     def on_mount(self) -> None:
@@ -108,7 +132,12 @@ class QuitDialog(Dialog):
             jobs = unfinished(snapshot, self.store) if snapshot else None
             self.effects = Effects(self.edits(), jobs)
             self.description = self.effects.describe(self.store)
-            self.notice = "Quit does not save changes or cancel work."
+            if jobs:
+                self.notice = "Quit does not cancel work. Check Jobs after reopening."
+            elif self.effects.edits:
+                self.notice = "Stay to review the edits. Quit discards them."
+            else:
+                self.notice = "Stay to return to the launcher."
             changed = self.effects != previous or size != self.app.size
             if confirm and changed:
                 self.notice = "Effects changed. Review again."
@@ -128,18 +157,85 @@ class QuitDialog(Dialog):
         self.present_bar()
 
     def fits(self) -> bool:
-        width, height = self.panel.content_size
-        if not width or confirmation_blocked(self.app.size):
+        size = self.app.size
+        if confirmation_blocked(size):
             return False
-        lines = Text(self.description).wrap(self.app.console, width)
-        return len(lines) <= height - 4  # Fixed title and action bar.
+        if undersized(size):
+            width, height = self.panel.content_size
+            if not width:
+                return False
+            lines = Text(self.description).wrap(self.app.console, width)
+            return len(lines) <= height - 4  # Fixed compact title and action bar.
+
+        primary, work = self.sections()
+        wide = work is not None and size.width >= 120
+        available = size.width - 2 * frame_margin(size.width)
+        width = (available - 4) // 2 if wide else min(94, available)
+        heights = [
+            max(7, 2 + len(section.wrap(self.app.console, width - 4)))
+            for section in (primary, work)
+            if section is not None
+        ]
+        needed = max(heights) if wide else sum(heights) + len(heights) - 1
+        return needed <= size.height - self.panel_top - 2
+
+    @property
+    def panel_top(self) -> int:
+        return 6 if self.app.size.width >= 160 else 5
+
+    def sections(self) -> tuple[Text, Text | None]:
+        effects = self.effects
+        title = "Close the launcher?"
+        color = self.app.current_theme.secondary
+
+        def section(heading: str, lines: list[str]) -> Text:
+            text = Text(heading)
+            text.stylize(f"bold {color}")
+            text.append("\n\n" + "\n".join(lines))
+            return text
+
+        if effects is None:
+            return section(title, [self.description]), None
+        edits = effects.edit_lines()
+        work = effects.work_lines(self.store)
+        if effects.edits:
+            if effects.jobs:
+                return section(edits[0], edits[1:]), section(work[0], work[1:])
+            return section(edits[0], edits[1:] + work), None
+        if effects.jobs:
+            return section(work[0], work[1:] + edits), None
+        return section(title, edits + work), None
+
+    def present_frame(self, fits: bool, notice: str) -> None:
+        effects = self.effects
+        state = effects.state if effects else self.notice
+        self.heading.show_target("Quit launcher?", state)
+        self.set_class(bool(effects and effects.edits), "-unsaved")
+        primary, work = self.sections() if fits else (Text(notice), None)
+        width = self.app.size.width
+        margin = frame_margin(width)
+        wide = work is not None and width >= 120
+        self.heading.styles.margin = (self.panel_top - 3, margin, 2, margin)
+        self.cards.styles.margin = (0, margin + int(wide), 0, margin)
+        self.cards.set_class(wide, "-wide")
+        self.cards.set_class(bool(effects and effects.jobs and not effects.edits), "-jobs")
+        self.primary.update(primary)
+        self.work.display = work is not None
+        if work is not None:
+            self.work.update(work)
 
     def present_bar(self) -> None:
         fits = self.fits()
         notice = self.notice if fits else "Resize to quit safely"
-        text = Text(self.description if fits else notice)
-        text.stylize("bold", 0, len(text.plain.split("\n", 1)[0]))
-        self.body.update(text)
+        framed = not undersized(self.app.size)
+        self.set_class(framed, "-framed")
+        self.bar.set_class(framed, "-frame")
+        if framed:
+            self.present_frame(fits, notice)
+        else:
+            text = Text(self.description if fits else notice)
+            text.stylize("bold", 0, len(text.plain.split("\n", 1)[0]))
+            self.body.update(text)
         effects = self.effects
         warning = not fits or effects is None or effects.jobs is None or bool(effects.edits)
         self.bar.present(

@@ -10,9 +10,9 @@ from xml.etree import ElementTree
 import pytest
 from rich.cells import cell_len
 from textual.geometry import Region
-from textual.widgets import OptionList
+from textual.widgets import Input, OptionList
 
-from llm_recipes.application.contracts import Row, StorageLocation
+from llm_recipes.application.contracts import Row, Snapshot, StorageLocation, Workspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar
@@ -540,6 +540,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Running services are not stopped" in quit_view
             assert "Esc Stay" in quit_view
             assert app.focused is app.screen.query_one("#quit-back")
+            assert "No active jobs" in quit_view
+            assert app.focused.region.bottom == size[1]
             stay = app.focused.region
             point = caption_cell(app.export_screenshot(), "Esc", stay)
             focus_style = app.screen.get_style_at(*point)
@@ -549,7 +551,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await pilot.press("escape")
             assert app.screen is app.screen_stack[0]
 
-        catalog = Catalog()
+        class ProfileCatalog(Catalog):
+            def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+                if scope == Workspace.JOBS:
+                    job = Row("job-814", "2", "Copy Atlas Desk", "running")
+                    return Snapshot(scope, self.store, "2", 0, (job,))
+                return super().observe(scope, subject)
+
+        catalog = ProfileCatalog()
         editor = backend.editor()
         catalog.store = editor.materials.models.store
         catalog.rows = (
@@ -576,6 +585,16 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await wait_until(
                 pilot, lambda: "Needs an image" in rendered(profiles), "saved profiles"
             )
+            await pilot.press("ctrl+q")
+            await wait_until(pilot, lambda: "job-814" in rendered(profiles), "detached job")
+            pending = check_bar(profiles, snapshot=capture("X12", profiles))
+            assert "Copy Atlas Desk" in pending
+            assert "No unsaved changes" in pending
+            assert profiles.focused is profiles.screen.query_one("#quit-back")
+            assert "1 unfinished job" in pending
+            assert profiles.focused.region.bottom == size[1]
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Needs an image" in rendered(profiles), "return")
             svg = capture("W01", profiles)
             assert "Needs an image" in check_bar(profiles, snapshot=svg)
             facts = " ".join(screen_text(svg).split())
@@ -612,6 +631,25 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "> g Review start" not in focused_bar
             assert await click_action(pilot, "#shell-new")
             await wait_until(pilot, lambda: profiles.screen.id == "editor", "new profile from More")
+            field = profiles.screen.query_one("#profile-name", Input)
+            field.focus()
+            await pilot.press("d", "e", "s", "k", "ctrl+q")
+            await wait_until(pilot, lambda: "job-814" in rendered(profiles), "edits and job")
+            combined = check_bar(profiles, snapshot=capture("X13", profiles))
+            assert "Unsaved profile edits" in combined
+            assert "Copy Atlas Desk" in combined
+            assert "Quit and discard" in combined
+            assert profiles.focused is profiles.screen.query_one("#quit-back")
+            assert profiles.focused.region.bottom == size[1]
+            edits = profiles.screen.query_one("#quit-effects").region
+            work = profiles.screen.query_one("#quit-work").region
+            if size[0] == 80:
+                assert edits.bottom + 1 == work.y
+            else:
+                assert edits.right + 3 == work.x
+            await pilot.press("escape")
+            assert profiles.focused is field
+            assert field.value == "desk"
 
         path = Path("/lab/models")
         location = StorageLocation(path, 256 * 1024**3, "ext4", path.parent, 1, 2)
@@ -630,6 +668,13 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Ctrl+P Help" in storage
             assert "F2 Edit path" not in storage
             assert chooser.field.region.height == 1
+            path_row = chooser.field.region
+            path_style = chooser.screen.get_style_at(path_row.x + 2, path_row.y)
+            if mode == "mono":
+                assert path_style.reverse
+            else:
+                assert path_style.bgcolor
+                assert path_style.bgcolor.get_truecolor().hex == reference_palette(mode)["focus"]
             assert chooser.bar.region.bottom == size[1]
         for kind in ("STATE", "CACHE", "CONFIG", "DATA"):
             monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path / "progress" / kind.lower()))
