@@ -120,6 +120,7 @@ flowchart LR
     v_results -->|"Help"| v_help
     v_results -->|"More"| v_more
     v_results -->|"Choose report…"| v_picker
+    v_review -->|"Cancel job…"| v_cancel
     v_review -->|"Help"| v_help
     v_review -->|"View installation"| v_details
     v_review -->|"View job"| v_job
@@ -204,7 +205,9 @@ flowchart LR
 | bundle | bundle.register | review |
 | bundle | resize | guard |
 | cancel | cancel.back | job |
+| cancel | cancel.back | review |
 | cancel | cancel.confirm | job |
+| cancel | cancel.confirm | review |
 | cancel | resize | guard |
 | connect | connect.back | instances |
 | connect | connect.help | help |
@@ -537,6 +540,7 @@ flowchart LR
 | review | review.back | picker |
 | review | review.back | profiles |
 | review | review.back | versions |
+| review | review.cancel | cancel |
 | review | review.help | help |
 | review | review.installation | details |
 | review | review.job | job |

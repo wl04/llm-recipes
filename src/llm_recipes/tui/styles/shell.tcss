@@ -108,13 +108,13 @@ SettingsEditor .setting-reset:focus { text-style: reverse; }
 .draft-actions Button { height: 1; border: none; }
 .draft-actions Button:focus { text-style: reverse; }
 
-ReviewScreen WorkspaceStrip, ReviewScreen ScreenHeading { display: none; }
-ReviewScreen.-decision .dialog {
+ReviewScreen .dialog > WorkspaceStrip, ReviewScreen .dialog > ScreenHeading { display: none; }
+ReviewScreen.-decision .dialog, ReviewScreen.-progress .dialog, JobDetail.-progress .dialog {
     width: 100%; height: 100%;
     max-width: 100%; max-height: 100%; padding: 0; background: $background;
 }
 ReviewScreen.-decision WorkspaceStrip, ReviewScreen.-decision ScreenHeading { display: block; }
-ReviewScreen.-decision .title { display: none; }
+ReviewScreen.-decision .title, .-progress .title { display: none; }
 ReviewScreen.-decision #review-summary { height: auto; color: $warning; }
 ReviewScreen BuildDecision, ReviewScreen #build-panels, ReviewScreen BuildDecision Static {
     height: auto;

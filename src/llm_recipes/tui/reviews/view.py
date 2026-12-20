@@ -43,9 +43,14 @@ from llm_recipes.tui.reviews.submission import (
     acknowledge,
     submission_identity,
 )
-from llm_recipes.tui.workspaces.jobs.commands import JobCommands
-from llm_recipes.tui.workspaces.jobs.detail import open_receipted_job
+from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
+from llm_recipes.tui.workspaces.jobs.detail import (
+    job_decision,
+    open_receipted_job,
+    unrecorded_cancellation,
+)
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text
+from llm_recipes.tui.workspaces.jobs.progress import BuildProgress
 
 INTENTS = {
     "prepare": ("prepare", "Review preparation"),
@@ -201,6 +206,9 @@ class ReviewScreen(Inspection[Review]):
         self.receipt: Receipt | None = None
         self.receipt_target = ""
         self.progress: Job | None = None
+        self.progress_panel = BuildProgress("Runtimes")
+        self.progress_details = False
+        self.cancel_notice: tuple[Job | Receipt | Problem, str] | None = None
         self.saved_attempt: Attempt | None = None
         self.absent_attempt: Attempt | None = None
         self.changes = ""
@@ -221,6 +229,7 @@ class ReviewScreen(Inspection[Review]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             if self.action == "build":
+                yield self.progress_panel
                 yield WorkspaceStrip("Runtimes")
                 yield self.build_heading
             yield Static(self.heading, classes="title")
@@ -229,15 +238,22 @@ class ReviewScreen(Inspection[Review]):
 
     def present_bar(self) -> None:
         if self.action == "build":
+            if self.progress_panel.display:
+                self.remove_class("-decision")
+                self.progress_panel.reflow(self.app.size.width)
+                self.bar.set_class(True, "-frame")
+                super().present_bar()
+                return
             decision = self.build_decision.display
             expanded = self.details_return is not None
-            self.set_class(decision or expanded, "-decision")
+            framed = decision or expanded or self.progress_details
+            self.set_class(framed, "-decision")
             self.set_class(expanded, "-inputs")
-            self.bar.set_class(decision or expanded, "-frame")
+            self.bar.set_class(framed, "-frame")
             columns = self.app.size.width
             margin = frame_margin(columns)
-            self.viewport.styles.padding = (0, margin if decision else 0)
-            if decision or expanded:
+            self.viewport.styles.padding = (0, margin if decision or self.progress_details else 0)
+            if framed:
                 self.build_heading.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
             if expanded:
                 self.present_build_inputs(columns, margin)
@@ -312,7 +328,7 @@ class ReviewScreen(Inspection[Review]):
         self.refresh_bindings()
 
     def restore(self, result: Result | None) -> None:
-        if result is None and "expand" in self.context.actions:
+        if result is None and not self.receipt and "expand" in self.context.actions:
             # Keep the displayed review intact. Admission still rechecks it before any effect.
             return
         super().restore(result)
@@ -512,6 +528,18 @@ class ReviewScreen(Inspection[Review]):
         if item.command == "back" and self.details_return is not None:
             self.toggle_build_details()
             return
+        if item.destination == "cancel":
+            self.review_cancellation(item)
+            return
+        if (
+            self.receipt
+            and self.progress
+            and (item.command == "expand" or (item.command == "back" and self.progress_details))
+        ):
+            self.progress_details = not self.progress_details
+            self.viewport.scroll_home(animate=False, immediate=True)
+            self.show_progress(self.progress)
+            return
         if item.context != "review state":
             if item.command == "back" and self.receipt:
                 self.finish_receipt()
@@ -703,9 +731,115 @@ class ReviewScreen(Inspection[Review]):
             lambda _: self.set_focus(focus),
         )
 
+    def show_build_progress(self, receipt: Receipt, job: Job) -> None:
+        identity = receipt.store, receipt.job_id
+        local = self.commands.running_here == identity
+        success = job.state == JobState.SUCCEEDED
+        actions = ["job", "expand"]
+        if success:
+            hint = "Build finished. View installation to check the image."
+            if self.installation:
+                actions.append("installation")
+        else:
+            hint = (
+                "Keep the launcher open. Back hides progress; Quit is unavailable."
+                if local
+                else "Running outside this session. Back hides progress."
+            )
+            if identity not in self.commands.pending and "cancel" in eligible(job, self.offline):
+                actions.append("cancel")
+        text = ""
+        if self.progress_details:
+            self.build_heading.show_target(
+                f"Build {self.subject}",
+                "Succeeded" if success else "Running",
+                detail=self.build_detail,
+            )
+            text = job_text(job, time.time(), expanded=True, receipt=receipt)
+            actions.append("progress_details")
+        else:
+            self.add_class("-progress")
+            self.viewport.display = False
+            self.progress_panel.show_job(
+                job, time.time(), f"Build {self.subject}", self.build_detail, local=local
+            )
+        if self.cancel_notice:
+            note = self.cancel_notice[1]
+            self.progress_panel.notice.update(Text(note))
+            if self.progress_details:
+                text = f"{note}\n{text}"
+        self.progress_panel.notice.display = self.cancel_notice is not None
+        self.present(text, hint, actions=tuple(actions))
+
+    def review_cancellation(self, item: Action) -> None:
+        receipt, expected = self.receipt, self.progress
+        if not receipt or not expected or self.pending:
+            return
+        identity = receipt.store, receipt.job_id
+
+        def decide(latest: Job | Receipt | Problem) -> None:
+            if not self.active or self.receipt != receipt or self.progress != expected:
+                return
+            if latest != expected or identity in self.commands.pending:
+                self.cancel_notice = (latest, "Job changed before confirmation. Check its state.")
+                self.show_progress(latest)
+                return
+            local = self.commands.running_here == identity
+            self.app.push_screen(job_decision(item, expected, local=local), confirm)
+
+        def confirm(result: Result | None) -> None:
+            if not self.active or self.receipt != receipt or self.progress != expected:
+                return
+            if (
+                not result
+                or result.action.id != "cancel.confirm"
+                or identity in self.commands.pending
+                or "cancel" not in eligible(expected, self.offline)
+            ):
+                self.reload()
+                return
+            self.reads.stop()
+            self.pending = True
+            self.commands.pending.add(identity)
+            self.present("", "Request in progress…")
+            self.app.run_worker(self.cancel_build(receipt, expected), group="job-commands")
+
+        self.cancel_notice = None
+        self.reads.start(lambda: self.commands.receipt_job(receipt), decide, manual=True)
+
+    async def cancel_build(self, receipt: Receipt, expected: Job) -> None:
+        target = Target(receipt.store, receipt.job_id, "")
+        try:
+            observed: Job | Receipt | Problem
+            try:
+                observed = await asyncio.to_thread(
+                    self.commands.execute, "cancel", target, expected, self.offline
+                )
+                if observed.review.digest != receipt.digest:
+                    raise Problem(Reason.CHANGED, "Job no longer matches the submission receipt")
+            except Problem as error:
+                try:
+                    observed = await asyncio.to_thread(self.commands.receipt_job, receipt)
+                except Problem as unavailable:
+                    observed = unavailable
+                notice = (
+                    unrecorded_cancellation(observed)
+                    if error.reason == Reason.CHANGED and observed != expected
+                    else explain(error)
+                )
+                self.cancel_notice = observed, notice
+            else:
+                if not observed.cancel_requested:
+                    self.cancel_notice = observed, unrecorded_cancellation(observed)
+        finally:
+            self.pending = False
+            self.commands.pending.discard((receipt.store, receipt.job_id))
+        if self.is_mounted and self.active and self.receipt == receipt:
+            self.show_progress(observed)
+
     def read_progress(self, *, manual: bool = False, open_detail: bool = False) -> None:
         receipt = self.receipt
-        if not self.active or receipt is None or receipt.history_cleared:
+        if not self.active or self.pending or receipt is None or receipt.history_cleared:
             return
         focus = self.focused
 
@@ -722,15 +856,23 @@ class ReviewScreen(Inspection[Review]):
         receipt = self.receipt
         if receipt is None:
             return
+        if self.cancel_notice and self.cancel_notice[0] != result:
+            self.cancel_notice = None
+        notice = self.cancel_notice[1] + "\n" if self.cancel_notice else ""
+        self.progress_panel.display = False
+        self.viewport.display = True
+        self.remove_class("-progress")
         if not isinstance(result, Problem):
             self.progress = result if isinstance(result, Job) else None
+        if not isinstance(result, Job):
+            self.progress_details = False
         if isinstance(result, Receipt):
             self.receipt = result
             self.commands.cleared[result.store, result.digest] = result
-            self.present(self.receipt_identity(result), "History cleared", "success")
+            self.present(notice + self.receipt_identity(result), "History cleared", "success")
         elif isinstance(result, Problem):
             self.present(
-                f"{self.receipt_identity(receipt)}\n{explain(result)}",
+                f"{notice}{self.receipt_identity(receipt)}\n{explain(result)}",
                 "Admitted / job details unavailable",
                 "warning",
             )
@@ -739,8 +881,14 @@ class ReviewScreen(Inspection[Review]):
                 f"Submission: {receipt.submission_id}\n"
                 "Back closes progress. View job for available actions."
             )
+            guidance = notice + guidance
             build = self.action == "build"
             tone = "normal" if result.state.terminal else "active"
+            if build and result.state in (JobState.RUNNING, JobState.SUCCEEDED):
+                self.show_build_progress(receipt, result)
+                self.reads.schedule(self.polling)
+                return
+            self.progress_details = False
             if build:
                 if self.commands.running_here == (receipt.store, receipt.job_id):
                     guidance = f"This build uses this session. Keep the launcher open.\n{guidance}"

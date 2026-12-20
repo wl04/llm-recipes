@@ -6,7 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
 
+from textual.app import ComposeResult
+from textual.containers import Vertical, VerticalScroll
 from textual.widget import Widget
+from textual.widgets import Static
 
 from llm_recipes.application.contracts import Job, JobState, Receipt
 from llm_recipes.application.jobs import can_run_docker_job_here
@@ -28,6 +31,7 @@ from llm_recipes.tui.workspaces.jobs.presentation import (
     receipt_text,
     report_target,
 )
+from llm_recipes.tui.workspaces.jobs.progress import BuildProgress
 
 _DECISION_CHANGED = "Job changed before confirmation. Check its current state."
 _CANCELLATION_FINISHED = "Already finished. No cancellation requested."
@@ -38,6 +42,35 @@ _CANCELLATION_NOT_RECORDED = "This cancellation request was not recorded."
 class _DecisionChange:
     previous_state: JobState
     cancellation: bool
+
+
+def unrecorded_cancellation(job: Job | Receipt | Problem) -> str:
+    if not isinstance(job, Job):
+        return _CANCELLATION_NOT_RECORDED
+    if job.cancel_requested:
+        return f"Job changed. {_CANCELLATION_NOT_RECORDED}"
+    if job.state.terminal:
+        return _CANCELLATION_FINISHED
+    return "Job changed. No cancellation requested."
+
+
+def job_decision(item: Action, expected: Job, *, local: bool) -> Decision:
+    warning = (
+        "Request cancellation? Completed effects remain. Wait for confirmed stop."
+        if item.destination == "cancel"
+        else "Check ownership and record confirmed effects? This does not retry work."
+    )
+    if item.destination == "cancel" and local:
+        warning += " A running Docker command may continue until it returns or times out."
+    text = "\n".join(
+        (
+            warning,
+            plain(f"Job: {expected.id} / Revision: {expected.revision}"),
+            plain(f"{expected.review.operation}: {expected.review.target}"),
+            plain(f"Store: {expected.review.store}"),
+        )
+    )
+    return Decision(item.destination, text=text)
 
 
 class JobDetail(Inspection[Job | Receipt]):
@@ -66,6 +99,44 @@ class JobDetail(Inspection[Job | Receipt]):
         self.expanded = False
         self.outcome: tuple[Job, str | Problem | _DecisionChange] | None = None
         self.access: tuple[Job, Problem | None] | None = None
+        self.progress_panel = BuildProgress("Jobs")
+        self.viewport = VerticalScroll(self.body)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static("Job", classes="title")
+            yield self.progress_panel
+            yield self.viewport
+            yield self.bar
+
+    def present_bar(self) -> None:
+        job = self.job
+        live = (
+            job is not None
+            and job.review.operation == "runtimes.build"
+            and job.state == JobState.RUNNING
+            and not self.expanded
+            and not (self.outcome and self.outcome[0] == job)
+            and self.tone == "active"
+            and "steps" in self.context.actions
+        )
+        self.set_class(live, "-progress")
+        self.bar.set_class(live, "-frame")
+        self.viewport.display = not live
+        self.progress_panel.display = live
+        if live and job:
+            local = self.commands.running_here == self.identity
+            self.progress_panel.show_job(
+                job, time.time(), f"Build {job.review.target}", f"Job: {job.id}", local=local
+            )
+            hint = (
+                "Keep the launcher open. Back hides progress; Quit is unavailable."
+                if local
+                else "Running outside this session. Back hides progress."
+            )
+            self.bar.present(self.context, hint)
+            return
+        super().present_bar()
 
     def inspect_job(self) -> Job | Receipt:
         if self.receipt:
@@ -309,33 +380,13 @@ class JobDetail(Inspection[Job | Receipt]):
             return
         if item.availability(self.context) is not True:
             return
-        warning = (
-            "Request cancellation? Completed effects remain. Wait for confirmed stop."
-            if item.destination == "cancel"
-            else "Check ownership and record confirmed effects? This does not retry work."
-        )
-        if item.destination == "cancel" and self.commands.running_here == self.identity:
-            warning += " A running Docker command may continue until it returns or times out."
-        text = "\n".join(
-            (
-                warning,
-                plain(f"Job: {expected.id} / Revision: {expected.revision}"),
-                plain(f"{expected.review.operation}: {expected.review.target}"),
-                plain(f"Store: {expected.review.store}"),
-            )
-        )
         self.app.push_screen(
-            Decision(item.destination, text=text), lambda result: self.confirm(expected, result)
+            job_decision(item, expected, local=self.commands.running_here == self.identity),
+            lambda result: self.confirm(expected, result),
         )
 
     def note_unrecorded_cancellation(self, job: Job) -> None:
-        if job.cancel_requested:
-            note = f"Job changed. {_CANCELLATION_NOT_RECORDED}"
-        elif job.state.terminal:
-            note = _CANCELLATION_FINISHED
-        else:
-            note = "Job changed. No cancellation requested."
-        self.outcome = (job, note)
+        self.outcome = (job, unrecorded_cancellation(job))
 
     def show_cancel_refusal(
         self, expected: Job, refusal: Problem, latest: Job | Receipt | Problem

@@ -666,6 +666,14 @@ def test_build_inspects_only_the_installation_from_its_completed_receipt(
             assert app.focused is review.query_one("#review-back")
             assert "View installation" in check_bar(app)
             app.save_screenshot("B08.svg", path=str(tmp_path))
+            await pilot.press("s")
+            assert "Hide details" in check_bar(app)
+            assert job.id in rendered(app)
+            await pilot.press("escape")
+            assert app.screen is review
+            assert "2 of 2 steps complete" in rendered(app)
+            await pilot.press("c")
+            assert app.screen is review
             if stale:
                 run.bundle = "0" * 64
             expected = "Installation unavailable" if stale else "Verified installation"
