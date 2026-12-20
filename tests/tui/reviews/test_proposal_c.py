@@ -533,7 +533,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert app.screen is app.screen_stack[0]
 
             await pilot.press("ctrl+q")
-            await wait_until(pilot, lambda: "Quit launcher" in rendered(app), "clean Quit")
+            await wait_until(pilot, lambda: "No unfinished jobs" in rendered(app), "clean Quit")
             quit_view = check_bar(app, snapshot=capture("X12C"))
             assert "No unsaved changes" in quit_view
             assert "No unfinished jobs" in quit_view
