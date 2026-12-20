@@ -235,7 +235,7 @@ def test_artifacts_directs_to_import_after_shard_change(tmp_path: Path) -> None:
             await pilot.press("e")
             await settle(pilot)
             assert ui.screen is dialog
-            assert "Import Model" in str(dialog.body.content)
+            assert "Import model" in str(dialog.body.content)
             assert not dialog.query_one("#artifacts-repair").display
             assert first.read_bytes() == gguf("changed")
             assert len(backend.jobs.recent()) == 1

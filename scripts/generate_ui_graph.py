@@ -36,7 +36,7 @@ def documents() -> dict[str, str]:
         "flowchart LR",
         '    v_shell["Active workspace"]',
     ]
-    labels = {"import_gguf": "Import Model"}
+    labels = {"import_gguf": "Import model"}
     graph.extend(
         f'    v_{view}["{cell(labels.get(view, view.title()))}"]' for view in sorted(VIEWS)
     )

@@ -67,6 +67,27 @@ def check_bar(app: App[None], *, snapshot: str | None = None) -> str:
         if button.display:
             assert button.region.height == 1
             caption = button.item.caption_for(bar.context)
+            if (
+                caption.startswith("Enter ")
+                and app.focused is not button
+                and (
+                    button.disabled
+                    or not isinstance(app.focused, (DataTable, OptionList, Input))
+                    or (isinstance(app.focused, Input) and bar.context.owner != "filter")
+                )
+            ):
+                caption = button.item.label_for(bar.context)
+            if caption == "? Help" and isinstance(app.focused, Input):
+                caption = "Ctrl+P Help"
+            if (
+                isinstance(app.focused, Input)
+                and bar.context.recovery_view
+                and button.item.command
+                in ("job_attention", "job_check", "job_previous", "job_next")
+            ):
+                caption = button.item.label_for(bar.context)
+            if button.id == "review-build" and app.focused is button:
+                caption = "Enter Approve build"
             assert button.content_size.width >= cell_len(caption) + 2
             assert bar.content_region.contains_region(button.region)
             x, y = button.region.center

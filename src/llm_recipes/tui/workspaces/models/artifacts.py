@@ -173,7 +173,7 @@ class Artifacts(Inspection[Registration]):
                 f"Source: {model.source}",
                 f"Source revision: {model.proof}",
                 *(f"{pin.name}: {pin.url}" for pin in model.pins),
-                "For replacement local files, open Import Model from Models."
+                "For replacement local files, open Import model from Models."
                 if local_import
                 else "Repair reviews a new download using the recorded pins.",
                 "Verifying files does not change files or profiles.",

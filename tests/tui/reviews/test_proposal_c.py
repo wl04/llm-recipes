@@ -23,6 +23,7 @@ from scripts.ui_preview.contract import contract
 from scripts.ui_preview.layout import render
 from scripts.ui_preview.review import DESIGN
 from tests.instances.external import External, Hardware
+from tests.tui.navigation import focus_control
 from tests.tui.profiles.test_editor import ui
 from tests.tui.reviews.visual import FIXTURES, compare, measure
 from tests.tui.reviews.visual_report import REVISION
@@ -286,7 +287,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             ):
                 style = app.screen.get_style_at(*point)
                 assert not style.underline
-                assert bool(style.reverse) == (mode == "mono")
+                assert style.bold
+                assert bool(style.reverse) == (mode == "mono" and point[1] == 0)
             if mode == "light":
                 assert await pilot.click("#shell-details")
             else:
@@ -535,7 +537,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "No unsaved changes" in quit_view
             assert "No unfinished jobs" in quit_view
             assert "Running services are not stopped" in quit_view
-            assert "> Esc Stay" in quit_view
+            assert "Esc Stay" in quit_view
+            assert app.focused is app.screen.query_one("#quit-back")
+            stay = app.focused.region
+            point = caption_cell(app.export_screenshot(), "Esc", stay)
+            focus_style = app.screen.get_style_at(*point)
+            assert focus_style.bold
+            assert bool(focus_style.reverse) == (mode == "mono")
+            assert "> Esc" not in quit_view
             await pilot.press("escape")
             assert app.screen is app.screen_stack[0]
 
@@ -575,6 +584,12 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Port 8080" in facts
             assert profiles.query_one("#shell-start").has_class("-recommended")
             assert "g Review start" in facts
+            assert "Enter Details" in facts
+            start = profiles.query_one("#shell-start")
+            point = caption_cell(svg, "g Review start", start.region)
+            idle = profiles.screen.get_style_at(*point)
+            assert idle.bold
+            assert not idle.reverse
             assert "New profile" not in facts
             cell = caption_cell(svg, "Profiles", profiles.tabs.region)
             primary = profiles.screen.get_style_at(*cell)
@@ -582,6 +597,18 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert bool(primary.reverse) == (mode == "mono")
             await pilot.press("tab")
             assert "Selected" in rendered(profiles)
+            await focus_control(pilot, start)
+            active = profiles.screen.get_style_at(*point)
+            assert active.bold
+            assert not active.underline
+            if mode == "mono":
+                assert active.reverse
+            else:
+                assert active.bgcolor
+                assert active.bgcolor.get_truecolor().hex == reference_palette(mode)["focus"]
+            focused_bar = check_bar(profiles)
+            assert "Enter Details" not in focused_bar
+            assert "> g Review start" not in focused_bar
             assert await click_action(pilot, "#shell-new")
             await wait_until(pilot, lambda: profiles.screen.id == "editor", "new profile from More")
 

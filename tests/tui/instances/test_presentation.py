@@ -37,7 +37,8 @@ def test_render_preserves_plain_output_and_focus_without_color(
                     await pilot.resize_terminal(*size)
                 screen = check_bar(app)
                 assert "Paused" in screen
-                assert "> Esc Back" in screen
+                assert "Esc Back" in screen
+                assert app.focused is app.screen.query_one("#logs-back")
                 assert "Loading [bold]" in screen
                 assert "[31m" not in screen
             await pilot.resize_terminal(80, 24)

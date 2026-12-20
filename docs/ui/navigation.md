@@ -23,7 +23,7 @@ flowchart LR
     v_filter["Filter"]
     v_guard["Guard"]
     v_help["Help"]
-    v_import_gguf["Import Model"]
+    v_import_gguf["Import model"]
     v_instances["Instances"]
     v_job["Job"]
     v_jobs["Jobs"]
@@ -45,85 +45,85 @@ flowchart LR
     v_storage["Storage"]
     v_versions["Versions"]
     v_artifacts -->|"Help"| v_help
-    v_artifacts -->|"More…"| v_more
+    v_artifacts -->|"More"| v_more
     v_artifacts -->|"New profile…"| v_editor
     v_artifacts -->|"Review repair…"| v_discover
     v_artifacts -->|"Choose variant…"| v_picker
     v_benchmark -->|"Help"| v_help
     v_benchmark -->|"Review tool install…"| v_review
-    v_benchmark -->|"More…"| v_more
+    v_benchmark -->|"More"| v_more
     v_benchmark -->|"Review benchmark…"| v_review
     v_bundle -->|"Help"| v_help
-    v_bundle -->|"More…"| v_more
+    v_bundle -->|"More"| v_more
     v_bundle -->|"Review bundle…"| v_review
     v_connect -->|"Help"| v_help
-    v_connect -->|"More…"| v_more
+    v_connect -->|"More"| v_more
     v_connect -->|"Configure Pi…"| v_review
     v_diagnostics -->|"Help"| v_help
-    v_diagnostics -->|"More…"| v_more
+    v_diagnostics -->|"More"| v_more
     v_discover -->|"Review download…"| v_review
     v_discover -->|"Help"| v_help
-    v_discover -->|"More…"| v_more
+    v_discover -->|"More"| v_more
     v_duplicate -->|"Help"| v_help
-    v_duplicate -->|"More…"| v_more
+    v_duplicate -->|"More"| v_more
     v_editor -->|"Device…"| v_picker
     v_editor -->|"Draft model…"| v_picker
     v_editor -->|"Help"| v_help
-    v_editor -->|"Import Model"| v_import_gguf
+    v_editor -->|"Import model"| v_import_gguf
     v_editor -->|"Install runtime…"| v_bundle
     v_editor -->|"Model…"| v_picker
-    v_editor -->|"More…"| v_more
+    v_editor -->|"More"| v_more
     v_editor -->|"MTP…"| v_picker
     v_editor -->|"Projector…"| v_picker
     v_editor -->|"Quit…"| v_quit
     v_editor -->|"Compare variants…"| v_picker
     v_editor -->|"Runtime…"| v_picker
     v_endpoints -->|"Help"| v_help
-    v_endpoints -->|"More…"| v_more
+    v_endpoints -->|"More"| v_more
     v_endpoints -->|"Rebind…"| v_picker
     v_endpoints -->|"Reconcile…"| v_review
     v_endpoints -->|"Release endpoint…"| v_review
     v_export -->|"Help"| v_help
-    v_export -->|"More…"| v_more
+    v_export -->|"More"| v_more
     v_filter -->|"Help"| v_help
     v_guard -->|"Quit…"| v_quit
     v_import_gguf -->|"Details"| v_details
     v_import_gguf -->|"Help"| v_help
     v_import_gguf -->|"View job"| v_job
     v_import_gguf -->|"View model"| v_artifacts
-    v_import_gguf -->|"More…"| v_more
+    v_import_gguf -->|"More"| v_more
     v_import_gguf -->|"Quit…"| v_quit
     v_import_gguf -->|"Use this model"| v_editor
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"Help"| v_help
     v_job -->|"View instance"| v_logs
-    v_job -->|"More…"| v_more
+    v_job -->|"More"| v_more
     v_job -->|"Quit…"| v_quit
     v_job -->|"Reconcile…"| v_reconcile
     v_job -->|"Results…"| v_results
     v_job -->|"Review failed…"| v_review
     v_logs -->|"Help"| v_help
-    v_logs -->|"More…"| v_more
+    v_logs -->|"More"| v_more
     v_manage -->|"Help"| v_help
-    v_manage -->|"More…"| v_more
+    v_manage -->|"More"| v_more
     v_manage -->|"Review selection…"| v_review
     v_monitor -->|"Help"| v_help
-    v_monitor -->|"More…"| v_more
+    v_monitor -->|"More"| v_more
     v_picker -->|"Choose"| v_review
     v_portable -->|"Help"| v_help
-    v_portable -->|"More…"| v_more
+    v_portable -->|"More"| v_more
     v_portable -->|"Open draft"| v_editor
     v_remove -->|"Help"| v_help
-    v_remove -->|"More…"| v_more
+    v_remove -->|"More"| v_more
     v_rename -->|"Help"| v_help
-    v_rename -->|"More…"| v_more
+    v_rename -->|"More"| v_more
     v_results -->|"Help"| v_help
-    v_results -->|"More…"| v_more
+    v_results -->|"More"| v_more
     v_results -->|"Choose report…"| v_picker
     v_review -->|"Help"| v_help
     v_review -->|"View installation"| v_details
     v_review -->|"View job"| v_job
-    v_review -->|"More…"| v_more
+    v_review -->|"More"| v_more
     v_models -->|"Download…"| v_discover
     v_shell -->|"Benchmark…"| v_benchmark
     v_runtimes -->|"Build only…"| v_picker
@@ -131,13 +131,13 @@ flowchart LR
     v_shell -->|"Details"| v_details
     v_shell -->|"Diagnostics"| v_diagnostics
     v_profiles -->|"Duplicate…"| v_duplicate
-    v_profiles -->|"Edit…"| v_editor
-    v_instances -->|"Manage endpoints…"| v_endpoints
+    v_profiles -->|"Edit"| v_editor
+    v_instances -->|"Manage endpoints"| v_endpoints
     v_profiles -->|"Export profile…"| v_export
-    v_shell -->|"Filter…"| v_filter
+    v_shell -->|"Filter"| v_filter
     v_shell -->|"Help"| v_help
     v_profiles -->|"Import profile…"| v_portable
-    v_shell -->|"Import Model"| v_import_gguf
+    v_shell -->|"Import model"| v_import_gguf
     v_shell -->|"Install runtime…"| v_bundle
     v_instances -->|"Details"| v_details
     v_shell -->|"Instances"| v_instances
@@ -147,7 +147,7 @@ flowchart LR
     v_jobs -->|"Manage resources…"| v_manage
     v_shell -->|"Models"| v_models
     v_instances -->|"Monitor…"| v_monitor
-    v_shell -->|"More…"| v_more
+    v_shell -->|"More"| v_more
     v_profiles -->|"New profile…"| v_editor
     v_profiles -->|"Packaged runtimes"| v_picker
     v_profiles -->|"View job"| v_job
@@ -160,20 +160,20 @@ flowchart LR
     v_shell -->|"Runtimes"| v_runtimes
     v_profiles -->|"Review start"| v_review
     v_instances -->|"Stop…"| v_review
-    v_models -->|"Variants…"| v_artifacts
+    v_models -->|"Variants"| v_artifacts
     v_instances -->|"Verify inference…"| v_review
-    v_runtimes -->|"Versions…"| v_versions
+    v_runtimes -->|"Versions"| v_versions
     v_storage -->|"Continue to Profiles"| v_profiles
     v_storage -->|"Help"| v_help
     v_storage -->|"Initialize"| v_profiles
-    v_storage -->|"More…"| v_more
+    v_storage -->|"More"| v_more
     v_storage -->|"Quit…"| v_quit
     v_storage -->|"Session only"| v_profiles
     v_versions -->|"Build only…"| v_review
     v_versions -->|"Build and verify…"| v_review
     v_versions -->|"Help"| v_help
     v_versions -->|"Install…"| v_review
-    v_versions -->|"More…"| v_more
+    v_versions -->|"More"| v_more
     v_versions -->|"Choose version…"| v_picker
     v_versions -->|"Verify image…"| v_review
     v_shell -.->|"Resize"| v_guard

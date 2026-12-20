@@ -17,10 +17,10 @@ InventoryTable > .datatable--cursor { background: $launcher-selected; color: $fo
 InventoryTable:focus > .datatable--cursor {
     background: $primary; color: $launcher-on-focus; text-style: bold;
 }
-TabbedContent.-profiles Tabs { padding: 0 2; }
-TabbedContent.-profiles Tab { padding: 0 1; }
-Screen.-wide TabbedContent.-profiles Tabs { padding: 0 4; }
-Screen.-wide TabbedContent.-profiles.-extra-wide Tabs { padding: 0 8; }
+TabbedContent Tabs { padding: 0 2; }
+TabbedContent Tab { padding: 0 1; }
+Screen.-wide TabbedContent Tabs { padding: 0 4; }
+Screen.-wide TabbedContent.-extra-wide Tabs { padding: 0 8; }
 #profiles { padding: 1 2; }
 #profiles ScreenHeading { dock: top; height: 3; }
 TabbedContent.-extra-tall #profiles ScreenHeading { height: 4; padding-top: 1; }
@@ -72,34 +72,22 @@ ActionBar Horizontal { height: 1; }
 .failed { color: $error; text-style: bold; }
 ActionButton {
     min-width: 0; height: 1; min-height: 1; padding: 0; margin: 0;
-    border: none; background: $launcher-bar; color: $foreground;
+    border: none; background: $launcher-bar; color: $foreground; text-style: none;
 }
 ActionButton.-recommended {
     background: $accent; color: $launcher-on-primary; text-style: bold;
 }
 ActionButton:focus { background: $primary; color: $launcher-on-focus; text-style: bold; }
 ActionBar.-frame .status { background: $background; }
-ActionBar.-frame ActionButton.-recommended:focus {
-    background: $accent; color: $launcher-on-primary; text-style: bold;
-}
 Screen:nocolor Tab.-active, Screen:nocolor WorkspaceStrip .current,
 InventoryTable:nocolor:focus > .datatable--cursor,
 OptionList:nocolor:focus > .option-list--option-highlighted,
-Screen:nocolor ActionBar ActionButton.-recommended, Screen:nocolor ActionBar ActionButton:focus,
-Screen:nocolor ActionBar.-frame ActionButton.-recommended:focus,
+Screen:nocolor ActionBar ActionButton:focus,
 ReleasePicker:nocolor #picker-choose:focus, Editor:nocolor .entry Input:focus {
     text-style: bold reverse;
 }
-ReviewScreen.-decision ActionBar.-frame ActionButton.-recommended { text-style: bold; }
-ReviewScreen.-decision ActionBar.-frame ActionButton.-recommended:focus {
-    background: $primary; color: $launcher-on-focus;
-}
 ReviewScreen.-decision ActionBar.-frame #review-build:focus {
     background: $accent; color: $launcher-on-primary;
-}
-ReviewScreen.-decision:nocolor ActionBar.-frame ActionButton:focus,
-ReviewScreen.-decision:nocolor ActionBar.-frame ActionButton.-recommended:focus {
-    text-style: bold reverse;
 }
 ActionButton:disabled { opacity: 1; color: $launcher-muted; text-style: italic; }
 Dialog, ResizeGuard, SettingsEditor, ResourcePicker { align: center middle; background: $background; }
@@ -144,8 +132,6 @@ ReviewScreen.-wide #build-effects-panel { margin: 0 3 0 0; }
 ReviewScreen.-wide .build-cost { margin-top: 1; }
 ReviewScreen.-wide #build-notes { margin-top: 1; }
 ReviewScreen.-decision VerticalScroll { width: 100%; }
-ReviewScreen.-inputs ActionButton { text-style: none; }
-ReviewScreen.-inputs ActionButton:focus { text-style: bold; }
 ReviewScreen.-inputs VerticalScroll {
     max-height: 13; background: $panel; scrollbar-size-vertical: 1;
 }

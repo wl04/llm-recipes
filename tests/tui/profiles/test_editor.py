@@ -142,7 +142,7 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
                 assert "Detached jobs continue" in text
                 assert "Copy Atlas Desk" in text
                 assert "Quit and discard" in text
-                assert ("> Esc Back" if compact else "> Esc Stay") in text
+                assert ("Esc Back" if compact else "Esc Stay") in text
                 assert app.focused is app.screen.query_one("#quit-back")
                 name = "X10Q" if compact else "X13"
                 app.save_screenshot(f"{name}.svg", path=str(tmp_path))
@@ -176,7 +176,7 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
             screen = check_bar(app)
-            for choice in ("Packaged runtimes", "Import Model", "New profile", "Import profile"):
+            for choice in ("Packaged runtimes", "Import model", "New profile", "Import profile"):
                 assert screen.count(choice) == 1
             assert "No model required" in screen
             assert "Empty library" in screen
@@ -246,7 +246,7 @@ def test_first_use_hides_setup_choices_when_assets_exist_without_profiles(tmp_pa
             screen = check_bar(app)
             assert "No profiles" in screen
             assert "Packaged runtimes" not in screen
-            assert "Import Model" not in screen
+            assert "Import model" not in screen
             assert "New profile" in screen
 
     asyncio.run(exercise())

@@ -52,6 +52,8 @@ class Resources:
             action.id.removeprefix("shell.")
             for action in WORKSPACE_ACTIONS
             if table.scope in action.scopes
+            # Only the Jobs browser knows which recovery commands are actionable.
+            and not action.command.startswith("job_")
             and (action.id != "shell.packaged" or starting)
             and not (
                 action.id == "shell.import_gguf"
