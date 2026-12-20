@@ -105,7 +105,9 @@ class Action:
         if context:
             if self.id == "shell.details" and context.inline_actions:
                 return "Choose"
-            if self.id == "review.expand" and context.build_details:
+            if self.id == "review.expand" and (
+                context.build_details or "progress_details" in context.actions
+            ):
                 return "Hide details"
         if context and context.owner == "quit":
             if self.id == "quit.back" and context.quit_stay:
@@ -758,6 +760,7 @@ ACTIONS = (
         returns="origin",
     ),
     _open("job", "View job", "j", Placement.PRIMARY, "review"),
+    _open("cancel", "Cancel job…", "c", Placement.OVERFLOW, "review"),
     *(_open("more", "More", "ctrl+o", Placement.MORE, owner) for owner in INSPECTIONS),
     *(_authenticate(owner) for owner in INSPECTIONS),
     _authenticate("details"),
@@ -903,7 +906,7 @@ def _destination(item: Action) -> Action:
         "import_gguf": ("help", "quit"),
         "filter": ("help",),
         "job": ("help", "quit", *DECISIONS),
-        "review": ("help", "job"),
+        "review": ("help", "job", "cancel"),
     }
     if item.destination not in allowed.get(owner, ()) or item.placement == Placement.BACK:
         raise ValueError(f"Invalid destination: {item.id}")

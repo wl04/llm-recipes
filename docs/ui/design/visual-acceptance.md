@@ -19,7 +19,7 @@ From a clean checkout with the locked development environment, run:
 
 Open `dist/proposal-c/index.html` offline. Choose a screen, width and theme. The left side uses the [gallery renderer](../../../scripts/ui_preview/layout.py); the right side shows the mounted Textual SVG with local fonts and no window decoration. Inspect `dist/proposal-c/comparison.json` for the revision, fixture, reference hash, expected and observed geometry, and differences. Keep the patch with any evidence marked as local edits. Do not commit the report.
 
-The command runs the existing mounted audit. It rejects a failed audit or incomplete matrix. Use `--strict` to also return a nonzero status for visual differences. This comparison is diagnostic, not a replacement for the required `layout` checks. The comparison covers W01, B00, B01, B02, B03, X12C and the proposed X04N at all three sizes in dark, light and simulated monochrome. X04N is a supplemental design for review, not part of the pinned revision.
+The command runs the existing mounted audit. It rejects a failed audit or incomplete matrix. Use `--strict` to also return a nonzero status for visual differences. This comparison is diagnostic, not a replacement for the required `layout` checks. The comparison covers W01, B00, B01, B02, B03, B07, B08, X12C and the proposed X04N at all three sizes in dark, light and simulated monochrome. X04N is a supplemental design for review, not part of the pinned revision.
 
 B02 compares the reference to the state after Tab moves focus to approval. Expand **Initial safe Back focus** to inspect the entry state. The test returns focus to Back without approving anything. B01 filters for `rad` and uses the available packaged release, not an invented second match. W01 uses synthetic profile rows and real action availability checks. The header and action checks compare normalized fixture labels, not arbitrary substrings.
 
@@ -52,9 +52,11 @@ The build review uses only recorded facts. It reports Docker free space as unkno
 
 **B03 approved deviation:** Details shows the reviewed platform, daemon, byte counts and fixed Docker build flags. It does not show the literal context path or full command line. The worker resolves the path and build labels; the review does not present them as approved inputs. Scroll the panel for warnings and the full review. Activating **Hide details** or **Back** returns to Back rather than restoring approval under a repeated Enter key.
 
+**B07 and B08:** The mounted comparison submits a separate CPU-fixture build and holds the pinned download before completing the same job. Use **Build steps** for a detached worker and **This session** only for a launcher-owned job. Do not infer transfer size, update time or Docker identity. Keep Back focused on entry. Retain `j` **View job** and `i` **View installation**. Offer **More → Cancel job…** directly on eligible running builds with the same confirmation as Jobs. Completion must not move focus to installation or open it automatically.
+
 | Reference | Mounted evidence |
 | --- | --- |
-| W01, B00, B01, B02, B03, X12C | Saved profiles and an uncached packaged build on an empty initialized store. The audit exports captures at each size and theme. B02 checks the painted palette, and B03 checks exact digests and read-only controls. |
+| W01, B00, B01, B02, B03, B07, B08, X12C | Saved profiles and an uncached packaged build on an empty initialized store. The audit exports captures at each size and theme. B02 checks the painted palette, and B03 checks exact digests and read-only controls. |
 | B07, X14 | The job recovery test captures a running pinned-base download and Quit refusal. It checks the current stage, unknown transfer size, elapsed time, and Back. |
 | B08 | The runtime receipt test captures a completed build. It checks Back focus, the installation action and revalidation of the receipt-bound image. |
 | X04N (proposed) | The audit mounts the normal chooser with a simulated new path. The storage preview test also exercises an isolated uninitialized location. X04 covers a failed read only. |

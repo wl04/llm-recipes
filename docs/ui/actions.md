@@ -190,6 +190,7 @@
 | review.benchmark | Run benchmark | review | review state | — | primary | benchmark | stay | Check submission |
 | review.build | Approve build | review | review state | — | primary | build | stay | Check submission |
 | review.build_verify | Build and verify | review | review state | — | primary | build_verify | stay | Check submission |
+| review.cancel | Cancel job… | review | eligible job | c | overflow | cancel | origin | Back |
 | review.changes | View changes | review | review state | v | primary | changes | stay | Back |
 | review.check | Check submission | review | review state | k | primary | check | stay | Check submission |
 | review.cleanup | Remove selected items | review | review state | — | primary | cleanup | stay | Check submission |

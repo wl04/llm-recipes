@@ -187,7 +187,8 @@ def test_cancel_explains_refusal_when_the_journal_revision_changes_at_commit(
 ) -> None:
     backend = launcher(None, True, authority=tmp_path / "authority")
     store = backend.store.initialize()
-    review = Review(store, "prepare", "Test operation", (Step("build", "image"),))
+    operation = "prepare" if finishes else "runtimes.build"
+    review = Review(store, operation, "Test operation", (Step("build", "image"),))
     job_id = backend.jobs.admit(review, "cancel-race").job_id
     assert backend.jobs.claim(job_id, 1, "worker", review.digest)
     cancel = Journal.cancel

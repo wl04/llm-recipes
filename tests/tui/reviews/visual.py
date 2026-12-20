@@ -14,6 +14,8 @@ FIXTURES = {
     "B01": "Filter rad. One packaged Radiance match rather than the two example versions.",
     "B02": "Uncached Radiance on daemon-a. Unknown free space. Tab from Back, no approval.",
     "B03": "Read-only inputs for the same Radiance build. Worker resolves paths and labels.",
+    "B07": "Radiance pinned pull held at the CPU boundary. Worker outside the launcher session.",
+    "B08": "Same receipt after the worker finishes on daemon-a. Back retains focus.",
     "X12C": "Clean Quit from Profiles. No edits or unfinished jobs.",
     "X04N": "New path /lab/models, simulated ext4 with 256 GiB available. No filesystem writes.",
 }

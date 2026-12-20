@@ -25,6 +25,7 @@ from scripts.ui_preview.review import DESIGN
 from tests.instances.external import External, Hardware
 from tests.tui.navigation import focus_control
 from tests.tui.profiles.test_editor import ui
+from tests.tui.reviews.test_build_progress import running_build
 from tests.tui.reviews.visual import FIXTURES, compare, measure
 from tests.tui.reviews.visual_report import REVISION
 from tests.tui.shell.test_shell import (
@@ -620,9 +621,29 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await wait_until(pilot, lambda: chooser.selection == location, "new store preview")
             assert chooser.focused is chooser.field
             assert "Initialize" in screen_text(capture("X04N", chooser))
+        for kind in ("STATE", "CACHE", "CONFIG", "DATA"):
+            monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path / "progress" / kind.lower()))
+        async with running_build(tmp_path / "progress", size, app.theme) as progress:
+            build, pilot, finish, task = progress
+            back = build.screen.query_one("#review-back")
+            assert build.focused is back
+            live = check_bar(build, snapshot=capture("B07", build))
+            assert "Transfer size unknown" in live
+            assert "1 of 3 steps complete" in live
+            assert "Build steps" in live
+            assert "View installation" not in live
+            finish.set()
+            await task
+            await wait_until(pilot, lambda: "Succeeded" in rendered(build), "build receipt")
+            assert build.focused is back
+            done = check_bar(build, snapshot=capture("B08", build))
+            assert "3 of 3 steps complete" in done
+            assert "No model was started or tested." in done
+            assert "i View installation" in done
+            assert "j View job" in done
         print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
         deck = load_screens(DESIGN / "screens.toml")
-        for key in ("B00", "W01", "B01", "B02", "B03"):
+        for key in ("B00", "W01", "B01", "B02", "B03", "B07", "B08"):
             name = "B02-focused" if key == "B02" else key
             painted = json.loads((artifacts / f"{name}.json").read_text())
             expected = contract(render(deck[key], *size))
@@ -646,6 +667,17 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 # The store has no display alias.
                 x, y, width, _ = expected["roles"]["title"][0]
                 expected["roles"]["title"] = [(x, y, width, "Library")]
+            if key in ("B07", "B08"):
+                # Back retains focus. The receipt keeps the existing job and installation keys.
+                roles = expected["roles"]
+                left = roles["focus"][0][0] - (12 if key == "B07" else 35)
+                roles["focus"] = [(left, size[1] - 1, 12, "Esc Back")]
+                if key == "B07":
+                    x, y, _, _ = roles["caption"][1]
+                    roles["caption"][1] = (x, y, 11, "Build steps")
+                    roles["primary"] = [(left + 12, size[1] - 1, 12, "j View job")]
+                else:
+                    roles["primary"] = [(left + 12, size[1] - 1, 21, "i View installation")]
             differences = compare(expected, painted, mono=mode == "mono")
             for role, message in differences.items():
                 gaps.append(f"{key} {role}: {message}")
