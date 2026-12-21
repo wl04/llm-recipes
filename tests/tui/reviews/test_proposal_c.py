@@ -869,6 +869,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             path_style = chooser.screen.get_style_at(path_row.x + 2, path_row.y)
             if mode == "mono":
                 assert path_style.reverse
+                for x in (path_row.x, path_row.x + 1, path_row.right - 2, path_row.right - 1):
+                    assert not chooser.screen.get_style_at(x, path_row.y).reverse
             else:
                 assert path_style.bgcolor
                 assert path_style.bgcolor.get_truecolor().hex == reference_palette(mode)["focus"]

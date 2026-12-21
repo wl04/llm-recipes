@@ -182,8 +182,13 @@ def matches(role: str, expected: Span, actual: Span) -> bool:
     if role == "badge":
         return abs(x + width - left - columns) <= 1 and y == top
     if role in ("primary", "focus", "current"):
-        return y == top and abs(x - left) <= 1 and abs(width - columns) <= 1
+        return y == top and abs(x - left) <= 1 and width == columns
     return abs(x - left) <= 1 and abs(y - top) <= 1
+
+
+def checked_roles(*, mono: bool) -> tuple[str, ...]:
+    shared = ("current", "hint", "focus", "primary", "bar")
+    return shared if mono else (*shared, "title", "badge", "caption")
 
 
 def compare(expected: Contract, actual: Contract, *, mono: bool = False) -> dict[str, str]:
@@ -202,10 +207,7 @@ def compare(expected: Contract, actual: Contract, *, mono: bool = False) -> dict
         )
     ):
         gaps["panels"] = f"expected {panels}, observed {observed}"
-    roles = ["current", "hint", "focus", "primary", "bar"]
-    if not mono:
-        roles.extend(("title", "badge", "caption"))
-    for role in roles:
+    for role in checked_roles(mono=mono):
         targets = expected["roles"].get(role, [])
         painted = actual["roles"].get(role, [])
         if len(targets) != len(painted) or any(

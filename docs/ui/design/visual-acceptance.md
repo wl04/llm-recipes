@@ -51,6 +51,8 @@ Run the mounted audit directly to keep the SVGs and frame metadata for review:
 
 Pair the captures with the gallery built from Proposal C revision `901394a000f61095bce5141046cb04d41f490694`. Use each case's `manifest.json` to match its SVGs to the gallery frames. Record the production commit with the evidence, or the base commit and patch if the worktree has uncommitted changes.
 
+Run `.venv-launcher/bin/python -m pytest -q tests/tui/shell/test_quit_guards.py` for the separate mounted guard captures. Inspect `X10Q-*.svg` and `X14-*.svg` in that run’s pytest temporary directory. These captures use actual guard dimensions, not the paired matrix dimensions.
+
 ## Screen expectations
 
 The build review uses only recorded facts. It reports Docker free space as unknown when the plan does not measure it.

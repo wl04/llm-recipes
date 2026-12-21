@@ -22,8 +22,25 @@ def test_launcher_contract_requires_one_match_without_changing_the_picker_refere
     expected = launcher_contract("B01", reference, mono=False, store="store")
 
     assert reference["roles"]["badge"][0][-1] == "2 matches"
-    assert expected["roles"]["badge"][0][-1] == "1 match"
+    assert expected["roles"]["badge"] == [(107, 2, 9, "1 match")]
+    assert "idle" not in expected["roles"]
+    assert "key" not in expected["roles"]
+    assert "2 matches" not in str(expected["roles"])
     assert "badge" in compare(expected, reference)
+
+
+def test_compare_rejects_a_reversed_gutter_when_the_storage_field_has_focus() -> None:
+    from tests.tui.reviews.launcher_contract import launcher_contract
+
+    reference = contract(render(load_screens(DESIGN / "screens.toml")["X04N"], 80, 24))
+    expected = launcher_contract("X04N", reference, mono=True, store="")
+    roles = {**expected["roles"], "focus": [(4, 8, 73, "/lab/models")]}
+
+    gaps = compare(expected, {**expected, "roles": roles}, mono=True)
+
+    assert set(gaps) == {"focus"}
+    assert "caption" not in expected["roles"]
+    assert not expected["panels"]
 
 
 def test_compare_reports_a_centered_dialog_despite_matching_headings() -> None:

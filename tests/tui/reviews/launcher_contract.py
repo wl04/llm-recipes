@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from scripts.ui_preview.contract import Contract
+from tests.tui.reviews.visual import checked_roles
 
 
 def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) -> Contract:
@@ -13,6 +14,14 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
 
     def label(role: str, text: str, index: int = 0) -> None:
         x, y, width, _ = roles[role][index]
+        if role == "badge":
+            # Preserve right alignment and one cell of padding on each side.
+            x += width - len(text) - 2
+            width = len(text) + 2
+        elif role in ("caption", "title"):
+            width = len(text)
+        elif role == "hint":
+            x, width = 0, columns
         roles[role][index] = (x, y, width, text)
 
     def padding(role: str, cells: int) -> None:
@@ -81,4 +90,8 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
             padding("primary", 1)
         if key in ("B03", "X12C", "X12", "X13"):
             padding("focus", 1)
+    # Nested preview styles (e.g. key, idle) are not independent launcher landmarks.
+    expected["roles"] = {role: roles[role] for role in checked_roles(mono=mono) if role in roles}
+    if mono:
+        expected["panels"] = []
     return expected
