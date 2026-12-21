@@ -14,6 +14,18 @@ from tests.tui.reviews.visual_report import report
 pytestmark = pytest.mark.policy
 
 
+def test_launcher_contract_requires_one_match_without_changing_the_picker_reference() -> None:
+    from tests.tui.reviews.launcher_contract import launcher_contract
+
+    reference = contract(render(load_screens(DESIGN / "screens.toml")["B01"], 120, 30))
+
+    expected = launcher_contract("B01", reference, mono=False, store="store")
+
+    assert reference["roles"]["badge"][0][-1] == "2 matches"
+    assert expected["roles"]["badge"][0][-1] == "1 match"
+    assert "badge" in compare(expected, reference)
+
+
 def test_compare_reports_a_centered_dialog_despite_matching_headings() -> None:
     frame = render(load_screens(DESIGN / "screens.toml")["B02"], 120, 30)
     expected = contract(frame)
@@ -68,6 +80,7 @@ def test_report_preserves_geometry_after_json_round_trip(tmp_path: Path) -> None
             for key in (*FIXTURES, "B02-focused"):
                 frame = render(sheets[key.removesuffix("-focused")], width, height)
                 (case / f"{key}.json").write_text(json.dumps(contract(frame)))
+                (case / f"{key}.launcher.json").write_text(json.dumps(contract(frame)))
                 (case / f"{key}.svg").write_text(
                     '<svg viewBox="0 0 100 100"><clipPath id="test-clip-terminal">'
                     '<rect width="80" height="24"/></clipPath>'
@@ -80,7 +93,7 @@ def test_report_preserves_geometry_after_json_round_trip(tmp_path: Path) -> None
     html = (tmp_path / "result/index.html").read_text()
     assert html.count("data:image/svg+xml;base64,") == 108
     assert 'id="X04N-120-light"' in html
-    assert "Supplemental · proposed X04N" in html
+    assert "Supplemental · Launcher X04N" in html
     assert "Proposal C · 901394a000f6" in html
     assert 'id="X12-80-dark"' in html
     assert 'id="X13-160-mono"' in html
@@ -88,6 +101,23 @@ def test_report_preserves_geometry_after_json_round_trip(tmp_path: Path) -> None
     assert 'id="B07-80-dark"' in html
     assert 'id="B08-160-mono"' in html
     assert 'id="B02-80-dark"' in html
+    packet = json.loads((tmp_path / "result/comparison.json").read_text())
+    assert packet["frames"]["B01-80-dark"]["launcher_gaps"] == {}
+
+    case = tmp_path / "80x24-dark"
+    actual = json.loads((case / "B01.json").read_text())
+    actual["roles"]["badge"][0][3] = "1 match"
+    (case / "B01.json").write_text(json.dumps(actual))
+    with pytest.raises(ValueError, match="Launcher contract failed: B01-80-dark"):
+        report(tmp_path, tmp_path / "result", "revision")
+    (case / "B01.launcher.json").write_text(json.dumps(actual))
+
+    assert report(tmp_path, tmp_path / "result", "revision") == 1
+    packet = json.loads((tmp_path / "result/comparison.json").read_text())
+    picker = packet["frames"]["B01-80-dark"]
+    assert set(picker["gaps"]) == {"badge"}
+    assert picker["launcher_gaps"] == {}
+    assert picker["expected"] != picker["launcher_expected"]
 
 
 def test_compare_ignores_color_surfaces_but_requires_mono_cues_without_color() -> None:
@@ -109,6 +139,11 @@ def test_compare_ignores_color_surfaces_but_requires_mono_cues_without_color() -
         ("B02", "title", "Delete Radiance"),
         ("B02", "badge", "Succeeded"),
         ("B02", "caption", "Logs"),
+        ("B01", "badge", "1 match"),
+        ("B02", "caption", "Changes on daemon-a"),
+        ("B02", "primary", "Approve build"),
+        ("X12C", "bar", "Esc Quit   Stay"),
+        ("B07", "hint", "Quit now"),
     ],
 )
 def test_compare_rejects_wrong_semantics_at_the_right_position(
@@ -120,6 +155,17 @@ def test_compare_rejects_wrong_semantics_at_the_right_position(
     roles[role] = [(*first[:3], wrong), *rest]
 
     gaps = compare(frame, {**frame, "roles": roles})
+
+    assert set(gaps) == {role}
+
+
+@pytest.mark.parametrize("role", ["current", "focus", "primary"])
+def test_compare_reports_narrow_emphasis_when_label_and_position_match(role: str) -> None:
+    frame = contract(render(load_screens(DESIGN / "screens.toml")["B02"], 80, 24))
+    x, y, width, label = frame["roles"][role][0]
+    roles = {**frame["roles"], role: [(x, y, width - 3, label)]}
+
+    gaps = compare(frame, {**frame, "roles": roles}, mono=True)
 
     assert set(gaps) == {role}
 
@@ -154,7 +200,10 @@ def test_measure_distinguishes_focused_primary_from_decorative_underline(mono: b
 
     assert actual["roles"]["focus"] == [(0, 4, len(action), action)]
     assert actual["roles"]["primary"] == actual["roles"]["focus"]
-    assert "bar" not in actual["roles"]
+    if mono:
+        assert actual["roles"]["bar"] == [(0, 4, 24, action)]
+    else:
+        assert "bar" not in actual["roles"]
 
 
 def test_report_refuses_partial_evidence_when_a_capture_is_missing(tmp_path: Path) -> None:

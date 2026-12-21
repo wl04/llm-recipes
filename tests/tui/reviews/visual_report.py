@@ -59,7 +59,7 @@ def report(source: Path, destination: Path, revision: str) -> int:
     results = {}
     failures = 0
     for key, fixture in FIXTURES.items():
-        reference = "proposed X04N" if key == "X04N" else REVISION
+        reference = "Launcher X04N" if key == "X04N" else REVISION
         label = f"Proposal C · {REVISION[:12]}" if key != "X04N" else f"Supplemental · {reference}"
         for width, height in SIZES.items():
             frame = render(sheets[key], width, height)
@@ -82,6 +82,13 @@ def report(source: Path, destination: Path, revision: str) -> int:
                         raise ValueError(f"Missing post-navigation capture: {name}")
                 actual: Contract = json.loads(path.read_text())
                 gaps = compare(expected, actual, mono=mode == "mono")
+                launcher_path = path.with_suffix(".launcher.json")
+                if not launcher_path.is_file():
+                    raise ValueError(f"Missing launcher contract: {name}")
+                launcher: Contract = json.loads(launcher_path.read_text())
+                launcher_gaps = compare(launcher, actual, mono=mode == "mono")
+                if launcher_gaps:
+                    raise ValueError(f"Launcher contract failed: {name}: {launcher_gaps}")
                 failures += bool(gaps)
                 results[name] = {
                     "reference": reference,
@@ -90,6 +97,8 @@ def report(source: Path, destination: Path, revision: str) -> int:
                     "expected": expected,
                     "observed": actual,
                     "gaps": gaps,
+                    "launcher_expected": launcher,
+                    "launcher_gaps": launcher_gaps,
                 }
                 svg = image(path.with_suffix(".svg").read_text())
                 items = "".join(
@@ -97,7 +106,8 @@ def report(source: Path, destination: Path, revision: str) -> int:
                 )
                 links.append(f'<a href="#{name}">{name} ({len(gaps)})</a>')
                 sections.append(
-                    f'<section id="{name}"><h2>{name} · {width}&times;{height} · {len(gaps)} gaps '
+                    f'<section id="{name}"><h2>{name} · {width}&times;{height} · '
+                    f"{len(gaps)} reference differences · Launcher checks passed "
                     f'<a href="#top">Index</a></h2><p>{escape(fixture)}</p>'
                     f"<article><div>{label}"
                     f'<pre class="{mode}" style="font-size:{100 / (width * 0.6021)}cqw">'

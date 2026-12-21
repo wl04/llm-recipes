@@ -15,6 +15,7 @@ from textual.widgets import Input, OptionList
 
 from llm_recipes.application.contracts import Row, Snapshot, StorageLocation, Workspace
 from llm_recipes.bootstrap import launcher
+from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar
 from llm_recipes.tui.reviews.view import ReviewScreen
@@ -27,6 +28,7 @@ from tests.instances.external import External, Hardware
 from tests.instances.test_prepare import selected as saved_profile
 from tests.tui.navigation import focus_control
 from tests.tui.profiles.test_editor import ui
+from tests.tui.reviews.launcher_contract import launcher_contract
 from tests.tui.reviews.test_build_progress import running_build
 from tests.tui.reviews.visual import FIXTURES, compare, measure
 from tests.tui.reviews.visual_report import REVISION
@@ -211,6 +213,48 @@ def test_review_audit_checks_panel_placement_when_decision_content_is_visible(
 
 
 @pytest.mark.layout
+@pytest.mark.parametrize("mode", ["dark", "light", "mono"])
+def test_storage_marks_the_error_and_disabled_action_when_preview_fails(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    if mode == "mono":
+        monkeypatch.setenv("NO_COLOR", "1")
+    else:
+        monkeypatch.delenv("NO_COLOR", raising=False)
+
+    def denied(_: Path) -> StorageLocation:
+        raise Problem(Reason.DENIED, "Cannot inspect path")
+
+    app = StorageApp(Path("/lab/models"), denied, lambda _: pytest.fail("unexpected write"))
+    app.theme = "textual-light" if mode == "light" else "textual-dark"
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_until(pilot, lambda: "Location unavailable" in rendered(app), "refusal")
+
+            svg = app.export_screenshot()
+            retry = caption_cell(svg, "Edit the path or press Enter to retry", app.bar.region)
+            initialize = caption_cell(svg, "Initialize", app.bar.region)
+            error = app.screen.get_style_at(*retry)
+            disabled = app.screen.get_style_at(*initialize)
+            assert error.bold
+            assert disabled.italic
+            assert app.focused is app.field
+            assert app.selection is None
+            if mode != "mono":
+                palette = reference_palette(mode)
+                assert disabled.color
+                assert disabled.color.get_truecolor().hex == palette["quiet"]
+                assert error.color
+                # Textual rounds the composited hint ink to whole RGB channels.
+                actual = error.color.get_truecolor()
+                expected = bytes.fromhex(palette["bad"][1:])
+                assert all(abs(a - b) <= 1 for a, b in zip(actual, expected, strict=True))
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.layout
 @pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
 @pytest.mark.parametrize("mode", ["dark", "light", "mono"])
 def test_build_review_reports_visual_conformance_for_an_uncached_base(
@@ -241,7 +285,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             json.dumps(
                 {
                     "design_revision": REVISION,
-                    "supplemental": {"X04N": "proposed storage reference"},
+                    "supplemental": {"X04N": "Launcher storage reference"},
                     "frames": {key: f"C-{key}-{size[0]}" for key in FIXTURES},
                     "alternate_focus": {"B02-focused.svg": "B02 after Tab from Back"},
                     "fixtures": FIXTURES,
@@ -593,10 +637,11 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Running services are not stopped by Quit." in quit_view
             assert f"Stay to return to {app.table.scope.value.title()}." in quit_view
             assert "Esc Stay" in quit_view
-            assert app.focused is app.screen.query_one("#quit-back")
+            back_to_app = app.screen.query_one("#quit-back")
+            assert app.focused is back_to_app
             assert "No active jobs" in quit_view
-            assert app.focused.region.bottom == size[1]
-            stay = app.focused.region
+            assert back_to_app.region.bottom == size[1]
+            stay = back_to_app.region
             point = caption_cell(app.export_screenshot(), "Esc", stay)
             focus_style = app.screen.get_style_at(*point)
             assert focus_style.bold
@@ -659,9 +704,10 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert caption_cell(job_svg, "Operation", panel) == (panel.x + 2, job_y + 2)
             assert caption_cell(job_svg, "Import /lab/Atlas Desk.gguf", panel) == (job_x, job_y + 2)
             assert caption_cell(job_svg, "No unsaved changes.", panel)[1] == job_y + 4
-            assert profiles.focused is profiles.screen.query_one("#quit-back")
+            stay_button = profiles.screen.query_one("#quit-back")
+            assert profiles.focused is stay_button
             assert "1 running job" in pending
-            assert profiles.focused.region.bottom == size[1]
+            assert stay_button.region.bottom == size[1]
             await pilot.press("escape")
             await wait_until(pilot, lambda: "Needs an image" in rendered(profiles), "return")
             svg = capture("W01", profiles)
@@ -760,8 +806,9 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Import /lab/Atlas Desk.gguf · job-814 · running" in facts
             assert "Stay to review the edits. Quitting will not cancel the job." in combined
             assert "Quit and discard" in combined
-            assert profiles.focused is profiles.screen.query_one("#quit-back")
-            assert profiles.focused.region.bottom == size[1]
+            stay_button = profiles.screen.query_one("#quit-back")
+            assert profiles.focused is stay_button
+            assert stay_button.region.bottom == size[1]
             edits = profiles.screen.query_one("#quit-effects").region
             work = profiles.screen.query_one("#quit-work").region
             warning = caption_cell(combined_svg, "Edits will be lost", edits)
@@ -788,6 +835,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
         async with chooser.run_test(size=size) as pilot:
             await wait_until(pilot, lambda: chooser.selection == location, "new store preview")
             assert chooser.focused is chooser.field
+            assert not chooser.field.selected_text
+            assert chooser.field.cursor_position == len(str(path))
             storage_svg = capture("X04N", chooser)
             storage = screen_text(storage_svg)
             assert_panel_rows(
@@ -824,6 +873,9 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 assert path_style.bgcolor
                 assert path_style.bgcolor.get_truecolor().hex == reference_palette(mode)["focus"]
             assert chooser.bar.region.bottom == size[1]
+            await pilot.press("shift+left")
+            assert chooser.field.selected_text == "s"
+            assert chooser.field.value == str(path)
         for kind in ("STATE", "CACHE", "CONFIG", "DATA"):
             monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path / "progress" / kind.lower()))
         async with running_build(tmp_path / "progress", size, app.theme) as progress:
@@ -880,41 +932,12 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "j View job" in done
         print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
         deck = load_screens(DESIGN / "screens.toml")
-        for key in ("B00", "W01", "B01", "B02", "B03", "B07", "B08"):
+        for key in FIXTURES:
             name = "B02-focused" if key == "B02" else key
             painted = json.loads((artifacts / f"{name}.json").read_text())
             expected = contract(render(deck[key], *size))
-            if key == "B00":
-                # The device panel shares the menu width and follows a one-row gap.
-                x, y, width, height = expected["panels"][0]
-                top = y + height + 1
-                wide = size[0] >= 120
-                expected["panels"].append((x, top, width, 6 if wide else 4))
-                expected["roles"]["caption"].append((x + 2, top + int(wide), 11, "This device"))
-            if key == "B01":
-                # One real match occupies the first row.
-                roles = expected["roles"]
-                x, y, width, _ = roles["badge"][0]
-                roles["badge"] = [(x, y, width, "1 match")]
-                x, y, width, _ = roles["focus"][0]
-                roles["focus"] = [(x, y - 2, width, "Radiance v2.10.1 Available")]
-                x, y, width, _ = roles["caption"][0]
-                roles["caption"][0] = (x, y, width, "Releases   Filter:")
-            if key == "W01":
-                # The store has no display alias.
-                x, y, width, _ = expected["roles"]["title"][0]
-                expected["roles"]["title"] = [(x, y, width, "Library")]
-            if key in ("B07", "B08"):
-                # Back retains focus. The receipt keeps the existing job and installation keys.
-                roles = expected["roles"]
-                left = roles["focus"][0][0] - (12 if key == "B07" else 35)
-                roles["focus"] = [(left, size[1] - 1, 12, "Esc Back")]
-                if key == "B07":
-                    x, y, _, _ = roles["caption"][1]
-                    roles["caption"][1] = (x, y, 11, "Build steps")
-                    roles["primary"] = [(left + 12, size[1] - 1, 12, "j View job")]
-                else:
-                    roles["primary"] = [(left + 12, size[1] - 1, 21, "i View installation")]
+            expected = launcher_contract(key, expected, mono=mode == "mono", store=catalog.store)
+            (artifacts / f"{name}.launcher.json").write_text(json.dumps(expected), encoding="utf-8")
             differences = compare(expected, painted, mono=mode == "mono")
             for role, message in differences.items():
                 gaps.append(f"{key} {role}: {message}")
