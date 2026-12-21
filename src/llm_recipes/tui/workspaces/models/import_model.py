@@ -29,6 +29,7 @@ from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.workspace import ImportedVariant, completed_import
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.components.bar import ActionButton
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.navigation.dialogs import Dialog, Result
 from llm_recipes.tui.navigation.registry import Action, owned
@@ -49,6 +50,7 @@ VIEW = "import_gguf"
 TRANSFER_ACTIONS = tuple(item for item in owned(VIEW) if item.context == "import mode")
 DEBOUNCE_SECONDS = 0.25
 POLL_SECONDS = 0.5
+PATH_PANEL_MAX_WIDTH = 94
 CHECK_SUBMISSION = "Check the original submission. Checking cannot create another Job."
 BACK_LEAVES_IMPORT = "Back does not cancel the import."
 REVIEW_LINE_CELLS = 76
@@ -156,6 +158,32 @@ class ImportModel(Inspection[Discovery]):
     ImportModel .import-hint { height: auto; }
     ImportModel .import-inputs { height: auto; }
     ImportModel VerticalScroll { height: 1fr; }
+    ImportModel .path-entry-only { display: none; }
+    ImportModel.-path-entry .path-entry-only { display: block; }
+    ImportModel.-path-entry .import-form {
+        max-width: 100%; padding: 0; background: $background;
+    }
+    ImportModel.-path-entry .title, ImportModel.-path-entry .import-hint { display: none; }
+    ImportModel.-path-entry .import-inputs { background: $panel; padding-top: 1; }
+    ImportModel.-path-entry .path-caption { padding: 0 2; text-style: bold; color: $secondary; }
+    ImportModel.-path-entry .path-guidance { height: auto; padding: 0 2; margin: 0 0 1 0; }
+    ImportModel.-path-entry .path-readout, ImportModel.-path-entry .import-feedback {
+        height: auto; padding: 0 2; background: $panel;
+    }
+    ImportModel.-path-entry #import-gguf-paths {
+        height: 1; border: none; padding: 0 2; background: $launcher-bar;
+    }
+    ImportModel.-path-entry #import-gguf-paths:focus {
+        background: $primary; background-tint: transparent;
+        color: $launcher-on-focus; text-style: bold;
+    }
+    ImportModel.-path-entry #import-gguf-paths:focus > .input--placeholder {
+        color: $launcher-on-focus;
+    }
+    ImportModel.-path-entry #import-gguf-paths:focus > .input--selection {
+        background: $launcher-on-focus; color: $primary;
+    }
+    ImportModel.-path-entry #import-gguf-paths:nocolor:focus { text-style: reverse bold; }
     """
 
     def __init__(
@@ -190,6 +218,14 @@ class ImportModel(Inspection[Discovery]):
         self.display_name.display = False
         self.inputs = Vertical(
             Static(
+                "Local paths · one folder or a complete file set",
+                classes="path-entry-only path-caption",
+            ),
+            Static(
+                "Enter absolute paths. Quote paths with spaces.",
+                classes="path-entry-only path-guidance",
+            ),
+            Static(
                 "One folder or all files in a set. Quote paths with spaces.\n"
                 "Enter inspects paths without importing.",
                 classes="import-hint",
@@ -199,7 +235,14 @@ class ImportModel(Inspection[Discovery]):
             self.display_name,
             classes="import-inputs",
         )
-        self.viewport = VerticalScroll(self.body)
+        self.workspace_strip = WorkspaceStrip("Models")
+        self.workspace_strip.add_class("path-entry-only")
+        self.path_heading = ScreenHeading()
+        self.path_heading.add_class("path-entry-only")
+        self.path_heading.show_target("Import a model", "Local files")
+        self.body.add_class("import-feedback")
+        self.path_readout = Static(classes="path-entry-only path-readout")
+        self.viewport = VerticalScroll(self.body, self.path_readout)
         self.debounce: Timer | None = None
         self.job_poll: Timer | None = None
         # Do not allow a new draft to bypass an unanswered submission on this store.
@@ -225,6 +268,8 @@ class ImportModel(Inspection[Discovery]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="import-form"):
+            yield self.workspace_strip
+            yield self.path_heading
             yield Static("Import model", classes="title")
             yield self.inputs
             yield self.viewport
@@ -232,6 +277,15 @@ class ImportModel(Inspection[Discovery]):
 
     def present_bar(self) -> None:
         self.inputs.display = "details" not in self.context.actions
+        path_entry = self.has_class("-path-entry")
+        columns = self.app.size.width
+        margin = 0
+        if path_entry:
+            margin = max(frame_margin(columns), (columns - PATH_PANEL_MAX_WIDTH + 1) // 2)
+            self.path_heading.align_below_strip(columns)
+        self.inputs.styles.margin = (1 if path_entry else 0, margin, 0, margin)
+        self.viewport.styles.margin = (0, margin)
+        self.bar.set_class(path_entry, "-frame")
         focus_check = "check" in self.context.actions and "check" not in self.bar.context.actions
         super().present_bar()
         if focus_check and self.active:
@@ -319,9 +373,19 @@ class ImportModel(Inspection[Discovery]):
                 self.variant_lost = False
             self.preview_modes()
 
+    def present_paths(self, message: str, text: str = "", tone: str = "normal") -> None:
+        if self.choice.display or self.display_name.display:
+            self.present(text or "\n".join(self.source_lines()), message, tone)
+            return
+        self.add_class("-path-entry")
+        path_text = self.path_text or shlex.join(str(path) for path in self.paths)
+        self.path_readout.update(Text(plain(path_text), overflow="fold"))
+        self.present(text, message, tone)
+
     def reload(self, *, manual: bool = False) -> None:
         if not self.active:
             return
+        self.remove_class("-path-entry")
         attempt = self.commands.unanswered.get(self.intent)
         if isinstance(attempt, ImportSubmission):
             self.show_admission(attempt)
@@ -350,19 +414,21 @@ class ImportModel(Inspection[Discovery]):
                 return
             # Reconcile text edits that arrived while this screen was covered.
             if self.path.value or self.path_text:
+                if self.path_text != self.path.value:
+                    self.viewport.scroll_to(y=0, animate=False)
                 self.path_text = self.path.value
                 try:
                     paths = _paths(self.path_text) if self.path_text.strip() else ()
                 except Problem as error:
                     self.update_paths(())
-                    self.present(explain(error), "Check the paths", "warning")
+                    self.present_paths("Check the paths", explain(error), "warning")
                     return
                 self.update_paths(paths)
             if self.paths:
-                self.present("\n".join(self.source_lines()), "Waiting to inspect…")
+                self.present_paths("Waiting to inspect… Enter inspects now without importing.")
                 self.debounce = self.set_timer(DEBOUNCE_SECONDS, self.inspect_paths)
             else:
-                self.present("Enter a folder or model files to inspect.", "Nothing submitted")
+                self.present_paths("Type paths, then press Enter to inspect. This does not import.")
 
     def receive_attempt(self, result: Attempt | Problem | None) -> None:
         if not self.active:
@@ -442,13 +508,14 @@ class ImportModel(Inspection[Discovery]):
         if not self.active or self.path_text != self.path.value or self.path.disabled:
             return
         paths = self.paths
-        self.present("\n".join(self.source_lines()), "Inspecting model files…")
+        self.present_paths("Inspecting local paths… Nothing is being imported.")
         self.reads.start(
             lambda: _discover(self.models, paths),
             lambda result: self.receive(result) if paths == self.paths else None,
         )
 
     def show_discovery(self, result: Discovery) -> None:
+        self.remove_class("-path-entry")
         selected = self.selected
         keys = tuple(selection_key(variant) for variant in result.scan.variants)
         if len(keys) != len(set(keys)):
