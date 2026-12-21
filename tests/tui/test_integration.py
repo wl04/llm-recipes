@@ -221,17 +221,25 @@ def test_prepare_matches_cli_and_recovers_one_approved_job_after_restart(
             assert screen.submission is not None
             review = screen.submission.review
             assert preview == json.loads(json.dumps({**asdict(review), "digest": review.digest}))
-            summary = rendered(ui)
-            assert "Transfer: 15 B" in summary
-            assert "Peak disk: 155 B" in summary
+            summary = " ".join(rendered(ui).split())
+            assert "Download Size 15 B" in summary
+            assert "Disk peak 155 B" in summary
             assert "Approve preparation" in summary
             await pilot.press("s")
+            assert "Technical details" in rendered(ui)
+            assert "Approve preparation" not in rendered(ui)
             assert "Missing optional input" in str(screen.evidence.content)
             assert "mtp: mtp / disabled" in str(screen.evidence.content)
+            await pilot.press("s")
+            assert ui.focused is screen.query_one("#review-back")
+            await pilot.press("tab")
+            assert ui.focused is screen.query_one("#review-prepare")
             await pilot.resize_terminal(79, 23)
             await pilot.press("enter")
             await pilot.resize_terminal(80, 24)
             assert not backend.jobs.recent()
+            assert ui.screen.id == "review"
+            assert "Approve preparation" in rendered(ui)
             await pilot.click("#review-prepare", times=2)
             await ui.workers.wait_for_complete()
             await pilot.pause()
@@ -370,8 +378,17 @@ def test_prepare_requires_changed_review_when_feature_is_disabled_before_approva
             assert "Approve preparation" not in rendered(ui)
             assert not backend.jobs.recent()
             await pilot.press("v")
-            assert "Approve preparation" in rendered(ui)
-            assert "download" in rendered(ui)
+            changes = rendered(ui)
+            assert "Technical details" in changes
+            assert "Download size: 15 B → 0 B" in changes
+            assert "Approve preparation" not in changes
+            assert not backend.jobs.recent()
+            await pilot.press("escape")
+            assert ui.focused is ui.screen.query_one("#review-back")
+            amended = " ".join(rendered(ui).split())
+            assert "Approve preparation" in amended
+            assert "Download Size 0 B" in amended
+            assert "Download asset" not in amended
             assert not backend.jobs.recent()
             await pilot.click("#review-prepare")
             await ui.workers.wait_for_complete()
