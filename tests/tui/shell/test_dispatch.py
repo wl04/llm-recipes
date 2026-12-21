@@ -5,7 +5,8 @@ from textual.widgets import OptionList
 
 from llm_recipes.application.contracts import Workspace
 from llm_recipes.tui.app import LauncherApp
-from llm_recipes.tui.navigation.dialogs import More, Result
+from llm_recipes.tui.navigation.controls import ControlsOrigin, ControlsOverlay
+from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import ACTIONS, Context, Placement
 from tests.contracts.test_interfaces import Inventory
 from tests.tui.navigation import select_workspace
@@ -29,6 +30,33 @@ def test_dispatch_focuses_each_workspace_when_tabs_used_by_keyboard(size: tuple[
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize(("key", "screen"), [("ctrl+o", "more"), ("ctrl+p", "help")])
+def test_controls_show_the_origin_and_restore_selection_from_profiles(
+    size: tuple[int, int], key: str, screen: str
+) -> None:
+    async def run() -> None:
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("down")
+            selected = app.table.selected
+            focus = app.focused
+
+            await pilot.press(key)
+
+            assert app.screen.id == screen
+            text = " ".join(rendered(app).split())
+            assert "Beta" in text
+            assert "running" in text.lower()
+
+            await pilot.press("escape")
+
+            assert app.focused is focus
+            assert app.table.selected == selected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
 def test_help_leaves_commands_inert_and_restores_pointer_focus(size: tuple[int, int]) -> None:
     async def run() -> None:
         catalog = Catalog()
@@ -37,8 +65,8 @@ def test_help_leaves_commands_inert_and_restores_pointer_focus(size: tuple[int, 
             await pilot.press("down")
             await pilot.click("#shell-help")
             assert app.screen.id == "help"
-            assert "Details" in check_bar(app)
-            assert "On the tab strip, press Left or Right to switch workspaces." in rendered(app)
+            assert "Esc Close help" in check_bar(app)
+            assert "Details" in rendered(app)
             previous = len(catalog.calls)
             menu = app.screen.query_one(OptionList)
 
@@ -62,11 +90,11 @@ def test_help_restores_filter_focus_and_caret_when_opened_during_typing(
     async def run() -> None:
         app = LauncherApp(Catalog())
         async with app.run_test(size=size) as pilot:
-            await pilot.press("slash", "m", "question_mark", "r", "left")
+            await pilot.press("slash", "m", "question_mark", "r", "shift+left")
             field = app.filters[Workspace.PROFILES]
             assert app.focused is field
             assert field.value == "m?r"
-            cursor = field.cursor_position
+            selection = field.selection
 
             await pilot.press("ctrl+p")
             assert app.screen.id == "help"
@@ -74,7 +102,7 @@ def test_help_restores_filter_focus_and_caret_when_opened_during_typing(
 
             assert app.focused is field
             assert field.value == "m?r"
-            assert field.cursor_position == cursor
+            assert field.selection == selection
             assert not app.table.filter_text
 
     asyncio.run(run())
@@ -118,7 +146,12 @@ def test_more_returns_each_declared_overflow_action_when_selected(pointer: bool)
                 if item.placement != Placement.OVERFLOW:
                     continue
                 context = Context(item.owner, actions=(item.id.removeprefix(f"{item.owner}."),))
-                await app.push_screen(More((item,), context), selected.append)
+                await app.push_screen(
+                    ControlsOverlay(
+                        "more", ControlsOrigin("Test target", "Ready"), context, overflow=(item,)
+                    ),
+                    selected.append,
+                )
                 await pilot.pause()
 
                 if pointer:
@@ -162,22 +195,35 @@ def test_more_requests_safe_quit_from_pointer_and_keyboard(size: tuple[int, int]
     asyncio.run(run())
 
 
-def test_help_explains_disabled_details_when_contract_inspection_denied() -> None:
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_controls_explain_details_without_executing_when_inspection_denied(
+    size: tuple[int, int],
+) -> None:
     async def run() -> None:
         app = LauncherApp(Inventory())
-        async with app.run_test() as pilot:
+        async with app.run_test(size=size) as pilot:
             await select_workspace(pilot, app, Workspace.INSTANCES)
             await pilot.press("enter")
             assert "denied" in rendered(app)
             assert "No instances" not in rendered(app)
             assert app.check_action("invoke", ("shell.details",)) is None
-            await pilot.click("#shell-details")
-            assert len(app.screen_stack) == 1
+
             await pilot.press("question_mark")
+
             assert app.check_action("invoke", ("shell.details",)) is False
-            assert "Disabled: Inspection unavailable: denied" in rendered(app)
             menu = app.screen.query_one(OptionList)
-            await pilot.click(menu, offset=(2, menu.get_option_index("shell.details")))
+            index = menu.get_option_index("shell.details")
+            await pilot.press("home")
+            while menu.highlighted != index:
+                await pilot.press("down")
+                assert menu.highlighted is not None
+                assert menu.highlighted <= index
+            assert "Disabled: Inspection unavailable: denied" in rendered(app)
+            await pilot.press("enter")
+            assert app.screen.id == "help"
+            assert await pilot.click(menu, offset=(2, index - int(menu.scroll_y)))
+            assert menu.highlighted == index
+            assert "Disabled: Inspection unavailable: denied" in rendered(app)
             assert app.screen.id == "help"
             await pilot.click("#help-back")
             assert app.table.scope == Workspace.INSTANCES

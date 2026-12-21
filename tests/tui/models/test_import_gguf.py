@@ -384,6 +384,11 @@ def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
             await wait_for_text(pilot, "Model: Production Beta")
             await pilot.press("ctrl+p")
             assert ui.screen.id == "help"
+            guidance = " ".join(rendered(ui).split())
+            assert "press Enter, or click it, to select it." in guidance
+            assert "Choose Review for the selected method" in guidance
+            assert "Only Approve starts the selected transfer." in guidance
+            assert not backend.jobs.recent()
             await pilot.press("escape")
             await pilot.resize_terminal(79, 24)
             assert ui.screen.id == "guard"
@@ -537,6 +542,51 @@ def test_import_does_not_reuse_name_when_cleared_selection_changes_identity(
             await wait_for_text(pilot, "Queued")
             (job,) = backend.jobs.recent()
             assert dict(job.review.facts)["model"] != "Production Beta"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_transfer_help_shows_review_context_without_approving(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "atlas.gguf"
+    source.write_bytes(gguf("Atlas Desk"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = str(source)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            screen.query_one("#import-model-name", Input).value = "Atlas Desk"
+            await wait_for_text(pilot, "Model: Atlas Desk")
+            await open_review(pilot, "move")
+            focus = ui.focused
+
+            await pilot.press("ctrl+p")
+
+            text = " ".join(rendered(ui).split())
+            assert ui.screen.id == "help"
+            assert "Atlas Desk" in text
+            assert "Review move" in text
+            assert "Import tasks" in text
+            assert "Navigation and inspection" in text
+            menu = ui.screen.query_one(OptionList)
+            approve = menu.get_option_index("import_gguf.approve_move")
+            assert await pilot.click(menu, offset=(2, approve))
+            await pilot.press("enter", "s", "ctrl+o")
+            assert ui.screen.id == "help"
+            assert not backend.jobs.recent()
+            assert source.exists()
+
+            await pilot.press("escape")
+            assert ui.screen is screen
+            assert ui.focused is focus
+            await wait_for_text(pilot, "Approve move")
 
     asyncio.run(exercise())
 

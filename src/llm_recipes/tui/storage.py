@@ -29,15 +29,13 @@ from .components.bar import ActionBar, ActionButton
 from .components.frame import ScreenHeading, frame_margin, roomy_rows
 from .components.inventory import plain
 from .diagnostics.view import storage_path_lines
+from .navigation.controls import ControlsOrigin, ControlsOverlay
 from .navigation.dialogs import (
-    Dialog,
-    More,
     QuitRequested,
     ResizeGuard,
     Result,
     RootScreen,
     confirmation_blocked,
-    help_options,
     undersized,
 )
 from .navigation.quit import QuitDialog
@@ -453,11 +451,24 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
                 self.field.value = self.proposed
         elif item.destination == "quit":
             self.request_quit()
-        elif item.destination == "help":
-            self.push_screen(Dialog("help", choices=help_options(self.bar.context)), self.restore)
-        elif item.destination == "more":
-            if overflow := self.bar.layout_result.overflow:
-                self.push_screen(More(overflow, self.bar.context), self.restore)
+        elif item.destination in ("more", "help"):
+            overflow = self.bar.layout_result.overflow
+            if item.destination == "help" or overflow:
+                focus = self.focused
+                self.push_screen(
+                    ControlsOverlay(
+                        "more" if item.destination == "more" else "help",
+                        ControlsOrigin(
+                            "Storage recovery" if self.recovering else "Choose a data store",
+                            self.bar.message,
+                            task="Storage tasks",
+                        ),
+                        self.bar.context,
+                        overflow=overflow,
+                        typing=isinstance(focus, Input),
+                    ),
+                    self.restore,
+                )
         elif self.recovering:
             self.recovery_action(item.command)
         elif (

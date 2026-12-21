@@ -42,6 +42,8 @@
 | diagnostics.help | Help | diagnostics | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | diagnostics.more | More | diagnostics | dialog | ctrl+o | more | more | origin | Back |
 | diagnostics.refresh | Refresh | diagnostics | dialog | r | overflow | refresh | stay | Retry refresh |
+| discard.back | Keep editing | discard | dialog | escape | back | back | origin | Restore focus |
+| discard.confirm | Discard edits | discard | dialog | — | primary | discard | origin | Open Profiles |
 | discover.authenticate | Authenticate and inspect | discover | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | discover.back | Back | discover | dialog | escape | back | back | origin | Restore focus |
 | discover.download | Review download… | discover | form | ctrl+d | secondary | review | origin | Check selection |
@@ -59,7 +61,6 @@
 | editor.authenticate | Authenticate and inspect | editor | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | editor.back | Back | editor | dialog | escape | back | back | origin | Restore focus |
 | editor.device | Device… | editor | form | f4 | secondary | picker | origin | Check selection |
-| editor.discard | Discard edits | editor | form | — | primary | discard | stay | Check selection |
 | editor.draft | Draft model… | editor | form | f9 | secondary | picker | origin | Check selection |
 | editor.help | Help | editor | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | editor.import_gguf | Import model | editor | form | alt+i | secondary | import_gguf | origin | Check selection |
@@ -95,7 +96,7 @@
 | filter.back | Back | filter | dialog | escape | back | back | origin | Restore focus |
 | filter.help | Help | filter | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | guard.quit | Quit… | guard | resize | ctrl+q | primary | quit | origin | Back |
-| help.back | Back | help | dialog | escape | back | back | origin | Restore focus |
+| help.back | Close help | help | dialog | escape | back | back | origin | Restore focus |
 | import_gguf.approve_copy | Approve copy | import_gguf | form | — | primary | approve_copy | stay | Check selection |
 | import_gguf.approve_hard_link | Approve hard link | import_gguf | form | — | primary | approve_hard_link | stay | Check selection |
 | import_gguf.approve_move | Approve move | import_gguf | form | — | secondary | approve_move | stay | Check selection |

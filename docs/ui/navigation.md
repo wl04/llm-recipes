@@ -15,6 +15,7 @@ flowchart LR
     v_connect["Connect"]
     v_details["Details"]
     v_diagnostics["Diagnostics"]
+    v_discard["Discard"]
     v_discover["Discover"]
     v_duplicate["Duplicate"]
     v_editor["Editor"]
@@ -231,6 +232,12 @@ flowchart LR
 | diagnostics | diagnostics.help | help |
 | diagnostics | diagnostics.more | more |
 | diagnostics | resize | guard |
+| discard | discard.back | editor |
+| discard | discard.confirm | artifacts |
+| discard | discard.confirm | import_gguf |
+| discard | discard.confirm | portable |
+| discard | discard.confirm | profiles |
+| discard | resize | guard |
 | discover | discover.back | artifacts |
 | discover | discover.back | models |
 | discover | discover.download | review |
@@ -242,6 +249,7 @@ flowchart LR
 | duplicate | duplicate.more | more |
 | duplicate | resize | guard |
 | editor | editor.back | artifacts |
+| editor | editor.back | discard |
 | editor | editor.back | portable |
 | editor | editor.back | profiles |
 | editor | editor.device | picker |
@@ -288,6 +296,7 @@ flowchart LR
 | guard | restore | connect |
 | guard | restore | details |
 | guard | restore | diagnostics |
+| guard | restore | discard |
 | guard | restore | discover |
 | guard | restore | duplicate |
 | guard | restore | editor |

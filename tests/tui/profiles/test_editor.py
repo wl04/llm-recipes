@@ -16,7 +16,7 @@ from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action
-from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_for_profile, wait_until
 
 
@@ -164,6 +164,53 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
                 assert app.focused is field
                 assert field.value == "desk"
                 assert field.cursor_position == 3
+
+    asyncio.run(exercise())
+    assert not run.effects
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_dirty_back_preserves_the_exact_draft_until_explicit_discard(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    run = External()
+    backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            editor = app.screen
+            field = editor.query_one("#profile-name", Input)
+            field.focus()
+            await pilot.press("d", "e", "s", "k", "left")
+
+            await pilot.press("escape")
+
+            assert app.screen is not editor
+            assert "This new profile will not be saved." in " ".join(rendered(app).split())
+            assert app.focused is app.screen.query_one("#discard-back")
+            decision = app.screen
+            await pilot.resize_terminal(79, 24)
+            await pilot.press("enter")
+            assert app.screen.id == "guard"
+            await pilot.resize_terminal(*size)
+            assert app.screen is decision
+            assert app.focused is decision.query_one("#discard-back")
+            await pilot.press("enter")
+            assert app.screen is editor
+            assert app.focused is field
+            assert field.value == "desk"
+            assert field.cursor_position == 3
+
+            await pilot.press("escape")
+            assert await click_action(pilot, "#discard-confirm")
+            assert app.screen.id == "_default"
+            assert not backend.observe(Workspace.PROFILES).rows
+            assert not backend.jobs.recent()
 
     asyncio.run(exercise())
     assert not run.effects
@@ -425,7 +472,7 @@ def test_editor_keeps_unsaved_input_when_another_client_updates_profile(tmp_path
             assert name.value == "My edit"
             await pilot.press("escape")
             assert "Discard" in rendered(app)
-            assert await pilot.click("#editor-discard")
+            assert await pilot.click("#discard-confirm")
             await settle(pilot)
             assert app.table.selected
             assert app.table.selected.label == "Other editor"

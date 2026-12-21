@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from textual.pilot import Pilot
+from textual.widgets import OptionList
 
 from llm_recipes.application.benchmarking.workspace import Performance
 from llm_recipes.application.contracts import Workspace
@@ -16,6 +17,7 @@ from llm_recipes.tui.workspaces.benchmark import Benchmark
 from tests.benchmarks.test_workflow import Child, Latency, install
 from tests.instances.external import External
 from tests.instances.test_lifecycle import prepared, start
+from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import check_bar, rendered
 
 
@@ -51,6 +53,42 @@ async def benchmark(
         await app.push_screen(Benchmark(app.reads, app.commands, service, snapshot, row))
         await settle(app, pilot)
         yield app, pilot
+
+
+@pytest.mark.parametrize("size", [(80, 24), (120, 30)])
+def test_more_opens_the_same_borrowed_benchmark_target_as_the_shortcut(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, profile = prepared(tmp_path, External())
+    start(backend, profile)
+    jobs_before = backend.jobs.recent()
+    app = LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        instances=backend.instances(),
+        performance=backend.performance(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("k")
+            from_shortcut = app.screen
+            assert isinstance(from_shortcut, Benchmark)
+            await pilot.press("escape", "ctrl+o")
+
+            menu = app.screen.query_one(OptionList)
+            index = menu.get_option_index("shell.benchmark")
+            assert await pilot.click(menu, offset=(2, index - int(menu.scroll_y)))
+            from_more = app.screen
+
+            assert isinstance(from_more, Benchmark)
+            assert from_more.row == from_shortcut.row
+            assert not from_more.target.display
+            assert len(app.screen_stack) == 2
+            assert backend.jobs.recent() == jobs_before
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 30)])

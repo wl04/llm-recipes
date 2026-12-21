@@ -34,7 +34,7 @@ def test_editor_preserves_draft_across_registration_and_workspace_returns(tmp_pa
                 assert field.value == "Not saved"
                 assert app.screen.id == "editor"
             await pilot.press("escape")
-            assert await pilot.click("#editor-discard")
+            assert await pilot.click("#discard-confirm")
             await settle(pilot)
             assert app.table.target
             assert app.table.target.key == profile.id

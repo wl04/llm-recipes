@@ -77,12 +77,17 @@ def test_cancel_checks_the_same_build_when_confirming_from_more(
             assert "1 of 3 steps complete" in rendered(app)
             assert "outside this session" in rendered(app)
             await pilot.press("ctrl+o")
+            assert "Radiance" in rendered(app)
+            assert "Running" in rendered(app)
             menu = app.screen.query_one(OptionList)
             menu.highlighted = menu.get_option_index("review.cancel")
             await pilot.press("enter")
             await wait_until(pilot, lambda: app.screen.id == "cancel", "cancel decision")
             assert app.focused is app.screen.query_one("#cancel-back")
             assert "Completed effects remain" in check_bar(app)
+            facts = " ".join(rendered(app).split())
+            assert "The current download may finish." in facts
+            assert "The package registration remains." in facts
             await pilot.press("enter")
             assert app.screen is review
             assert not task.done()
@@ -104,6 +109,27 @@ def test_cancel_checks_the_same_build_when_confirming_from_more(
                 assert (await task).cancel_requested
             assert app.screen is review
             assert "View job" in check_bar(app)
+
+    asyncio.run(exercise())
+
+
+def test_cancel_shows_the_exact_release_name_when_opened_from_the_job(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        async with running_build(tmp_path, (80, 24)) as (app, pilot, _, task):
+            await pilot.press("j")
+            await wait_until(pilot, lambda: app.screen.id == "job", "Job detail")
+            await wait_until(pilot, lambda: "Downloading the pinned base" in rendered(app), "pull")
+
+            await pilot.press("c")
+            await wait_until(pilot, lambda: app.screen.id == "cancel", "cancellation review")
+
+            facts = " ".join(rendered(app).split())
+            assert "Build Radiance" in facts
+            assert "v2.10.1" in facts
+            assert "Revision:" in facts
+            await pilot.press("escape")
+            assert app.screen.id == "job"
+            assert not task.done()
 
     asyncio.run(exercise())
 

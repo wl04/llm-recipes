@@ -12,10 +12,10 @@ from textual.geometry import Size
 from textual.message import Message
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, OptionList, Static
-from textual.widgets.option_list import Option
 
 from llm_recipes.tui.components.bar import ActionBar, ActionButton, PointerPress
-from llm_recipes.tui.navigation.registry import DECISIONS, Action, Context, lookup, owned
+from llm_recipes.tui.components.frame import ScreenHeading, frame_margin
+from llm_recipes.tui.navigation.registry import DECISIONS, Action, Context, lookup
 
 
 def undersized(size: Size) -> bool:
@@ -32,33 +32,6 @@ class Result:
     value: str = ""
 
 
-class ShortcutOption(Option):
-    """Keep unavailable commands inspectable without advertising an active key."""
-
-    def __init__(self, item: Action, context: Context) -> None:
-        self.label = item.label_for(context)
-        self.shortcut = item.shortcut
-        self.reason = item.reason(context)
-        super().__init__(self.caption(), id=item.id)
-
-    def caption(self, color: str = "") -> Text:
-        text = Text(self.label)
-        if self.shortcut:
-            style = f"bold {color}" if color and not self.reason else ""
-            text.append("    ").append(self.shortcut, style)
-        if self.reason:
-            text.append(f"    Disabled: {self.reason}")
-        return text
-
-
-def help_options(context: Context) -> tuple[Option, ...]:
-    return tuple(
-        ShortcutOption(item, context)
-        for item in owned(context.owner)
-        if item.availability(context) is not False
-    )
-
-
 class QuitRequested(Message):
     def __init__(self, origin: Dialog | ResizeGuard) -> None:
         super().__init__()
@@ -66,27 +39,10 @@ class QuitRequested(Message):
 
 
 class MenuOptions(OptionList):
-    def __init__(self, *choices: Option) -> None:
-        super().__init__(*choices, markup=False, compact=True)
+    def __init__(self) -> None:
+        super().__init__(markup=False, compact=True)
         self.pointer_press = PointerPress()
         self._pressed_option: int | None = None
-
-    def on_mount(self) -> None:
-        if not self.app.no_color and any(isinstance(row, ShortcutOption) for row in self.options):
-            self.paint_shortcuts()
-            self.watch(self, "highlighted", self.move_highlight, init=False)
-
-    def move_highlight(self, previous: int | None, current: int | None) -> None:
-        self.paint_shortcuts(*(i for i in (previous, current) if i is not None))
-
-    def paint_shortcuts(self, *indices: int) -> None:
-        if self.app.no_color:
-            return
-        color = self.app.get_theme_variable_defaults()["launcher-key"]
-        for index in indices or range(self.option_count):
-            if index < self.option_count and isinstance(row := self.options[index], ShortcutOption):
-                prompt = row.caption("" if index == self.highlighted else color)
-                self.replace_option_prompt_at_index(index, prompt)
 
     def on_mouse_down(self, event: events.MouseDown) -> None:
         # OptionList marks each rendered row, including its padding, with its option index.
@@ -126,13 +82,10 @@ class Dialog(ModalScreen[Result]):
         view: str,
         *,
         text: str = "",
-        choices: tuple[Option, ...] = (),
         screen_id: str | None = None,
     ) -> None:
         super().__init__(id=screen_id or view)
         self.view = view
-        self.text = text
-        self.menu = MenuOptions(*choices)
         self.bar = ActionBar(view)
         self.body = Static(Text(text))
 
@@ -143,24 +96,15 @@ class Dialog(ModalScreen[Result]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Static(self.view.title(), classes="title")
-            if self.view in ("more", "help"):
-                if self.view == "help":
-                    yield Static("Read-only shortcuts. Arrows: browse   Esc: Back")
-                    if self.text:
-                        yield self.body
-                yield self.menu
-            else:
-                with VerticalScroll():
-                    yield self.body
+            with VerticalScroll():
+                yield self.body
             yield self.bar
 
     def on_resize(self) -> None:
-        self.menu.pointer_press.cancel()
         self.present_bar()
         self.refresh_bindings()
 
     def on_screen_suspend(self) -> None:
-        self.menu.pointer_press.cancel()
         self.bar.cancel_pointer_presses()
 
     def present_bar(self) -> None:
@@ -192,31 +136,77 @@ class Dialog(ModalScreen[Result]):
             self.dismiss(Result(item))
 
 
-class More(Dialog):
-    def __init__(self, actions: tuple[Action, ...], context: Context) -> None:
-        super().__init__("more", choices=tuple(ShortcutOption(item, context) for item in actions))
-        self.enabled = {item.id: item for item in actions if item.availability(context) is True}
-
-    def refresh_options(self, actions: tuple[Action, ...], context: Context) -> None:
-        highlighted = self.menu.highlighted_option
-        self.enabled = {item.id: item for item in actions if item.availability(context) is True}
-        self.menu.pointer_press.cancel()
-        self.menu.set_options(
-            tuple(ShortcutOption(item, context) for item in actions)
-            or (Option(Text("No additional commands.")),)
-        )
-        if highlighted and highlighted.id and any(item.id == highlighted.id for item in actions):
-            self.menu.highlighted = self.menu.get_option_index(highlighted.id)
-        self.menu.paint_shortcuts()
-
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        event.stop()
-        if self.active and event.option_id and (item := self.enabled.get(event.option_id)):
-            self.dismiss(Result(item))
-
-
 class Decision(Dialog):
+    """Show the exact consequences before returning a confirmation to its owner."""
+
     AUTO_FOCUS = "ActionButton"
+    DEFAULT_CSS = """
+    Decision { background: $background; }
+    Decision .decision-frame { width: 100%; height: 100%; }
+    Decision .decision-spacer { height: 1; }
+    Decision .decision-content {
+        height: 1fr; padding: 2 0 1 0; align-horizontal: center;
+    }
+    Decision .decision-effects {
+        height: auto; min-height: 7; max-width: 94; width: 100%;
+        padding: 1 2; background: $panel;
+    }
+    Decision ScreenHeading .badge { color: $warning; }
+    """
+
+    def __init__(
+        self, view: str, *, target: str, state: str, question: str, effects: str, hint: str
+    ) -> None:
+        super().__init__(view)
+        self.target = target
+        self.state = state
+        self.question = question
+        self.effects = effects
+        self.hint = hint
+        self.heading = ScreenHeading()
+        self.content = VerticalScroll(classes="decision-content")
+        self.body.add_class("decision-effects")
+        self.bar.add_class("-frame")
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="decision-frame"):
+            yield Static(classes="decision-spacer")
+            yield self.heading
+            with self.content:
+                yield self.body
+            yield self.bar
+
+    def on_mount(self) -> None:
+        self.heading.show_target(self.target, self.state)
+        self.body.update(self.consequences())
+        self.present_bar()
+
+    def consequences(self) -> Text:
+        style = f"bold {self.app.current_theme.warning}"
+        return Text(overflow="fold").append(self.question, style).append(f"\n\n{self.effects}")
+
+    def effects_fit(self) -> bool:
+        size = self.app.size
+        if undersized(size):
+            return False
+        width = min(94, size.width - 2 * frame_margin(size.width)) - 4
+        # Heading and margins, viewport and panel padding, plus the two bar rows.
+        fixed_rows = 11 if size.width >= 160 else 10
+        return len(self.consequences().wrap(self.app.console, width)) <= size.height - fixed_rows
+
+    def present_bar(self) -> None:
+        width = self.app.size.width
+        self.heading.align_below_strip(width)
+        self.content.styles.margin = (0, frame_margin(width))
+        fits = self.effects_fit()
+        hint = self.hint if fits else "Resize to see all consequences before confirming."
+        self.bar.present(Context(self.view, blocked=not fits), hint, "warning")
+        if not fits and self.active:
+            self.set_focus(self.bar.buttons[0], scroll_visible=False)
+
+    def dispatch(self, item: Action) -> None:
+        if item.command == "back" or self.effects_fit():
+            super().dispatch(item)
 
 
 class ResizeGuard(ModalScreen[None]):

@@ -184,3 +184,32 @@ def test_menu_colors_shortcuts_without_overriding_selected_text(
             assert style.color.get_truecolor().hex == "#a5cdfb"
 
     asyncio.run(exercise())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("theme", ["textual-dark", "textual-light"])
+def test_help_paints_inert_group_headings_with_normal_contrast(
+    theme: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    async def exercise() -> None:
+        app = LauncherApp(Catalog())
+        app.theme = theme
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("ctrl+p")
+            menu = app.screen.query_one(OptionList)
+
+            svg = app.export_screenshot()
+            group = caption_cell(svg, "Navigation and inspection", menu.region)
+            action = caption_cell(svg, "Quit", menu.region)
+            heading = app.screen.get_style_at(*group)
+
+            assert heading.bold
+            assert heading.color == app.screen.get_style_at(*action).color
+            assert heading.bgcolor
+            assert heading.bgcolor.get_truecolor().hex == app.current_theme.panel
+            await pilot.click(offset=group)
+            assert app.screen.id == "help"
+
+    asyncio.run(exercise())

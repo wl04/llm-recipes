@@ -20,7 +20,8 @@ from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
 from llm_recipes.domain.settings import resolve
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
-from llm_recipes.tui.navigation.dialogs import Dialog, Result
+from llm_recipes.tui.navigation.controls import ControlsOrigin
+from llm_recipes.tui.navigation.dialogs import Decision, Dialog, Result
 from llm_recipes.tui.navigation.registry import Action, lookup
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
@@ -461,6 +462,10 @@ class Editor(Inspection[Choices]):
         return plain(self.name_input.value).strip() or "New profile"
 
     @property
+    def controls_origin(self) -> ControlsOrigin:
+        return ControlsOrigin(self.profile_label, self.message, "Profile tasks")
+
+    @property
     def exit_warning(self) -> str:
         if self.initial and self.initial != self.fingerprint():
             consequence = (
@@ -471,26 +476,46 @@ class Editor(Inspection[Choices]):
             return f"{self.profile_label}  ·  Unsaved profile settings\n{consequence}"
         return ""
 
+    def request_discard(self) -> None:
+        self.reads.stop()
+        focus, draft = self.focused, self.fingerprint()
+        target = self.profile_label
+        consequence = (
+            "The saved profile stays unchanged."
+            if self.previous
+            else "This new profile will not be saved."
+        )
+
+        def returned(result: Result | None) -> None:
+            if not self.active:
+                return
+            if result and result.action.id == "discard.confirm" and self.fingerprint() == draft:
+                self.dismiss()
+            elif focus and focus.is_mounted and focus.display and not focus.disabled:
+                self.set_focus(focus, scroll_visible=False)
+
+        self.app.push_screen(
+            Decision(
+                "discard",
+                target=f"Configure profile / {target}",
+                state="Unsaved",
+                question=f"Discard edits to {target}?",
+                effects=f"The unsaved profile settings will be lost.\n{consequence}",
+                hint="Keep editing to review or save the draft.",
+            ),
+            returned,
+        )
+
     def dispatch(self, item: Action) -> None:
         if not self.active or self.pending or not item.availability(self.context):
             return
         if item.command == "back" and self.exit_warning:
-            self.reads.stop()
-            self.confirming = "discard"
-            self.present(
-                "Keep editing or discard this draft.",
-                "Unsaved changes",
-                "warning",
-                actions=("discard",),
-            )
+            self.request_discard()
             return
         if item.context != "form":
             super().dispatch(item)
             return
         action = item.id.split(".")[1]
-        if action == "discard" and self.confirming == action:
-            self.dismiss()
-            return
         catalog = self.catalog
         if not catalog:
             return

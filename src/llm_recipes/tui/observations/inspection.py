@@ -10,7 +10,8 @@ from textual.widgets import Input
 
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionButton
-from llm_recipes.tui.navigation.dialogs import Dialog, More, QuitRequested, Result, help_options
+from llm_recipes.tui.navigation.controls import ControlsOrigin, ControlsOverlay
+from llm_recipes.tui.navigation.dialogs import Dialog, QuitRequested, Result
 from llm_recipes.tui.navigation.registry import Action, Context, lookup, owned
 from llm_recipes.tui.observations.reads import Reads, explain
 
@@ -123,11 +124,18 @@ class Inspection[T](Dialog):
             self.dismiss()
         elif item.destination == "quit" and not self.pending:
             self.post_message(QuitRequested(self))
-        elif item.destination == "more":
-            if overflow := self.bar.layout_result.overflow:
-                self.open_controls(More(overflow, self.context))
-        elif item.destination == "help":
-            self.open_controls(Dialog("help", choices=help_options(self.context)))
+        elif item.destination in ("more", "help"):
+            overflow = self.bar.layout_result.overflow
+            if item.destination == "help" or overflow:
+                self.open_controls(
+                    ControlsOverlay(
+                        "more" if item.destination == "more" else "help",
+                        self.controls_origin,
+                        self.context,
+                        overflow=overflow,
+                        typing=isinstance(self.focused, Input),
+                    )
+                )
         elif item.command == "refresh":
             self.reload(manual=True)
         elif item.command == "authenticate":
@@ -138,6 +146,10 @@ class Inspection[T](Dialog):
                 self.present_bar()
             elif self.active and item.availability(self.context):
                 self.reload()
+
+    @property
+    def controls_origin(self) -> ControlsOrigin:
+        return ControlsOrigin(self.view.replace("_", " ").capitalize(), self.message)
 
     def open_controls(self, dialog: Dialog) -> None:
         focus = self.focused

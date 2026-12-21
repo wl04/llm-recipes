@@ -50,15 +50,14 @@ from llm_recipes.tui.components.inventory import (
 )
 from llm_recipes.tui.components.summary import summary, workspace_state
 from llm_recipes.tui.diagnostics.view import Diagnostics
+from llm_recipes.tui.navigation.controls import ControlsOrigin, ControlsOverlay
 from llm_recipes.tui.navigation.dialogs import (
     Dialog,
-    More,
     QuitRequested,
     ResizeGuard,
     Result,
     RootScreen,
     confirmation_blocked,
-    help_options,
     undersized,
 )
 from llm_recipes.tui.navigation.quit import QuitBlocker, QuitDialog, operation_label
@@ -138,6 +137,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.commands = (
             JobCommands(
                 operations,
+                observations=observations,
                 launches=(observations, instances) if instances else None,
                 performance=performance,
                 run_here=run_here,
@@ -1059,15 +1059,21 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 lambda: commands.operations.preview(request, snapshot),
                 guard=lambda review: guard_preparation(target, review),
             )
-        elif item.destination == "more":
-            dialog = More(self.bar.layout_result.overflow, self.context)
-        elif item.destination == "help":
-            hint = (
-                "On the tab strip, press Left or Right to switch workspaces."
-                if self.context.owner == "shell"
-                else ""
+        elif item.destination in ("more", "help"):
+            row = table.selected
+            scope = table.scope
+            controls_origin = ControlsOrigin(
+                row.label if row else origin.target.key if origin.target else scope.title(),
+                row.state if row else table.reason,
+                f"{scope.title()} tasks",
             )
-            dialog = Dialog("help", text=hint, choices=help_options(self.context))
+            dialog = ControlsOverlay(
+                "more" if item.destination == "more" else "help",
+                controls_origin,
+                self.context,
+                overflow=self.bar.layout_result.overflow,
+                typing=isinstance(origin.focus, Input),
+            )
         else:
             text = details(table.selected) if item.requires_row and table.selected else ""
             dialog = Dialog(item.destination, text=text)

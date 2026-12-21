@@ -23,6 +23,7 @@ from llm_recipes.application.jobs.recovery import (
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.navigation.controls import ControlsOrigin
 from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action, Context
 from llm_recipes.tui.observations.inspection import Inspection, bindings
@@ -231,6 +232,14 @@ class ReviewScreen(Inspection[Review]):
         self.framed_intent = self.action in ("build", "prepare")
         self.viewport = VerticalScroll(self.body, self.build_decision, self.evidence)
         self.set_class(self.action == "build", "-build")
+
+    @property
+    def controls_origin(self) -> ControlsOrigin:
+        target = self.subject or self.receipt_target or self.intent[2]
+        if self.progress:
+            target = f"{target} · Job {self.progress.id}"
+            return ControlsOrigin(target, self.progress.state.value.capitalize(), "Job commands")
+        return ControlsOrigin(target, self.message, "Review tasks")
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
@@ -870,7 +879,8 @@ class ReviewScreen(Inspection[Review]):
                 self.show_progress(latest)
                 return
             local = self.commands.running_here == identity
-            self.app.push_screen(job_decision(item, expected, local=local), confirm)
+            label = f"Build {self.subject} {self.build_detail}".strip()
+            self.app.push_screen(job_decision(item, expected, local=local, label=label), confirm)
 
         def confirm(result: Result | None) -> None:
             if not self.active or self.receipt != receipt or self.progress != expected:

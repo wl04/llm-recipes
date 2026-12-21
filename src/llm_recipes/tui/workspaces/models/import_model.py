@@ -31,6 +31,7 @@ from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.components.bar import ActionButton
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import plain
+from llm_recipes.tui.navigation.controls import ControlsOrigin
 from llm_recipes.tui.navigation.dialogs import Dialog, Result
 from llm_recipes.tui.navigation.registry import Action, owned
 from llm_recipes.tui.observations.inspection import Inspection, bindings
@@ -750,6 +751,28 @@ class ImportModel(Inspection[Discovery]):
             actions=actions,
             disabled_reasons=tuple(blocked),
         )
+
+    @property
+    def controls_origin(self) -> ControlsOrigin:
+        target = "Import a model"
+        if self.result and self.selected:
+            index = self.keys.index(self.selected)
+            name = self.display_name.value
+            label = display_name(name) if name else self.result.display_name((index,))
+            variant = self.result.scan.variants[index]
+            target = " · ".join((label, *variant.quantization))
+        if "choose_mode" in self.context.actions:
+            return ControlsOrigin(
+                target,
+                self.message,
+                "Transfer methods",
+                (
+                    "Tab to a method and press Enter, or click it, to select it.",
+                    "Choose Review for the selected method to see its effects.",
+                    "Only Approve starts the selected transfer.",
+                ),
+            )
+        return ControlsOrigin(target, self.message, "Import tasks")
 
     def open_transfer_details(self) -> None:
         if self.result is None or self.decision is None:
