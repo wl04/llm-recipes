@@ -35,7 +35,7 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
 
     if key == "W01":
         label("title", "Library")
-        label("hint", "Prepared")
+        label("hint", "Prepared. Review the saved profile before starting.")
         actions = "g Review start p Prepare… Enter Details u Edit"
         if columns >= 120:
             actions += " t Install runtime…"
@@ -49,7 +49,6 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
         wide = columns >= 120
         expected["panels"].append((x, top, width, 6 if wide else 4))
         roles["caption"].append((x + 2, top + int(wide), 11, "This device"))
-        label("focus", "Packaged runtimes No model required")
         label("hint", "Storage verified. Use the arrow keys, then Enter to choose.")
     elif key == "B01":
         label("badge", "1 match")

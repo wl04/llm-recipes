@@ -13,29 +13,43 @@ Screen.-wide .inventory { width: 1fr; margin: 0 2 0 0; }
 Screen.-wide .summary { width: 1fr; }
 InventoryTable { height: 1fr; scrollbar-gutter: stable; background: $panel; }
 InventoryTable > .datatable--header { background: $launcher-bar; text-style: bold; }
-InventoryTable > .datatable--cursor { background: $launcher-selected; color: $foreground; }
+InventoryTable > .datatable--cursor {
+    background: $launcher-selected; color: $foreground; text-style: bold;
+}
 InventoryTable:focus > .datatable--cursor {
-    background: $primary; color: $launcher-on-focus; text-style: bold;
+    background: $primary; color: $launcher-on-focus;
 }
 TabbedContent Tabs { padding: 0 2; }
 TabbedContent Tab { padding: 0 1; }
 Screen.-wide TabbedContent Tabs { padding: 0 4; }
 Screen.-wide TabbedContent.-extra-wide Tabs { padding: 0 8; }
-#profiles { padding: 1 2; }
-#profiles ScreenHeading { dock: top; height: 3; }
-TabbedContent.-extra-tall #profiles ScreenHeading { height: 4; padding-top: 1; }
+#profiles, #runtimes { padding: 1 2; }
+#profiles ScreenHeading, #runtimes ScreenHeading { dock: top; height: 3; }
+TabbedContent.-extra-tall #profiles ScreenHeading,
+TabbedContent.-extra-tall #runtimes ScreenHeading { height: 4; padding-top: 1; }
+#profiles ScreenHeading .target, #runtimes ScreenHeading .target { padding-left: 0; }
 #profiles .inventory { height: 6; padding-bottom: 1; }
 #profiles .summary { height: 8; }
-#profiles-table { padding-top: 1; background: $panel; }
-#profiles-table, #first-use { background-tint: transparent; }
-#profile-title, #selection-title { height: 2; color: $secondary; text-style: bold; }
-#selection-title { height: auto; margin-bottom: 1; }
-#profile-title { padding: 1 2 0 2; }
-Screen.-wide #profiles { padding: 1 4; }
-Screen.-wide TabbedContent.-extra-wide #profiles { padding: 1 8; }
+#runtimes .inventory { height: 7; padding-bottom: 1; }
+#runtimes .summary { height: 7; }
+#profiles-table, #runtimes-table { padding-top: 1; background: $panel; }
+#profiles-table, #runtimes-table, #first-use { background-tint: transparent; }
+#runtimes-table:dark > .datatable--cursor {
+    background: $primary; color: $launcher-on-focus;
+}
+#profile-title, #runtime-title, #selection-title, #runtime-selection-title {
+    height: 2; color: $secondary; text-style: bold;
+}
+#selection-title, #runtime-selection-title { height: auto; margin-bottom: 1; }
+#profile-title, #runtime-title { padding: 1 2 0 2; }
+Screen.-wide #profiles, Screen.-wide #runtimes { padding: 1 4; }
+Screen.-wide TabbedContent.-extra-wide #profiles,
+Screen.-wide TabbedContent.-extra-wide #runtimes { padding: 1 8; }
 Screen.-wide #profiles .inventory { height: 11; margin: 0 3 0 0; }
 Screen.-wide #profiles .summary { height: 11; }
 Screen.-wide TabbedContent.-extra-wide #profiles .inventory { margin-right: 4; }
+Screen.-wide #runtimes .inventory { height: 9; margin: 0 3 0 0; }
+Screen.-wide #runtimes .summary { height: 9; }
 Screen.-wide TabbedContent.-welcome #profiles .inventory { margin: 0 0 1 0; }
 Screen.-wide TabbedContent.-extra-wide.-welcome #profiles .inventory { margin: 0 0 1 0; }
 TabbedContent.-welcome #profiles { layout: vertical; align-horizontal: center; }
@@ -56,7 +70,7 @@ Screen.-wide.-short TabbedContent.-welcome #profiles .summary.-multi-gpu {
 TabbedContent.-welcome #profiles .summary.-multi-gpu #selection-title { dock: top; margin: 0; }
 #first-use { height: 7; margin-top: 1; border: none; padding: 0; background: $panel; }
 #first-use:focus { border: none; }
-OptionList:focus > .option-list--option-highlighted { text-style: bold; }
+OptionList > .option-list--option-highlighted { text-style: bold; }
 #first-use > .option-list--option { padding: 0; background: $panel; }
 #first-use > .option-list--separator { color: $panel; background: $panel; }
 #job-search { height: 1; margin: 0 1; }

@@ -43,8 +43,14 @@ from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.appearance import LauncherAppearance
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.components.frame import ScreenHeading, roomy_rows
-from llm_recipes.tui.components.inventory import InventoryTable, Target, details, plain
-from llm_recipes.tui.components.summary import profile_facts, summary
+from llm_recipes.tui.components.inventory import (
+    InventoryTable,
+    Target,
+    details,
+    plain,
+    runtime_family_label,
+)
+from llm_recipes.tui.components.summary import profile_facts, runtime_facts, summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
 from llm_recipes.tui.navigation.dialogs import (
     Dialog,
@@ -58,7 +64,15 @@ from llm_recipes.tui.navigation.dialogs import (
     undersized,
 )
 from llm_recipes.tui.navigation.quit import QuitBlocker, QuitDialog, operation_label
-from llm_recipes.tui.navigation.registry import Action, Context, Placement, lookup, owned, validate
+from llm_recipes.tui.navigation.registry import (
+    FIRST_USE_CHOICES,
+    Action,
+    Context,
+    Placement,
+    lookup,
+    owned,
+    validate,
+)
 from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.inventory import Selection
 from llm_recipes.tui.observations.reads import Reads, active_inventory, explain
@@ -76,13 +90,6 @@ from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker, build_pick
 
 WIDTHS = [(0, "-compact"), (120, "-wide")]
 HEIGHTS = [(0, "-short"), (26, "-tall")]
-
-STARTERS = (
-    ("shell.packaged", "Packaged runtimes", "No model required"),
-    ("shell.import_gguf", "Import model", "Local files or folder"),
-    ("shell.new", "New profile", "Choose a model and runtime"),
-    ("shell.import", "Import profile", "Open a saved draft"),
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,8 +168,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.filter_origin: Widget | None = None
         self.heading = ScreenHeading()
         self.tables[Workspace.PROFILES].show_header = False
+        self.runtime_heading = ScreenHeading()
+        self.tables[Workspace.RUNTIMES].show_header = False
         choices: list[Option | None] = []
-        for identifier, label, hint in STARTERS:
+        for identifier, (label, hint) in FIRST_USE_CHOICES.items():
             if choices:
                 choices.append(None)
             choices.append(Option(Text(f"  {label:<25}{hint}"), id=identifier))
@@ -170,6 +179,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.first_use.display = False
         self.profile_title = Static("Saved profiles", id="profile-title")
         self.selection_title = Static(id="selection-title")
+        self.runtime_title = Static("Runtime families", id="runtime-title")
+        self.runtime_selection_title = Static(id="runtime-selection-title")
         self.job_browser = JobBrowser(recovery) if recovery and self.commands else None
         self.recent_job_focus: Widget | None = None
         self.summaries = {scope: Static() for scope in Workspace}
@@ -188,12 +199,16 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 with TabPane(f" {lookup(f'shell.{scope}').label} ", id=scope):
                     if scope == Workspace.PROFILES:
                         yield self.heading
+                    elif scope == Workspace.RUNTIMES:
+                        yield self.runtime_heading
                     with Vertical(classes="inventory"):
                         self.filters[scope].display = False
                         yield self.filters[scope]
                         if scope == Workspace.PROFILES:
                             yield self.profile_title
                             yield self.first_use
+                        elif scope == Workspace.RUNTIMES:
+                            yield self.runtime_title
                         yield self.tables[scope]
                         if scope == Workspace.JOBS and self.job_browser:
                             yield self.job_browser.field
@@ -201,6 +216,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                     with self.summary_panes[scope]:
                         if scope == Workspace.PROFILES:
                             yield self.selection_title
+                        elif scope == Workspace.RUNTIMES:
+                            yield self.runtime_selection_title
                         yield self.summaries[scope]
         yield self.bar
 
@@ -350,7 +367,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 else table.scope == Workspace.JOBS and self.commands is not None
             ),
             recovery_view=browser is not None,
-            inline_actions=tuple(key for key, _, _ in STARTERS) if starting else (),
+            inline_actions=tuple(FIRST_USE_CHOICES) if starting else (),
             instance_rows=instances is not None,
             actions=(
                 instances.actions(table)
@@ -420,13 +437,17 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 self.reads.stop()
                 self.push_screen(ResizeGuard())
             return
-        self.tables[Workspace.PROFILES].set_roomy(roomy_rows(self.size))
+        for scope in (Workspace.PROFILES, Workspace.RUNTIMES):
+            self.tables[scope].set_roomy(roomy_rows(self.size))
         if self.welcome and self.first_use.display:
             facts = introductory(self.welcome, wide=self.size.width >= 120)
             self.summaries[Workspace.PROFILES].update(Text(facts))
         elif self.context.owner == "shell" and self.table.scope == Workspace.PROFILES:
             body, _, _ = self.present_profiles(self.table, *summary(self.table))
             self.summaries[Workspace.PROFILES].update(body)
+        elif self.context.owner == "shell" and self.table.scope == Workspace.RUNTIMES:
+            body, _, _ = self.present_runtimes(self.table, *summary(self.table))
+            self.summaries[Workspace.RUNTIMES].update(body)
         if isinstance(self.screen, QuitDialog) and self.screen.compact:
             self.reads.stop()
             self.screen.dismiss()
@@ -591,6 +612,35 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 )
         return body, message, tone
 
+    def present_runtimes(
+        self, table: InventoryTable, body: Text, message: str, tone: str
+    ) -> tuple[Text, str, str]:
+        self.runtime_title.display = not self.filters[table.scope].display
+        self.runtime_selection_title.display = False
+        snapshot = table.snapshot
+        row = table.selected
+        if table.loading:
+            state = "Refreshing"
+        elif not snapshot or snapshot.problem or not snapshot.fresh:
+            state = "Unverified"
+        elif table.filter_text:
+            state = "Filtered"
+        else:
+            count = len(snapshot.rows)
+            state = f"{count} family" if count == 1 else f"{count} families"
+        self.runtime_heading.show_target("Runtimes", state)
+        if not row or not snapshot or table.reason or snapshot.blockers:
+            return body, message, tone
+
+        muted = self.get_theme_variable_defaults()["launcher-muted"]
+        if (facts := runtime_facts(row, muted, roomy=roomy_rows(self.size))) is None:
+            return body, message, tone
+        self.runtime_selection_title.display = True
+        self.runtime_selection_title.update(Text(runtime_family_label(row.label), overflow="fold"))
+        if message == row.state and "runtimes.build" in row.actions:
+            message = "Choose an exact release to review a build. No model required."
+        return facts, message, tone
+
     def present(self) -> None:
         if not self.screen_stack:
             return
@@ -600,9 +650,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             body, message, tone = browser.summary()
             if browser.origin and browser.origin.offline:
                 message = f"Offline / {message}"
-        profiles = table.scope == Workspace.PROFILES
-        if profiles:
+        if table.scope == Workspace.PROFILES:
             body, message, tone = self.present_profiles(table, body, message, tone)
+        elif table.scope == Workspace.RUNTIMES:
+            body, message, tone = self.present_runtimes(table, body, message, tone)
         if self.filters[table.scope].display:
             self.bar.present(Context("filter"), "Clear the field to see all rows. Esc: Back")
             return

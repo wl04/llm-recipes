@@ -250,7 +250,7 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
         async with asyncio.timeout(60), app.run_test(size=size) as pilot:
             await settle(pilot)
             welcome = rendered(app)
-            assert "New profile" in welcome
+            assert "Create a profile" in welcome
             assert "gfx1201" in welcome
             assert "128.00 GiB free" in welcome
             assert not backend.jobs.recent()

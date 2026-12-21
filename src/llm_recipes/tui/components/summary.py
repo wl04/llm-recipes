@@ -1,10 +1,17 @@
 """Priority of inspection problems, blockers and current row facts."""
 
+from collections.abc import Sequence
+
 from rich.text import Text
 
 from llm_recipes.application.contracts import Row, Workspace
 from llm_recipes.tui.components.inventory import InventoryTable, plain
 from llm_recipes.tui.workspaces.instances.identity import identity, launch_summary
+
+_PROFILE_HINTS = {
+    "Prepared": "Prepared. Review the saved profile before starting.",
+    "Prepared / recheck at Start": "Prepared. Review the saved profile. Start rechecks readiness.",
+}
 
 
 def profile_facts(row: Row, muted: str, *, roomy: bool) -> Text:
@@ -25,6 +32,38 @@ def profile_facts(row: Row, muted: str, *, roomy: bool) -> Text:
             lines.append(("Port", f"{port} · loopback"))
         else:
             lines.append(("Service", service))
+    return _labeled_facts(lines, muted, roomy=roomy)
+
+
+def runtime_facts(row: Row, muted: str, *, roomy: bool) -> Text | None:
+    """Show family counts without listing release IDs in the workspace."""
+    details = dict(row.details)
+    available = details.get("available")
+    registered = details.get("releases")
+    installations = details.get("installations")
+    profiles = details.get("profiles")
+    if not (
+        isinstance(available, int)
+        and isinstance(registered, int)
+        and isinstance(installations, int)
+        and isinstance(profiles, int)
+    ):
+        return None
+    releases = []
+    if available:
+        releases.append(f"{available} packaged")
+    if registered:
+        releases.append(f"{registered} registered")
+    profile_count = f"{profiles} profile" + ("s" if profiles != 1 else "")
+    lines = (
+        ("Releases", " · ".join(releases) or "None recorded"),
+        ("Images", f"{installations} recorded" if installations else "None recorded"),
+        ("Used by", profile_count if profiles else "No profiles"),
+    )
+    return _labeled_facts(lines, muted, roomy=roomy)
+
+
+def _labeled_facts(lines: Sequence[tuple[str, str]], muted: str, *, roomy: bool) -> Text:
     result = Text()
     for label, value in lines:
         if result:
@@ -42,7 +81,10 @@ def summary(table: InventoryTable) -> tuple[Text, str, str]:
     message = table.reason
     if snapshot:
         body.extend(plain(blocker) for blocker in snapshot.blockers)
-        if row:
+        if row and table.scope == Workspace.RUNTIMES:
+            if not body:
+                body.extend((plain(row.label), plain(row.state), plain(row.summary)))
+        elif row:
             if table.scope == Workspace.INSTANCES and identity(row):
                 body.append(launch_summary(snapshot, row))
                 facts = dict(row.details)
@@ -63,6 +105,8 @@ def summary(table: InventoryTable) -> tuple[Text, str, str]:
             message, tone = "Stale inspection. Refresh to check availability.", "warning"
         elif row and not message:
             message = plain(row.state)
+            if table.scope == Workspace.PROFILES:
+                message = _PROFILE_HINTS.get(message, message)
             tone = {
                 "ready": "success",
                 "running": "active",
@@ -76,6 +120,6 @@ def summary(table: InventoryTable) -> tuple[Text, str, str]:
     content = Text("\n".join(body))
     if row and not table.reason and snapshot and not snapshot.blockers:
         content.stylize("bold", 0, len(body[0]))
-    if row and not table.has_focus and not table.reason:
+    if row and table.scope != Workspace.RUNTIMES and not table.has_focus and not table.reason:
         content = Text.assemble(("Selected  ", "bold"), content)
     return content, message, tone

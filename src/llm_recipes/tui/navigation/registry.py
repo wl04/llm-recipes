@@ -30,6 +30,13 @@ SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
 DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
 VIEWS = ("storage", *ROOTS, *DIALOGS, "guard")
 
+FIRST_USE_CHOICES = {
+    "shell.packaged": ("Build a runtime", "Use a packaged release without a model"),
+    "shell.import_gguf": ("Import a model", "Add a local model folder or files"),
+    "shell.new": ("Create a profile", "Choose a model and runtime"),
+    "shell.import": ("Import a profile", "Open a saved draft"),
+}
+
 
 class Placement(StrEnum):
     TAB = "tab"
@@ -103,6 +110,8 @@ class Action:
 
     def label_for(self, context: Context | None = None) -> str:
         if context:
+            if self.id in context.inline_actions and (choice := FIRST_USE_CHOICES.get(self.id)):
+                return choice[0]
             if self.id == "shell.details" and context.inline_actions:
                 return "Choose"
             if self.id == "review.expand" and (

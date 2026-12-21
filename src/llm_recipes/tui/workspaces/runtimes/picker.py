@@ -20,15 +20,13 @@ from llm_recipes.application.runtimes.workspace import Release, RuntimeWorkspace
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.bar import PointerButton
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
-from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.components.inventory import Target, plain, runtime_family_label
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import MenuOptions
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.presentation import BuildReadiness, build_readiness
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
-
-FAMILY_NAMES = {"radiance": "Radiance", "strata": "Strata", "tabbyapi": "TabbyAPI"}
 
 
 def build_review(
@@ -40,7 +38,7 @@ def build_review(
 ) -> ReviewScreen:
     release = selection.release
     runtime = release.runtime
-    family = FAMILY_NAMES.get(runtime.family, runtime.family)
+    family = runtime_family_label(runtime.family)
 
     def installation(review: Review, job: Job | None) -> str:
         if job:
@@ -299,7 +297,7 @@ class ReleasePicker(ResourcePicker):
     @staticmethod
     def release_line(release: Release) -> Text:
         runtime = release.runtime
-        family = FAMILY_NAMES.get(runtime.family, runtime.family)
+        family = runtime_family_label(runtime.family)
         return Text(plain(f"{family}  {runtime.release}"))
 
     def render_options(self, *, resizing: bool = False) -> None:

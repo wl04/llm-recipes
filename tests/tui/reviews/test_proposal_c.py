@@ -313,7 +313,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             entry = check_bar(app, snapshot=entry_svg)
             assert app.first_use.region.bottom <= app.bar.region.y
             assert "What would you like to do?" in entry
-            assert "Packaged runtimes" in entry
+            assert "Build a runtime" in entry
             assert "Enter Choose" in entry
             assert "Ctrl+O More" in entry
             device = app.query_one("#profiles .summary")
@@ -331,7 +331,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "GiB free" in entry
             assert "Enter Details" not in entry
             assert "then Enter to choose" in entry
-            cell = caption_cell(entry_svg, "Packaged runtimes", app.first_use.content_region)
+            cell = caption_cell(entry_svg, "Build a runtime", app.first_use.content_region)
             selected = app.screen.get_style_at(*cell)
             assert selected.bold
             assert not selected.underline

@@ -56,7 +56,10 @@ def test_profiles_keep_commands_and_offer_help_in_more_when_prepared_at_minimum_
             screen = check_bar(app)
             assert app.focused is app.table
             assert "Prepared" in screen
-            assert "Prepared / recheck at Start" in rendered(app).splitlines()[-2]
+            assert (
+                "Prepared. Review the saved profile. Start rechecks readiness."
+                in rendered(app).splitlines()[-2]
+            )
             assert "g Review start" in screen
             assert "p Prepare…" in screen
             assert "Enter Details" in screen
