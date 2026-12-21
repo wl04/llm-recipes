@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -8,7 +9,7 @@ from llm_recipes import bootstrap
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState, Request
 from llm_recipes.tui.reviews.view import ReviewScreen
-from tests.instances.external import External
+from tests.instances.external import External, Process
 from tests.instances.test_cli import call
 from tests.instances.test_prepare import selected
 from tests.instances.test_projector import PIN, SOURCE, setup_projector
@@ -84,7 +85,9 @@ def test_projector_selects_pin_and_reviews_same_combined_plan_as_cli(
     assert not (backend.store.roots.data / "blobs").exists()
 
 
-@pytest.mark.parametrize("size", [(80, 24), (120, 30), (160, 45)])
+@pytest.mark.parametrize(
+    "size", [(80, 24), (120, 30), (160, 45)], ids=["80x24", "120x30", "160x45"]
+)
 @pytest.mark.parametrize("mode", ["dark", "light", "mono"])
 def test_prepare_reviews_only_missing_projector_conversion_when_other_inputs_are_verified(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], mode: str
@@ -106,17 +109,31 @@ def test_prepare_reviews_only_missing_projector_conversion_when_other_inputs_are
     assert step.kind == "convert"
     assert dict(step.inputs)["role"] == "projector"
     effects = tuple(run.effects)
+    conversions_before = set(run.processes)
+    converting = Event()
+    release_conversion = Event()
+    convert = Process.convert
+
+    def hold_conversion(process: Process) -> None:
+        assert process.args[-1] == "projector"
+        converting.set()
+        assert release_conversion.wait(20), "Projector conversion was not released"
+        convert(process)
+
+    monkeypatch.setattr(Process, "convert", hold_conversion)
     if mode == "mono":
         monkeypatch.setenv("NO_COLOR", "1")
     else:
         monkeypatch.delenv("NO_COLOR", raising=False)
     app = ui(backend)
     app.theme = "textual-light" if mode == "light" else "textual-dark"
+    captures = tmp_path / f"{size[0]}x{size[1]}-{mode}"
+    captures.mkdir()
 
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await wait_for_profile(pilot, app, saved.id, saved.revision)
-            app.save_screenshot("P05.svg", path=str(tmp_path))
+            app.save_screenshot("P05.svg", path=str(captures))
             await pilot.press("p")
             await wait_until(
                 pilot, lambda: "Approve preparation" in rendered(app), "Prepare review"
@@ -135,10 +152,65 @@ def test_prepare_reviews_only_missing_projector_conversion_when_other_inputs_are
             assert "Download base" not in decision
             assert "Build image" not in decision
             assert "No service will start" in decision
-            app.save_screenshot("P06.svg", path=str(tmp_path))
+            app.save_screenshot("P06.svg", path=str(captures))
             await pilot.press("s")
-            app.save_screenshot("P06-details.svg", path=str(tmp_path))
+            app.save_screenshot("P06-details.svg", path=str(captures))
+            await pilot.press("escape")
+            assert tuple(run.effects) == effects
+            assert await pilot.click("#review-prepare")
+            await wait_until(pilot, lambda: "View job" in rendered(app), "Prepare receipt")
+            origin = app.screen
+            (job,) = [j for j in backend.jobs.recent() if j.review == review]
+            assert job.state == JobState.QUEUED
+
+            worker = asyncio.create_task(
+                asyncio.to_thread(backend.run_worker, job.id, job.revision)
+            )
+            try:
+                await wait_until(
+                    pilot,
+                    lambda: converting.is_set() and "Running: Convert projector" in rendered(app),
+                    "running projector conversion",
+                )
+                running = " ".join(rendered(app).split())
+                back = origin.query_one("#review-back")
+                assert app.focused is back
+                assert f"Prepare {saved.id} / r{saved.revision}" in running
+                assert job.id in running
+                assert "0 of 1 steps complete" in running
+                assert "View job" in running
+                assert "Details" in running
+                assert "%" not in running
+                app.save_screenshot("P06A.svg", path=str(captures))
+            finally:
+                release_conversion.set()
+                finished = await worker
+
+            assert finished.state == JobState.SUCCEEDED, finished.progress
+            await wait_until(
+                pilot, lambda: "Preparation complete" in rendered(app), "Prepare outcome"
+            )
+            done = " ".join(rendered(app).split())
+            assert app.screen is origin
+            assert app.focused is back
+            assert job.id in done
+            assert "1 of 1 steps complete" in done
+            assert "No persistent service was started" in done
+            assert "View job" in done
+            app.save_screenshot("P07.svg", path=str(captures))
+
+            await pilot.press("escape")
+            await wait_for_profile(pilot, app, saved.id, saved.revision)
+            await wait_until(
+                pilot,
+                lambda: "Prepared. Review the saved profile." in rendered(app),
+                "prepared profile",
+            )
+            assert "Review start" in rendered(app)
+            app.save_screenshot("P07-profile.svg", path=str(captures))
 
     asyncio.run(exercise())
-    assert tuple(run.effects) == effects
+    assert run.effects[len(effects) :] == ["create", "start"]
+    (conversion,) = set(run.processes) - conversions_before
+    assert run.processes[conversion].args[-1] == "projector"
     assert not transfer.offsets

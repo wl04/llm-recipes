@@ -373,6 +373,41 @@ def test_approve_requires_new_decision_when_revalidation_changes_material() -> N
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_prepare_refuses_approval_when_the_review_supplies_an_insufficient_space_blocker(
+    size: tuple[int, int],
+) -> None:
+    planner = Planner()
+    target = "profile-vision-projector-conversion-workstation-0123456789"
+    first_blocker = "Insufficient disk space: need 8 GiB; 2 GiB available"
+    other_blocker = "Fixture: destination requires inspection"
+    first, candidate = planner.current.rows
+    selected = replace(candidate, key=target)
+    planner.current = replace(planner.current, rows=(first, selected))
+    planner.plan = replace(planner.plan, target=target, blockers=(first_blocker, other_blocker))
+    app = LauncherApp(planner, operations=planner)
+
+    async def run() -> None:
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("down", "p")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            decision = " ".join(rendered(app).split())
+            assert f"Prepare {target} / r2" in decision
+            assert decision.index(first_blocker) < decision.index(other_blocker)
+            assert "Approve preparation" not in decision
+            assert app.focused is app.screen.query_one("#review-back")
+            await pilot.press("enter")
+            assert app.table.selected == selected
+            assert len(app.screen_stack) == 1
+
+    asyncio.run(run())
+    assert planner.previews == [(Request("prepare", target), planner.current)]
+    assert not planner.approvals
+    assert not planner.receipt
+
+
 @pytest.mark.parametrize("state", ["empty", "blocked", "offline", "store", "target", "intent"])
 def test_prepare_refuses_approval_when_scope_or_prerequisites_fail(state: str) -> None:
     async def run() -> None:
