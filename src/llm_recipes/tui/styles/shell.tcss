@@ -97,6 +97,7 @@ Versions .dialog { min-width: 74; }
 .dialog OptionList { height: 1fr; border: none; padding: 0; }
 .dialog VerticalScroll { height: 1fr; }
 #guard .dialog, QuitDialog .dialog { height: 14; max-height: 100%; width: 100%; max-width: 64; }
+QuitDialog .quit-description { height: 1fr; }
 QuitDialog ScreenHeading, QuitDialog #quit-panels { display: none; }
 QuitDialog.-framed .dialog {
     max-width: 100%; height: 100%; padding: 0; background: $background;

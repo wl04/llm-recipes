@@ -914,7 +914,8 @@ def test_quit_refuses_exit_while_import_admission_is_in_flight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backend, ui = setup_import(tmp_path)
-    path = tmp_path / "tiny.gguf"
+    path = tmp_path / ("long-" * 40) / "tiny.gguf"
+    path.parent.mkdir()
     path.write_bytes(gguf("tiny"))
     approve = Controls.approve
     started, release = Event(), Event()
@@ -941,11 +942,21 @@ def test_quit_refuses_exit_while_import_admission_is_in_flight(
                 assert await asyncio.to_thread(started.wait, 2)
 
                 await pilot.press("ctrl+q")
-                await wait_for_text(pilot, "Close the launcher?")
+                await wait_for_text(pilot, "Quit unavailable")
+                assert str(path) in rendered(ui).replace("\n", "")
                 assert "submission is in progress" in rendered(ui)
                 assert not ui.screen.query_one("#quit-confirm").display
                 assert not backend.jobs.recent()
                 await pilot.press("escape")
+                await pilot.resize_terminal(40, 12)
+                await pilot.press("ctrl+q")
+                refusal = " ".join(rendered(ui).split())
+                assert "Quit unavailable" in refusal
+                assert "Import" in refusal
+                assert "submission is in progress" in refusal
+                assert ui.focused is ui.screen.query_one("#quit-back")
+                assert not ui.screen.query_one("#quit-confirm").display
+                await pilot.resize_terminal(*PRINCIPAL[0])
             finally:
                 release.set()
 

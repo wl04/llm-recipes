@@ -54,9 +54,14 @@ class JobCommands:
     performance: Performance | None = None
     run_here: Callable[[Job], Job] | None = None
     check_access: Callable[[Job], Job] | None = None
-    running_here: tuple[str, str] | None = None
+    session_job: Job | None = None
     session_failure: tuple[Job, Problem] | None = None
     recovery: Recovery | None = None
+
+    @property
+    def running_here(self) -> tuple[str, str] | None:
+        job = self.session_job
+        return (job.review.store, job.id) if job else None
 
     def submit(self, intent: Intent, attempt: Submission) -> Receipt | Review:
         approve = self.operations.approve

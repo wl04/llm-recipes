@@ -419,7 +419,7 @@ class JobDetail(Inspection[Job | Receipt]):
         ):
             return
         self.reads.stop()
-        self.commands.running_here = self.identity
+        self.commands.session_job = job
         self.commands.session_failure = None
         self.outcome = self.access = None
         self.show_job(job)
@@ -438,7 +438,7 @@ class JobDetail(Inspection[Job | Receipt]):
         except Problem as error:
             self.commands.session_failure = (job, error)
         finally:
-            self.commands.running_here = None
+            self.commands.session_job = None
         screen = self.app.screen
         if isinstance(screen, JobDetail):
             screen.reload()

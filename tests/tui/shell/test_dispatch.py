@@ -142,7 +142,7 @@ def test_more_requests_safe_quit_from_pointer_and_keyboard(size: tuple[int, int]
             menu = app.screen.query_one(OptionList)
             await pilot.click(menu, offset=(2, menu.get_option_index("shell.quit")))
             assert app.screen.id == "quit"
-            assert "Work will continue" in " ".join(rendered(app).split())
+            assert "Quit will not cancel work" in " ".join(rendered(app).split())
             assert app.focused is app.screen.query_one("#quit-back")
             assert "Esc Stay" in check_bar(app)
             assert "Quit launcher" in check_bar(app)

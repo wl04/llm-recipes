@@ -71,12 +71,13 @@ def test_quit_refuses_exit_when_a_session_worker_starts_after_review(compact: bo
             await app.workers.wait_for_complete()
             assert app.screen.query_one("#quit-confirm").display
             assert app.commands
-            app.commands.running_here = ("store", "job2")
+            app.commands.session_job = replace(jobs.job, id="job2")
 
             await pilot.click("#quit-confirm")
             assert app.is_running
             assert not app.screen.query_one("#quit-confirm").display
             assert "Keep the launcher open" in check_bar(app)
+            assert "job2" in rendered(app)
             assert jobs.commands == []
 
     asyncio.run(exercise())
@@ -330,12 +331,20 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
                 assert app.screen.id == "compact-quit"
                 assert not app.screen.query_one("#quit-confirm").display
                 assert "Keep the launcher open" in rendered(app)
+                assert "Quit unavailable" in rendered(app)
+                assert "Build Engine" in rendered(app)
+                assert "job1" in rendered(app)
+                assert app.focused is app.screen.query_one("#quit-back")
                 await pilot.press("escape")
                 await pilot.resize_terminal(80, 24)
                 await pilot.press("escape", "ctrl+q")
                 assert app.screen.id == "quit"
                 assert not app.screen.query_one("#quit-confirm").display
                 assert "Keep the launcher open" in rendered(app)
+                assert "Quit unavailable" in rendered(app)
+                assert "Build Engine" in rendered(app)
+                assert "job1" in rendered(app)
+                assert "Go Back and check Jobs." in " ".join(rendered(app).split())
                 assert "Esc Back" in check_bar(app)
                 assert app.focused is app.screen.query_one("#quit-back")
                 app.save_screenshot("X14.svg", path=str(tmp_path))
@@ -353,12 +362,27 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
                     await pilot.press("escape")
                 await pilot.press("ctrl+q")
                 assert app.screen.id == ("compact-quit" if compact else "quit")
+                assert "Build Engine" in rendered(app)
+                assert not app.screen.query_one("#quit-confirm").display
                 finish.set()
                 await app.workers.wait_for_complete()
                 assert "Keep the launcher open" in rendered(app)
                 assert not app.screen.query_one("#quit-confirm").display
+                if not compact:
+                    refusal = app.screen
+                    await pilot.resize_terminal(79, 24)
+                    await pilot.resize_terminal(120, 30)
+                    await pilot.pause()
+                    assert app.screen is refusal
+                    assert not refusal.query_one("#quit-confirm").display
+                    assert app.focused is refusal.query_one("#quit-back")
                 await pilot.press("escape", "ctrl+q")
                 assert app.screen.query_one("#quit-confirm").display
+                fresh = rendered(app)
+                assert "job1" in fresh
+                assert "needs_reconciliation" in fresh
+                assert "Quit will not cancel work" in fresh
+                assert "will continue" not in fresh
                 await pilot.press("escape")
                 if compact:
                     await pilot.resize_terminal(80, 24)
