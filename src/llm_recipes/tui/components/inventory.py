@@ -11,10 +11,15 @@ from textual.widgets import DataTable
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
 
 _CONTROLS = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_RUNTIME_FAMILY_LABELS = {"radiance": "Radiance", "strata": "Strata", "tabbyapi": "TabbyAPI"}
 
 
 def plain(value: object) -> str:
     return _CONTROLS.sub(" ", str(value))
+
+
+def runtime_family_label(value: str) -> str:
+    return plain(_RUNTIME_FAMILY_LABELS.get(value, value))
 
 
 def details(row: Row) -> str:
@@ -183,18 +188,24 @@ class InventoryTable(DataTable[Text]):
             self.column_sizes = sizes
             for label, size in zip(labels, sizes, strict=True):
                 self.add_column(label, key=label, width=size)
+        framed = self.id in {"profiles-table", "runtimes-table"}
         for position, row in enumerate(rows):
             values = (
                 (row.label, row.state, row.summary, row.revision)
                 if row
                 else ("Select a row", "Unavailable", "Previous selection unavailable", "")
             )
+            if framed:
+                row_label = values[0]
+                if self.scope == Workspace.RUNTIMES and row:
+                    row_label = runtime_family_label(row_label)
+                values = (f" {row_label}", *values[1:])
             cells = tuple(
                 Text(
                     plain(value),
                     no_wrap=True,
                     overflow="ellipsis",
-                    justify="right" if label == "State" and self.id == "profiles-table" else "left",
+                    justify="right" if framed and label == "State" else "left",
                 )
                 for label, value in zip(labels, values[: len(labels)], strict=True)
             )

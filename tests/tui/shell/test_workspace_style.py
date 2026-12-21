@@ -4,9 +4,9 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, OptionList
+from textual.widgets import Input, OptionList, Tabs
 
-from llm_recipes.application.contracts import Workspace
+from llm_recipes.application.contracts import Row, Workspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External, Hardware
@@ -89,6 +89,34 @@ def test_workspace_keeps_tabs_and_shortcuts_aligned_when_switching_inventory(
                     assert "Needs attention" in rendered(app)
                     await focus_control(pilot, app.query_one("#shell-job_attention"))
                     assert "Ctrl+A Needs attention" in check_bar(app)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("workspace", list(Workspace))
+def test_inventory_keeps_only_the_selected_row_bold_when_focus_moves_to_tabs(
+    workspace: Workspace,
+) -> None:
+    catalog = Catalog()
+    catalog.rows = (
+        Row("a", "1", "Alpha", "Ready", "Available"),
+        Row("b", "2", "Beta", "Running", "Starting"),
+    )
+    app = LauncherApp(catalog)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, workspace)
+            await pilot.press("down")
+            await focus_control(pilot, app.tabs.query_one(Tabs))
+            svg = app.export_screenshot()
+
+            for selected_text in ("Beta", "Running"):
+                point = caption_cell(svg, selected_text, app.table.region)
+                assert app.screen.get_style_at(*point).bold
+            point = caption_cell(svg, "Alpha", app.table.region)
+            assert not app.screen.get_style_at(*point).bold
 
     asyncio.run(exercise())
 

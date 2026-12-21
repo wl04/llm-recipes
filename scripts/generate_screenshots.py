@@ -179,10 +179,10 @@ async def capture(root: Path) -> dict[str, bytes]:
         await settle(pilot, wait_for_idle=True)
         images["first-launch"] = screenshot(
             app,
-            "Packaged runtimes",
-            "Import model",
-            "New profile",
-            "Import profile",
+            "Build a runtime",
+            "Import a model",
+            "Create a profile",
+            "Import a profile",
             "256.00 GiB free",
         )
         examples.profiles = (

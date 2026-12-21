@@ -187,9 +187,14 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
             screen = check_bar(app)
-            for choice in ("Packaged runtimes", "Import model", "New profile", "Import profile"):
+            for choice in (
+                "Build a runtime",
+                "Import a model",
+                "Create a profile",
+                "Import a profile",
+            ):
                 assert screen.count(choice) == 1
-            assert "No model required" in screen
+            assert "Use a packaged release without a model" in screen
             assert "Empty library" in screen
 
             if pointer:
@@ -218,7 +223,7 @@ def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Pat
         async with app.run_test(size=(80, 24)) as pilot:
             await settle(pilot)
             screen = rendered(app)
-            assert "New profile" in screen
+            assert "Create a profile" in screen
             assert "gfx1201" in screen
             assert "free" in screen
             check_bar(app)
@@ -234,7 +239,7 @@ def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Pat
             await settle(pilot)
             assert "gfx1201" not in rendered(app)
             assert not app.screen.query_one("#shell-new").display
-            assert "Packaged runtimes" not in rendered(app)
+            assert "Build a runtime" not in rendered(app)
             assert "Empty library" not in rendered(app)
 
     asyncio.run(exercise())
@@ -256,8 +261,8 @@ def test_first_use_hides_setup_choices_when_assets_exist_without_profiles(tmp_pa
             assert len(app.screen_stack) == 1
             screen = check_bar(app)
             assert "No profiles" in screen
-            assert "Packaged runtimes" not in screen
-            assert "Import model" not in screen
+            assert "Build a runtime" not in screen
+            assert "Import a model" not in screen
             assert "New profile" in screen
 
     asyncio.run(exercise())
