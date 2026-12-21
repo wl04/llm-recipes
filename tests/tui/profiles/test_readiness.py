@@ -203,8 +203,9 @@ def test_prepare_details_withholds_approval_and_returns_focus_to_back(
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("outcome", [JobState.SUCCEEDED, JobState.CANCELLED])
 def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
-    tmp_path: Path, size: tuple[int, int]
+    tmp_path: Path, size: tuple[int, int], outcome: JobState
 ) -> None:
     pulling = Event()
     release_pull = Event()
@@ -216,7 +217,8 @@ def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
                 assert release_pull.wait(20)
             return super().__call__(argv, foreground=foreground)
 
-    backend, _ = selected(tmp_path, HeldPull(base=False))
+    run = HeldPull(base=False)
+    backend, profile = selected(tmp_path, run)
     app = ui(backend)
 
     async def exercise() -> None:
@@ -229,7 +231,33 @@ def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
             await wait_until(pilot, lambda: "View job" in rendered(app), "Prepare receipt")
             (job,) = [job for job in backend.jobs.recent() if job.review.operation == "prepare"]
             assert job.state == JobState.QUEUED
-            queued = rendered(app)
+            queued = " ".join(rendered(app).split())
+            assert f"Prepare {profile.id} / r{profile.revision}" in queued
+            assert job.id in queued
+            assert "Queued" in queued
+            assert "0 of 3 steps complete" in queued
+            assert app.focused is origin.query_one("#review-back")
+            await pilot.press("tab")
+            origin_focus = origin.query_one("#review-job")
+            assert app.focused is origin_focus
+            assert await pilot.click("#review-job")
+            await wait_until(
+                pilot, lambda: app.screen.id == "job" and job.id in rendered(app), "queued Job"
+            )
+            await pilot.pause()
+            queued_job = " ".join(rendered(app).split())
+            assert profile.id in queued_job
+            assert "Queued / waiting for a worker" in queued_job
+            assert "0 of 3 steps complete" in queued_job
+            assert app.focused is not None
+            assert app.focused.display
+            assert app.focused.visible
+            assert app.focused.region.height > 0
+            assert "Back" in queued_job
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: app.screen is origin, "queued Prepare origin")
+            assert app.focused is origin_focus
+            assert not run.effects
 
             worker = asyncio.create_task(
                 asyncio.to_thread(backend.run_worker, job.id, job.revision)
@@ -246,29 +274,59 @@ def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
                     "the exact Prepare job",
                 )
                 job_focus = app.focused
+                assert job_focus is not None
+                assert job_focus.display
+                assert job_focus.visible
+                assert job_focus.region.height > 0
                 job_running = rendered(app)
+                if outcome == JobState.CANCELLED:
+                    active = backend.jobs.inspect_job(job.id)
+                    requested = backend.jobs.cancel(active.id, active.revision)
+                    assert requested.state == JobState.CANCELLING
+                    await wait_until(
+                        pilot,
+                        lambda: "stop not yet confirmed" in " ".join(rendered(app).split()),
+                        "recorded cancellation request",
+                    )
+                    assert app.focused is job_focus
             finally:
                 release_pull.set()
                 finished = await worker
 
-            assert finished.state == JobState.SUCCEEDED, finished.progress
-            await wait_until(pilot, lambda: "Succeeded" in rendered(app), "Job completion")
-            assert job_focus is not None
+            if outcome == JobState.CANCELLED:
+                assert finished.state == JobState.UNCERTAIN
+                finished = backend.operations().reconcile(job.id, finished.revision)
+            assert finished.state == outcome, finished.progress
+            status = outcome.value.capitalize()
+            await wait_until(pilot, lambda: status in rendered(app), "Job outcome")
             assert app.focused is job_focus
-            job_done = rendered(app)
+            job_done = " ".join(rendered(app).split())
             await pilot.press("escape")
             await wait_until(
                 pilot,
-                lambda: app.screen is origin and "Succeeded" in rendered(app),
-                "Prepare completion",
+                lambda: app.screen is origin and status in rendered(app),
+                "Prepare outcome",
             )
-            origin_done = rendered(app)
+            origin_done = " ".join(rendered(app).split())
+            assert app.focused is origin_focus
 
-            assert "0 of 3 steps complete" in queued
             for text in (origin_running, job_running):
                 assert "Transfer size unknown" in text
+            completed = 0 if outcome == JobState.CANCELLED else 3
             for text in (job_done, origin_done):
-                assert "3 of 3 steps complete" in text
-            assert job.id in job_done
+                assert job.id in text
+                assert f"{completed} of 3 steps complete" in text
+            if outcome == JobState.CANCELLED:
+                for text in (job_done, origin_done):
+                    assert "completed effects remain" in text
+                    assert "Download base Cancelled" in text
+                assert [step.state for step in finished.progress] == [
+                    "cancelled",
+                    "unstarted",
+                    "unstarted",
+                ]
+                assert finished.progress[0].outputs
+                assert run.base
+                assert run.effects == ["pull"]
 
     asyncio.run(exercise())
