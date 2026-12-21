@@ -158,12 +158,13 @@ flowchart LR
     v_profiles -->|"Remove profile…"| v_remove
     v_models -->|"Rename…"| v_rename
     v_jobs -->|"Results…"| v_results
+    v_runtimes -->|"Advanced runtime actions…"| v_versions
     v_shell -->|"Runtimes"| v_runtimes
     v_profiles -->|"Review start"| v_review
     v_instances -->|"Stop…"| v_review
     v_models -->|"Variants"| v_artifacts
     v_instances -->|"Verify inference…"| v_review
-    v_runtimes -->|"Versions"| v_versions
+    v_runtimes -->|"Versions"| v_picker
     v_storage -->|"Continue to Profiles"| v_profiles
     v_storage -->|"Help"| v_help
     v_storage -->|"Initialize"| v_profiles
@@ -558,8 +559,9 @@ flowchart LR
 | runtimes | shell.more | more |
 | runtimes | shell.profiles | profiles |
 | runtimes | shell.quit | quit |
+| runtimes | shell.runtime_advanced | versions |
 | runtimes | shell.runtimes | runtimes |
-| runtimes | shell.versions | versions |
+| runtimes | shell.versions | picker |
 | storage | resize | guard |
 | storage | storage.continue | profiles |
 | storage | storage.help | help |

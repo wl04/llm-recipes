@@ -127,7 +127,7 @@ class Resources:
 
     def dialog(
         self, item: Action, table: InventoryTable, *, starting: bool = False
-    ) -> Dialog | None:
+    ) -> Dialog | ReleasePicker | None:
         snapshot, row = table.snapshot, table.selected
         key = item.id.removeprefix("shell.")
         if snapshot is None or key not in self.actions(table, starting=starting):
@@ -166,6 +166,8 @@ class Resources:
             return start(self.reads, self.commands, snapshot, row)
         if item.destination == "editor":
             return editor()
+        if key == "versions" and row:
+            return build_picker(self.reads, self.commands, self.runtimes, snapshot, family=row.key)
         if item.destination == "versions" and row:
             return Versions(self.reads, self.commands, self.runtimes, snapshot, row)
         if item.destination == "rename" and row:
