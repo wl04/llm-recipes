@@ -1,10 +1,13 @@
 import asyncio
+import re
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 
 from llm_recipes.application.contracts import JobState, Request, Workspace
+from llm_recipes.infrastructure.processes import Result
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.observations.reads import active_inventory
 from tests.instances.external import External
@@ -13,7 +16,8 @@ from tests.instances.test_runtime import approve, preview
 from tests.preparation.fixtures import Engine
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import ui
-from tests.tui.shell.test_shell import rendered
+from tests.tui.shell.test_shell import PRINCIPAL, rendered
+from tests.tui.waits import wait_until
 
 
 @pytest.mark.parametrize("operations_only", [True, False])
@@ -122,3 +126,149 @@ def test_profile_requires_full_preparation_after_successful_image_only_retry(
     assert "Retry succeeded" in row.state
     assert "Check preparation" in row.state
     assert "prepare" in row.actions
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_prepare_shows_exact_target_and_all_effects_before_approval(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    run = External(base=False)
+    backend, profile = selected(tmp_path, run)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("p")
+            await settle(pilot)
+
+            decision = " ".join(rendered(app).split())
+            for label in (
+                "Approve preparation",
+                profile.id,
+                "Cost and access",
+                "Disk peak",
+                "Docker",
+                "Download base",
+                "Build image",
+                "Convert model",
+                "No service will start",
+            ):
+                assert label in decision
+            assert re.search(
+                rf"\b(?:r|revision[: ]+){profile.revision}(?!\d)", decision, re.IGNORECASE
+            )
+            assert app.focused is app.screen.query_one("#review-back")
+
+    asyncio.run(exercise())
+    assert not run.effects
+    assert not any(job.review.operation == "prepare" for job in backend.jobs.recent())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("close_key", ["s", "escape"])
+def test_prepare_details_withholds_approval_and_returns_focus_to_back(
+    tmp_path: Path, size: tuple[int, int], close_key: str
+) -> None:
+    run = External(base=False)
+    backend, profile = selected(tmp_path, run)
+    review = preview(backend, Request("prepare", profile.id))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("p")
+            await settle(pilot)
+            await pilot.press("tab")
+            assert app.focused is app.screen.query_one("#review-prepare")
+
+            await pilot.press("s")
+            await settle(pilot)
+            details = rendered(app)
+            await pilot.press("end")
+            await settle(pilot)
+            evidence = rendered(app)
+            await pilot.press(close_key)
+            await settle(pilot)
+
+            assert "Approve preparation" not in details
+            assert review.digest in evidence
+            assert "Approve preparation" in rendered(app)
+            assert app.focused is app.screen.query_one("#review-back")
+
+    asyncio.run(exercise())
+    assert not run.effects
+    assert not any(job.review.operation == "prepare" for job in backend.jobs.recent())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    pulling = Event()
+    release_pull = Event()
+
+    class HeldPull(External):
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if argv[5:7] == ("image", "pull"):
+                pulling.set()
+                assert release_pull.wait(20)
+            return super().__call__(argv, foreground=foreground)
+
+    backend, _ = selected(tmp_path, HeldPull(base=False))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("p")
+            await settle(pilot)
+            origin = app.screen
+            assert await pilot.click("#review-prepare")
+            await wait_until(pilot, lambda: "View job" in rendered(app), "Prepare receipt")
+            (job,) = [job for job in backend.jobs.recent() if job.review.operation == "prepare"]
+            assert job.state == JobState.QUEUED
+            queued = rendered(app)
+
+            worker = asyncio.create_task(
+                asyncio.to_thread(backend.run_worker, job.id, job.revision)
+            )
+            try:
+                await wait_until(
+                    pilot, lambda: pulling.is_set() and "Running" in rendered(app), "Prepare pull"
+                )
+                origin_running = rendered(app)
+                await pilot.press("j")
+                await wait_until(
+                    pilot,
+                    lambda: app.screen is not origin and job.id in rendered(app),
+                    "the exact Prepare job",
+                )
+                job_focus = app.focused
+                job_running = rendered(app)
+            finally:
+                release_pull.set()
+                finished = await worker
+
+            assert finished.state == JobState.SUCCEEDED, finished.progress
+            await wait_until(pilot, lambda: "Succeeded" in rendered(app), "Job completion")
+            assert job_focus is not None
+            assert app.focused is job_focus
+            job_done = rendered(app)
+            await pilot.press("escape")
+            await wait_until(
+                pilot,
+                lambda: app.screen is origin and "Succeeded" in rendered(app),
+                "Prepare completion",
+            )
+            origin_done = rendered(app)
+
+            assert "0 of 3 steps complete" in queued
+            for text in (origin_running, job_running):
+                assert "Transfer size unknown" in text
+            for text in (job_done, origin_done):
+                assert "3 of 3 steps complete" in text
+            assert job.id in job_done
+
+    asyncio.run(exercise())

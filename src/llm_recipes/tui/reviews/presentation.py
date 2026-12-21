@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict, dataclass
 from difflib import unified_diff
 
+from llm_recipes.application.profiles.inventory import preparation_revision
 from llm_recipes.application.runtimes.docker_build import build_flags
 from llm_recipes.domain.contracts import Review, Step, canonical
 from llm_recipes.tui.components.inventory import plain
@@ -151,7 +152,7 @@ def _network(review: Review) -> str:
 
 
 @dataclass(frozen=True)
-class BuildPanels:
+class DecisionPanels:
     caption: str
     effects: tuple[str, ...]
     mode: str
@@ -162,7 +163,7 @@ class BuildPanels:
     recheck: str
 
 
-def build_panels(review: Review) -> BuildPanels:
+def build_panels(review: Review) -> DecisionPanels:
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     route = _build_engine(review).get("route")
@@ -176,7 +177,7 @@ def build_panels(review: Review) -> BuildPanels:
     transfer = size(facts.get("transfer_bytes"))
     peak = _disk(facts.get("peak_disk"))
     allowed = route in ("direct", "cached")
-    return BuildPanels(
+    return DecisionPanels(
         caption=f"Changes on {plain(build_daemon(review))}",
         effects=tuple(changes),
         mode=plain(mode) if review.steps and isinstance(mode, str) else "",
@@ -188,6 +189,117 @@ def build_panels(review: Review) -> BuildPanels:
         if allowed
         else "Rechecked at execution",
     )
+
+
+def preparation_target(review: Review) -> str | None:
+    revision = preparation_revision(review)
+    return plain(f"Prepare {review.target}  /  r{revision}") if revision is not None else None
+
+
+def preparation_step(step: Step) -> str:
+    if step.kind == "convert":
+        role = dict(step.inputs).get("role")
+        return {"pack": "Convert model", "projector": "Convert projector"}.get(
+            str(role), "Convert asset"
+        )
+    return {
+        "pull-base": "Download base",
+        "pull-image": "Download image",
+        "build-image": "Build image",
+        "download": "Download asset",
+        "verify": f"Verify {step.target}",
+    }.get(step.kind, step.kind)
+
+
+def _gpu_at_start(device: object, allocations: list[dict[str, object]]) -> str:
+    if not isinstance(device, str) or not device.startswith("gpu:"):
+        return "unknown"
+    amounts: list[int] = []
+    for allocation in allocations:
+        if allocation.get("device") != device:
+            continue
+        upper = allocation.get("upper_bytes")
+        amount = allocation.get("bytes") if upper is None else upper
+        if not allocation.get("fresh", True) or type(amount) is not int or amount < 0:
+            return "unknown"
+        amounts.append(amount)
+    return _disk(sum(amounts)) if amounts else "unknown"
+
+
+def preparation_panels(review: Review) -> DecisionPanels:
+    facts = dict(review.facts)
+    engine = _build_engine(review)
+    route = engine.get("route")
+    estimate = _unpack("estimate", facts.get("estimate"))
+    memory = estimate.get("fit", "unknown") if isinstance(estimate, dict) else "unknown"
+    raw_allocations = estimate.get("allocations") if isinstance(estimate, dict) else None
+    allocations = (
+        [item for item in raw_allocations if isinstance(item, dict)]
+        if isinstance(raw_allocations, list)
+        else []
+    )
+    cpu_projector = any(
+        item.get("component") == "vision" and item.get("source") == "Q8_0 CPU projector"
+        for item in allocations
+    )
+    choices = tuple(
+        f"{i}   {plain(preparation_step(step))}"
+        + (
+            " → Q8_0 CPU projector"
+            if cpu_projector and dict(step.inputs).get("role") == "projector"
+            else ""
+        )
+        for i, step in enumerate(review.steps, 1)
+    )
+    identity = _unpack("identity", facts.get("identity"))
+    device = identity.get("device") if isinstance(identity, dict) else None
+    gpu = _gpu_at_start(device, allocations)
+    resources = _unpack("resources", facts.get("resources"))
+    verified = (
+        {
+            role
+            for item in resources
+            if isinstance(item, dict)
+            and item.get("state") == "verified"
+            and isinstance(role := item.get("role"), str)
+        }
+        if isinstance(resources, list)
+        else set()
+    )
+    reuse = [
+        label
+        for role, label in (("runtime", "runtime image"), ("conversion", "conversion"))
+        if role in verified
+    ]
+    if reuse:
+        choices += ("Reuse verified " + " and ".join(reuse),)
+    return DecisionPanels(
+        caption="Changes",
+        effects=choices or ("No work proposed",),
+        mode=f"GPU at start: {gpu} ({plain(memory)}) · Verification: "
+        + ("included above" if any(s.kind == "verify" for s in review.steps) else "none selected"),
+        disk=f"{_disk(facts.get('peak_disk'))} · additional {_disk(facts.get('additional_disk'))}",
+        transfer=f"Size {size(facts.get('transfer_bytes'))} · network {_network(review)}",
+        docker=plain(f"{engine.get('daemon') or 'Unknown daemon'} · {route or 'access unknown'}"),
+        allowed=route in ("direct", "cached"),
+        recheck="Rechecked at execution",
+    )
+
+
+def preparation_delta(previous: Review, current: Review) -> tuple[str, ...]:
+    before, after = dict(previous.facts), dict(current.facts)
+    changes = [
+        f"{label}: {render(before.get(key))} → {render(after.get(key))}"
+        for key, label, render in (
+            ("peak_disk", "Disk peak", _disk),
+            ("additional_disk", "Additional disk", _disk),
+            ("transfer_bytes", "Download size", size),
+        )
+        if before.get(key) != after.get(key)
+    ]
+    if previous.steps != current.steps:
+        changes.append("Approved steps or inputs changed")
+    return tuple(changes) or ("Other reviewed inputs changed. See Details.",)
 
 
 def build_details(review: Review, platform: str) -> tuple[tuple[str, ...], str]:
