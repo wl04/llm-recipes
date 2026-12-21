@@ -35,6 +35,9 @@ class Resources:
     runtimes: RuntimeWorkspace
     cleanup: Inventory | None = None
 
+    def matches_store(self, store: str) -> bool:
+        return store == self.profiles.materials.models.store == self.runtimes.materials.models.store
+
     def actions(self, table: InventoryTable, *, starting: bool = False) -> tuple[str, ...]:
         snapshot = table.snapshot
         if (
@@ -43,8 +46,7 @@ class Resources:
             or snapshot.problem
             or not snapshot.fresh
             or snapshot.scope != table.scope
-            or snapshot.store != self.profiles.materials.models.store
-            or snapshot.store != self.runtimes.materials.models.store
+            or not self.matches_store(snapshot.store)
         ):
             return ()
         service = self.commands.performance
