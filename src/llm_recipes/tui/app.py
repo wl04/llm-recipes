@@ -420,8 +420,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         for scope in (Workspace.PROFILES, Workspace.RUNTIMES):
             self.tables[scope].set_roomy(roomy_rows(self.size))
         if self.welcome and self.first_use.display:
-            facts = introductory(self.welcome, wide=self.size.width >= 120)
-            self.frames[Workspace.PROFILES].body.update(Text(facts))
+            frame = self.frames[Workspace.PROFILES]
+            frame.body.update(self.present_device_panel(frame, self.welcome))
         elif self.context.owner == "shell" and not self.table.loading:
             frame = self.frames[self.table.scope]
             body, _, _ = self.present_frame(self.table)
@@ -569,6 +569,26 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if self.context.owner == "shell" and self.table.selected:
             self.present()
 
+    def present_device_panel(self, frame: WorkspaceFrame, welcome: Welcome) -> Text:
+        count = len(welcome.devices)
+        wide = self.size.width >= 120
+        roomy = roomy_rows(self.size)
+        facts = introductory(welcome, wide=wide, roomy=roomy)
+        # The tab, heading, choices and gap, pane padding, and action bar occupy 20 rows.
+        available_rows = self.size.height - 20 - int(self.size.height >= 45)
+        if count > 1 and roomy and len(facts.splitlines()) + 4 > available_rows:
+            roomy = False
+            facts = introductory(welcome, wide=wide, roomy=False)
+        padded = roomy or (count > 1 and wide and len(facts.splitlines()) + 3 <= available_rows)
+        frame.show_selection(f"This device · {count} GPUs" if count > 1 else "This device")
+        pane = frame.summary
+        pane.set_class(count > 1, "-multi-gpu")
+        pane.set_class(roomy, "-roomy-device")
+        pane.set_class(padded, "-padded-device")
+        frame_rows = 1 + int(roomy) + 2 * int(padded)  # Caption, caption gap, and vertical padding.
+        pane.styles.max_height = len(facts.splitlines()) + frame_rows if count > 1 else None
+        return Text(facts)
+
     def present_profile_entry(
         self, table: InventoryTable, frame: WorkspaceFrame, body: Text, message: str, tone: str
     ) -> tuple[Text, str, str]:
@@ -590,12 +610,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                     message = "Storage verified. Use the arrow keys, then Enter to choose."
                 if snapshot and snapshot.offline:
                     message = f"Offline / {message}"
-            count = len(self.welcome.devices)
-            frame.show_selection(f"This device · {count} GPUs" if count > 1 else "This device")
-            pane.set_class(count > 1, "-multi-gpu")
-            pane.styles.max_height = count + 2 + len(self.welcome.blockers) if count > 1 else None
-            facts = introductory(self.welcome, wide=self.size.width >= 120)
-            return Text(facts), message, tone
+            return self.present_device_panel(frame, self.welcome), message, tone
         if empty:
             frame.heading.show_target("Library", "")
             frame.show_selection("No saved profiles")

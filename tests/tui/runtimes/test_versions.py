@@ -367,8 +367,9 @@ def test_release_picker_rejects_pointer_release_after_resize_guard(
     assert not backend.jobs.recent()
 
 
-def test_release_picker_restores_filter_and_action_after_resize_cancels_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("edit_filter", [False, True], ids=["resize", "edit-filter"])
+def test_release_picker_restores_confirmation_after_reload_interaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit_filter: bool
 ) -> None:
     backend = launcher(None, False, authority=tmp_path / "authority", run=External(base=True))
     backend.store.initialize()
@@ -400,13 +401,17 @@ def test_release_picker_restores_filter_and_action_after_resize_cancels_read(
             try:
                 await pilot.press("escape")
                 assert await asyncio.to_thread(started.wait, 4)
-                await pilot.resize_terminal(79, 24)
-                await pilot.press("enter")
-                await pilot.resize_terminal(80, 24)
+                if edit_filter:
+                    picker.field.value = "strata"
+                    release_read.set()
+                else:
+                    await pilot.resize_terminal(79, 24)
+                    await pilot.press("enter")
+                    await pilot.resize_terminal(80, 24)
                 await wait_until(pilot, lambda: not picker.confirm.disabled, "restored action")
-                assert picker.field.value == "radiance"
+                assert picker.field.value == ("strata" if edit_filter else "radiance")
                 assert app.focused is picker.confirm
-                assert "Radiance v2.10.1" in picker_text(app)
+                assert ("Strata" if edit_filter else "Radiance v2.10.1") in picker_text(app)
                 assert picker is app.screen
             finally:
                 release_read.set()

@@ -15,11 +15,16 @@ from textual.widgets import Input, OptionList, Static
 from llm_recipes.adapters import strata
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU, Job, JobState, Request, Snapshot, Workspace
+from llm_recipes.application.jobs.recovery import Attempt, Intent
+from llm_recipes.application.runtimes.workspace import Release, RuntimeWorkspace
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.domain.contracts import Reason, Review
+from llm_recipes.infrastructure.database.submissions import AttemptJournal
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.workspaces.models.import_model import ImportModel
+from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker
 from tests.adapters.strata.fixture import gguf
 from tests.instances.external import DEVICE, IMAGE, External, Hardware
 from tests.instances.test_lifecycle import ready
@@ -29,8 +34,125 @@ from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import activate, settle
 from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import select, ui
+from tests.tui.reviews.test_proposal_c import caption_cell
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_for_profile, wait_until
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("leave_early", [False, True], ids=["wait", "back"])
+def test_first_use_import_keeps_the_path_frame_while_checking_submissions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], leave_early: bool
+) -> None:
+    started, release = Event(), Event()
+    find = AttemptJournal.find
+
+    def hold_read(journal: AttemptJournal, intent: Intent) -> Attempt | None:
+        started.set()
+        assert release.wait(10)
+        return find(journal, intent)
+
+    monkeypatch.setattr(AttemptJournal, "find", hold_read)
+    external = External()
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=external
+    )
+    backend.store.initialize()
+    app = LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        profiles=backend.editor(),
+        runtimes=backend.runtimes(),
+        recovery=backend.job_recovery(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
+            try:
+                assert await pilot.click(app.first_use, offset=(3, 2))
+                await wait_until(pilot, started.is_set, "submission read started")
+                await wait_until(pilot, lambda: "Checking submissions" in rendered(app), "check")
+
+                screen = app.screen
+                assert isinstance(screen, ImportModel)
+                assert screen.path.disabled
+                loading = check_bar(app)
+                assert "Local files" in loading
+                assert "Local paths" in loading
+                assert "Get started" not in loading
+                assert "Enter Inspect" not in loading
+                if leave_early:
+                    await pilot.press("escape")
+                    await wait_until(pilot, lambda: app.focused is app.first_use, "menu focus")
+            finally:
+                release.set()
+            if not leave_early:
+                await wait_until(pilot, lambda: not screen.path.disabled, "path entry available")
+                assert app.focused is screen.path
+                assert "Local files" in check_bar(app)
+                await pilot.press("escape")
+            await wait_until(pilot, lambda: app.focused is app.first_use, "restored menu focus")
+            assert not backend.jobs.recent()
+            assert not external.effects
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("leave_early", [False, True], ids=["wait", "back"])
+def test_first_use_build_retains_loading_state_when_filter_changes_during_release_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], leave_early: bool
+) -> None:
+    started, release = Event(), Event()
+    releases = RuntimeWorkspace.releases
+
+    def hold_read(workspace: RuntimeWorkspace, family: str | None = None) -> tuple[Release, ...]:
+        started.set()
+        assert release.wait(10)
+        return releases(workspace, family)
+
+    monkeypatch.setattr(RuntimeWorkspace, "releases", hold_read)
+    external = External()
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=external
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
+            try:
+                await pilot.press("enter")
+                await wait_until(pilot, started.is_set, "release read started")
+                screen = app.screen
+                assert isinstance(screen, ReleasePicker)
+                await wait_until(pilot, lambda: "Packaged runtimes" in rendered(app), "picker")
+                assert "Get started" not in rendered(app)
+                assert screen.confirm.disabled
+
+                assert await pilot.click(screen.field)
+                await pilot.press("r", "a", "d")
+                assert "Reading runtime releases" in rendered(app)
+                assert "No matching releases" not in rendered(app)
+                assert screen.confirm.disabled
+                if leave_early:
+                    await pilot.press("escape")
+                    await wait_until(pilot, lambda: app.focused is app.first_use, "menu focus")
+            finally:
+                release.set()
+            if not leave_early:
+                await wait_until(pilot, lambda: "Radiance" in rendered(app), "release results")
+                assert screen.field.value == "rad"
+                await pilot.press("escape")
+            await wait_until(pilot, lambda: app.focused is app.first_use, "restored menu focus")
+            assert not backend.jobs.recent()
+            assert not external.effects
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.layout
@@ -49,17 +171,28 @@ def test_first_use_lists_each_gpu_with_its_own_vram_after_resize(tmp_path: Path)
     app = ui(backend)
 
     async def exercise() -> None:
-        async with app.run_test(size=(120, 30)) as pilot:
+        async with app.run_test(size=(160, 45)) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
             text = rendered(app)
             assert "8 GPUs" in text
             assert "0000:01:00.0" in text
             assert "0000:02:00.0" in text
+            region = app.frames[Workspace.PROFILES].summary.region
+            svg = app.export_screenshot()
+            assert caption_cell(svg, "This device", region) == (region.x + 2, region.y + 1)
+            assert caption_cell(svg, "Memory", region) == (region.x + 2, region.y + 3)
+            assert caption_cell(svg, "0000:01:00.0", region) == (region.x + 2, region.y + 5)
+            assert caption_cell(svg, "0000:02:00.0", region) == (region.x + 2, region.y + 7)
             assert "0000:08:00.0" in text
             assert "96.00 GiB" in text
             assert "Memory" in text
             assert "Storage" in text
 
+            await pilot.resize_terminal(120, 30)
+            region = app.frames[Workspace.PROFILES].summary.region
+            svg = app.export_screenshot()
+            assert caption_cell(svg, "Memory", region) == (region.x + 2, region.y + 1)
+            assert caption_cell(svg, "0000:08:00.0", region) == (region.x + 2, region.y + 9)
             await pilot.resize_terminal(80, 24)
             pane = app.frames[Workspace.PROFILES].summary
             assert "8 GPUs" in rendered(app)
@@ -85,10 +218,16 @@ def test_first_use_reflows_device_facts_when_crossing_wide_breakpoint(tmp_path: 
     async def exercise() -> None:
         async with app.run_test(size=(120, 30)) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
-            for width, height in ((80, 24), (120, 30)):
+            for width, height in ((80, 24), (120, 24), (120, 30)):
                 await pilot.resize_terminal(width, height)
                 lines = rendered(app).splitlines()
                 gpu = next(line for line in lines if "GPU" in line)
+                region = app.frames[Workspace.PROFILES].summary.region
+                svg = app.export_screenshot()
+                inset, gap = (1, 1) if height >= 30 else (0, 0)
+                title_y = region.y + inset
+                assert caption_cell(svg, "This device", region) == (region.x + 2, title_y)
+                assert caption_cell(svg, "GPU", region) == (region.x + 2, title_y + 1 + gap)
                 assert ("Storage" in gpu) == (width == 120)
                 assert "GiB free" in rendered(app)
                 assert app.focused is app.first_use

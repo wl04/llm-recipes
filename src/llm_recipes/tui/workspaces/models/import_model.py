@@ -198,6 +198,7 @@ class ImportModel(Inspection[Discovery]):
         for_profile: bool = False,
     ) -> None:
         super().__init__(VIEW, reads, snapshot.offline, self.discover, self.show_discovery)
+        self.add_class("-path-entry")
         self.commands = commands
         self.models = models
         self.snapshot = snapshot
@@ -402,7 +403,7 @@ class ImportModel(Inspection[Discovery]):
             if self.saved_attempt:
                 self.show_saved()
                 return
-            self.present("Checking for an unanswered import.", "Checking submissions…")
+            self.present_paths("Checking submissions…", "Checking for an unanswered import.")
             self.reads.start(
                 lambda: recovery.find(self.intent), self.receive_attempt, manual=manual
             )
@@ -434,9 +435,10 @@ class ImportModel(Inspection[Discovery]):
         if not self.active:
             return
         if isinstance(result, Problem):
-            self.present(explain(result), "Cannot check submissions", "warning")
+            self.present_paths("Cannot check submissions", explain(result), "warning")
         elif result:
             self.saved_attempt = result
+            self.remove_class("-path-entry")
             self.show_saved()
         else:
             self.journal_checked = True

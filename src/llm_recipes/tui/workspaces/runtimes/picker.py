@@ -144,6 +144,7 @@ class ReleasePicker(ResourcePicker):
         self.selected = selected
         self.for_profile = for_profile
         self.pending = False
+        self.filter_before_reload: str | None = None
         self.restore_confirmation = False
         self.releases: tuple[Release, ...] = ()
         self.matches: tuple[Release, ...] = ()
@@ -153,6 +154,7 @@ class ReleasePicker(ResourcePicker):
         self.readiness_plan: BuildReadiness | None = None
         self.readiness = Static(id="release-readiness")
         self.banner = ScreenHeading()
+        self.banner.show_target("Packaged runtimes", "Reading…")
         self.preview_title = Static("Release and availability", id="release-preview-title")
         self.list_caption = Static("Releases   Filter:")
         search = Horizontal(self.list_caption, self.field, id="release-search")
@@ -167,7 +169,11 @@ class ReleasePicker(ResourcePicker):
         self.confirm.disabled = True
 
     def compose(self) -> ComposeResult:
-        yield WorkspaceStrip("Runtimes")
+        columns = self.app.size.width
+        self.align_frame(columns)
+        strip = WorkspaceStrip("Runtimes")
+        strip.styles.padding = (0, frame_margin(columns))
+        yield strip
         yield self.banner
         yield self.content
         yield self.status
@@ -196,20 +202,22 @@ class ReleasePicker(ResourcePicker):
         super().on_mount()
         self.reload()
 
-    def on_resize(self) -> None:
-        columns = self.app.size.width
+    def align_frame(self, columns: int) -> None:
         margin = frame_margin(columns)
         wide = columns >= 120
         self.content.set_class(wide, "-wide")
         top = 2 if wide else 1
         self.content.styles.margin = (top, margin + int(wide), 0, margin)
         self.banner.align_below_strip(columns)
+        self.actions.styles.padding = (0, margin)
+        self.status.styles.padding = (0, margin + 1)
+
+    def on_resize(self) -> None:
+        self.align_frame(self.app.size.width)
         with self.choices.prevent(OptionList.OptionHighlighted):
             self.render_options(resizing=True)
         if self.readiness_plan is not None:
             self.readiness.update(self.readiness_rows(self.readiness_plan))
-        self.actions.styles.padding = (0, margin)
-        self.status.styles.padding = (0, margin + 1)
 
     def on_screen_suspend(self) -> None:
         self.release_options.pointer_press.cancel()
@@ -234,6 +242,8 @@ class ReleasePicker(ResourcePicker):
         self.restore_confirmation = False
 
     def reload(self) -> None:
+        self.filter_before_reload = self.field.value
+        self.status.update("Reading runtime releases…")
         self.begin_read()
         self.banner.show_target("Packaged runtimes", "Reading…")
 
@@ -252,6 +262,8 @@ class ReleasePicker(ResourcePicker):
         if self.app.screen is not self:
             return
         self.pending = False
+        filtering = self.field.value != self.filter_before_reload
+        self.filter_before_reload = None
         if isinstance(result, Problem):
             self.releases = ()
             self.refresh_choices()
@@ -260,7 +272,7 @@ class ReleasePicker(ResourcePicker):
             return
         scroll = self.choices.scroll_y
         self.releases = result
-        self.refresh_choices()
+        self.refresh_choices(filtering=filtering)
         self.choices.scroll_to(y=scroll, animate=False)
         self.finish_read()
 
@@ -335,7 +347,7 @@ class ReleasePicker(ResourcePicker):
             self.choices.highlighted = highlighted
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input is self.field:
+        if event.input is self.field and self.filter_before_reload is None:
             self.refresh_choices(filtering=True)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
@@ -449,7 +461,13 @@ class ReleasePicker(ResourcePicker):
                 if current := self.highlighted_release:
                     message += f"   Profiles: {len(current.profiles)}"
                 self.status.update(Text(message))
-            elif self.active and self.selected == target:
+            elif (
+                self.active
+                and self.selected == target
+                and (current := self.highlighted_release) is not None
+                and self.target(current) == target
+                and self.field.value.strip().casefold() in self.release_search_text(current)
+            ):
                 self.dismiss(result)
 
         self.reads.start(query, apply)

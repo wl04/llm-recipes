@@ -60,14 +60,11 @@ TabbedContent.-welcome #profiles .summary {
     width: 100%; max-width: 94; height: 4; padding: 0 2; color: $launcher-muted;
 }
 TabbedContent.-welcome #profiles .selection-title { margin: 0; }
-Screen.-wide TabbedContent.-welcome #profiles .summary { height: 6; padding: 1 2; }
-Screen.-wide TabbedContent.-welcome #profiles .selection-title { margin-bottom: 1; }
-Screen.-wide.-short TabbedContent.-welcome #profiles .summary { height: 4; padding: 0 2; }
-Screen TabbedContent.-welcome #profiles .summary.-multi-gpu,
-Screen.-wide.-short TabbedContent.-welcome #profiles .summary.-multi-gpu {
-    height: 1fr; padding: 0 2;
-}
-TabbedContent.-welcome #profiles .summary.-multi-gpu .selection-title { dock: top; margin: 0; }
+TabbedContent.-welcome #profiles .summary.-padded-device { padding: 1 2; }
+TabbedContent.-welcome #profiles .summary.-roomy-device { height: 6; }
+TabbedContent.-welcome #profiles .summary.-roomy-device .selection-title { margin-bottom: 1; }
+TabbedContent.-welcome #profiles .summary.-multi-gpu { height: 1fr; }
+TabbedContent.-welcome #profiles .summary.-multi-gpu .selection-title { dock: top; }
 #first-use { height: 7; margin-top: 1; border: none; padding: 0; background: $panel; }
 #first-use:focus { border: none; }
 OptionList > .option-list--option-highlighted { text-style: bold; }
