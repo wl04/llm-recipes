@@ -10,6 +10,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
+from textual.events import Resize
 from textual.keys import key_to_character
 from textual.widget import Widget
 from textual.widgets import (
@@ -41,7 +42,7 @@ from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.appearance import LauncherAppearance
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
-from llm_recipes.tui.components.frame import ScreenHeading
+from llm_recipes.tui.components.frame import ScreenHeading, roomy_rows
 from llm_recipes.tui.components.inventory import InventoryTable, Target, details, plain
 from llm_recipes.tui.components.summary import profile_facts, summary
 from llm_recipes.tui.diagnostics.view import Diagnostics
@@ -389,9 +390,9 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if self.check_action("invoke_key", (key,)) and (item := self.bound_action(key)):
             self.action_invoke(item.id)
 
-    def on_resize(self) -> None:
-        self.tabs.set_class(self.size.width >= 160, "-extra-wide")
-        self.tabs.set_class(self.size.height >= 45, "-extra-tall")
+    def on_resize(self, event: Resize) -> None:
+        self.tabs.set_class(event.size.width >= 160, "-extra-wide")
+        self.tabs.set_class(event.size.height >= 45, "-extra-tall")
         self.call_later(self.check_size)
 
     def check_size(self) -> None:
@@ -406,9 +407,13 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 self.reads.stop()
                 self.push_screen(ResizeGuard())
             return
+        self.tables[Workspace.PROFILES].set_roomy(roomy_rows(self.size))
         if self.welcome and self.first_use.display:
             facts = introductory(self.welcome, wide=self.size.width >= 120)
             self.summaries[Workspace.PROFILES].update(Text(facts))
+        elif self.context.owner == "shell" and self.table.scope == Workspace.PROFILES:
+            body, _, _ = self.present_profiles(self.table, *summary(self.table))
+            self.summaries[Workspace.PROFILES].update(body)
         if isinstance(self.screen, QuitDialog) and self.screen.compact:
             self.reads.stop()
             self.screen.dismiss()
@@ -569,7 +574,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 body = profile_facts(
                     row,
                     self.get_theme_variable_defaults()["launcher-muted"],
-                    roomy=self.size.width >= 120,
+                    roomy=roomy_rows(self.size),
                 )
         return body, message, tone
 

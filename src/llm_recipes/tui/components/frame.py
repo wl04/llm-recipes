@@ -3,6 +3,7 @@
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal
+from textual.geometry import Size
 from textual.widgets import Static
 
 from llm_recipes.application.contracts import Workspace
@@ -14,6 +15,11 @@ def frame_margin(columns: int) -> int:
     if columns >= 160:
         return 8
     return 4 if columns >= 120 else 2
+
+
+def roomy_rows(size: Size) -> bool:
+    """Separate independent items only when both terminal dimensions allow it."""
+    return size.width >= 120 and size.height >= 30
 
 
 class ScreenHeading(Horizontal):
@@ -36,6 +42,10 @@ class ScreenHeading(Horizontal):
     def compose(self) -> ComposeResult:
         yield self.target
         yield self.badge
+
+    def align_below_strip(self, columns: int) -> None:
+        margin = frame_margin(columns)
+        self.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
 
     def show_target(self, target: str, state: str, *, detail: str = "") -> None:
         title = Text(plain(target), no_wrap=True, overflow="ellipsis")

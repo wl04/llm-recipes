@@ -1,9 +1,29 @@
-# Proposal C · launcher design preview
+# Launcher UI
 
-From the repository root, run this command with Python 3.14:
+## Implement one state
+
+1. **Trace the journey.** Start with the issue and the [terminal contract](../../architecture/terminal.md). Check the generated [navigation](../navigation.md) and [actions](../actions.md), then follow the route into the mounted screen and its tests. Identify the target, effects, first blocker, safe exit and return state.
+2. **Choose the presentation.** Use the [launcher patterns](foundation.md). Find the state in the [journey matrix](matrix.toml) and [screen references](screens.toml). If no frame applies, name the shared patterns and observable differences. Do not build a second UI to illustrate the state.
+3. **Test first.** Use an isolated production-shaped fixture. Reproduce the gap in a focused test. Verify the initial viewport, keyboard and pointer effects, refusal and recovery. Test shared behavior at its owner, not in every journey.
+4. **Compose the screen.** Keep policy in the service or action declaration. Use the existing components and styles. Change a shared rule only when the same requirement applies to its other consumers.
+5. **Verify.** Inspect mounted output using [visual acceptance](visual-acceptance.md). Run the [applicable checks](../../project-instructions.md#checks). Pair the evidence with the reference and get independent review. Ask the maintainer to resolve material differences before acceptance.
+
+### Example: blocked Quit (X14)
+
+Start with the running worker in [Jobs recovery](../../../tests/tui/jobs/test_recovery.py). Request Quit while the worker belongs to this launcher. Check that the visible refusal identifies the operation, explains how to return and focuses Back. There must be no exit target, even after a cancellation request. Finish the worker and require a fresh Quit request. Exercise the compact guard separately. Use the [existing Quit decision](../../../src/llm_recipes/tui/navigation/quit.py), not a second confirmation stack.
+
+## Reference scope
+
+[#43](https://github.com/wl04/llm-recipes/issues/43) and its child issues own delivery order and acceptance. The matrix maps intent to examples and proof. **Illustrated** and **Partial** (`Review` and `Hold` in the manifest) describe illustration coverage, not implementation status. For example, a missing storage recovery frame is not evidence of missing recovery behavior. A native file browser is optional; typed import is not.
+
+Proposal C is the independent design baseline for #43, pinned at `901394a000f61095bce5141046cb04d41f490694`. Preserve its IDs and provenance. The matrix's `source` pins historical code and test links, not the design revision. Use the current registry and named tests rather than maintaining a parallel list of actions or line numbers.
+
+## Optional offline preview
+
+For a full reference review, run this command from the repository root:
 
 ```sh
-python3.14 -m scripts.ui_preview
+.venv-launcher/bin/python -m scripts.ui_preview
 ```
 
 Open the printed `file:` URL. The generator uses the standard library. The preview uses synthetic data and needs no server, installation, Docker, model files or GPU. Only the optional links to GitHub need a network connection.
@@ -21,26 +41,12 @@ The command writes these files to `dist/ui-preview/`. Keep the directory togethe
 
 Add `--export` to the same command to render `overview.png` with `google-chrome` in a temporary browser profile. The screenshot depends on local fonts and Chrome. It is not part of the reproducible file hashes.
 
-## Review scope
-
-Both MVP journeys require the redesigned interface: complete a coding task with a local agent and run BetterBench on the same service. The matrix distinguishes application capabilities from proposed controls. A feature on the MVP route can also contain optional enhancements. For example, typed paths suffice for import; a native browser can wait.
-
-Proposal C is the implementation baseline for #43. **Illustrated** and **Partial** describe example coverage, not approval gates. The manifest uses `Review` and `Hold` for these coverage values. Implement unpictured states with the shared controls and test their behavior in the working launcher. Keep the pinned screen IDs and design revision in each assignment. The audited source revision identifies existing behavior, not the design revision.
-
-For the [shared foundation review](foundation.md), open `index.html?foundation`. The four sections follow the Foundation rows and their screen order in the matrix. The full gallery remains available from **All screens**.
-
-## Textual acceptance plan
-
-Use the [visual acceptance gate](visual-acceptance.md) to compare production captures with the Proposal C references and approve material deviations.
-
-Use three reference layouts for Proposal C. Run the primary keyboard and pointer journeys at 80×24 and 120×30. Check wide layouts at 160×45. Keep dark, light and monochrome coverage. Intermediate sizes must reflow without a separate test suite for each one.
-
-The foundation task aligns the [terminal acceptance matrix](../../architecture/terminal.md#acceptance-matrix) and [shared Textual test sizes](../../../tests/tui/shell/test_shell.py). Keep focused checks for crossing the minimum width and height. The resize guard must block covered input and restore the draft and focus without replaying an action.
+Open `index.html?foundation` for just the shared examples. The gallery follows matrix order and includes each shared screen once.
 
 ## Edit the preview
 
 - [Screens](screens.toml): each `[Journey.ID]` has a stable ID and one or two panels. Use `related` to link alternatives. Mark one focused row with `focus = true` or one focused action with `^`. Separate actions with `|`. Prefix at most one recommended action with `!`. Focus and recommendation are independent. Use `overlay = true` for a covered workspace with its own action row and no workspace shortcuts.
-- [Feature matrix](matrix.toml): separate `current`, `mvp` and `post_mvp`. Assign every screen to at least one feature in `pins`. Each registered action has one audit owner. Use `missing` for gaps in the earliest applicable phase. Later enhancements must not block the MVP design.
+- [Feature matrix](matrix.toml): separate `mvp` from `post_mvp`. Assign every screen to at least one feature in `pins`. Use `missing` for illustration gaps in the earliest applicable phase and `proof` for observable outcomes. Do not refresh the historical audit fields to track implementation.
 - [Roadmap](roadmap.toml): include each required feature in the applicable MVP steps. Assign each feature to its first delivery phase: Foundation, MVP or Post-MVP. Shared screens take the earliest scope of their linked features.
 - [Generator](../../../scripts/ui_preview/__init__.py) and [gallery template](../../../scripts/ui_preview/templates/viewer.html): keep the preview independent of the installed launcher. The [dashboard screenshot](../screens/dashboard.svg) shows the production UI.
 

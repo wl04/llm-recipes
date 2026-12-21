@@ -22,7 +22,7 @@ from llm_recipes.application.jobs.recovery import (
     RecoveryState,
 )
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
-from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action, Context
@@ -141,7 +141,9 @@ class BuildDecision(Vertical):
         heading_width = cell_len(f" Build {self.full_target.content} Review ")
         self.full_target.display = heading_width > width
         self.set_class(notice or self.full_target.display, "-notice")
-        separator = "\n\n" if columns >= 120 else "\n"
+        roomy = roomy_rows(self.app.size)
+        self.set_class(roomy, "-roomy")
+        separator = "\n\n" if roomy else "\n"
         self.effects.update(Text(separator.join(self.steps)))
         notes = [self.mode]
         if not hint_in_bar:
@@ -254,7 +256,7 @@ class ReviewScreen(Inspection[Review]):
             margin = frame_margin(columns)
             self.viewport.styles.padding = (0, margin if decision or self.progress_details else 0)
             if framed:
-                self.build_heading.styles.margin = (2 if columns >= 160 else 1, margin, 0, margin)
+                self.build_heading.align_below_strip(columns)
             if expanded:
                 self.present_build_inputs(columns, margin)
                 return
@@ -277,7 +279,7 @@ class ReviewScreen(Inspection[Review]):
         width = max(1, min(94, columns - 2 * margin))
         self.viewport.styles.width = width
         self.viewport.styles.margin = (2, 0, 0, (columns - width) // 2)
-        separator = "\n\n" if columns >= 120 else "\n"
+        separator = "\n\n" if roomy_rows(self.app.size) else "\n"
         caption = Text(
             "Technical details  ·  build inputs", f"bold {self.app.current_theme.secondary}"
         )

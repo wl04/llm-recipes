@@ -314,6 +314,31 @@ def test_release_picker_restores_filter_and_action_after_resize_cancels_read(
     assert not backend.jobs.recent()
 
 
+def test_release_picker_avoids_scrolling_when_three_identities_wrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = launcher(None, False, authority=tmp_path / "authority", run=External(base=True))
+    backend.store.initialize()
+    bundles = tuple(
+        replace(r, runtime=replace(r.runtime, release="v" + "1" * 52))
+        for r in backend.runtimes().releases()
+    )
+    monkeypatch.setattr(RuntimeWorkspace, "releases", lambda _service, _family=None: bundles)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
+            await pilot.press("enter")
+            await wait_until(pilot, lambda: "3 matches" in rendered(app), "release choices")
+
+            assert isinstance(app.screen, ReleasePicker)
+            assert app.screen.choices.max_scroll_y == 0
+            assert "TabbyAPI" in rendered(app)
+
+    asyncio.run(exercise())
+
+
 def test_release_picker_distinguishes_registered_bundles_with_the_same_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -517,6 +542,12 @@ def test_release_picker_restarts_readiness_when_use_release_refuses_the_selectio
             assert "Selected release changed" in rendered(app)
             assert "Profiles: 0" in rendered(app)
             assert app.screen is picker
+            focus = app.focused
+            selected = picker.selected
+            await pilot.resize_terminal(120, 30)
+            assert "Selected release changed" in rendered(app)
+            assert picker.selected == selected
+            assert app.focused is focus
 
     asyncio.run(exercise())
     assert backend.jobs.recent() == original_jobs

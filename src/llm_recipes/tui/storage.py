@@ -10,6 +10,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
+from textual.events import Resize
 from textual.keys import key_to_character
 from textual.widgets import Button, Input, Static
 
@@ -25,7 +26,7 @@ from llm_recipes.domain.contracts import Problem, Reason
 
 from .appearance import LauncherAppearance
 from .components.bar import ActionBar, ActionButton
-from .components.frame import ScreenHeading, frame_margin
+from .components.frame import ScreenHeading, frame_margin, roomy_rows
 from .components.inventory import plain
 from .diagnostics.view import storage_path_lines
 from .navigation.dialogs import (
@@ -63,7 +64,7 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
             height: 1; margin-bottom: 1; text-style: bold; color: $secondary;
         }
         #storage .storage-panel Static { padding: 0 2; }
-        #storage.-wide .setup-note { margin-top: 1; }
+        #storage.-roomy .setup-note { margin-top: 1; }
         #storage Input { height: 1; border: none; padding: 0 2; background: $launcher-bar; }
         #storage Input:focus {
             background: $primary; background-tint: transparent;
@@ -152,11 +153,12 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
     def on_unmount(self) -> None:
         self.reads.close()
 
-    def on_resize(self) -> None:
-        width = self.size.width
+    def on_resize(self, event: Resize) -> None:
+        width = event.size.width
         margin = frame_margin(width)
         self.body.styles.padding = (3 if width >= 160 else 2, margin, 0, margin)
         self.body.set_class(width >= 120, "-wide")
+        self.body.set_class(roomy_rows(event.size), "-roomy")
         if self.selection is not None and not self.recovering:
             self.show_preview(self.selection)
         self.call_later(self.check_size)
@@ -241,7 +243,7 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
             ("Measured at", str(location.ancestor)),
         ):
             if preview:
-                preview.append("\n\n" if self.body.has_class("-wide") else "\n")
+                preview.append("\n\n" if self.body.has_class("-roomy") else "\n")
             preview.append(f"{label:<16}", muted)
             preview.append(plain(value))
         self.details.update(preview)

@@ -14,6 +14,7 @@ from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.navigation.registry import Placement, lookup
 from tests.contracts.test_interfaces import Inventory
 from tests.tui.navigation import select_workspace
+from tests.tui.waits import wait_until
 
 PRINCIPAL = [(120, 30), (80, 24)]
 BREAKPOINTS = [(160, 45)]
@@ -190,7 +191,7 @@ def test_summary_preserves_same_target_scroll_and_resets_for_new_selection(
             await pilot.pause()
             assert summary.scroll_y == scroll
 
-            assert await pilot.click(app.table, offset=(2, 2))
+            assert await pilot.click(app.table, offset=(2, 3 if size == (120, 30) else 2))
             assert app.table.selected == catalog.rows[1]
             assert "Beta next action" in rendered(app)
             assert summary.scroll_y == 0
@@ -319,6 +320,65 @@ def test_profiles_reflow_selected_facts_after_narrowing_the_workspace() -> None:
     asyncio.run(exercise())
 
 
+@pytest.mark.layout
+def test_profiles_space_four_items_when_seven_lines_fit_exactly() -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        catalog.rows = tuple(Row(str(i), "1", f"Profile {i}", "ready") for i in range(4))
+        app = LauncherApp(catalog)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await wait_until(pilot, lambda: "Profile 3" in rendered(app), "profile inventory")
+
+            assert await pilot.click(app.table, offset=(3, 7))
+            assert app.table.selected == catalog.rows[3]
+            assert app.table.max_scroll_y == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.layout
+def test_profiles_show_all_rows_when_separators_would_force_scrolling() -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        catalog.rows = tuple(Row(str(i), "1", f"Profile {i}", "ready") for i in range(6))
+        app = LauncherApp(catalog)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await wait_until(pilot, lambda: app.table.row_count == 6, "profile inventory")
+
+            assert "Profile 5" in rendered(app)
+            assert app.table.max_scroll_y == 0
+            assert await pilot.click(app.table, offset=(3, 6))
+            assert app.table.selected == catalog.rows[5]
+
+    asyncio.run(run())
+
+
+@pytest.mark.layout
+def test_profiles_keep_selection_when_spacing_changes_at_the_height_threshold() -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        app = LauncherApp(catalog)
+        async with app.run_test(size=(120, 29)) as pilot:
+            await wait_until(pilot, lambda: "Beta" in rendered(app), "profiles")
+            assert await pilot.click(app.table, offset=(3, 2))
+            assert app.table.selected == catalog.rows[1]
+
+            await pilot.resize_terminal(120, 30)
+
+            assert app.table.selected == catalog.rows[1]
+            assert await pilot.click(app.table, offset=(3, 2))
+            assert app.table.selected == catalog.rows[1]
+            assert await pilot.click(app.table, offset=(3, 1))
+            assert app.table.selected == catalog.rows[0]
+            await pilot.press("down")
+            assert app.table.selected == catalog.rows[1]
+            await pilot.resize_terminal(120, 29)
+            assert app.table.selected == catalog.rows[1]
+            assert len(app.screen_stack) == 1
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_inventory_click_only_selects_and_marks_identity_when_focus_moves(
     size: tuple[int, int],
@@ -327,8 +387,10 @@ def test_inventory_click_only_selects_and_marks_identity_when_focus_moves(
         catalog = Catalog()
         app = LauncherApp(catalog)
         async with app.run_test(size=size) as pilot:
-            await pilot.click(app.table, offset=(3, 2))
-            await pilot.click(app.table, offset=(3, 2))
+            await wait_until(pilot, lambda: "Beta" in rendered(app), "profiles")
+            second = (3, 3 if size == (120, 30) else 2)
+            assert await pilot.click(app.table, offset=second)
+            assert await pilot.click(app.table, offset=second)
             assert len(app.screen_stack) == 1
             assert app.table.selected == catalog.rows[1]
             assert "Selected" not in rendered(app)

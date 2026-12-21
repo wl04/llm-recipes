@@ -60,6 +60,7 @@ def report(source: Path, destination: Path, revision: str) -> int:
     failures = 0
     for key, fixture in FIXTURES.items():
         reference = "proposed X04N" if key == "X04N" else REVISION
+        label = f"Proposal C · {REVISION[:12]}" if key != "X04N" else f"Supplemental · {reference}"
         for width, height in SIZES.items():
             frame = render(sheets[key], width, height)
             expected = contract(frame)
@@ -98,7 +99,7 @@ def report(source: Path, destination: Path, revision: str) -> int:
                 sections.append(
                     f'<section id="{name}"><h2>{name} · {width}&times;{height} · {len(gaps)} gaps '
                     f'<a href="#top">Index</a></h2><p>{escape(fixture)}</p>'
-                    f"<article><div>Proposal C · {reference[:12]}"
+                    f"<article><div>{label}"
                     f'<pre class="{mode}" style="font-size:{100 / (width * 0.6021)}cqw">'
                     f"{frame.html}</pre></div><div>Mounted · {escape(revision)}"
                     f'<img alt="{name}" src="data:image/svg+xml;base64,{svg}"></div></article>'

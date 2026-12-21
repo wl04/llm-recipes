@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from rich.text import Text
 from textual.message import Message
+from textual.strip import Strip
 from textual.widgets import DataTable
 
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
@@ -53,6 +54,8 @@ class InventoryTable(DataTable[Text]):
         self.missing: Target | None = None
         self.visible_rows: tuple[Row | None, ...] = ()
         self.column_sizes: tuple[int, ...] = ()
+        self._roomy = False
+        self._row_height = 1
 
     @property
     def selected(self) -> Row | None:
@@ -131,8 +134,22 @@ class InventoryTable(DataTable[Text]):
         if self.show_cursor and self.selected and (target := self.target):
             self.post_message(self.Activated(self, target))
 
+    def render_line(self, y: int) -> Strip:
+        if self._row_height == 2 and y % 2:
+            return Strip.blank(self.size.width, self.rich_style)
+        return super().render_line(y)
+
+    def set_roomy(self, roomy: bool) -> None:
+        if self._roomy != roomy:
+            self._roomy = roomy
+            self.reflow_rows()
+
     def on_resize(self) -> None:
         if self.size.width:
+            self.reflow_rows()
+
+    def reflow_rows(self) -> None:
+        with self.prevent(DataTable.RowHighlighted):
             self.populate(self.visible_rows, self.cursor_row)
 
     def populate(self, rows: tuple[Row | None, ...], index: int) -> None:
@@ -153,8 +170,14 @@ class InventoryTable(DataTable[Text]):
         keys_changed = tuple(row and row.key for row in rows) != tuple(
             row and row.key for row in self.visible_rows
         )
+        # Keep one keyboard target per item and never scroll to make room for gaps.
+        fits = 2 * len(rows) - 1 <= self.scrollable_content_region.height
+        height = 2 if self._roomy and fits else 1
+        height_changed = height != self._row_height
+        self._row_height = height
+        rebuild = columns_changed or keys_changed or height_changed
         scroll = self.scroll_y
-        if columns_changed or keys_changed:
+        if rebuild:
             self.clear(columns=columns_changed)
         if columns_changed:
             self.column_sizes = sizes
@@ -175,13 +198,16 @@ class InventoryTable(DataTable[Text]):
                 )
                 for label, value in zip(labels, values[: len(labels)], strict=True)
             )
-            if columns_changed or keys_changed:
-                self.add_row(*cells, key=row.key if row else None)
+            if rebuild:
+                row_height = height if position + 1 < len(rows) else 1
+                self.add_row(*cells, key=row.key if row else None, height=row_height)
             elif row and row != self.visible_rows[position]:
                 for label, cell in zip(labels, cells, strict=True):
                     self.update_cell(row.key, label, cell)
         self.visible_rows = rows
-        if rows and (columns_changed or keys_changed):
-            self.move_cursor(row=index, scroll=index != self.cursor_row and keys_changed)
-            if not keys_changed:
+        if rows and rebuild:
+            self.move_cursor(
+                row=index, scroll=height_changed or (index != self.cursor_row and keys_changed)
+            )
+            if not keys_changed and not height_changed:
                 self.scroll_to(y=scroll, animate=False)

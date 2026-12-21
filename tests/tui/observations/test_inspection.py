@@ -119,6 +119,8 @@ def test_authenticate_repeats_only_blocked_inventory_after_foreground_success(
             await pilot.press("a")
             assert events == ["suspend", "authenticate", "restore"]
             assert "Challenge cancelled" in rendered(app)
+            await pilot.resize_terminal(120, 30)
+            assert "Challenge cancelled" in rendered(app)
             assert app.focused is app.table
             assert len(checks.calls) == 2
             await pilot.click("#shell-authenticate")

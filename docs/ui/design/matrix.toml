@@ -1,4 +1,6 @@
-# Action IDs and evidence refer to this audited revision, not the proposed shortcuts.
+# Maintain journey intent (mvp, post_mvp), design coverage (pins, missing) and proof.
+# kind, current, cli, actions, code and tests are historical audit notes, not a live inventory.
+# source pins the code and test links. Use the generated actions and navigation for current routes.
 source = "c92671e57377c69a53ca03953a220948f3044edd"
 
 [features.HOME]
@@ -26,7 +28,7 @@ cli = "tui"
 actions = "guard.quit shell.quit quit.back quit.confirm shell.refresh"
 code = "tui/app.py:246 tui/navigation/dialogs.py:165 tui/observations/inspection.py"
 tests = "tui/shell/test_resize.py tui/shell/test_recovery.py tui/observations/test_visibility.py"
-proof = "Reflow at 80×24, 120×30 and 160×45. Cross each minimum during edits and work. Reject stale reads and covered input. Restore focus without replay. Exercise draft loss, detached work and a session worker starting during Quit. Never exit with that worker active."
+proof = "Reflow at 80×24, 120×30 and 160×45. Cross each minimum during edits and work. Reject stale reads and covered input. Restore focus without replay. Check clean Quit (X12C), edits alone, a running import alone (X12), both (X13), uncertain jobs and compact Quit (X10Q). Recheck effects. A session worker starting during Quit must block exit (X14)."
 
 [features.STORE]
 issue = 47
