@@ -5,6 +5,7 @@ from collections.abc import Iterable
 
 from rich.cells import cell_len
 from textual.screen import Screen
+from textual.widgets import Input
 
 from scripts.ui_preview.contract import Box, Contract, Span
 
@@ -98,9 +99,17 @@ def measure(
             masks["hint"] = [True] * width
         elif y in (2, 3):
             masks["badge"] = [b == "bar" for b in backgrounds]
+            # A badge can use caption ink, but is not a panel heading.
+            masks["caption"] = [
+                caption and not badge
+                for caption, badge in zip(captions, masks["badge"], strict=True)
+            ]
         focused = screen.focused
         if mono:
             masks = {}
+            # Monochrome has no bar fill. Verify the painted labels on the edge rows.
+            if y == last or (y == 0 and any(emphasis)):
+                masks["bar"] = [True] * width
             if y == last - 1:
                 masks["hint"] = [True] * width
             if y == 0:
@@ -129,6 +138,20 @@ def measure(
                 )
                 for x in range(width)
             ]
+            if isinstance(focused, Input):
+                # The caret inverts one cell inside an otherwise continuous focus fill.
+                content = focused.content_region
+                prefix = focused.value[: focused.cursor_position]
+                x = content.x + cell_len(prefix) - focused.scroll_offset.x
+                if (
+                    content.contains(x, y)
+                    and 0 < x < width - 1
+                    and cue[x - 1]
+                    and cue[x + 1]
+                    and screen.get_style_at(x, y).bgcolor
+                    == focused.get_component_rich_style("input--cursor").bgcolor
+                ):
+                    cue[x] = True
             masks["focus"] = cue
         else:
             masks.pop("focus", None)
@@ -147,44 +170,31 @@ def measure(
     return Contract(size=(width, height), panels=panel_boxes(panels), roles=roles)
 
 
-# Only fixture-equivalent wording is interchangeable. In particular, never
-# accept action labels by substring (e.g. "Do not approve build").
-ALIASES = {
-    "changes on daemon-a": "changes on lab-docker",
-    "1 match": "2 matches",
-    "approve build": "enter approve build",
-    "review build": "enter review build",
-    "^s initialize": "ctrl+s initialize",
-    "radiance v2.10.1 / available": "radiance v2.10.1 not installed",
-    "packaged runtimes no model required": "build a runtime use a packaged release without a model",
-}
-
-
-def identity(text: str) -> str:
-    label = " ".join(text.removeprefix(">").casefold().split())
-    return ALIASES.get(label, label)
-
-
 def matches(role: str, expected: Span, actual: Span) -> bool:
     x, y, width, text = expected
     left, top, columns, value = actual
+    if text.split() != value.split():
+        return False
     if role == "bar":
         return (x, y, width) == (left, top, columns)
     if role == "hint":
         return y == top
-    if identity(text) != identity(value):
-        return False
     if role == "badge":
         return abs(x + width - left - columns) <= 1 and y == top
     if role in ("primary", "focus", "current"):
-        return y == top and abs(x - left) <= 1
+        return y == top and abs(x - left) <= 1 and width == columns
     return abs(x - left) <= 1 and abs(y - top) <= 1
+
+
+def checked_roles(*, mono: bool) -> tuple[str, ...]:
+    shared = ("current", "hint", "focus", "primary", "bar")
+    return shared if mono else (*shared, "title", "badge", "caption")
 
 
 def compare(expected: Contract, actual: Contract, *, mono: bool = False) -> dict[str, str]:
     """Keep diagnostics independent: never offset a missing landmark with other matches."""
     gaps = {}
-    if expected["size"] != tuple(actual["size"]):
+    if tuple(expected["size"]) != tuple(actual["size"]):
         gaps["size"] = "terminal dimensions differ"
     panels = expected["panels"]
     observed = actual["panels"]
@@ -197,10 +207,7 @@ def compare(expected: Contract, actual: Contract, *, mono: bool = False) -> dict
         )
     ):
         gaps["panels"] = f"expected {panels}, observed {observed}"
-    roles = ["current", "hint", "focus", "primary"]
-    if not mono:
-        roles.extend(("bar", "title", "badge", "caption"))
-    for role in roles:
+    for role in checked_roles(mono=mono):
         targets = expected["roles"].get(role, [])
         painted = actual["roles"].get(role, [])
         if len(targets) != len(painted) or any(

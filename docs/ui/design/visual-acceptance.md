@@ -19,7 +19,9 @@ From a clean checkout with the locked development environment, run:
 
 Open `dist/proposal-c/index.html` offline. Choose a screen, width and theme. The left side uses the [gallery renderer](../../../scripts/ui_preview/layout.py); the right side shows the mounted Textual SVG with local fonts and no window decoration. Inspect `dist/proposal-c/comparison.json` for the revision, fixture, reference hash, expected and observed geometry, and differences. Keep the patch with any evidence marked as local edits. Do not commit the report.
 
-The command runs the existing mounted audit. It rejects a failed audit or incomplete matrix. Use `--strict` to also return a nonzero status for visual differences. This comparison is diagnostic, not a replacement for the required `layout` checks. The comparison covers W01, B00, B01, B02, B03, B07, B08, X12C, X12, X13 and the proposed X04N at all three sizes in dark, light and simulated monochrome. X04N is a supplemental design for review, not part of the pinned revision.
+The command rejects failed launcher checks and incomplete evidence. `expected` and `gaps` compare against the unmodified references. `launcher_expected` and `launcher_gaps` use [fixture-specific launcher expectations](../../../tests/tui/reviews/launcher_contract.py). Both compare the same `observed` cells. Use `--strict` to also fail on raw differences, including intentional ones. Do not use the raw count as a release target.
+
+The matrix covers W01, B00, B01, B02, B03, B07, B08, X12C, X12, X13 and X04N at all three sizes in dark, light and simulated monochrome. X04N is the launcher-owned supplemental reference for a new store, not part of the pinned Proposal C revision.
 
 B02 compares the reference to the state after Tab moves focus to approval. Expand **Initial safe Back focus** to inspect the entry state. The test returns focus to Back without approving anything. B01 filters for `rad` and uses the available packaged release, not an invented second match. W01 uses synthetic profile rows and real action availability checks. The header and action checks compare normalized fixture labels, not arbitrary substrings.
 
@@ -35,9 +37,9 @@ The [preview generator](README.md) exports `contracts.json` from the rendered gr
 
 - **Shared controls:** test [launcher patterns](foundation.md) at their owner. Check painted styles, focus versus recommendation, manual selection, disabled cues, action placement and responsive geometry.
 - **Screen behavior:** use production-shaped IDs, paths, unknowns and long values. Check consequences in the initial viewport, action labels, hit targets, covered controls, refusal and return. Test both safe entry and deliberate navigation to approval.
-- **Mounted conformance:** `layout` requires [the mounted audit](../../../tests/tui/reviews/test_proposal_c.py). It asserts screen-specific facts across the paired fixtures. The final geometry and role comparison covers W01, B00, B01, B02, B03, B07 and B08 with explicit fixture and interaction adaptations. Storage and Quit have direct assertions, not that final comparison.
+- **Mounted conformance:** `layout` requires [the mounted audit](../../../tests/tui/reviews/test_proposal_c.py) across all 11 paired fixtures. The [guard checks](../../../tests/tui/shell/test_quit_guards.py) exercise X10Q and X14 separately at actual guard sizes. Check warning and error guidance against the reference palette with at most one RGB step per channel for terminal rounding. Compare sampled button fills, disabled text and warning headings exactly.
 - **Production drift:** `layout` also runs `scripts.generate_screenshots --check` against the documentation SVGs. This detects change, not design compliance.
-- **Human review:** inspect actual captures for hierarchy, warning treatment, line breaks and balance. The [comparator](../../../tests/tui/reviews/visual.py) checks the hint row position, not its text or color. A one-cell panel difference can hide a wrapped identity. Zero reported gaps is not acceptance.
+- **Human review:** inspect actual captures for hierarchy, line breaks, legibility and balance. The [comparator](../../../tests/tui/reviews/visual.py) checks bar and hint labels after whitespace normalization, not every character’s color or placement. Zero reported gaps is not acceptance.
 
 Keep the raw report separate from the adapted assertions. For each discrepancy record the state, expected and observed result, and disposition: defect, truthful fixture difference, terminal adaptation, measurement limitation or separate enhancement. Link any approval to the affected expectation. Resolve unexplained differences before acceptance.
 
@@ -49,9 +51,15 @@ Run the mounted audit directly to keep the SVGs and frame metadata for review:
 
 Pair the captures with the gallery built from Proposal C revision `901394a000f61095bce5141046cb04d41f490694`. Use each case's `manifest.json` to match its SVGs to the gallery frames. Record the production commit with the evidence, or the base commit and patch if the worktree has uncommitted changes.
 
+Run `.venv-launcher/bin/python -m pytest -q tests/tui/shell/test_quit_guards.py` for the separate mounted guard captures. Inspect `X10Q-*.svg` and `X14-*.svg` in that run’s pytest temporary directory. These captures use actual guard dimensions, not the paired matrix dimensions.
+
 ## Screen expectations
 
 The build review uses only recorded facts. It reports Docker free space as unknown when the plan does not measure it.
+
+**W01 and B00:** Use **Library** when the fixture has no store alias. Keep the device panel below the first-use choices. Do not invent hardware, storage or running state. At 80×24, W01 and B08 keep their commands and expose Help through **More**, `?` and `Ctrl+P`. At wider sizes, verify the visible Help action too.
+
+**X04N:** The badge is not a panel caption. Color focus includes the input padding; monochrome reverse video covers only the editable span. Keep both two-cell gutters neutral in monochrome. A contrasting caret inside the focus fill does not split the field. Check manual selection and the disabled Initialize action after a failed preview.
 
 **B01 approved deviations:** Show the actual filtered count and release state. The `rad` fixture has one available release in the first row. The filter is an editable field, not a `/` binding. Show the selection action first in the footer. Tab from the list reaches Esc Back before the selection action. Show Enter only when it activates that selection. The workspace strip is context only; do not advertise workspace shortcuts, More or Help in this picker. Show the observed Docker target, inputs, network requirement or blocker, and profile usage. Keep download and disk estimates in B02 before approval, not in the picker footer. Selecting a release does not approve a build.
 
@@ -67,7 +75,7 @@ The build review uses only recorded facts. It reports Docker free space as unkno
 | X12C, X12, X13 | Quit with no pending work, a running job, or both a job and unsaved profile edits. Show that Quit does not cancel work. Do not promise that a running job will continue. Stay has initial focus. Esc restores the draft and its field. |
 | B07, X14 | [Jobs recovery](../../../tests/tui/jobs/test_recovery.py) checks the running download, operation and job identity, and Back-only refusal after leaving progress or requesting cancellation. Restoring the terminal must not turn a refusal into approval. Require a fresh Quit request. |
 | B08 | The runtime receipt test captures a completed build. It checks Back focus, the installation action and revalidation of the receipt-bound image. |
-| X04N (proposed) | The audit mounts the normal chooser with a simulated new path. The storage preview test also exercises an isolated uninitialized location. X04 covers a failed read only. |
+| X04N (Launcher) | The audit mounts the normal chooser with a simulated new path. The storage preview test also exercises an isolated uninitialized location. X04 covers a failed read only. |
 | X10Q and edits alone | [Profile tests](../../../tests/tui/profiles/test_editor.py) exercise combined effects behind the guard and edits alone. [Resize tests](../../../tests/tui/shell/test_resize.py) check that all consequences are visible when confirmation reappears after a resize. Back keeps the edits and returns to the guard. |
 
 A passing automated check is not visual approval. Keep any approved deviations with the paired evidence and review the affected production captures before regenerating the documentation screenshots.

@@ -1,0 +1,92 @@
+"""Compact action bars keep commands visible and expose Help through More."""
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from textual.pilot import Pilot
+from textual.widgets import OptionList
+
+from llm_recipes.tui.app import LauncherApp
+from tests.instances.external import External
+from tests.instances.test_lifecycle import prepared
+from tests.tui.profiles.test_editor import ui
+from tests.tui.reviews.test_build_progress import running_build
+from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_for_profile, wait_until
+
+
+async def check_compact_help(app: LauncherApp, pilot: Pilot[None], owner: str) -> None:
+    origin = app.screen
+    focus = app.focused
+    for key in ("question_mark", "ctrl+p"):
+        await pilot.press(key)
+        assert app.screen.id == "help"
+        await pilot.press("escape")
+        assert app.screen is origin
+        assert app.focused is focus
+
+    more = origin.query_one(f"#{owner}-more")
+    assert await pilot.click(more)
+    assert app.screen.id == "more"
+    choices = rendered(app)
+    assert "Help" in choices
+    assert "? / Ctrl+P" in choices
+    menu = app.screen.query_one(OptionList)
+    index = menu.get_option_index(f"{owner}.help")
+    assert await pilot.click(menu, offset=(2, index - int(menu.scroll_y)))
+    assert app.screen.id == "help"
+
+    await pilot.press("escape")
+    assert app.screen is origin
+    assert app.focused is more
+
+
+@pytest.mark.layout
+def test_profiles_keep_commands_and_offer_help_in_more_when_prepared_at_minimum_size(
+    tmp_path: Path,
+) -> None:
+    backend, profile = prepared(tmp_path, External())
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_for_profile(pilot, app, profile.id, profile.revision)
+
+            screen = check_bar(app)
+            assert app.focused is app.table
+            assert "Prepared" in screen
+            assert "Prepared / recheck at Start" in rendered(app).splitlines()[-2]
+            assert "g Review start" in screen
+            assert "p Prepare…" in screen
+            assert "Enter Details" in screen
+            assert "u Edit" in screen
+            assert "Ctrl+O More" in screen
+            await check_compact_help(app, pilot, "shell")
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.layout
+def test_build_keeps_commands_and_offers_help_in_more_when_completed_at_minimum_size(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        async with running_build(tmp_path, (80, 24)) as (app, pilot, finish, task):
+            back = app.screen.query_one("#review-back")
+            assert app.focused is back
+
+            finish.set()
+            await task
+            await wait_until(pilot, lambda: "Succeeded" in rendered(app), "build receipt")
+
+            screen = check_bar(app)
+            assert app.focused is back
+            assert "Esc Back" in screen
+            assert "i View installation" in screen
+            assert "j View job" in screen
+            assert "s Details" in screen
+            assert "Ctrl+O More" in screen
+            await check_compact_help(app, pilot, "review")
+
+    asyncio.run(exercise())
