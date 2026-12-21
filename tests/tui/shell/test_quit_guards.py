@@ -94,6 +94,9 @@ def test_quit_protects_the_import_draft_when_the_resize_guard_covers_it(
 
                 assert app.screen.id == "compact-quit"
                 svg = app.export_screenshot()
+                (tmp_path / f"X10Q-{app.size.width}x{app.size.height}-{mode}.svg").write_text(
+                    svg, encoding="utf-8"
+                )
                 text = check_guard(app, svg, mode, "Edits will be lost", "Back keeps your edits.")
                 assert "The model import draft will be lost." in text
                 assert "No unfinished jobs." in text
@@ -115,7 +118,9 @@ def test_quit_protects_the_import_draft_when_the_resize_guard_covers_it(
     assert not backend.jobs.recent()
 
 
-def test_quit_offers_only_back_when_a_session_build_spans_a_resize(mode: str) -> None:
+def test_quit_offers_only_back_when_a_session_build_spans_a_resize(
+    tmp_path: Path, mode: str
+) -> None:
     jobs = Jobs()
     jobs.job = replace(jobs.job, state=JobState.RUNNING)
     app = LauncherApp(jobs, operations=jobs)
@@ -137,6 +142,9 @@ def test_quit_offers_only_back_when_a_session_build_spans_a_resize(mode: str) ->
 
                 assert app.screen is refusal
                 svg = app.export_screenshot()
+                (tmp_path / f"X14-{app.size.width}x{app.size.height}-{mode}.svg").write_text(
+                    svg, encoding="utf-8"
+                )
                 guidance = "Go Back, then request Quit again."
                 text = check_guard(app, svg, mode, "Build Engine · Job job1", guidance)
                 assert "Quit unavailable" in text
