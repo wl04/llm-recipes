@@ -22,6 +22,7 @@ from llm_recipes.tui.navigation.dialogs import Decision, More, Result
 from llm_recipes.tui.navigation.registry import DECISIONS, Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
+from llm_recipes.tui.reviews.presentation import preparation_target
 from llm_recipes.tui.workspaces.instances.identity import Launch
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, checked, eligible
 from llm_recipes.tui.workspaces.jobs.presentation import (
@@ -111,32 +112,43 @@ class JobDetail(Inspection[Job | Receipt]):
 
     def present_bar(self) -> None:
         job = self.job
-        live = (
+        build = job is not None and job.review.operation == "runtimes.build"
+        prepare = preparation_target(job.review) if job is not None else None
+        framed = (
             job is not None
-            and job.review.operation == "runtimes.build"
-            and job.state == JobState.RUNNING
             and not self.expanded
             and not (self.outcome and self.outcome[0] == job)
-            and self.tone == "active"
             and "steps" in self.context.actions
-        )
-        self.set_class(live, "-progress")
-        self.bar.set_class(live, "-frame")
-        self.viewport.display = not live
-        self.progress_panel.display = live
-        if live and job:
-            local = self.commands.running_here == self.identity
-            self.progress_panel.show_job(
-                job, time.time(), f"Build {job.review.target}", f"Job: {job.id}", local=local
+            and (
+                (build and job.state == JobState.RUNNING and self.tone == "active")
+                or (prepare is not None and self.message == STATUS[job.state])
             )
+        )
+        self.set_class(framed, "-progress")
+        self.bar.set_class(framed, "-frame")
+        self.viewport.display = not framed
+        self.progress_panel.display = framed
+        if not framed or job is None:
+            super().present_bar()
+            return
+        local = self.commands.running_here == self.identity
+        self.progress_panel.show_job(
+            job,
+            time.time(),
+            prepare or f"Build {job.review.target}",
+            f"Job: {job.id}" if build else "",
+            local=local,
+        )
+        hint = self.message
+        if job.state == JobState.RUNNING:
             hint = (
                 "Keep the launcher open. Back hides progress; Quit is unavailable."
                 if local
                 else "Running outside this session. Back hides progress."
             )
-            self.bar.present(self.context, hint)
-            return
-        super().present_bar()
+        self.bar.present(self.context, hint, self.tone if prepare else "normal")
+        if prepare and self.focused is None:
+            self.set_focus(self.bar.buttons[0], scroll_visible=False)
 
     def inspect_job(self) -> Job | Receipt:
         if self.receipt:

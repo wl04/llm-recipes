@@ -1,4 +1,4 @@
-"""Mounted build summary from recorded job evidence."""
+"""Compact job progress and outcomes from recorded evidence."""
 
 from rich.table import Table
 from rich.text import Text
@@ -8,7 +8,8 @@ from textual.widgets import Static
 from llm_recipes.application.contracts import Job, JobState
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import plain
-from llm_recipes.tui.reviews.presentation import build_daemon
+from llm_recipes.tui.reviews.presentation import build_daemon, preparation_step, size
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS
 
 _STAGES = {
     "register-packaged-bundle": ("Register package", "Registering the package"),
@@ -31,10 +32,11 @@ class BuildProgress(Vertical):
         self.heading = ScreenHeading()
         self.stage = Static(classes="caption")
         self.facts = Static()
+        self.identity = Static()
         self.session = Static(classes="caption")
         self.steps = Static()
         self.panels = Vertical(
-            Vertical(self.stage, self.facts, classes="panel"),
+            Vertical(self.stage, self.facts, self.identity, classes="panel"),
             Vertical(self.session, self.steps, classes="panel session"),
             classes="panels",
         )
@@ -60,18 +62,26 @@ class BuildProgress(Vertical):
                 widget.update(grid)
 
     def show_job(self, job: Job, now: float, title: str, detail: str, *, local: bool) -> None:
+        build = job.review.operation == "runtimes.build"
         success = job.state == JobState.SUCCEEDED
         self.set_class(success, "-success")
-        self.heading.show_target(title, "Succeeded" if success else "Running", detail=detail)
-        self.session.update("This session" if local else "Build steps")
-        stage = "Build in progress"
+        label, _, guidance = STATUS[job.state].partition(" / ")
+        self.heading.show_target(title, label, detail=detail)
+        self.session.update(
+            "This session" if local else "Build steps" if build else "Preparation steps"
+        )
+        stage = "Build in progress" if build else STATUS[job.state]
         note = ""
         steps = Table.grid(expand=True)
         steps.add_column(ratio=1)
         steps.add_column(justify="right")
         muted = self.app.get_theme_variable_defaults()["launcher-muted"]
         for index, step in enumerate(job.review.steps):
-            name, activity = _STAGES.get(step.kind, (step.kind, step.kind))
+            if build:
+                name, activity = _STAGES.get(step.kind, (step.kind, step.kind))
+            else:
+                name = preparation_step(step)
+                activity = f"Running: {name}"
             progress = job.progress[index] if index < len(job.progress) else None
             status, style = "No evidence", muted
             if progress:
@@ -80,23 +90,41 @@ class BuildProgress(Vertical):
                     stage = activity
                     status = "Running…"
                     style = "bold " + self.app.get_theme_variable_defaults()["launcher-key"]
-                    if step.kind == "pull-base" and progress.total is None:
-                        note = "Transfer size unknown"
+                    if step.kind in ("pull-base", "pull-image", "download"):
+                        note = (
+                            "Transfer size unknown"
+                            if progress.total is None
+                            else f"Transfer: {size(progress.completed)} / {size(progress.total)}"
+                        )
                     if progress.detail:
                         note = " · ".join(filter(None, (note, plain(progress.detail))))
                 elif progress.state == "succeeded":
                     status, style = "Done", str(self.app.current_theme.success)
                 elif progress.state == "unstarted":
                     status = "Pending"
+                    if job.state == JobState.BLOCKED and not note:
+                        note = plain(progress.detail)
+                elif (
+                    not build and progress.state in ("failed", "uncertain", "blocked") and not note
+                ):
+                    note = plain(progress.detail)
             steps.add_row(Text(f"{index + 1}   {plain(name)}"), Text(plain(status), style))
         self.steps.update(steps)
         if success:
-            stage = f"Build completed on {build_daemon(job.review)}"
-            note = "No model was started or tested."
+            stage = (
+                f"Build completed on {build_daemon(job.review)}"
+                if build
+                else "Preparation complete"
+            )
+            note = (
+                "No model was started or tested." if build else "No persistent service was started."
+            )
+        elif not build and job.state == JobState.RUNNING and not note:
+            note = guidance.capitalize()
         self.stage.update(Text(plain(stage)))
-        completed = sum(p.state == "succeeded" for p in job.progress)
+        completed = sum(p.state == "succeeded" for p in job.progress[: len(job.review.steps)])
         elapsed = ""
-        end = job.ended_at if success else now
+        end = job.ended_at if job.state.terminal else now
         if job.started_at is not None and end is not None and end >= job.started_at:
             minutes, seconds = divmod(int(end - job.started_at), 60)
             elapsed = f"{minutes:02}:{seconds:02} elapsed"
@@ -106,6 +134,9 @@ class BuildProgress(Vertical):
         facts.add_row(f"{completed} of {len(job.review.steps)} steps complete", elapsed)
         if note:
             facts.add_row(Text(note, "" if success else muted))
+        self.identity.display = not build
+        if not build:
+            self.identity.update(Text(plain(f"Job: {job.id}"), muted))
         self.facts.update(facts)
         self.reflow(self.app.size.width)
         self.display = True

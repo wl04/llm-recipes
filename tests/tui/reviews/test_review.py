@@ -146,18 +146,20 @@ def test_prepare_shows_exact_material_without_approval_at_supported_sizes(
             for label in (
                 "p2",
                 "[bold]visible",
-                "Transfer: 512 B",
-                "Peak disk: unknown",
+                "Size 512 B",
+                "Disk peak",
+                "Download asset",
+                "Convert asset",
+                "network required",
                 "Approve preparation",
             ):
                 assert label in screen
-            summary = str(app.screen.query_one("#review-summary", Static).content)
-            assert summary.index("[red]projector") < summary.index("convert")
-            assert "network" in summary
-            assert "\x1b" not in summary
+            assert screen.index("Download asset") < screen.index("Convert asset")
+            assert "\x1b" not in screen
             assert await click_action(pilot, "#review-expand")
             details = str(app.screen.query_one("#review-details", Static).content)
             for label in (
+                "[red]projector",
                 "[blue]Q4",
                 "reuse",
                 "8192",
@@ -174,6 +176,8 @@ def test_prepare_shows_exact_material_without_approval_at_supported_sizes(
             await pilot.press("end")
             assert "port:8000" in rendered(app)
             await pilot.press("escape")
+            assert app.focused is app.screen.query_one("#review-back")
+            await pilot.press("escape")
             assert not planner.approvals
             assert app.table.selected == planner.current.rows[1]
 
@@ -188,13 +192,15 @@ def test_help_restores_review_focus_and_scroll_when_evidence_is_expanded(
         planner = Planner()
         app = LauncherApp(planner, operations=planner)
         async with app.run_test(size=size) as pilot:
-            await pilot.press("down", "p", "s", "end", "tab", "tab")
+            await pilot.press("down", "p", "s", "end")
             review = app.screen
             approve = review.query_one("#review-prepare")
             evidence = review.query_one("#review-details")
             viewport = review.query_one(VerticalScroll)
             assert viewport.scroll_y > 0
-            assert app.focused is approve
+            assert not approve.display
+            focused = app.focused
+            assert focused is viewport
             assert evidence.display
             scroll = viewport.scroll_y
 
@@ -205,7 +211,7 @@ def test_help_restores_review_focus_and_scroll_when_evidence_is_expanded(
             await pilot.pause()
 
             assert app.screen is review
-            assert app.focused is approve
+            assert app.focused is focused
             assert evidence.display
             assert viewport.scroll_y == scroll
             assert not planner.approvals
@@ -241,13 +247,85 @@ def test_approve_opens_only_receipted_job_on_explicit_handoff(size: tuple[int, i
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("state", "step_state"),
+    [
+        (JobState.FAILED, "failed"),
+        (JobState.UNCERTAIN, "uncertain"),
+        (JobState.BLOCKED, "unstarted"),
+    ],
+)
+def test_prepare_progress_shows_recorded_reason_in_origin_and_job(
+    state: JobState, step_state: str
+) -> None:
+    reason = "Fixture: source disappeared during conversion"
+
+    class RecordedFailure(Planner):
+        def inspect_job(self, job_id: str) -> Job:
+            job = super().inspect_job(job_id)
+            return replace(
+                job,
+                state=state,
+                progress=(
+                    Progress("succeeded"),
+                    Progress(step_state, reason),
+                ),
+            )
+
+    async def run() -> None:
+        planner = RecordedFailure()
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("down", "p", "tab", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert reason in rendered(app)
+            assert await click_action(pilot, "#review-job")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert app.screen.id == "job"
+            assert reason in rendered(app)
+
+    asyncio.run(run())
+
+
+def test_prepare_refuses_approval_when_decision_facts_do_not_fit() -> None:
+    async def run() -> None:
+        planner = Planner()
+        warning = "Review the effect on the shared device and every task that uses it. "
+        planner.plan = replace(planner.plan, warnings=(warning * 35,))
+        app = LauncherApp(planner, operations=planner)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("down", "p")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Resize to show the full decision before approval" in rendered(app)
+            approval = app.screen.query_one("#review-prepare")
+            assert approval.disabled or not approval.display
+            assert app.focused is app.screen.query_one("#review-back")
+            assert not planner.approvals
+            await pilot.resize_terminal(160, 45)
+            await pilot.pause()
+            assert approval.display
+            assert not approval.disabled
+            assert app.focused is app.screen.query_one("#review-back")
+
+    asyncio.run(run())
+
+
 def test_approve_requires_new_decision_when_revalidation_changes_material() -> None:
     async def run() -> None:
         planner = Planner()
         app = LauncherApp(planner, operations=planner)
         async with app.run_test() as pilot:
             await pilot.press("down", "p")
-            planner.plan = replace(planner.plan, steps=(Step("build", "revision-b"),))
+            facts = tuple(
+                (key, 256 if key == "transfer_bytes" else value)
+                for key, value in planner.plan.facts
+            )
+            planner.plan = replace(planner.plan, steps=(Step("build", "revision-b"),), facts=facts)
             button = app.screen.query_one("#review-prepare")
             x, y = button.region.offset
             app.post_message(MouseDown(None, x, y, 0, 0, 1, False, False, False))
@@ -260,6 +338,7 @@ def test_approve_requires_new_decision_when_revalidation_changes_material() -> N
             screen = rendered(app)
             assert "Review changed" in screen
             assert "Approve preparation" not in screen
+            assert "Download size: 512 B → 256 B" in screen
             changes = app.screen.query_one("#review-changes")
             assert app.get_widget_at(x, y)[0] is changes
 
@@ -274,9 +353,14 @@ def test_approve_requires_new_decision_when_revalidation_changes_material() -> N
             assert not planner.receipt
             await pilot.click("#review-changes")
             screen = rendered(app)
-            assert "revision-b" in screen
-            assert "projector" in screen
-            assert "Approve preparation" in screen
+            assert "Technical details" in screen
+            assert "Approve preparation" not in screen
+            evidence = str(app.screen.query_one("#review-details", Static).content)
+            assert "revision-b" in evidence
+            assert "projector" in evidence
+            await pilot.press("s")
+            assert app.focused is app.screen.query_one("#review-back")
+            assert "Approve preparation" in rendered(app)
             await pilot.press("question_mark")
             choices = app.screen.query_one(OptionList)
             assert choices.get_option_index("review.prepare") >= 0

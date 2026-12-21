@@ -45,7 +45,13 @@ DEFAULT = Path(__file__).resolve().parents[1] / "docs/ui/screens"
 STEPS = (
     Step("pull-base", "ROCm base", size=34_359_738_368, access=("docker", "network")),
     Step("build-image", "Strata v0.2.28", requires=("pull-base",), access=("docker",)),
-    Step("convert", "Writer / BF16", requires=("build-image",), access=("docker", "cpu")),
+    Step(
+        "convert",
+        "Writer / BF16",
+        inputs=(("role", "pack"),),
+        requires=("build-image",),
+        access=("docker", "cpu"),
+    ),
 )
 
 
@@ -203,7 +209,20 @@ async def capture(root: Path) -> dict[str, bytes]:
         images["dashboard"] = screenshot(app, "Writer", "Research", "Notes", "Prepare")
         await pilot.press("p")
         await settle(pilot, wait_for_idle=True)
-        images["preparation"] = screenshot(app, "Approve preparation", "build-image", "Transfer:")
+        assert app.focused is app.screen.query_one("#review-back")
+        images["preparation"] = screenshot(
+            app,
+            "Prepare writer / r2",
+            "Download base",
+            "Build image",
+            "Convert model",
+            "Cost and access",
+            "Disk peak ~96 GiB",
+            "network required",
+            "GPU at start: unknown",
+            "No service will start",
+            "Approve preparation",
+        )
         await pilot.press("escape")
         assert await pilot.click(app.tabs.get_tab("instances"))
         await pilot.press("tab")

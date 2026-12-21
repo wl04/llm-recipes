@@ -78,7 +78,7 @@ def test_build_review_keeps_decision_panels_visible_when_resized(tmp_path: Path)
                 assert "--network=none" in rendered(app)
 
             await pilot.press("s")
-            assert app.focused is approval
+            assert app.focused is review.query_one("#review-back")
             assert review.viewport.scroll_y == 0
             assert "Technical details" not in rendered(app)
 

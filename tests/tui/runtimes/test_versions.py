@@ -238,7 +238,8 @@ def test_release_picker_highlights_the_only_match_after_filtering(
 def test_release_picker_shows_the_offline_blocker_before_review(
     tmp_path: Path, size: tuple[int, int]
 ) -> None:
-    backend = launcher(None, True, authority=tmp_path / "authority", run=External(base=False))
+    run = External(base=False)
+    backend = launcher(None, True, authority=tmp_path / "authority", run=run)
     backend.store.initialize()
     app = ui(backend)
 
@@ -255,9 +256,26 @@ def test_release_picker_shows_the_offline_blocker_before_review(
             assert "Transfer:" not in text
             assert "Peak disk:" not in text
             assert app.screen.id == "picker"
+            await pilot.press("enter")
+            await wait_until(
+                pilot,
+                lambda: app.screen.id == "review" and "pinned base" in rendered(app).lower(),
+                "blocked build review",
+            )
+            decision = rendered(app)
+            assert "offline" in decision.lower()
+            assert "Approve build" not in decision
+            assert app.focused is app.screen.query_one("#review-back")
+            app.save_screenshot("R01.svg", path=str(tmp_path))
+            await pilot.press("s")
+            assert "Pinned base SHA-256" in rendered(app)
+            assert "Approve build" not in rendered(app)
+            await pilot.press("escape", "escape")
+            assert app.screen.id == "picker"
 
     asyncio.run(exercise())
     assert not backend.jobs.recent()
+    assert not run.effects
 
 
 @pytest.mark.parametrize("source", ["row", "confirmation"])
