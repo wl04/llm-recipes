@@ -943,7 +943,7 @@ def test_quit_refuses_exit_while_import_admission_is_in_flight(
 
                 await pilot.press("ctrl+q")
                 await wait_for_text(pilot, "Quit unavailable")
-                assert path.name in rendered(ui)
+                assert str(path) in rendered(ui).replace("\n", "")
                 assert "submission is in progress" in rendered(ui)
                 assert not ui.screen.query_one("#quit-confirm").display
                 assert not backend.jobs.recent()
