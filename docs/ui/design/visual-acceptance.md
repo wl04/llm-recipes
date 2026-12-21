@@ -64,11 +64,11 @@ The build review uses only recorded facts. It reports Docker free space as unkno
 | Reference | Mounted evidence |
 | --- | --- |
 | W01, B00, B01, B02, B03, B07, B08 | Saved profiles and an uncached packaged build on an empty initialized store. The audit exports captures at each size and theme. B02 checks the painted palette, and B03 checks exact digests and read-only controls. |
-| X12C, X12, X13 | Quit with no pending work, a running job, or both a job and unsaved profile edits. Stay has initial focus. Esc restores the draft and its field. |
-| B07, X14 | The job recovery test captures a running pinned-base download and Quit refusal. It checks the current stage, unknown transfer size, elapsed time, and Back. |
+| X12C, X12, X13 | Quit with no pending work, a running job, or both a job and unsaved profile edits. Show that Quit does not cancel work. Do not promise that a running job will continue. Stay has initial focus. Esc restores the draft and its field. |
+| B07, X14 | [Jobs recovery](../../../tests/tui/jobs/test_recovery.py) checks the running download, operation and job identity, and Back-only refusal after leaving progress or requesting cancellation. Restoring the terminal must not turn a refusal into approval. Require a fresh Quit request. |
 | B08 | The runtime receipt test captures a completed build. It checks Back focus, the installation action and revalidation of the receipt-bound image. |
 | X04N (proposed) | The audit mounts the normal chooser with a simulated new path. The storage preview test also exercises an isolated uninitialized location. X04 covers a failed read only. |
-| X10Q and edits alone | [Profile tests](../../../tests/tui/profiles/test_editor.py) exercise combined effects behind the guard and edits alone. [Resize tests](../../../tests/tui/shell/test_resize.py) cover insufficient space. A running state alone does not prove detachment. |
+| X10Q and edits alone | [Profile tests](../../../tests/tui/profiles/test_editor.py) exercise combined effects behind the guard and edits alone. [Resize tests](../../../tests/tui/shell/test_resize.py) check that all consequences are visible when confirmation reappears after a resize. Back keeps the edits and returns to the guard. |
 
 A passing automated check is not visual approval. Keep any approved deviations with the paired evidence and review the affected production captures before regenerating the documentation screenshots.
 

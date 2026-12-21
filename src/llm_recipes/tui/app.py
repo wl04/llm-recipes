@@ -57,7 +57,7 @@ from llm_recipes.tui.navigation.dialogs import (
     help_options,
     undersized,
 )
-from llm_recipes.tui.navigation.quit import QuitDialog
+from llm_recipes.tui.navigation.quit import QuitBlocker, QuitDialog, operation_label
 from llm_recipes.tui.navigation.registry import Action, Context, Placement, lookup, owned, validate
 from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.inventory import Selection
@@ -207,15 +207,28 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
     def on_mount(self) -> None:
         self.reads.timer = self.set_interval(2, self.poll, pause=True)
 
-    def quit_blocker(self) -> str:
-        if any(isinstance(screen, Editor) and screen.pending for screen in self.screen_stack):
-            return "Go Back and review the profile save result before quitting."
+    def quit_blocker(self) -> QuitBlocker | None:
+        for screen in self.screen_stack:
+            if isinstance(screen, Editor) and screen.pending:
+                return QuitBlocker(
+                    screen.profile_label,
+                    "Go Back and review the profile save result before quitting.",
+                )
         commands = self.commands
-        if commands and commands.running_here is not None:
-            return "Keep the launcher open while the job runs. Go Back and check Jobs."
-        if commands and any(attempt.sending for attempt in commands.unanswered.values()):
-            return "A job submission is in progress. Go Back and wait for the result."
-        return ""
+        if not commands:
+            return None
+        if job := commands.session_job:
+            return QuitBlocker(
+                f"{operation_label(job.review.operation, job.review.target)} · Job {plain(job.id)}",
+                "Keep the launcher open until the worker exits. Go Back and check Jobs.",
+            )
+        for attempt in commands.unanswered.values():
+            if attempt.sending:
+                return QuitBlocker(
+                    operation_label(attempt.review.operation, attempt.review.target),
+                    "A job submission is in progress. Go Back and wait for the result.",
+                )
+        return None
 
     def unsaved_edits(self) -> tuple[str, ...]:
         edits = []

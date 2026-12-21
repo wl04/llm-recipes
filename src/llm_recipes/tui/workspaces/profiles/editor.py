@@ -455,15 +455,20 @@ class Editor(Inspection[Choices]):
         self.context_input.value = str(dict(values).get("context", ""))
 
     @property
+    def profile_label(self) -> str:
+        if self.previous:
+            return plain(self.previous.draft.name)
+        return plain(self.name_input.value).strip() or "New profile"
+
+    @property
     def exit_warning(self) -> str:
         if self.initial and self.initial != self.fingerprint():
-            if self.previous:
-                name = plain(self.previous.draft.name)
-                consequence = "The saved profile stays unchanged."
-            else:
-                name = plain(self.name_input.value).strip() or "New profile"
-                consequence = "This new profile will not be saved."
-            return f"{name}  ·  Unsaved profile settings\n{consequence}"
+            consequence = (
+                "The saved profile stays unchanged."
+                if self.previous
+                else "This new profile will not be saved."
+            )
+            return f"{self.profile_label}  ·  Unsaved profile settings\n{consequence}"
         return ""
 
     def dispatch(self, item: Action) -> None:

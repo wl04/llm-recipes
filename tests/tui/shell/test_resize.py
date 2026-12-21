@@ -36,10 +36,40 @@ def test_quit_rechecks_jobs_when_resized_during_compact_inspection() -> None:
 
             assert "Beta" in check_bar(app)
             assert app.screen.query_one("#quit-confirm").display
+            assert "Check Jobs after reopening." in rendered(app)
             assert app.focused is app.screen.query_one("#quit-back")
             await pilot.resize_terminal(39, 12)
             assert app.screen.id == "guard"
             assert app.is_running
+
+    asyncio.run(run())
+
+
+def test_quit_repaints_all_effects_when_compact_confirmation_fits_again() -> None:
+    async def run() -> None:
+        catalog = Catalog()
+        source = "/lab/" + "a" * 140
+        catalog.rows = (Row("job1", "1", "models.import", "running", source),)
+        app = LauncherApp(catalog)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.resize_terminal(79, 23)
+            await pilot.press("ctrl+q", "tab")
+            assert app.focused is app.screen.query_one("#quit-confirm")
+
+            await pilot.resize_terminal(40, 12)
+            assert "Resize to quit safely" in check_bar(app)
+            assert not app.screen.query_one("#quit-confirm").display
+            await pilot.resize_terminal(79, 23)
+            await pilot.pause()
+
+            text = check_bar(app)
+            assert "Quit will not cancel work" in text
+            assert source in text.replace("\n", "")
+            assert "job1" in text
+            assert "Store: store" in text
+            assert "Running services are not stopped." in text
+            assert app.focused is app.screen.query_one("#quit-back")
+            assert app.screen.query_one("#quit-confirm").display
 
     asyncio.run(run())
 

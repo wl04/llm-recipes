@@ -651,7 +651,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await wait_until(pilot, lambda: "job-814" in rendered(profiles), "detached job")
             job_svg = capture("X12", profiles)
             pending = check_bar(profiles, snapshot=job_svg)
-            assert "The import will keep running" in pending
+            assert "Quit will not cancel work" in pending
             assert f"Reopen Jobs in {catalog.store} to check progress." in pending
             panel = profiles.screen.query_one("#quit-effects").region
             job_x, job_y = caption_cell(job_svg, "job-814", panel)
@@ -756,8 +756,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             facts = " ".join(combined.split())
             assert "Desk · Unsaved profile settings" in facts
             assert "The saved profile stays unchanged." in combined
-            assert "Work will continue" in combined
-            assert "Import /lab/Atlas Desk.gguf · job-814" in facts
+            assert "Quit will not cancel work" in combined
+            assert "Import /lab/Atlas Desk.gguf · job-814 · running" in facts
             assert "Stay to review the edits. Quitting will not cancel the job." in combined
             assert "Quit and discard" in combined
             assert profiles.focused is profiles.screen.query_one("#quit-back")
@@ -769,6 +769,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 ink = profiles.screen.get_style_at(*warning).color
                 assert ink
                 assert ink.get_truecolor().hex == reference_palette(mode)["warn"]
+            if size[0] >= 120:
+                assert caption_cell(combined_svg, "running", work)[1] == work.y + 3
             guidance = visible_evidence(combined_svg, work).replace(" ", "")
             assert f"ReopenJobsin{catalog.store}forprogress." in guidance
             if size[0] == 80:

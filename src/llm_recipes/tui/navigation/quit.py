@@ -18,6 +18,11 @@ from llm_recipes.tui.navigation.registry import Action, Context
 from llm_recipes.tui.observations.reads import Reads
 
 
+def operation_label(operation: str, target: str) -> str:
+    action = {"runtimes.build": "Build", IMPORT: "Import"}.get(operation, operation)
+    return plain(f"{action} {target}")
+
+
 @dataclass(frozen=True, slots=True)
 class PendingJob:
     key: str
@@ -30,6 +35,10 @@ class PendingJob:
         if self.operation == IMPORT and self.target:
             return f"Import {plain(self.target)}"
         return plain(self.operation)
+
+    @property
+    def identity_line(self) -> str:
+        return plain(f"{self.label} · {self.key} · {self.state}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,8 +60,8 @@ class Effects:
             lines = ["Detached jobs may continue. Check Jobs after reopening."]
         elif self.jobs:
             job = self.jobs[0]
-            lines = ["Detached jobs continue" if self.running else "Quit does not cancel work."]
-            lines.append(plain(f"{job.label} · {job.key} · {job.state}"))
+            lines = ["Quit will not cancel work"]
+            lines.append(job.identity_line)
             if len(self.jobs) > 1:
                 lines.append(f"And {len(self.jobs) - 1} other unfinished jobs.")
             lines.append(plain(f"Store: {store}"))
@@ -96,6 +105,12 @@ def unfinished(snapshot: Snapshot | Problem, store: str) -> tuple[PendingJob, ..
     )
 
 
+@dataclass(frozen=True, slots=True)
+class QuitBlocker:
+    operation: str
+    guidance: str
+
+
 class QuitDialog(Dialog):
     AUTO_FOCUS = "ActionButton"
 
@@ -108,7 +123,7 @@ class QuitDialog(Dialog):
         store: str = "",
         workspace: Workspace | None = None,
         jobs: Callable[[], Snapshot] | None = None,
-        blocker: Callable[[], str] | None = None,
+        blocker: Callable[[], QuitBlocker | None] | None = None,
     ) -> None:
         super().__init__("quit", screen_id="compact-quit" if compact else "quit")
         self.compact = compact
@@ -118,6 +133,9 @@ class QuitDialog(Dialog):
         self.workspace = workspace
         self.jobs = jobs
         self.blocker = blocker
+        self.refusal: QuitBlocker | None = None
+        self.prompt = Static("Close the launcher?", classes="title")
+        self.body.add_class("quit-description")
         self.effects: Effects | None = None
         self.notice = ""
         self.description = ""
@@ -129,7 +147,7 @@ class QuitDialog(Dialog):
 
     def compose(self) -> ComposeResult:
         with self.panel:
-            yield Static("Close the launcher?", classes="title")
+            yield self.prompt
             yield self.body
             yield self.heading
             with self.cards:
@@ -141,6 +159,10 @@ class QuitDialog(Dialog):
         self.review()
 
     def review(self, *, confirm: bool = False) -> None:
+        # Restoring a covered refusal is not a new request to quit.
+        if self.refusal:
+            self.present_bar()
+            return
         previous, self.effects = self.effects, None
         size = self.app.size
         self.set_focus(self.bar.buttons[0], scroll_visible=False)
@@ -160,7 +182,14 @@ class QuitDialog(Dialog):
             jobs = unfinished(snapshot, self.store) if snapshot else None
             self.effects = Effects(self.edits(), jobs)
             self.description = self.effects.describe(self.store)
-            if jobs and self.effects.edits:
+            if undersized(self.app.size):
+                if self.effects.edits:
+                    self.notice = "Back keeps your edits."
+                elif jobs:
+                    self.notice = "Check Jobs after reopening."
+                else:
+                    self.notice = "Back returns to the resize guard."
+            elif jobs and self.effects.edits:
                 noun = "the job" if len(jobs) == 1 else "the jobs"
                 self.notice = f"Stay to review the edits. Quitting will not cancel {noun}."
             elif jobs:
@@ -182,10 +211,12 @@ class QuitDialog(Dialog):
         else:
             apply(None)
 
-    def refuse(self, reason: str) -> None:
+    def refuse(self, reason: QuitBlocker) -> None:
         self.effects = None
-        self.description = reason
-        self.notice = "Using this session"
+        self.refusal = reason
+        self.prompt.update("Quit unavailable")
+        self.description = f"{reason.operation}\n{reason.guidance}"
+        self.notice = "Go Back, then request Quit again."
         self.present_bar()
 
     def fits(self) -> bool:
@@ -228,6 +259,8 @@ class QuitDialog(Dialog):
                 text.append(line)
             return text
 
+        if self.refusal:
+            return section(self.refusal.operation, self.refusal.guidance, warning=True), None
         if effects is None:
             return section(title, self.description), None
         edits = effects.edit_lines()
@@ -249,29 +282,28 @@ class QuitDialog(Dialog):
         if len(effects.jobs) > 1:
             label += f"  ·  +{len(effects.jobs) - 1} other unfinished"
         if effects.edits:
-            heading = "Work will continue" if effects.running else "Quit will not cancel work"
+            job_line = job.identity_line if effects.running else f"{label}  ·  {key}"
             progress = f"Reopen Jobs in {store} for progress."
             return (
                 section(edits[0], *edits[1:], warning=True),
-                section(heading, f"{label}  ·  {key}", progress),
+                section("Quit will not cancel work", job_line, progress),
             )
 
         heading = "Quit will not cancel work"
-        if effects.running:
-            heading = (
-                "The import will keep running" if job.operation == IMPORT else "Work will continue"
-            )
         muted = self.app.get_theme_variable_defaults()["launcher-muted"]
         identity = Text.assemble((f"{'Job':<14}", muted), f"{key}  ·  {store}")
         operation = Text.assemble((f"{'Operation':<14}", muted), label)
         return section(heading, identity, operation, *edits), None
 
-    def present_frame(self, fits: bool, notice: str) -> None:
+    def present_frame(self, fits: bool, fallback: str) -> None:
         effects = self.effects
         state = effects.state if effects else self.notice
-        self.heading.show_target("Quit launcher?", state)
+        if self.refusal:
+            self.heading.show_target("Quit unavailable", "Back only")
+        else:
+            self.heading.show_target("Quit launcher?", state)
         self.set_class(bool(effects and effects.edits), "-unsaved")
-        primary, work = self.sections() if fits else (Text(notice), None)
+        primary, work = self.sections() if fits else (Text(fallback), None)
         width = self.app.size.width
         margin = frame_margin(width)
         wide = work is not None and width >= 120
@@ -287,13 +319,20 @@ class QuitDialog(Dialog):
     def present_bar(self) -> None:
         fits = self.fits()
         notice = self.notice if fits else "Resize to quit safely"
+        fallback = notice
+        if not fits and self.refusal:
+            # Only a Back-only refusal may abbreviate a target, never a confirmation.
+            operation = Text(self.refusal.operation)
+            operation.truncate(38, overflow="ellipsis")
+            fallback = f"{operation.plain}\n{self.refusal.guidance}"
+            notice = "Resize for full details."
         framed = not undersized(self.app.size)
         self.set_class(framed, "-framed")
         self.bar.set_class(framed, "-frame")
         if framed:
-            self.present_frame(fits, notice)
+            self.present_frame(fits, fallback)
         else:
-            text = Text(self.description if fits else notice)
+            text = Text(self.description if fits else fallback)
             text.stylize("bold", 0, len(text.plain.split("\n", 1)[0]))
             self.body.update(text)
         effects = self.effects

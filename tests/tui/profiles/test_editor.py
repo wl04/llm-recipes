@@ -143,7 +143,9 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
                 text = check_bar(app)
                 assert "Unsaved profile settings" in text
                 assert "This new profile will not be saved." in text
-                assert ("Detached jobs continue" if compact else "Work will continue") in text
+                assert "Quit will not cancel work" in text
+                assert "running" in text
+                assert "Detached jobs continue" not in text
                 assert "Import" in text
                 assert "/lab/models" in text
                 assert "Desk.gguf" in text, text
@@ -153,6 +155,8 @@ def test_quit_warns_about_profile_edits_and_restores_the_field_on_back(
                 assert app.focused is app.screen.query_one("#quit-back")
                 name = "X10Q" if compact else "X13"
                 app.save_screenshot(f"{name}.svg", path=str(tmp_path))
+                if compact:
+                    assert "Back keeps your edits." in text
                 await pilot.press("escape")
                 if compact:
                     await pilot.resize_terminal(*size)
@@ -342,6 +346,8 @@ def test_quit_blocks_exit_when_resize_covers_a_pending_profile_save(
                 await pilot.press("ctrl+q")
 
                 assert "profile save" in rendered(app)
+                assert profile.draft.name in rendered(app)
+                assert "Quit unavailable" in rendered(app)
                 assert "stays unchanged" not in rendered(app)
                 assert not app.screen.query_one("#quit-confirm").display
             finally:
