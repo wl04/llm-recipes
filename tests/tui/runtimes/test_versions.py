@@ -66,6 +66,89 @@ async def versions(
         yield app, pilot
 
 
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("entry", ["keyboard", "pointer"])
+def test_versions_opens_the_selected_family_and_restores_the_origin_on_back(
+    tmp_path: Path, size: tuple[int, int], entry: str
+) -> None:
+    run = External(base=False)
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with asyncio.timeout(15), app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            assert len(workspace(backend).releases()) >= 2
+            await pilot.press("down")
+            family = app.table.selected
+            assert family is not None
+            assert family.label == "strata"
+            (release,) = workspace(backend).releases(family.key)
+            origin = app.table if entry == "keyboard" else app.query_one("#shell-versions")
+            if entry == "pointer":
+                assert await pilot.click(origin)
+            else:
+                await pilot.press("v")
+
+            assert isinstance(app.screen, ReleasePicker)
+            picker = app.screen
+            await wait_until(pilot, lambda: "1 match" in rendered(app), "scoped releases")
+            assert f"Strata  {release.runtime.release}" in rendered(app)
+            assert "Radiance" not in rendered(app)
+            assert "TabbyAPI" not in rendered(app)
+            await pilot.press("enter")
+            await wait_until(pilot, lambda: "Approve build" in rendered(app), "exact review")
+            assert isinstance(app.screen, ReviewScreen)
+            assert app.screen.submission is not None
+            assert app.screen.submission.review.target == release.id
+            assert app.focused is app.screen.query_one("#review-back")
+            assert not backend.jobs.recent()
+            assert not run.effects
+
+            await pilot.press("escape")
+            assert app.screen is picker
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: not app.table.loading, "origin inventory refresh")
+            assert app.tabs.active == Workspace.RUNTIMES
+            assert app.table.selected is not None
+            assert app.table.selected.key == family.key
+            assert app.focused is origin
+
+    asyncio.run(exercise())
+
+
+def test_versions_stays_in_runtimes_when_the_filter_leaves_no_family(tmp_path: Path) -> None:
+    run = External()
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await pilot.press("slash", "z", "enter")
+            await wait_until(
+                pilot,
+                lambda: app.context.owner == "shell" and app.table.selected is None,
+                "no matching families",
+            )
+
+            await pilot.press("v")
+
+            assert len(app.screen_stack) == 1
+            assert app.tabs.active == Workspace.RUNTIMES
+            assert "Versions" not in check_bar(app)
+            assert not backend.jobs.recent()
+            assert not run.effects
+
+    asyncio.run(exercise())
+
+
 def runtime_without_models(tmp_path: Path, run: External) -> Launcher:
     backend = launcher(
         None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run
@@ -879,9 +962,14 @@ def test_build_reviews_exact_bundle_without_models(
     backend = runtime_without_models(tmp_path, run)
     release = release_row(workspace(backend))
     theme = "textual-light" if pointer else "textual-dark"
+    app = ui(backend)
+    app.theme = theme
 
     async def run_ui() -> None:
-        async with versions(backend, size, theme) as (app, pilot):
+        async with asyncio.timeout(15), app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            assert "Advanced runtime actions…" not in check_bar(app)
+            assert await click_action(pilot, "#shell-runtime_advanced")
             check_bar(app)
             await pilot.press("i", "b", "g", "y")
             assert app.screen.id == "versions"

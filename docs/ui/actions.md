@@ -258,12 +258,13 @@
 | shell.remove | Remove profile… | shell | selection | delete | secondary | remove | origin | Refresh inventory |
 | shell.rename | Rename… | shell | selection | ctrl+u | secondary | rename | origin | Refresh inventory |
 | shell.results | Results… | shell | collection | ctrl+t | secondary | results | origin | Refresh inventory |
+| shell.runtime_advanced | Advanced runtime actions… | shell | selection | — | overflow | versions | origin | Refresh inventory |
 | shell.runtimes | Runtimes | shell | workspace | — | tab | runtimes | retain selection | Choose tab |
 | shell.start | Review start | shell | selection | g | primary | review | origin | Refresh inventory |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
 | shell.variants | Variants | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
 | shell.verify | Verify inference… | shell | selection | h | secondary | review | origin | Refresh inventory |
-| shell.versions | Versions | shell | selection | v | secondary | versions | origin | Refresh inventory |
+| shell.versions | Versions | shell | selection | v | secondary | picker | origin | Refresh inventory |
 | storage.back | Back | storage | storage recovery | ctrl+b | back | back | stay | Inspect storage again |
 | storage.cancel | Cancel | storage | setup or recovery | escape | back | cancel | exit | Reopen launcher |
 | storage.continue | Continue to Profiles | storage | storage recovery | ctrl+n | primary | profiles | enter launcher | Inspect storage again |

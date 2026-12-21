@@ -65,8 +65,10 @@ def test_navigation_limits_workspace_actions_to_matching_resource_context() -> N
     validate()
     routes = edges()
 
-    assert ("runtimes", "shell.versions", "versions") in routes
-    assert ("profiles", "shell.versions", "versions") not in routes
+    assert ("runtimes", "shell.versions", "picker") in routes
+    assert ("profiles", "shell.versions", "picker") not in routes
+    assert ("runtimes", "shell.runtime_advanced", "versions") in routes
+    assert ("profiles", "shell.runtime_advanced", "versions") not in routes
     assert ("profiles", "shell.install", "bundle") in routes
     assert ("versions", "versions.verify", "review") in routes
     assert ("job", "job.back", "review") in routes

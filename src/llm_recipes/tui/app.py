@@ -975,7 +975,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 picker = build_picker(self.reads, commands, runtimes, snapshot, family=family)
                 self.push_screen(picker, lambda _: self.restore(origin, None))
             return
-        dialog: Dialog | None
+        dialog: Dialog | ReleasePicker | None
         if item.destination == "diagnostics":
             dialog = Diagnostics(self.reads, self.observations, table)
         elif (
@@ -1045,7 +1045,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         else:
             text = details(table.selected) if item.requires_row and table.selected else ""
             dialog = Dialog(item.destination, text=text)
-        self.push_screen(dialog, lambda result: self.restore(origin, result))
+        if isinstance(dialog, ReleasePicker):
+            self.push_screen(dialog, lambda _: self.restore(origin, None))
+        else:
+            self.push_screen(dialog, lambda result: self.restore(origin, result))
 
     def restore(self, origin: Origin, result: Result | None) -> None:
         table = self.table

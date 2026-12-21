@@ -93,7 +93,7 @@ Check the pinned base, required transfers and build mode in the review. Copy the
 
 For a registered release, `runtimes compare RELEASE` shows the hypothetical effect of switching profiles, without saving changes.
 
-If comparison requires foreground Docker access, the CLI returns `interactive-required` without prompting. In **Versions**, use **Authenticate and inspect** (`a`) to retry only the selected comparison. Authentication does not approve any work.
+If comparison requires foreground Docker access, the CLI returns `interactive-required` without prompting. In **Runtimes → More → Advanced runtime actions…**, use **Authenticate and inspect** (`a`) to retry only the selected comparison. Authentication does not approve any work.
 
 `runtimes provision RELEASE [--strategy automatic|build|prebuilt]` reviews an image independently of models. Automatic can reuse a verified local installation or plan a local build. Prebuilt is blocked, not a fallback to Build. Add `--verify PROFILE` once for each temporary verification target. To verify an existing image without rebuilding, use `runtimes verify RELEASE --installation ID --profile PROFILE` and repeat `--profile` as needed. The release, profile revisions and installation must match. These commands do not change a profile's pin.
 
