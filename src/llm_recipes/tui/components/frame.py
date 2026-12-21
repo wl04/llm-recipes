@@ -2,13 +2,22 @@
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Size
-from textual.widgets import Static
+from textual.widget import Widget
+from textual.widgets import Input, Static, TabPane
 
 from llm_recipes.application.contracts import Workspace
-from llm_recipes.tui.components.inventory import plain
+from llm_recipes.tui.components.inventory import InventoryTable, plain
 from llm_recipes.tui.navigation.registry import lookup
+
+_INVENTORY_CAPTIONS = {
+    Workspace.PROFILES: "Saved profiles",
+    Workspace.MODELS: "Models",
+    Workspace.RUNTIMES: "Runtime families",
+    Workspace.INSTANCES: "Running",
+    Workspace.JOBS: "Operations",
+}
 
 
 def frame_margin(columns: int) -> int:
@@ -78,3 +87,50 @@ class WorkspaceStrip(Horizontal):
 
     def on_resize(self) -> None:
         self.styles.padding = (0, frame_margin(self.app.size.width))
+
+
+class WorkspaceFrame(TabPane):
+    """Mount the shared root layout without owning selection or commands."""
+
+    def __init__(
+        self,
+        scope: Workspace,
+        table: InventoryTable,
+        field: Input,
+        *,
+        before_table: tuple[Widget, ...] = (),
+        after_table: tuple[Widget, ...] = (),
+    ) -> None:
+        super().__init__(f" {lookup(f'shell.{scope}').label} ", id=scope)
+        self.set_class(
+            scope in (Workspace.MODELS, Workspace.INSTANCES, Workspace.JOBS), "-compact-heading"
+        )
+        self.table = table
+        self.field = field
+        self.before_table = before_table
+        self.after_table = after_table
+        self.heading = ScreenHeading()
+        self.inventory = Vertical(classes="inventory")
+        self.inventory_title = Static(_INVENTORY_CAPTIONS[scope], classes="inventory-title")
+        self.selection_title = Static(classes="selection-title")
+        self.summary = VerticalScroll(classes="summary")
+        self.body = Static()
+        self.field.display = False
+        self.table.show_header = False
+
+    def compose(self) -> ComposeResult:
+        yield self.heading
+        with self.inventory:
+            yield self.field
+            yield self.inventory_title
+            yield from self.before_table
+            yield self.table
+            yield from self.after_table
+        with self.summary:
+            yield self.selection_title
+            yield self.body
+
+    def show_selection(self, label: str, *, selected: bool = False) -> None:
+        self.selection_title.display = bool(label)
+        marker = "Selected  " if selected else ""
+        self.selection_title.update(Text(marker + plain(label), overflow="fold"))

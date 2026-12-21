@@ -145,7 +145,7 @@ def test_workspace_reflows_selected_details_without_losing_focus_on_resize() -> 
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.press("down")
             table = app.table
-            summary = app.summaries[Workspace.PROFILES]
+            summary = app.frames[Workspace.PROFILES].body
             assert summary.region.y >= table.region.bottom
 
             for size in [*BREAKPOINTS, *PRINCIPAL]:
@@ -160,7 +160,7 @@ def test_workspace_reflows_selected_details_without_losing_focus_on_resize() -> 
                 assert table.selected == catalog.rows[1]
                 screen = check_bar(app)
                 assert "Beta" in screen
-                assert "exact" in screen
+                assert "9999999 / 10000000" in screen
                 assert table.max_scroll_x == 0
 
     asyncio.run(run())
@@ -173,9 +173,8 @@ def test_summary_preserves_same_target_scroll_and_resets_for_new_selection(
 ) -> None:
     async def run() -> None:
         catalog = Catalog()
-        facts = tuple((f"Fact {index}", "extra") for index in range(40))
         catalog.rows = tuple(
-            Row(key, "1", label, "Blocked", f"{label} next action", facts)
+            Row(key, "1", label, "Blocked", f"{label} next action. " + "Review prerequisite. " * 80)
             for key, label in (("a", "Atlas"), ("b", "Beta"))
         )
         app = LauncherApp(catalog)
@@ -224,7 +223,19 @@ def test_tabs_render_all_inventories_without_horizontal_scroll_at_supported_size
                 assert "[red]" in screen
                 assert "Beta" in screen
                 await pilot.press("tab", "down")
-                assert "9999999 / 10000000" in rendered(app)
+                assert app.table.selected == catalog.rows[1]
+                await pilot.press("/", "b", "e", "t", "a", "enter")
+                assert app.table.filter_text == "beta"
+                assert app.table.selected == catalog.rows[1]
+                await pilot.press("r")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                assert app.table.selected == catalog.rows[1]
+                assert await click_action(pilot, "#shell-details")
+                assert app.screen.id == "details"
+                assert "exact" in check_bar(app)
+                await pilot.press("escape")
+                assert app.table.selected == catalog.rows[1]
 
     asyncio.run(run())
 
@@ -286,6 +297,8 @@ def test_filter_restores_exact_selection_after_clearing_an_empty_match(
 
             assert app.table.selected == catalog.rows[1]
             assert app.focused is app.table
+            await pilot.press("enter")
+            assert app.screen.id == "details"
             assert "exact" in rendered(app)
 
     asyncio.run(run())
@@ -315,7 +328,7 @@ def test_profiles_reflow_selected_facts_after_narrowing_the_workspace() -> None:
             await pilot.resize_terminal(80, 24)
 
             assert "loopback" in rendered(app)
-            assert app.summary_panes[Workspace.PROFILES].max_scroll_y == 0
+            assert app.frames[Workspace.PROFILES].summary.max_scroll_y == 0
 
     asyncio.run(exercise())
 

@@ -11,15 +11,146 @@ from textual.widgets import OptionList, Tabs
 
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.bootstrap import launcher
+from llm_recipes.domain.contracts import Reason
 from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External, Hardware
-from tests.tui.navigation import focus_control
+from tests.tui.navigation import focus_control, select_workspace
 from tests.tui.profiles.test_editor import ui
 from tests.tui.reviews.test_proposal_c import caption_cell, reference_palette, visible_evidence
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, Catalog, check_bar, rendered
 from tests.tui.waits import wait_until
 
 pytestmark = pytest.mark.layout
+
+
+@pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
+def test_workspaces_share_visible_headings_and_panel_captions_when_populated(
+    size: tuple[int, int],
+) -> None:
+    catalog = Catalog()
+    catalog.rows = (Row("desk", "1", "Desk", "Ready", "Fixture summary"),)
+    app = LauncherApp(catalog)
+    captions = {
+        Workspace.MODELS: ("Models", "Models"),
+        Workspace.PROFILES: ("Library", "Saved profiles"),
+        Workspace.RUNTIMES: ("Runtimes", "Runtime families"),
+        Workspace.INSTANCES: ("Instances", "Running"),
+        Workspace.JOBS: ("Jobs", "Operations"),
+    }
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            for scope, (title, inventory_caption) in captions.items():
+                assert await pilot.click(app.tabs.get_tab(scope))
+                assert app.tabs.active == scope
+                await wait_until(pilot, lambda: not app.table.loading, f"{scope} inventory")
+
+                pane = app.tabs.get_pane(scope)
+                inventory = pane.query_one(".inventory").region
+                selection = pane.query_one(".summary").region
+                above_panels = Region(
+                    pane.region.x, pane.region.y, pane.region.width, inventory.y - pane.region.y
+                )
+                snapshot = app.export_screenshot()
+                caption_cell(snapshot, title, above_panels)
+                caption_cell(snapshot, inventory_caption, inventory)
+                caption_cell(snapshot, "Desk", selection)
+                assert max(inventory.bottom, selection.bottom) <= app.bar.region.y
+                check_bar(app, snapshot=snapshot)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("facts", "variant", "consumer"),
+    [
+        ((("variants", 1), ("Variant 1", "Q6_K"), ("profiles", 2)), "Q6_K", "2 profiles"),
+        ((), "Unknown", "Unknown"),
+    ],
+)
+def test_models_distinguishes_recorded_variant_and_consumer_facts_from_unknowns(
+    facts: tuple[tuple[str, str | int], ...], variant: str, consumer: str
+) -> None:
+    catalog = Catalog()
+    catalog.rows = (Row("a", "1", "Desk", "Registered", details=facts),)
+    app = LauncherApp(catalog)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, Workspace.MODELS)
+
+            svg = app.export_screenshot()
+            pane = app.frames[Workspace.MODELS].summary.region
+            for label, value in (("Variant", variant), ("Used by", consumer)):
+                row = caption_cell(svg, label, pane)[1]
+                area = Region(pane.x, row, pane.width, 1)
+                caption_cell(svg, value, area)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_recent_jobs_distinguishes_the_target_from_recorded_step_progress(
+    size: tuple[int, int],
+) -> None:
+    catalog = Catalog()
+    catalog.rows = (
+        Row("job-17", "1", "Copy", "Running", "Atlas Desk", (("steps", 6), ("completed", 4))),
+    )
+    app = LauncherApp(catalog)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.JOBS)
+
+            svg = app.export_screenshot()
+            pane = app.frames[Workspace.JOBS].summary.region
+            caption_cell(svg, "job-17", pane)
+            for field, value in (("Target", "Atlas Desk"), ("Progress", "4 of 6 steps")):
+                assert caption_cell(svg, field, pane)[1] == caption_cell(svg, value, pane)[1]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("scope", [Workspace.PROFILES, Workspace.MODELS])
+def test_workspace_requires_explicit_selection_when_a_failed_read_recovers_with_a_replacement(
+    scope: Workspace,
+) -> None:
+    class InterruptedCatalog(Catalog):
+        unavailable = False
+
+        def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+            if self.unavailable:
+                return Snapshot(scope, "", "", 5, problem=Reason.UNAVAILABLE, fresh=False)
+            return super().observe(scope, subject)
+
+    catalog = InterruptedCatalog()
+    catalog.rows = (Row("a", "1", "Desk", "Ready"),)
+    app = LauncherApp(catalog)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, scope)
+            catalog.unavailable = True
+
+            await pilot.press("r")
+            await wait_until(pilot, lambda: "Refresh failed" in rendered(app), "failed read")
+
+            assert "Last known · Desk" in rendered(app)
+            assert app.table.selected is None
+            await pilot.press("enter")
+            assert len(app.screen_stack) == 1
+
+            catalog.unavailable = False
+            catalog.rows = (Row("b", "1", "Desk", "Ready"),)
+            await pilot.press("r")
+            await wait_until(pilot, lambda: "Selection lost" in rendered(app), "replaced row")
+
+            assert app.table.selected is None
+            await pilot.press("down")
+            assert app.table.selected == catalog.rows[0]
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)

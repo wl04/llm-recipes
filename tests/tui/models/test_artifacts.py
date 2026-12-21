@@ -29,6 +29,42 @@ def _registered_variants(backend: Launcher, root: Path) -> Snapshot:
     return backend.observe(Workspace.MODELS)
 
 
+@pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
+def test_models_reports_registered_variants_without_claiming_file_verification(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, models, _ = setup_models(tmp_path)
+    ui = LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        profiles=backend.editor(),
+        runtimes=backend.runtimes(),
+    )
+    (row,) = _registered_variants(backend, tmp_path / "local").rows
+    jobs_before = backend.jobs.recent()
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await settle(pilot)
+
+            text = check_bar(ui)
+            assert row.label in text
+            assert "2 variants" in text
+            assert "Completeness unknown" in text
+            assert "0 profiles" in text
+            assert "Variants" in text
+            assert "Import model" in text
+            assert "Details" in text
+            target = ui.table.target
+            assert target is not None
+            assert target.key == row.key
+            assert not models.catalog.list(Kind.PROFILE)
+            assert backend.jobs.recent() == jobs_before
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_rename_updates_selected_model_without_available_source(
     tmp_path: Path, size: tuple[int, int]

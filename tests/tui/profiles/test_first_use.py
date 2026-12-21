@@ -61,7 +61,7 @@ def test_first_use_lists_each_gpu_with_its_own_vram_after_resize(tmp_path: Path)
             assert "Storage" in text
 
             await pilot.resize_terminal(80, 24)
-            pane = app.summary_panes[Workspace.PROFILES]
+            pane = app.frames[Workspace.PROFILES].summary
             assert "8 GPUs" in rendered(app)
             assert "0000:01:00.0" in rendered(app)
             await pilot.press("tab")
