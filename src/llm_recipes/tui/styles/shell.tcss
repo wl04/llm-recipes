@@ -4,13 +4,26 @@ Tabs { height: 1; background: $launcher-bar; }
 Tab { color: $launcher-muted; }
 Tab.-active { background: $launcher-selected; color: $accent; text-style: bold; }
 Tabs:focus-within Tab.-active { background: $primary; color: $launcher-on-focus; }
-TabPane { padding: 1 2; }
-.inventory, .summary { height: 1fr; background: $panel; }
-.inventory { margin-bottom: 1; }
-.summary { padding: 1 2; }
-Screen.-wide TabPane { layout: horizontal; padding: 2 4; }
-Screen.-wide .inventory { width: 1fr; margin: 0 2 0 0; }
-Screen.-wide .summary { width: 1fr; }
+WorkspaceFrame { padding: 1 2; }
+WorkspaceFrame ScreenHeading { dock: top; height: 3; }
+WorkspaceFrame.-compact-heading ScreenHeading { height: 2; }
+Screen.-wide WorkspaceFrame ScreenHeading { height: 3; }
+TabbedContent.-extra-tall WorkspaceFrame ScreenHeading { height: 4; padding-top: 1; }
+WorkspaceFrame ScreenHeading .target { padding-left: 0; }
+WorkspaceFrame .inventory, WorkspaceFrame .summary { background: $panel; }
+WorkspaceFrame .inventory { height: 7; margin-bottom: 1; }
+WorkspaceFrame .summary { height: 9; padding: 1 2; }
+WorkspaceFrame .summary Static { height: auto; }
+WorkspaceFrame .inventory-title, WorkspaceFrame .selection-title {
+    color: $secondary; text-style: bold;
+}
+WorkspaceFrame .inventory-title { height: 2; padding: 1 2 0 2; }
+WorkspaceFrame .selection-title { margin-bottom: 1; }
+WorkspaceFrame InventoryTable { padding-top: 1; background-tint: transparent; }
+Screen.-wide WorkspaceFrame { layout: horizontal; padding: 1 4; }
+Screen.-wide TabbedContent.-extra-wide WorkspaceFrame { padding: 1 8; }
+Screen.-wide WorkspaceFrame .inventory { width: 1fr; height: 9; margin: 0 3 0 0; }
+Screen.-wide WorkspaceFrame .summary { width: 1fr; }
 InventoryTable { height: 1fr; scrollbar-gutter: stable; background: $panel; }
 InventoryTable > .datatable--header { background: $launcher-bar; text-style: bold; }
 InventoryTable > .datatable--cursor {
@@ -23,33 +36,20 @@ TabbedContent Tabs { padding: 0 2; }
 TabbedContent Tab { padding: 0 1; }
 Screen.-wide TabbedContent Tabs { padding: 0 4; }
 Screen.-wide TabbedContent.-extra-wide Tabs { padding: 0 8; }
-#profiles, #runtimes { padding: 1 2; }
-#profiles ScreenHeading, #runtimes ScreenHeading { dock: top; height: 3; }
-TabbedContent.-extra-tall #profiles ScreenHeading,
-TabbedContent.-extra-tall #runtimes ScreenHeading { height: 4; padding-top: 1; }
-#profiles ScreenHeading .target, #runtimes ScreenHeading .target { padding-left: 0; }
 #profiles .inventory { height: 6; padding-bottom: 1; }
 #profiles .summary { height: 8; }
 #runtimes .inventory { height: 7; padding-bottom: 1; }
 #runtimes .summary { height: 7; }
-#profiles-table, #runtimes-table { padding-top: 1; background: $panel; }
-#profiles-table, #runtimes-table, #first-use { background-tint: transparent; }
+#instances .inventory { height: 5; }
+#instances .summary { height: 11; }
+#first-use { background-tint: transparent; }
 #runtimes-table:dark > .datatable--cursor {
     background: $primary; color: $launcher-on-focus;
 }
-#profile-title, #runtime-title, #selection-title, #runtime-selection-title {
-    height: 2; color: $secondary; text-style: bold;
-}
-#selection-title, #runtime-selection-title { height: auto; margin-bottom: 1; }
-#profile-title, #runtime-title { padding: 1 2 0 2; }
-Screen.-wide #profiles, Screen.-wide #runtimes { padding: 1 4; }
-Screen.-wide TabbedContent.-extra-wide #profiles,
-Screen.-wide TabbedContent.-extra-wide #runtimes { padding: 1 8; }
-Screen.-wide #profiles .inventory { height: 11; margin: 0 3 0 0; }
-Screen.-wide #profiles .summary { height: 11; }
+Screen.-wide #profiles .inventory, Screen.-wide #profiles .summary,
+Screen.-wide #instances .inventory, Screen.-wide #instances .summary { height: 11; }
 Screen.-wide TabbedContent.-extra-wide #profiles .inventory { margin-right: 4; }
-Screen.-wide #runtimes .inventory { height: 9; margin: 0 3 0 0; }
-Screen.-wide #runtimes .summary { height: 9; }
+Screen.-wide #runtimes .inventory, Screen.-wide #runtimes .summary { height: 9; }
 Screen.-wide TabbedContent.-welcome #profiles .inventory { margin: 0 0 1 0; }
 Screen.-wide TabbedContent.-extra-wide.-welcome #profiles .inventory { margin: 0 0 1 0; }
 TabbedContent.-welcome #profiles { layout: vertical; align-horizontal: center; }
@@ -59,22 +59,21 @@ TabbedContent.-welcome #profiles .inventory {
 TabbedContent.-welcome #profiles .summary {
     width: 100%; max-width: 94; height: 4; padding: 0 2; color: $launcher-muted;
 }
-TabbedContent.-welcome #selection-title { margin: 0; }
+TabbedContent.-welcome #profiles .selection-title { margin: 0; }
 Screen.-wide TabbedContent.-welcome #profiles .summary { height: 6; padding: 1 2; }
-Screen.-wide TabbedContent.-welcome #selection-title { margin-bottom: 1; }
+Screen.-wide TabbedContent.-welcome #profiles .selection-title { margin-bottom: 1; }
 Screen.-wide.-short TabbedContent.-welcome #profiles .summary { height: 4; padding: 0 2; }
 Screen TabbedContent.-welcome #profiles .summary.-multi-gpu,
 Screen.-wide.-short TabbedContent.-welcome #profiles .summary.-multi-gpu {
     height: 1fr; padding: 0 2;
 }
-TabbedContent.-welcome #profiles .summary.-multi-gpu #selection-title { dock: top; margin: 0; }
+TabbedContent.-welcome #profiles .summary.-multi-gpu .selection-title { dock: top; margin: 0; }
 #first-use { height: 7; margin-top: 1; border: none; padding: 0; background: $panel; }
 #first-use:focus { border: none; }
 OptionList > .option-list--option-highlighted { text-style: bold; }
 #first-use > .option-list--option { padding: 0; background: $panel; }
 #first-use > .option-list--separator { color: $panel; background: $panel; }
 #job-search { height: 1; margin: 0 1; }
-.summary Static { height: auto; }
 ActionBar { height: 2; dock: bottom; background: $launcher-bar; }
 ActionBar Horizontal { height: 1; }
 .status { height: 1; padding: 0 1; }

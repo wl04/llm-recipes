@@ -95,8 +95,9 @@ def test_workspace_keeps_tabs_and_shortcuts_aligned_when_switching_inventory(
 
 @pytest.mark.layout
 @pytest.mark.parametrize("workspace", list(Workspace))
+@pytest.mark.parametrize("size", PRINCIPAL)
 def test_inventory_keeps_only_the_selected_row_bold_when_focus_moves_to_tabs(
-    workspace: Workspace,
+    workspace: Workspace, size: tuple[int, int]
 ) -> None:
     catalog = Catalog()
     catalog.rows = (
@@ -106,10 +107,13 @@ def test_inventory_keeps_only_the_selected_row_bold_when_focus_moves_to_tabs(
     app = LauncherApp(catalog)
 
     async def exercise() -> None:
-        async with app.run_test(size=(80, 24)) as pilot:
+        async with app.run_test(size=size) as pilot:
             await select_workspace(pilot, app, workspace)
             await pilot.press("down")
             await focus_control(pilot, app.tabs.query_one(Tabs))
+            await pilot.resize_terminal(*(PRINCIPAL[1] if size == PRINCIPAL[0] else PRINCIPAL[0]))
+            assert isinstance(app.focused, Tabs)
+            assert app.table.selected == catalog.rows[1]
             svg = app.export_screenshot()
 
             for selected_text in ("Beta", "Running"):

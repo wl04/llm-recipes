@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 from rich.text import Text
 
-from llm_recipes.application.contracts import Row, Workspace
+from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.tui.components.inventory import InventoryTable, plain
 from llm_recipes.tui.workspaces.instances.identity import identity, launch_summary
 
@@ -63,6 +63,26 @@ def runtime_facts(row: Row, muted: str, *, roomy: bool) -> Text | None:
     return _labeled_facts(lines, muted, roomy=roomy)
 
 
+def model_facts(row: Row, muted: str, *, roomy: bool) -> Text:
+    """Describe recorded model evidence without treating registration as file verification."""
+    facts = dict(row.details)
+    count = facts.get("variants")
+    variant = "Unknown"
+    if count == 1 and (name := facts.get("Variant 1")):
+        variant = plain(name)
+    elif isinstance(count, int) and count > 1:
+        variant = f"{count} variants · choose in Variants"
+    profiles = facts.get("profiles")
+    consumers = "Unknown"
+    if isinstance(profiles, int):
+        consumers = f"{profiles} profile" + ("s" if profiles != 1 else "")
+    return _labeled_facts(
+        (("Variant", variant), ("Files", "Completeness unknown"), ("Used by", consumers)),
+        muted,
+        roomy=roomy,
+    )
+
+
 def _labeled_facts(lines: Sequence[tuple[str, str]], muted: str, *, roomy: bool) -> Text:
     result = Text()
     for label, value in lines:
@@ -73,40 +93,97 @@ def _labeled_facts(lines: Sequence[tuple[str, str]], muted: str, *, roomy: bool)
     return result
 
 
-def summary(table: InventoryTable) -> tuple[Text, str, str]:
+def workspace_state(table: InventoryTable, *, job_mode: str | None = None) -> str:
+    if job_mode:
+        return {
+            "attention": "Needs attention",
+            "history": "History",
+            "lookup": "Receipt lookup",
+        }[job_mode]
+    snapshot = table.snapshot
+    if table.loading:
+        return "Refreshing"
+    if snapshot is None or snapshot.problem:
+        return "Refresh failed" if snapshot else "Unverified"
+    if not snapshot.fresh:
+        return "Unverified"
+    if table.missing and table.selected is None and not table.filter_text:
+        return "Selection lost"
+    if table.filter_text:
+        return "Filtered" if table.visible_rows else "No matches"
+    count = len(snapshot.rows)
+    if table.scope == Workspace.MODELS:
+        return "Local library" if count else "No models"
+    if table.scope == Workspace.JOBS:
+        return "Recent" if count else "No jobs"
+    noun = {
+        Workspace.PROFILES: ("profile", "profiles"),
+        Workspace.RUNTIMES: ("family", "families"),
+        Workspace.INSTANCES: ("instance", "instances"),
+    }[table.scope][count != 1]
+    return f"{count} {noun}" if count else f"No {noun}"
+
+
+def _selected_facts(snapshot: Snapshot, row: Row, muted: str, *, roomy: bool) -> Text:
+    scope = snapshot.scope
+    if scope == Workspace.MODELS:
+        return model_facts(row, muted, roomy=roomy)
+    facts = dict(row.details)
+    if scope == Workspace.PROFILES and "service" in facts:
+        return profile_facts(row, muted, roomy=roomy)
+    if (
+        scope == Workspace.RUNTIMES
+        and (content := runtime_facts(row, muted, roomy=roomy)) is not None
+    ):
+        return content
+    if scope == Workspace.INSTANCES and identity(row):
+        lines = [launch_summary(snapshot, row), plain(row.summary)]
+        for name, key in (("API model ID", "served_id"), ("Daemon", "daemon")):
+            if value := facts.get(key):
+                lines.append(f"{name}: {plain(value)}")
+        if facts.get("leases"):
+            lines.append("Active verification or benchmarking prevents stop.")
+        lines.append(plain(f"Image: {facts.get('image', 'unknown')}"))
+        return Text("\n".join(lines))
+    if scope == Workspace.JOBS and "steps" in facts:
+        target = plain(facts.get("Target", row.summary))
+        completed, steps = facts.get("completed"), facts.get("steps")
+        progress = "Unknown"
+        if isinstance(completed, int) and isinstance(steps, int) and 0 <= completed <= steps:
+            progress = f"{completed} of {steps} steps"
+        return _labeled_facts(
+            (("Store", plain(snapshot.store)), ("Target", target), ("Progress", progress)),
+            muted,
+            roomy=roomy,
+        )
+    return Text(f"{plain(row.state)}\n{plain(row.summary)}")
+
+
+def summary(table: InventoryTable, muted: str, *, roomy: bool) -> tuple[Text, str, str]:
     snapshot = table.snapshot
     row = table.selected
-    body = [table.reason] if table.reason else []
     tone = "normal"
     message = table.reason
+    body = Text(message)
     if snapshot:
-        body.extend(plain(blocker) for blocker in snapshot.blockers)
-        if row and table.scope == Workspace.RUNTIMES:
-            if not body:
-                body.extend((plain(row.label), plain(row.state), plain(row.summary)))
-        elif row:
-            if table.scope == Workspace.INSTANCES and identity(row):
-                body.append(launch_summary(snapshot, row))
-                facts = dict(row.details)
-                body.append(plain(row.summary))
-                if facts.get("leases"):
-                    body.append("Active verification or benchmarking prevents stop.")
-                body.append(plain(f"Image: {facts.get('image', 'unknown')}"))
-            else:
-                body.extend((plain(row.label), plain(row.state), plain(row.summary)))
-            body.extend(
-                f"{plain(key)}: {plain(value)}" for key, value in row.details if key != "settings"
-            )
+        for blocker in snapshot.blockers:
+            if body:
+                body.append("\n")
+            body.append(plain(blocker))
         if snapshot.problem:
             tone = "failed"
         elif snapshot.blockers:
             message, tone = plain(snapshot.blockers[0]), "warning"
         elif not snapshot.fresh:
             message, tone = "Stale inspection. Refresh to check availability.", "warning"
-        elif row and not message:
+        elif row and not table.loading:
+            body = _selected_facts(snapshot, row, muted, roomy=roomy)
+        if row and not message and not snapshot.blockers:
             message = plain(row.state)
             if table.scope == Workspace.PROFILES:
                 message = _PROFILE_HINTS.get(message, message)
+            elif table.scope == Workspace.RUNTIMES and "runtimes.build" in row.actions:
+                message = "Choose an exact release to review a build. No model required."
             tone = {
                 "ready": "success",
                 "running": "active",
@@ -117,9 +194,4 @@ def summary(table: InventoryTable) -> tuple[Text, str, str]:
             message = f"Offline / {message}"
     if table.filter_text:
         message += f" / Filter: {plain(table.filter_text)}"
-    content = Text("\n".join(body))
-    if row and not table.reason and snapshot and not snapshot.blockers:
-        content.stylize("bold", 0, len(body[0]))
-    if row and table.scope != Workspace.RUNTIMES and not table.has_focus and not table.reason:
-        content = Text.assemble(("Selected  ", "bold"), content)
-    return content, message, tone
+    return body, message, tone

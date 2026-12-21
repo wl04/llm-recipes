@@ -116,6 +116,8 @@ def test_refresh_restores_the_same_key_after_a_stale_read_reorders_the_rows() ->
             await pilot.press("r")
 
             assert app.table.selected == catalog.rows[1]
+            await pilot.press("enter")
+            assert app.screen.id == "details"
             assert "exact" in check_bar(app)
 
     asyncio.run(run())
