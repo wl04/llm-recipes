@@ -70,6 +70,7 @@ class Context:
     inline_actions: tuple[str, ...] = ()
     recovery_view: bool = False
     disabled_reasons: tuple[tuple[str, str], ...] = ()
+    empty_profiles: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +113,8 @@ class Action:
         if context:
             if self.id in context.inline_actions and (choice := FIRST_USE_CHOICES.get(self.id)):
                 return choice[0]
+            if self.id == "shell.new" and context.empty_profiles:
+                return FIRST_USE_CHOICES[self.id][0]
             if self.id == "shell.details" and context.inline_actions:
                 return "Choose"
             if self.id == "review.expand" and (
@@ -139,6 +142,8 @@ class Action:
         if self.command == "exit" and current.quit_blocked:
             return False
         if current.recovery_view and self.id in ("shell.details", "shell.filter"):
+            return False
+        if current.empty_profiles and self.id == "shell.details":
             return False
         if self.owner == "storage":
             if self.context == "first run" and "recovery" in current.actions:

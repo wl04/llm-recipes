@@ -26,6 +26,7 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from llm_recipes.application.benchmarking.workspace import Performance
+from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import (
     Instances,
     Job,
@@ -135,6 +136,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.observations = observations
         self.locate: Target | None = None
         self.welcome: Welcome | None = None
+        self.empty_profiles_snapshot: Snapshot | None = None
         self.reads = Reads(self, authenticate)
         self.commands = (
             JobCommands(
@@ -177,6 +179,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             choices.append(Option(Text(f"  {label:<25}{hint}"), id=identifier))
         self.first_use = OptionList(*choices, id="first-use")
         self.first_use.display = False
+        self.profile_inventory = Vertical(classes="inventory")
         self.profile_title = Static("Saved profiles", id="profile-title")
         self.selection_title = Static(id="selection-title")
         self.runtime_title = Static("Runtime families", id="runtime-title")
@@ -201,7 +204,12 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                         yield self.heading
                     elif scope == Workspace.RUNTIMES:
                         yield self.runtime_heading
-                    with Vertical(classes="inventory"):
+                    inventory = (
+                        self.profile_inventory
+                        if scope == Workspace.PROFILES
+                        else Vertical(classes="inventory")
+                    )
+                    with inventory:
                         self.filters[scope].display = False
                         yield self.filters[scope]
                         if scope == Workspace.PROFILES:
@@ -368,6 +376,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             ),
             recovery_view=browser is not None,
             inline_actions=tuple(FIRST_USE_CHOICES) if starting else (),
+            empty_profiles=self.show_empty_profiles(table),
             instance_rows=instances is not None,
             actions=(
                 instances.actions(table)
@@ -464,10 +473,22 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if event.pane.id == self.tabs.active and self.context.owner == "shell":
             self.refresh_inventory()
 
+    def show_empty_profiles(self, table: InventoryTable) -> bool:
+        return (
+            table.scope == Workspace.PROFILES
+            and not table.loading
+            and not table.filter_text
+            and not self.filters[table.scope].display
+            and self.empty_profiles_snapshot is not None
+            and table.snapshot is self.empty_profiles_snapshot
+        )
+
     def focus_inventory(self) -> None:
         table = self.table
         if table.scope == Workspace.PROFILES and self.first_use.display:
             self.set_focus(self.first_use)
+        elif self.show_empty_profiles(table):
+            self.set_focus(self.bar.query_one("#shell-new", ActionButton))
         else:
             self.set_focus(table)
 
@@ -479,39 +500,60 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         screen = self.screen
         selection = Selection.capture(table)
         focus = self.focused
+        refresh_focus: Widget = table
         if not background:
             # Disabling a focused action otherwise transfers Enter to its neighbour.
+            move_from_empty = (
+                isinstance(focus, ActionButton)
+                and focus.item.id == "shell.new"
+                and self.show_empty_profiles(table)
+            )
             if isinstance(focus, ActionButton) and (
                 focus.item.requires_row or focus.item.context == "interactive-required"
             ):
                 self.set_focus(table)
             table.loading = True
             self.present()
+            if move_from_empty:
+                refresh_focus = self.tabs.query_one(Tabs)
+                self.set_focus(refresh_focus)
 
-        def read() -> tuple[Snapshot, Welcome | None]:
+        def read() -> tuple[Snapshot, Welcome | None, bool]:
             snapshot = selection.read(self.observations)
-            welcome = None
             if (
-                self.resources
-                and snapshot.scope == Workspace.PROFILES
-                and snapshot.fresh
-                and not snapshot.rows
-                and not snapshot.problem
+                not self.resources
+                or snapshot.scope != Workspace.PROFILES
+                or not snapshot.fresh
+                or snapshot.rows
+                or snapshot.problem
+                or selection.filter_text
             ):
-                welcome = self.resources.profiles.welcome()
-                if welcome and welcome.store != snapshot.store:
+                return snapshot, None, False
+            if not self.resources.matches_store(snapshot.store):
+                raise Problem(Reason.CHANGED, "Store changed")
+            profiles = self.resources.profiles
+            welcome = profiles.welcome()
+            if welcome:
+                if welcome.store != snapshot.store:
                     raise Problem(Reason.CHANGED, "Store changed")
-            return snapshot, welcome
+                return snapshot, welcome, False
+            catalog = profiles.profiles.catalog
+            has_inputs = bool(catalog.list(Kind.VARIANT) or catalog.list(Kind.RELEASE))
+            if has_inputs and catalog.list(Kind.PROFILE):
+                return selection.read(self.observations), None, False
+            return snapshot, None, has_inputs
 
-        def apply(result: tuple[Snapshot, Welcome | None] | Problem) -> None:
+        def apply(result: tuple[Snapshot, Welcome | None, bool] | Problem) -> None:
             if screen is not self.screen or table is not self.table or undersized(self.size):
                 return
             if selection != Selection.capture(table):
                 self.refresh_inventory(background=background)
                 return
-            snapshot, self.welcome = (
-                (selection.failure(result), None) if isinstance(result, Problem) else result
+            focus_before_apply = self.focused
+            snapshot, self.welcome, has_inputs = (
+                (selection.failure(result), None, False) if isinstance(result, Problem) else result
             )
+            self.empty_profiles_snapshot = snapshot if has_inputs else None
             table.observe(snapshot)
             if table.scope == Workspace.PROFILES:
                 show_choices = self.welcome is not None and not table.filter_text
@@ -520,7 +562,6 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 self.profile_title.update(
                     "What would you like to do?" if show_choices else "Saved profiles"
                 )
-                table.display = not show_choices
             if self.locate and not snapshot.problem and snapshot.fresh:
                 target, self.locate = self.locate, None
                 if snapshot.store == target.store:
@@ -534,17 +575,19 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 if (
                     self.first_read
                     or self.focused is None
-                    or (focus is table and not table.display)
+                    or (focus_before_apply is table and not table.display)
                     or (focus is self.first_use and not self.first_use.display)
                 ):
                     self.focus_inventory()
                 elif (
                     isinstance(focus, ActionButton)
-                    and not focus.disabled
-                    and self.focused is table
+                    and self.focused is refresh_focus
                     and not background
                 ):
-                    self.set_focus(focus)
+                    if focus.display and not focus.disabled:
+                        self.set_focus(focus)
+                    elif refresh_focus is not table:
+                        self.focus_inventory()
                 self.first_read = False
 
         self.reads.start(read, apply, manual=manual)
@@ -560,6 +603,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
     def present_profiles(
         self, table: InventoryTable, body: Text, message: str, tone: str
     ) -> tuple[Text, str, str]:
+        empty = self.show_empty_profiles(table)
+        self.profile_inventory.display = not empty
+        table.display = not (self.first_use.display or empty)
+        self.heading.badge.display = not empty
         self.profile_title.display = not self.filters[table.scope].display
         snapshot = table.snapshot
         row = table.selected
@@ -586,6 +633,14 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             pane.styles.max_height = count + 2 + len(self.welcome.blockers) if count > 1 else None
             facts = introductory(self.welcome, wide=self.size.width >= 120)
             return Text(facts), message, tone
+
+        if empty:
+            self.heading.show_target("Library", "")
+            self.selection_title.display = True
+            self.selection_title.update("No saved profiles")
+            if snapshot and not snapshot.blockers:
+                message = "Offline" if snapshot.offline else ""
+            return Text("Create a profile from a model or start with a runtime."), message, tone
 
         count = len(snapshot.rows) if snapshot else 0
         state = f"{count} profile" + ("s" if count != 1 else "")
@@ -719,6 +774,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         field = self.filters[table.scope]
         if apply:
             table.filter_text = field.value
+        if table.scope == Workspace.PROFILES and self.empty_profiles_snapshot is not None:
+            table.loading = True
         field.display = False
         self.tabs.query_one(Tabs).disabled = False
         table.disabled = False

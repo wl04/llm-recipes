@@ -260,23 +260,34 @@ def test_first_use_hides_setup_choices_when_assets_exist_without_profiles(tmp_pa
 
             assert len(app.screen_stack) == 1
             screen = check_bar(app)
-            assert "No profiles" in screen
+            assert "No saved profiles" in screen
             assert "Build a runtime" not in screen
             assert "Import a model" not in screen
-            assert "New profile" in screen
+            assert "Create a profile" in screen
 
     asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("release_first", [True, False])
 def test_new_profile_selects_resources_in_either_order_and_saves_without_execution(
-    tmp_path: Path, release_first: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_first: bool
 ) -> None:
     run = External()
     backend, original = selected(tmp_path, run)
     backend.profiles().remove(original.id, original.revision)
     jobs = backend.jobs.recent()
     app = ui(backend)
+    started, release = Event(), Event()
+    observe = Launcher.observe
+
+    def delay_after_save(launcher: Launcher, scope: Workspace, subject: str = "") -> Snapshot:
+        snapshot = observe(launcher, scope, subject)
+        if scope == Workspace.PROFILES and snapshot.rows:
+            started.set()
+            assert release.wait(timeout=5)
+        return snapshot
+
+    monkeypatch.setattr(Launcher, "observe", delay_after_save)
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
@@ -300,12 +311,18 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             await pilot.resize_terminal(80, 24)
             await settle(pilot)
             assert context.value == "2048"
-            assert await pilot.click("#editor-save")
+            try:
+                assert await pilot.click("#editor-save")
+                assert await asyncio.to_thread(started.wait, 2)
+            finally:
+                release.set()
             await settle(pilot)
             (record,) = backend.profiles().catalog.list(Kind.PROFILE)
             await wait_for_profile(pilot, app, record.id, record.revision)
             assert app.table.selected
             assert app.table.selected.label == "A profile"
+            assert not app.screen.query_one("#shell-new").display
+            assert app.focused is app.table
 
             saved = backend.profiles().get(record.id)
             assert saved.draft.model == original.draft.model
