@@ -7,6 +7,7 @@ from textual.widgets import RichLog, Static
 from llm_recipes.application.contracts import Instances, Observations
 from llm_recipes.domain.contracts import Problem
 from llm_recipes.tui.components.inventory import plain
+from llm_recipes.tui.navigation.controls import ControlsOrigin
 from llm_recipes.tui.navigation.registry import Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads
@@ -44,6 +45,11 @@ class Logs(Inspection[tuple[str, str]]):
         )
         self.paused = False
         self.heading = ""
+        self.container = launch.key.container
+
+    @property
+    def controls_origin(self) -> ControlsOrigin:
+        return ControlsOrigin(f"Logs · {self.container}", self.message, "Log tasks")
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):

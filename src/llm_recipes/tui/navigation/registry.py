@@ -25,7 +25,7 @@ FORMS = (
     "manage",
 )
 INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *FORMS)
-DECISIONS = ("cancel", "reconcile")
+DECISIONS = ("cancel", "reconcile", "discard")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
 DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
 VIEWS = ("storage", *ROOTS, *DIALOGS, "guard")
@@ -221,7 +221,9 @@ def _back(dialog: str) -> Action:
     return Action(
         f"{dialog}.back",
         dialog,
-        "Keep running" if dialog == "cancel" else "Back",
+        {"cancel": "Keep running", "discard": "Keep editing", "help": "Close help"}.get(
+            dialog, "Back"
+        ),
         "escape",
         Placement.BACK,
         "dialog",
@@ -447,7 +449,6 @@ WORKSPACE_ACTIONS = (
     _entry("rename", "Rename…", "ctrl+u", "rename", Workspace.MODELS, row=True),
     _form("rename", "confirm", "Rename", "ctrl+s", primary=True),
     _form("editor", "save", "Save", "ctrl+s", primary=True),
-    _form("editor", "discard", "Discard edits", "", primary=True),
     _form("editor", "model", "Model…", "f2", "picker"),
     _form("editor", "release", "Runtime…", "f3", "picker"),
     _form("editor", "device", "Device…", "f4", "picker"),
@@ -804,6 +805,17 @@ ACTIONS = (
         recovery="Inspect job",
     ),
     Action(
+        "discard.confirm",
+        "discard",
+        "Discard edits",
+        "",
+        Placement.PRIMARY,
+        "dialog",
+        command="discard",
+        returns="origin",
+        recovery="Open Profiles",
+    ),
+    Action(
         "reconcile.confirm",
         "reconcile",
         "Reconcile",
@@ -859,6 +871,8 @@ def lookup(identifier: str) -> Action:
 
 type Edge = tuple[str, str, str]
 
+_CONDITIONAL_ROUTES = (("editor", "editor.back", "discard"),)
+
 
 def _sources(item: Action) -> tuple[str, ...]:
     if item.scopes:
@@ -883,6 +897,12 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
         for source in _sources(item)
     ]
     result = set(routes)
+    if any(item.id == "discard.confirm" for item in actions):
+        result.update(_CONDITIONAL_ROUTES)
+        result.add(("discard", "discard.back", "editor"))
+        result.update(
+            ("discard", "discard.confirm", source) for source, _, view in routes if view == "editor"
+        )
     resumed = {item.id for item in actions if item.returns == "resume draft"}
     for item in actions:
         if item.command and item.returns == "origin":
@@ -928,7 +948,7 @@ def _destination(item: Action) -> Action:
         "editor": ("help", "quit"),
         "import_gguf": ("help", "quit"),
         "filter": ("help",),
-        "job": ("help", "quit", *DECISIONS),
+        "job": ("help", "quit", "cancel", "reconcile"),
         "review": ("help", "job", "cancel"),
     }
     if item.destination not in allowed.get(owner, ()) or item.placement == Placement.BACK:
@@ -1031,6 +1051,11 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
             for item in actions
             if item.destination and reachable.intersection(_sources(item))
         }
+        destinations.update(
+            target
+            for source, key, target in _CONDITIONAL_ROUTES
+            if source in reachable and key in ids
+        )
         if destinations <= reachable:
             break
         reachable.update(destinations)

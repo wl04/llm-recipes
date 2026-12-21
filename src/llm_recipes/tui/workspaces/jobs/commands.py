@@ -57,6 +57,7 @@ class JobCommands:
     session_job: Job | None = None
     session_failure: tuple[Job, Problem] | None = None
     recovery: Recovery | None = None
+    observations: Observations | None = None
 
     @property
     def running_here(self) -> tuple[str, str] | None:

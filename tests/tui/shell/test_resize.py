@@ -5,6 +5,7 @@ import pytest
 
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.navigation.dialogs import Decision, Result
 from llm_recipes.tui.storage import StorageApp
 from tests.tui.shell.test_shell import Catalog, check_bar, rendered
 
@@ -109,6 +110,43 @@ def test_quit_withholds_confirmation_when_job_exceeds_the_full_frame() -> None:
             assert "Resize to quit safely" in check_bar(app)
             assert not app.screen.query_one("#quit-confirm").display
             assert app.focused is app.screen.query_one("#quit-back")
+
+    asyncio.run(run())
+
+
+def test_decision_keeps_confirmation_inert_until_all_effects_fit() -> None:
+    async def run() -> None:
+        app = LauncherApp(Catalog())
+        effects = "\n".join(f"Effect {index + 1}" for index in range(16))
+        decision = Decision(
+            "cancel", target="Job A", state="Confirm", question="Cancel?", effects=effects, hint=""
+        )
+        outcome: list[Result | None] = []
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(decision, outcome.append)
+            await pilot.pause()
+
+            assert "Resize to see all consequences" in rendered(app)
+            assert app.focused is decision.query_one("#cancel-back")
+            confirm = decision.query_one("#cancel-confirm")
+            assert not confirm.display or confirm.disabled
+            if confirm.display:
+                await pilot.click(confirm)
+            else:
+                await pilot.press("tab")
+            assert app.screen is decision
+            assert not outcome
+
+            await pilot.resize_terminal(120, 30)
+
+            assert "Effect 16" in rendered(app)
+            assert confirm.display
+            assert not confirm.disabled
+            assert app.focused is decision.query_one("#cancel-back")
+            assert await pilot.click(confirm)
+            (result,) = outcome
+            assert result is not None
+            assert result.action.id == "cancel.confirm"
 
     asyncio.run(run())
 

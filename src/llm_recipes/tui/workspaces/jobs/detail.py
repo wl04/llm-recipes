@@ -11,14 +11,15 @@ from textual.containers import Vertical, VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Static
 
-from llm_recipes.application.contracts import Job, JobState, Receipt
+from llm_recipes.application.contracts import Job, JobState, Receipt, Workspace
 from llm_recipes.application.jobs import can_run_docker_job_here
 from llm_recipes.application.models.importing import IMPORT
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionButton
-from llm_recipes.tui.components.inventory import Target, plain
+from llm_recipes.tui.components.inventory import Target, plain, runtime_family_label
 from llm_recipes.tui.logs.view import Logs
-from llm_recipes.tui.navigation.dialogs import Decision, More, Result
+from llm_recipes.tui.navigation.controls import ControlsOrigin, ControlsOverlay
+from llm_recipes.tui.navigation.dialogs import Decision, Result
 from llm_recipes.tui.navigation.registry import DECISIONS, Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
@@ -55,23 +56,47 @@ def unrecorded_cancellation(job: Job | Receipt | Problem) -> str:
     return "Job changed. No cancellation requested."
 
 
-def job_decision(item: Action, expected: Job, *, local: bool) -> Decision:
-    warning = (
-        "Request cancellation? Completed effects remain. Wait for confirmed stop."
-        if item.destination == "cancel"
-        else "Check ownership and record confirmed effects? This does not retry work."
+def job_decision(item: Action, expected: Job, *, local: bool, label: str = "") -> Decision:
+    cancel = item.destination == "cancel"
+    build = expected.review.operation == "runtimes.build"
+    question = f"Cancel this {'build' if build else 'Job'}?" if cancel else "Reconcile this Job?"
+    effects = (
+        "Completed effects remain. Wait for confirmed stop."
+        if cancel
+        else "Check ownership and record confirmed effects. This does not retry work."
     )
-    if item.destination == "cancel" and local:
-        warning += " A running Docker command may continue until it returns or times out."
-    text = "\n".join(
-        (
-            warning,
-            plain(f"Job: {expected.id} / Revision: {expected.revision}"),
-            plain(f"{expected.review.operation}: {expected.review.target}"),
-            plain(f"Store: {expected.review.store}"),
-        )
+    if cancel and expected.state == JobState.RUNNING:
+        stages = {
+            step.kind: progress.state
+            for step, progress in zip(expected.review.steps, expected.progress, strict=False)
+        }
+        if build and stages.get("pull-base") == "running":
+            effects += "\nThe current download may finish."
+        else:
+            effects += "\nWork already in progress may finish before cancellation takes effect."
+        if build and stages.get("register-packaged-bundle") == "succeeded":
+            effects += "\nThe package registration remains."
+        if build and "unstarted" in stages.values():
+            effects += "\nCancellation leaves unstarted build steps unstarted."
+    if cancel and local:
+        effects += "\nA running Docker command may continue until it returns or times out."
+    target = plain(f"{expected.review.operation}: {expected.review.target}")
+    return Decision(
+        item.destination,
+        target=label or target,
+        state="Confirm",
+        question=question,
+        effects="\n".join(
+            (
+                effects,
+                target,
+                plain(f"Job: {expected.id} / Revision: {expected.revision}"),
+                f"State: {expected.state.value}",
+                plain(f"Store: {expected.review.store}"),
+            )
+        ),
+        hint="Back leaves the Job unchanged.",
     )
-    return Decision(item.destination, text=text)
 
 
 class JobDetail(Inspection[Job | Receipt]):
@@ -149,6 +174,15 @@ class JobDetail(Inspection[Job | Receipt]):
         self.bar.present(self.context, hint, self.tone if prepare else "normal")
         if prepare and self.focused is None:
             self.set_focus(self.bar.buttons[0], scroll_visible=False)
+
+    @property
+    def controls_origin(self) -> ControlsOrigin:
+        job = self.job
+        target = f"Job {self.target.key}"
+        if job:
+            target = f"{target} · {job.review.target}"
+        state = STATUS[job.state] if job else self.message
+        return ControlsOrigin(target, state, "Job commands")
 
     def inspect_job(self) -> Job | Receipt:
         if self.receipt:
@@ -372,14 +406,42 @@ class JobDetail(Inspection[Job | Receipt]):
             self.app.push_screen(review, lambda _: return_to_inspection(self, focus))
         elif item.destination in DECISIONS:
             self.reads.start(
-                self.inspect_job,
-                lambda latest: self.review_decision(item, job, latest),
+                lambda: self.inspect_decision(job),
+                lambda evidence: self.review_decision(item, job, evidence),
                 manual=True,
             )
         else:
             self.request_command(item.command, job)
 
-    def review_decision(self, item: Action, expected: Job, latest: Job | Receipt | Problem) -> None:
+    def inspect_decision(self, expected: Job) -> tuple[Job | Receipt, str]:
+        latest = self.inspect_job()
+        if latest != expected or expected.review.operation != "runtimes.build":
+            return latest, ""
+        observations = self.commands.observations
+        if not observations:
+            return latest, ""
+        try:
+            inventory = observations.observe(Workspace.RUNTIMES)
+        except Problem:
+            # The label is supplementary; retain the original Job's exact identity.
+            return latest, ""
+        if not inventory.fresh or inventory.problem or inventory.store != expected.review.store:
+            return latest, ""
+        label = next(
+            (
+                f"Build {runtime_family_label(row.label)}  {version}"
+                for row in inventory.rows
+                for release, version in row.releases
+                if release == expected.review.target
+            ),
+            "",
+        )
+        return latest, label
+
+    def review_decision(
+        self, item: Action, expected: Job, evidence: tuple[Job | Receipt, str] | Problem
+    ) -> None:
+        latest, label = (evidence, "") if isinstance(evidence, Problem) else evidence
         if not self.active or self.job != expected:
             return
         if latest != expected:
@@ -393,7 +455,9 @@ class JobDetail(Inspection[Job | Receipt]):
         if item.availability(self.context) is not True:
             return
         self.app.push_screen(
-            job_decision(item, expected, local=self.commands.running_here == self.identity),
+            job_decision(
+                item, expected, local=self.commands.running_here == self.identity, label=label
+            ),
             lambda result: self.confirm(expected, result),
         )
 
@@ -455,11 +519,13 @@ class JobDetail(Inspection[Job | Receipt]):
         if isinstance(screen, JobDetail):
             screen.reload()
         for origin, overlay in pairwise(self.app.screen_stack):
-            if isinstance(origin, JobDetail) and isinstance(overlay, More):
+            if isinstance(origin, JobDetail) and isinstance(overlay, ControlsOverlay):
                 latest = finished if origin.identity == self.identity and finished else origin.job
                 if latest is not None:
                     origin.show_job(latest)
-                overlay.refresh_options(origin.bar.layout_result.overflow, origin.context)
+                overlay.update_origin(
+                    origin.controls_origin, origin.context, origin.bar.layout_result.overflow
+                )
 
     def inspect_action_target(self) -> Job:
         job = self.inspect_job()

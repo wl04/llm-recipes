@@ -31,7 +31,6 @@ async def check_compact_help(app: LauncherApp, pilot: Pilot[None], owner: str) -
     assert app.screen.id == "more"
     choices = rendered(app)
     assert "Help" in choices
-    assert "? / Ctrl+P" in choices
     menu = app.screen.query_one(OptionList)
     index = menu.get_option_index(f"{owner}.help")
     assert await pilot.click(menu, offset=(2, index - int(menu.scroll_y)))

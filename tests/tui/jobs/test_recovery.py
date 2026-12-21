@@ -15,7 +15,7 @@ from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.workspaces.jobs import detail
 from tests.tui.jobs.test_detail import Jobs
 from tests.tui.navigation import select_workspace
-from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 from tests.tui.waits import wait_until
 
 
@@ -465,7 +465,11 @@ def test_resume_shows_external_claim_when_revision_changes_during_more() -> None
     asyncio.run(run())
 
 
-def test_more_enables_quit_and_removes_cancel_when_the_worker_finishes() -> None:
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize(("key", "view"), [("ctrl+o", "more"), ("ctrl+p", "help")])
+def test_controls_refresh_job_actions_when_the_session_worker_finishes(
+    size: tuple[int, int], key: str, view: str
+) -> None:
     jobs = Jobs()
     build = Step("build", "image", access=("docker",))
     jobs.job = replace(jobs.job, review=replace(jobs.job.review, steps=(build,)))
@@ -479,27 +483,41 @@ def test_more_enables_quit_and_removes_cancel_when_the_worker_finishes() -> None
 
     async def exercise() -> None:
         app = LauncherApp(jobs, operations=jobs, run_here=run_here, check_access=lambda job: job)
-        async with app.run_test(size=(80, 24)) as pilot:
+        async with app.run_test(size=size) as pilot:
             try:
                 await select_workspace(pilot, app, Workspace.JOBS)
                 await pilot.press("enter", "k", "x")
                 await wait_until(pilot, lambda: "compiling" in rendered(app), "running progress")
-                await pilot.press("ctrl+o")
+                await pilot.press(key)
                 assert "Cancel job" in rendered(app)
+                assert "Job job1" in rendered(app)
+                menu = app.screen.query_one(OptionList)
+                quit_index = menu.get_option_index("job.quit")
+                if view == "more":
+                    await pilot.press("home", *("down" for _ in range(quit_index)))
+                else:
+                    menu.highlighted = quit_index
+                assert menu.highlighted == quit_index
+                await pilot.press("enter")
+                assert app.screen.id == view
                 assert "Disabled: Wait for the in-session Job" in rendered(app)
 
                 finish.set()
                 await app.workers.wait_for_complete()
                 await pilot.pause()
 
-                assert app.screen.id == "more"
+                assert app.screen.id == view
                 assert "Cancel job" not in rendered(app)
                 assert "Disabled: Wait for the in-session Job" not in rendered(app)
-                menu = app.screen.query_one(OptionList)
-                menu.highlighted = menu.get_option_index("job.quit")
+                assert menu.highlighted == menu.get_option_index("job.quit")
                 await pilot.press("enter")
-                assert app.screen.id == "quit"
-                assert app.screen.query_one("#quit-confirm").display
+                if view == "more":
+                    assert app.screen.id == "quit"
+                    assert app.screen.query_one("#quit-confirm").display
+                else:
+                    assert app.screen.id == "help"
+                    await pilot.press("escape")
+                    assert app.screen.id == "job"
                 assert jobs.commands == [("resume", "job1", 7)]
             finally:
                 finish.set()

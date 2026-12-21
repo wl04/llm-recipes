@@ -206,7 +206,8 @@ def test_editor_defers_typing_until_catalog_establishes_the_draft_baseline(
             await pilot.press("end", "x", "escape")
             await settle(pilot)
             assert editor.name_input.value.endswith("x")
-            assert editor.query_one("#editor-discard").display
+            assert app.screen.id == "discard"
+            assert app.focused is app.screen.query_one("#discard-back")
 
     asyncio.run(exercise())
     assert backend.profiles().get(profile.id) == profile

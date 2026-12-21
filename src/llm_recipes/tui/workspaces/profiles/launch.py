@@ -7,6 +7,7 @@ from llm_recipes.application.instances import START
 from llm_recipes.application.profiles.inventory import preparation_revision
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target, details, plain
+from llm_recipes.tui.navigation.controls import ControlsOrigin
 from llm_recipes.tui.navigation.registry import Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads
@@ -63,6 +64,10 @@ def _preview(commands: JobCommands, snapshot: Snapshot, row: Row) -> Review:
 
 class ProfileDetails(Inspection[Review]):
     BINDINGS = bindings("details")
+
+    @property
+    def controls_origin(self) -> ControlsOrigin:
+        return ControlsOrigin(self.row.label, self.row.state, "Profile tasks")
 
     def __init__(self, reads: Reads, commands: JobCommands, snapshot: Snapshot, row: Row) -> None:
         super().__init__(
