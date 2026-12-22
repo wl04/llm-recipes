@@ -6,6 +6,7 @@ from textual.widgets import Static
 
 from llm_recipes.application.contracts import Observations, Row, Snapshot, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import InventoryTable, Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.registry import Action
@@ -49,6 +50,15 @@ def binding_actions(row: Row) -> tuple[str, ...]:
 
 class Endpoints(Inspection[Snapshot]):
     BINDINGS = bindings("endpoints")
+    DEFAULT_CSS = """
+    Endpoints .reservations { height: 1fr; max-width: 94; }
+    Endpoints .reservations > Static {
+        height: 2; padding: 1 2 0 2; background: $panel; color: $secondary; text-style: bold;
+    }
+    Endpoints VerticalScroll {
+        height: 1fr; min-height: 8; margin-top: 1; padding: 1 2; background: $panel;
+    }
+    """
 
     def __init__(
         self,
@@ -68,14 +78,23 @@ class Endpoints(Inspection[Snapshot]):
         self.commands = commands
         self.table = InventoryTable(Workspace.INSTANCES, subject="endpoints")
         self.rebinding: Row | None = None
+        self.heading = ScreenHeading()
+        self.panels = Vertical(classes="reservations")
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
-            yield Static("Managed endpoints", classes="title")
+        yield WorkspaceStrip("Instances")
+        yield self.heading
+        with self.panels:
+            yield Static("Active and reserved ports")
             yield self.table
             with VerticalScroll():
                 yield self.body
-            yield self.bar
+        yield self.bar
+
+    def on_resize(self) -> None:
+        self.heading.align_below_strip(self.app.size.width)
+        self.panels.styles.margin = (1, frame_margin(self.app.size.width))
+        super().on_resize()
 
     def reload(self, *, manual: bool = False) -> None:
         if not self.active:
@@ -84,10 +103,17 @@ class Endpoints(Inspection[Snapshot]):
             self.choose_profile(self.rebinding)
             return
         self.table.loading = True
+        self.heading.show_target("Managed endpoints", "Inspecting")
         self.present("Inspecting reserved ports…", "Inspecting…")
         super().reload(manual=manual)
 
+    def receive(self, result: Snapshot | Problem) -> None:
+        if self.active and isinstance(result, Problem):
+            self.heading.show_target("Managed endpoints", "Unavailable")
+        super().receive(result)
+
     def show_endpoints(self, snapshot: Snapshot) -> None:
+        self.heading.show_target("Managed endpoints", f"Ports: {len(snapshot.rows)}")
         self.store = snapshot.store
         self.offline = snapshot.offline
         self.table.observe(snapshot)
@@ -114,12 +140,19 @@ class Endpoints(Inspection[Snapshot]):
             "Reviewed service:",
             plain(facts["service"]),
         ]
+        message = "Reservations survive Stop. Review changes before applying them."
+        if not facts["clients"]:
+            message = "No managed client. Stop does not retain this port."
+        if row.state == "Pending":
+            message = "Endpoint change pending. Check Jobs before reassignment."
         if facts["leases"]:
-            lines.append("Active verification or benchmarking prevents stop or rebind.")
+            message = "Active verification or benchmarking prevents stop or rebind."
         if "reconcile" in actions:
-            lines.append("Inspect the interrupted client change before reassignment.")
+            message = "Inspect the interrupted client change before reassignment."
+        if snapshot.blockers:
+            message = plain(snapshot.blockers[0])
         lines.extend(plain(value) for value in (row.summary, *snapshot.blockers))
-        self.present("\n".join(lines), plain(row.state), actions=actions)
+        self.present("\n".join(lines), message, actions=actions)
 
     def dispatch(self, item: Action) -> None:
         if not self.active or not item.availability(self.context):

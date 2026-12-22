@@ -51,6 +51,9 @@ async def select_workspace(pilot: Pilot[None], app: LauncherApp, workspace: Work
     if workspace == Workspace.PROFILES and app.first_use.display:
         await focus_control(pilot, app.first_use)
         return
+    if workspace == Workspace.INSTANCES and not inventory.display:
+        await focus_control(pilot, app.bar.query_one("#shell-endpoints", Button))
+        return
     await focus_control(pilot, inventory)
 
 

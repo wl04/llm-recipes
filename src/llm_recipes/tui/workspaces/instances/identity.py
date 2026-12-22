@@ -30,7 +30,9 @@ class Launch:
     store: str
     key: InstanceKey
 
-    def inspect(self, observations: Observations, action: str) -> tuple[Snapshot, Row]:
+    def inspect(
+        self, observations: Observations, action: str | None = None
+    ) -> tuple[Snapshot, Row]:
         snapshot = observations.observe(Workspace.INSTANCES)
         if snapshot.problem:
             raise Problem(
@@ -48,9 +50,22 @@ class Launch:
         if len(matches) != 1 or identity(matches[0]) != self.key:
             raise Problem(Reason.CHANGED, "Instance unavailable or replaced. Return and refresh.")
         row = matches[0]
-        if action not in row.actions:
+        if action is not None and action not in row.actions:
             raise Problem(Reason.BLOCKED, row.summary or "Instance action unavailable")
         return snapshot, row
+
+
+def busy(row: Row) -> bool:
+    facts = dict(row.details)
+    return bool(facts.get("busy") or facts.get("leases"))
+
+
+def guidance(row: Row) -> str:
+    if busy(row):
+        return "Busy: check Jobs and endpoints before Verify, Benchmark or Stop."
+    if "connect" not in row.actions:
+        return f"{plain(row.state)}. Inspect Logs before connecting."
+    return "Settings at launch. Editing the profile does not change this instance."
 
 
 def launch_summary(snapshot: Snapshot, row: Row) -> str:

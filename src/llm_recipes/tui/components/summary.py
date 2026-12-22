@@ -6,7 +6,7 @@ from rich.text import Text
 
 from llm_recipes.application.contracts import Row, Snapshot, Workspace
 from llm_recipes.tui.components.inventory import InventoryTable, plain
-from llm_recipes.tui.workspaces.instances.identity import identity, launch_summary
+from llm_recipes.tui.workspaces.instances.identity import busy, guidance, identity, launch_summary
 
 _PROFILE_HINTS = {
     "Prepared": "Prepared. Review the saved profile before starting.",
@@ -107,6 +107,8 @@ def workspace_state(table: InventoryTable, *, job_mode: str | None = None) -> st
         return "Refresh failed" if snapshot else "Unverified"
     if not snapshot.fresh:
         return "Unverified"
+    if table.scope == Workspace.INSTANCES and not snapshot.rows and not snapshot.blockers:
+        return "No instances"
     if table.missing and table.selected is None and not table.filter_text:
         return "Selection lost"
     if table.filter_text:
@@ -137,14 +139,15 @@ def _selected_facts(snapshot: Snapshot, row: Row, muted: str, *, roomy: bool) ->
     ):
         return content
     if scope == Workspace.INSTANCES and identity(row):
-        lines = [launch_summary(snapshot, row), plain(row.summary)]
-        for name, key in (("API model ID", "served_id"), ("Daemon", "daemon")):
-            if value := facts.get(key):
-                lines.append(f"{name}: {plain(value)}")
-        if facts.get("leases"):
-            lines.append("Active verification or benchmarking prevents stop.")
-        lines.append(plain(f"Image: {facts.get('image', 'unknown')}"))
-        return Text("\n".join(lines))
+        content = Text(plain(row.summary))
+        for name, key in (
+            ("API model ID", "served_id"),
+            ("Inference", "inference"),
+            ("Daemon", "daemon"),
+        ):
+            content.append(f"\n{name}: ", muted).append(plain(facts.get(key, "unknown")))
+        content.append("\n\n" if roomy else "\n").append(launch_summary(snapshot, row))
+        return content
     if scope == Workspace.JOBS and "steps" in facts:
         target = plain(facts.get("Target", row.summary))
         completed, steps = facts.get("completed"), facts.get("steps")
@@ -176,6 +179,9 @@ def summary(table: InventoryTable, muted: str, *, roomy: bool) -> tuple[Text, st
             message, tone = plain(snapshot.blockers[0]), "warning"
         elif not snapshot.fresh:
             message, tone = "Stale inspection. Refresh to check availability.", "warning"
+        elif table.scope == Workspace.INSTANCES and not snapshot.rows and not table.loading:
+            body = Text("A reserved port is not a running service.")
+            message = "Start from a saved profile or manage reserved endpoints."
         elif row and not table.loading:
             body = _selected_facts(snapshot, row, muted, roomy=roomy)
         if row and not message and not snapshot.blockers:
@@ -190,6 +196,10 @@ def summary(table: InventoryTable, muted: str, *, roomy: bool) -> tuple[Text, st
                 "blocked": "warning",
                 "failed": "failed",
             }.get(row.state, "normal")
+            if table.scope == Workspace.INSTANCES and identity(row):
+                message = guidance(row)
+                if busy(row):
+                    tone = "warning"
         if snapshot.offline:
             message = f"Offline / {message}"
     if table.filter_text:

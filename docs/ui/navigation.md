@@ -25,6 +25,7 @@ flowchart LR
     v_guard["Guard"]
     v_help["Help"]
     v_import_gguf["Import model"]
+    v_instance["Instance"]
     v_instances["Instances"]
     v_job["Job"]
     v_jobs["Jobs"]
@@ -59,7 +60,7 @@ flowchart LR
     v_bundle -->|"Review bundle…"| v_review
     v_connect -->|"Help"| v_help
     v_connect -->|"More"| v_more
-    v_connect -->|"Configure Pi…"| v_review
+    v_connect -->|"Review Pi setup"| v_review
     v_diagnostics -->|"Help"| v_help
     v_diagnostics -->|"More"| v_more
     v_discover -->|"Review download…"| v_review
@@ -95,6 +96,14 @@ flowchart LR
     v_import_gguf -->|"More"| v_more
     v_import_gguf -->|"Quit…"| v_quit
     v_import_gguf -->|"Use this model"| v_editor
+    v_instance -->|"Benchmark…"| v_benchmark
+    v_instance -->|"Connect…"| v_connect
+    v_instance -->|"Help"| v_help
+    v_instance -->|"Logs"| v_logs
+    v_instance -->|"Monitor…"| v_monitor
+    v_instance -->|"More"| v_more
+    v_instance -->|"Stop…"| v_review
+    v_instance -->|"Verify inference"| v_review
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"Help"| v_help
     v_job -->|"View instance"| v_logs
@@ -141,7 +150,7 @@ flowchart LR
     v_profiles -->|"Import profile…"| v_portable
     v_shell -->|"Import model"| v_import_gguf
     v_shell -->|"Install runtime…"| v_bundle
-    v_instances -->|"Details"| v_details
+    v_instances -->|"Details"| v_instance
     v_shell -->|"Instances"| v_instances
     v_jobs -->|"Open job"| v_job
     v_shell -->|"Jobs"| v_jobs
@@ -192,6 +201,7 @@ flowchart LR
 | artifacts | artifacts.repair | discover |
 | artifacts | artifacts.select | picker |
 | artifacts | resize | guard |
+| benchmark | benchmark.back | instance |
 | benchmark | benchmark.back | instances |
 | benchmark | benchmark.back | profiles |
 | benchmark | benchmark.help | help |
@@ -211,6 +221,7 @@ flowchart LR
 | cancel | cancel.confirm | job |
 | cancel | cancel.confirm | review |
 | cancel | resize | guard |
+| connect | connect.back | instance |
 | connect | connect.back | instances |
 | connect | connect.help | help |
 | connect | connect.more | more |
@@ -305,6 +316,7 @@ flowchart LR
 | guard | restore | filter |
 | guard | restore | help |
 | guard | restore | import_gguf |
+| guard | restore | instance |
 | guard | restore | instances |
 | guard | restore | job |
 | guard | restore | jobs |
@@ -337,6 +349,7 @@ flowchart LR
 | help | help.back | export |
 | help | help.back | filter |
 | help | help.back | import_gguf |
+| help | help.back | instance |
 | help | help.back | instances |
 | help | help.back | job |
 | help | help.back | jobs |
@@ -365,6 +378,16 @@ flowchart LR
 | import_gguf | import_gguf.quit | quit |
 | import_gguf | import_gguf.use_model | editor |
 | import_gguf | resize | guard |
+| instance | instance.back | instances |
+| instance | instance.benchmark | benchmark |
+| instance | instance.connect | connect |
+| instance | instance.help | help |
+| instance | instance.logs | logs |
+| instance | instance.monitor | monitor |
+| instance | instance.more | more |
+| instance | instance.stop | review |
+| instance | instance.verify | review |
+| instance | resize | guard |
 | instances | resize | guard |
 | instances | shell.benchmark | benchmark |
 | instances | shell.connect | connect |
@@ -373,7 +396,7 @@ flowchart LR
 | instances | shell.endpoints | endpoints |
 | instances | shell.filter | filter |
 | instances | shell.help | help |
-| instances | shell.instance_details | details |
+| instances | shell.instance_details | instance |
 | instances | shell.instances | instances |
 | instances | shell.jobs | jobs |
 | instances | shell.logs | logs |
@@ -413,6 +436,7 @@ flowchart LR
 | jobs | shell.quit | quit |
 | jobs | shell.results | results |
 | jobs | shell.runtimes | runtimes |
+| logs | logs.back | instance |
 | logs | logs.back | instances |
 | logs | logs.back | job |
 | logs | logs.help | help |
@@ -439,6 +463,7 @@ flowchart LR
 | models | shell.rename | rename |
 | models | shell.runtimes | runtimes |
 | models | shell.variants | artifacts |
+| monitor | monitor.back | instance |
 | monitor | monitor.back | instances |
 | monitor | monitor.help | help |
 | monitor | monitor.more | more |
@@ -454,6 +479,7 @@ flowchart LR
 | more | more.back | endpoints |
 | more | more.back | export |
 | more | more.back | import_gguf |
+| more | more.back | instance |
 | more | more.back | instances |
 | more | more.back | job |
 | more | more.back | jobs |
@@ -544,6 +570,7 @@ flowchart LR
 | review | review.back | connect |
 | review | review.back | discover |
 | review | review.back | endpoints |
+| review | review.back | instance |
 | review | review.back | instances |
 | review | review.back | job |
 | review | review.back | manage |

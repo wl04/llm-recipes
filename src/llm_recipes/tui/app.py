@@ -348,6 +348,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             recovery_view=browser is not None,
             inline_actions=tuple(FIRST_USE_CHOICES) if starting else (),
             empty_profiles=self.show_empty_profiles(table),
+            empty_instances=instances is not None and not table.display,
             instance_rows=instances is not None,
             actions=(
                 instances.actions(table)
@@ -452,12 +453,23 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             and table.snapshot is self.empty_profiles_snapshot
         )
 
+    def focus_empty_instances(self, table: InventoryTable) -> None:
+        if (
+            self.context.owner == "shell"
+            and self.table is table
+            and not table.display
+            and self.focused is None
+        ):
+            self.focus_inventory()
+
     def focus_inventory(self) -> None:
         table = self.table
         if table.scope == Workspace.PROFILES and self.first_use.display:
             self.set_focus(self.first_use)
         elif self.show_empty_profiles(table):
             self.set_focus(self.bar.query_one("#shell-new", ActionButton))
+        elif table.scope == Workspace.INSTANCES and not table.display:
+            self.set_focus(self.bar.query_one("#shell-endpoints", ActionButton))
         else:
             self.set_focus(table)
 
@@ -557,6 +569,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                         self.set_focus(focus)
                     elif refresh_focus is not table:
                         self.focus_inventory()
+                if table.scope == Workspace.INSTANCES and not table.display:
+                    self.call_after_refresh(self.focus_empty_instances, table)
                 self.first_read = False
 
         self.reads.start(read, apply, manual=manual)
@@ -648,9 +662,29 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             label = f"Last known · {label}"
         if scope == Workspace.JOBS and row and "steps" in dict(row.details):
             label = f"{label} · {row.key}"
+        if scope == Workspace.INSTANCES:
+            snapshot = table.snapshot
+            empty = bool(
+                snapshot
+                and snapshot.fresh
+                and not snapshot.problem
+                and not snapshot.blockers
+                and not snapshot.rows
+                and not frame.field.display
+                and not table.loading
+                and self.instances
+                and self.commands
+            )
+            frame.set_class(empty, "-empty")
+            frame.inventory.display = table.display = not empty
+            if empty:
+                label = "No running instances"
         frame.show_selection(
             label if not browser else "",
-            selected=scope != Workspace.RUNTIMES and not table.has_focus and not unverified,
+            selected=table.display
+            and scope != Workspace.RUNTIMES
+            and not table.has_focus
+            and not unverified,
         )
         if browser:
             body, message, tone = browser.summary()
@@ -1038,7 +1072,6 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             self.instances
             and (item.context in ("instance", "instance inventory") or item.scopes)
             and table.scope == Workspace.INSTANCES
-            and (item.destination != "details")
         ):
             dialog = self.instances.dialog(item.id.removeprefix("shell."), table)
             if dialog is None:

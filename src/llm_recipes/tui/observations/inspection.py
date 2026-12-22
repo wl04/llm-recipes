@@ -47,6 +47,7 @@ class Inspection[T](Dialog):
         self.tone = "normal"
         self.context = Context(view)
         self.pending = False
+        self.return_focus: ActionButton | None = None
 
     @property
     def polling(self) -> bool:
@@ -71,10 +72,14 @@ class Inspection[T](Dialog):
             )
         else:
             self.show_result(result)
+        if self.active and self.return_focus:
+            button, self.return_focus = self.return_focus, None
+            if self.focused is self.bar.buttons[0] and button.display and not button.disabled:
+                self.set_focus(button, scroll_visible=False)
 
     def present(
         self,
-        text: str,
+        text: str | Text,
         message: str,
         tone: str = "normal",
         *,
@@ -82,7 +87,7 @@ class Inspection[T](Dialog):
         actions: tuple[str, ...] = (),
         disabled_reasons: tuple[tuple[str, str], ...] = (),
     ) -> None:
-        self.body.update(Text(text))
+        self.body.update(Text(text) if isinstance(text, str) else text)
         self.context = Context(
             self.view,
             interactive=interactive and self.reads.authenticate is not None,

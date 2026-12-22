@@ -85,8 +85,12 @@ async def check_connection(ui: LauncherApp, pilot: Pilot[None]) -> None:
     assert ui.screen.id == "connect"
     screen = rendered(ui)
     assert "http://127.0.0.1:5190/v1" in screen
-    assert "API model ID: local-api" in screen
+    assert "Model ID" in screen
+    assert "local-api" in screen
     assert "new-id" not in screen
+    assert "curl -q" not in screen
+    await pilot.press("e")
+    screen = rendered(ui)
     assert "Context: 8192 / Output limit: unknown" in screen
     assert "streaming: configured" in screen
     assert "curl -q" in screen
@@ -170,6 +174,7 @@ def test_instances_preserve_launch_through_logs_connect_and_reviewed_stop_after_
             screen = rendered(ui)
             assert "No instances" in screen
             assert "Select a row" not in screen
+            assert ui.focused is ui.query_one("#shell-endpoints")
 
     asyncio.run(exercise())
 

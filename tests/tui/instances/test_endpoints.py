@@ -70,6 +70,8 @@ def test_release_reviews_reserved_service_and_returns_from_job_when_no_instances
             await pilot.pause()
 
             screen = check_bar(app)
+            assert "Active and reserved ports" in screen
+            assert "Reservations survive Stop" in screen
             assert "Pi / coding" in screen
             assert "a" * 64 in screen
             await pilot.click("#endpoints-release")

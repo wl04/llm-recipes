@@ -30,9 +30,10 @@
 | cancel.confirm | Cancel job | cancel | dialog | — | primary | cancel | origin | Inspect job |
 | connect.authenticate | Authenticate and inspect | connect | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | connect.back | Back | connect | dialog | escape | back | back | origin | Restore focus |
+| connect.examples | Examples | connect | live connection | e | secondary | examples | stay | Back |
 | connect.help | Help | connect | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | connect.more | More | connect | dialog | ctrl+o | more | more | origin | Back |
-| connect.pi | Configure Pi… | connect | live connection | p | primary | review | origin | Inspect connection |
+| connect.pi | Review Pi setup | connect | live connection | p | primary | review | origin | Inspect connection |
 | connect.refresh | Refresh | connect | dialog | r | overflow | refresh | stay | Retry refresh |
 | details.authenticate | Authenticate and inspect | details | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | details.back | Back | details | dialog | escape | back | back | origin | Restore focus |
@@ -120,6 +121,18 @@
 | import_gguf.review_symlink | Review symlink | import_gguf | form | — | primary | review_symlink | stay | Check selection |
 | import_gguf.symlink | Symlink | import_gguf | import mode | — | secondary | symlink | stay | Inspect local model paths |
 | import_gguf.use_model | Use this model | import_gguf | form | — | primary | editor | resume draft | Check selection |
+| instance.authenticate | Authenticate and inspect | instance | interactive-required | a | primary | authenticate | stay | Retry inspection |
+| instance.back | Back | instance | dialog | escape | back | back | origin | Restore focus |
+| instance.benchmark | Benchmark… | instance | form | k | overflow | benchmark | origin | Check selection |
+| instance.connect | Connect… | instance | form | c | overflow | connect | origin | Check selection |
+| instance.help | Help | instance | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| instance.identity | Launch identity | instance | form | i | overflow | identity | stay | Check selection |
+| instance.logs | Logs | instance | form | l | secondary | logs | origin | Check selection |
+| instance.monitor | Monitor… | instance | form | z | overflow | monitor | origin | Check selection |
+| instance.more | More | instance | dialog | ctrl+o | more | more | origin | Back |
+| instance.refresh | Refresh | instance | dialog | r | overflow | refresh | stay | Retry refresh |
+| instance.stop | Stop… | instance | form | s | secondary | review | origin | Check selection |
+| instance.verify | Verify inference | instance | form | h | primary | review | origin | Check selection |
 | job.authenticate | Authenticate and inspect | job | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | job.back | Back | job | dialog | escape | back | back | origin | Restore focus |
 | job.cancel | Cancel job… | job | eligible job | c | overflow | cancel | origin | Back |
@@ -230,7 +243,7 @@
 | shell.import | Import profile… | shell | collection | o | secondary | portable | origin | Refresh inventory |
 | shell.import_gguf | Import model | shell | collection | alt+i | primary | import_gguf | origin | Refresh inventory |
 | shell.install | Install runtime… | shell | collection | t | secondary | bundle | origin | Refresh inventory |
-| shell.instance_details | Details | shell | instance | i | secondary | details | origin | Refresh instances |
+| shell.instance_details | Details | shell | instance | i | secondary | instance | origin | Refresh instances |
 | shell.instances | Instances | shell | workspace | — | tab | instances | retain selection | Choose tab |
 | shell.job | Open job | shell | row | enter | primary | job | origin | Back |
 | shell.job_abandon | Abandon absent attempt | shell | collection | — | overflow | job_abandon | stay | Return to recent Jobs |
@@ -247,7 +260,7 @@
 | shell.logs | Logs | shell | instance | enter | primary | logs | origin | Refresh instances |
 | shell.manage | Manage resources… | shell | collection | ctrl+g | secondary | manage | origin | Refresh inventory |
 | shell.models | Models | shell | workspace | — | tab | models | retain selection | Choose tab |
-| shell.monitor | Monitor… | shell | selection | z | secondary | monitor | origin | Refresh inventory |
+| shell.monitor | Monitor… | shell | selection | z | overflow | monitor | origin | Refresh inventory |
 | shell.more | More | shell | workspace | ctrl+o | more | more | origin | Back |
 | shell.new | New profile… | shell | collection | n | primary | editor | origin | Refresh inventory |
 | shell.packaged | Packaged runtimes | shell | collection | — | secondary | picker | origin | Refresh inventory |
@@ -264,7 +277,7 @@
 | shell.start | Review start | shell | selection | g | primary | review | origin | Refresh inventory |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
 | shell.variants | Variants | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
-| shell.verify | Verify inference… | shell | selection | h | secondary | review | origin | Refresh inventory |
+| shell.verify | Verify inference… | shell | selection | h | overflow | review | origin | Refresh inventory |
 | shell.versions | Versions | shell | selection | v | secondary | picker | origin | Refresh inventory |
 | storage.back | Back | storage | storage recovery | ctrl+b | back | back | stay | Inspect storage again |
 | storage.cancel | Cancel | storage | setup or recovery | escape | back | cancel | exit | Reopen launcher |

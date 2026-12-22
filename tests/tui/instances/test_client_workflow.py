@@ -96,7 +96,13 @@ def test_pi_requires_new_review_for_file_drift_on_real_instance(tmp_path: Path) 
             summary = str(ui.screen.query_one("#review-summary", Static).content)
             assert "llm-recipes-5190" in summary
             assert "local-api" in summary
+            assert ui.focused is ui.screen.query_one("#review-back")
+            await activate(pilot, False, "", "enter")
+            assert ui.screen.id == "connect"
             assert not path.exists()
+            assert not any(job.review.operation == "clients.pi" for job in backend.jobs.recent())
+            await activate(pilot, False, "", "p")
+            assert ui.screen.id == "review"
             path.write_text('{"providers":{"keep":{"apiKey":"private-example"}}}')
             path.chmod(0o600)
             original = path.read_bytes()
@@ -165,7 +171,12 @@ def test_connect_shows_management_independently_of_provider_edit_availability(
             await select_workspace(pilot, ui, Workspace.INSTANCES)
             await activate(pilot, False, "", "c")
             body = ui.screen.query_one("#connection-values", Static)
-            assert "Pi unmanaged: use discovery" in str(body.content)
+            assert "Pi unmanaged: use discovery" in rendered(ui)
+            assert "curl -q" not in str(body.content)
+            await activate(pilot, False, "", "e")
+            assert "curl -q" in str(body.content)
+            assert "tools: unknown" in str(body.content)
+            assert not (tmp_path / ".pi/agent/models.json").exists()
             (tmp_path / ".pi/agent").mkdir(mode=0o700, parents=True)
             await activate(pilot, True, "#connect-pi")
             await activate(pilot, True, "#review-pi")
@@ -175,9 +186,8 @@ def test_connect_shows_management_independently_of_provider_edit_availability(
         async with reopened.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, reopened, Workspace.INSTANCES)
             await activate(pilot, False, "", "c")
-            body = reopened.screen.query_one("#connection-values", Static)
-            assert "Pi managed" in str(body.content)
-            assert "Pi unmanaged" not in str(body.content)
+            assert "Pi managed" in rendered(reopened)
+            assert "Pi unmanaged" not in rendered(reopened)
             assert not reopened.screen.query_one("#connect-pi").display
 
     asyncio.run(exercise())
