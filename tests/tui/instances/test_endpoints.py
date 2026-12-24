@@ -11,6 +11,7 @@ from tests.tui.instances.services import Services
 from tests.tui.navigation import select_workspace
 from tests.tui.reviews.test_review import Planner
 from tests.tui.shell.test_shell import BREAKPOINTS, PRINCIPAL, check_bar, rendered
+from tests.tui.waits import wait_until
 
 BINDING = Row(
     "endpoint-key",
@@ -95,6 +96,31 @@ def test_release_reviews_reserved_service_and_returns_from_job_when_no_instances
             assert len(planner.approvals) == 1
             assert ("job", "job.back", "review") in edges()
             assert ("review", "review.back", "endpoints") in edges()
+
+    asyncio.run(run())
+
+
+def test_refresh_ignores_detached_endpoint_action_when_instances_are_empty() -> None:
+    async def run() -> None:
+        services = Endpoints()
+        app = LauncherApp(services, instances=services, operations=Planner())
+        async with app.run_test(size=(160, 45)) as pilot:
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            action = app.query_one("#shell-endpoints")
+            assert app.focused is action
+            await action.remove()
+            app.set_focus(None)
+            previous = app.table.snapshot
+
+            app.refresh_inventory(background=True)
+            await wait_until(
+                pilot,
+                lambda: app.table.snapshot is not None and app.table.snapshot is not previous,
+                "refreshed Instances inventory",
+            )
+
+            assert "No instances" in rendered(app)
+            assert app.focused is not action
 
     asyncio.run(run())
 

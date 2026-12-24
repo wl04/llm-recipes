@@ -469,7 +469,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         elif self.show_empty_profiles(table):
             self.set_focus(self.bar.query_one("#shell-new", ActionButton))
         elif table.scope == Workspace.INSTANCES and not table.display:
-            self.set_focus(self.bar.query_one("#shell-endpoints", ActionButton))
+            # A background refresh can finish while the action bar is unmounting.
+            button = self.bar.query_one_optional("#shell-endpoints", ActionButton)
+            if button is not None and button.display and not button.disabled:
+                self.set_focus(button)
         else:
             self.set_focus(table)
 
