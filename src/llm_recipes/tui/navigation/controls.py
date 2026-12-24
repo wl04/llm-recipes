@@ -10,7 +10,7 @@ from textual.keys import key_to_character
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
-from llm_recipes.tui.components.frame import ScreenHeading, frame_margin
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.navigation.dialogs import Dialog, MenuOptions, Result, confirmation_blocked
 from llm_recipes.tui.navigation.registry import Action, Context, Placement, display_key, owned
@@ -105,6 +105,7 @@ class ControlsOverlay(Dialog):
         typing: bool = False,
     ) -> None:
         super().__init__(view)
+        self.instance_menu = view == "more" and context.owner == "instance"
         self.origin = origin
         self.origin_context = context
         self.typing = typing
@@ -115,6 +116,20 @@ class ControlsOverlay(Dialog):
         self.body.update("More actions" if view == "more" else "Help · Read only")
         options = self.options(overflow, context)
         self.menu.set_options(options)
+        if self.instance_menu:
+            benchmark = next(
+                (
+                    i
+                    for i, row in enumerate(options)
+                    if isinstance(row, ControlOption)
+                    and row.item.id == "instance.benchmark"
+                    and row.item.availability(context) is True
+                ),
+                None,
+            )
+            if benchmark is not None:
+                self.menu.highlighted = benchmark
+                return
         self.menu.highlighted = next((i for i, row in enumerate(options) if not row.disabled), None)
 
     def options(self, overflow: tuple[Action, ...], context: Context) -> list[Option]:
@@ -134,6 +149,8 @@ class ControlsOverlay(Dialog):
 
     def compose(self) -> ComposeResult:
         with Vertical():
+            if self.instance_menu:
+                yield WorkspaceStrip("Instances")
             yield self.heading
             yield self.body
             yield self.menu
@@ -162,7 +179,12 @@ class ControlsOverlay(Dialog):
         columns = self.app.size.width
         margin = frame_margin(columns)
         self.heading.align_below_strip(columns)
-        self.body.styles.margin = (1, margin, 0, margin)
+        if self.instance_menu:
+            margin = max(2, (columns - 94) // 2)
+            self.body.styles.margin = (2, margin, 0, margin)
+            self.menu.styles.height = 10
+        else:
+            self.body.styles.margin = (1, margin, 0, margin)
         self.menu.styles.margin = (0, margin)
         self.heading.show_target(self.origin.target, self.origin.state)
         message = (

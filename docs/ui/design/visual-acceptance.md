@@ -53,6 +53,8 @@ Pair the captures with the gallery built from Proposal C revision `901394a000f61
 
 Run `.venv-launcher/bin/python -m pytest -q tests/tui/shell/test_quit_guards.py` for the separate mounted guard captures. Inspect `X10Q-*.svg` and `X14-*.svg` in that run’s pytest temporary directory. These captures use actual guard dimensions, not the paired matrix dimensions.
 
+Run `.venv-launcher/bin/python -m pytest -q tests/tui/instances/test_frames.py` for W04, W04E, L05, L05C, L06–L09A and N00. Each size and theme case exports the mounted SVGs by screen ID in its pytest temporary directory. The fixture uses a simulated launch, inference response, Pi binding and confirmed Stop. Compare the N00 focus marker and the Stop reservation warning to their paired references. Use the same directory to inspect the initial Back focus in Connect and in the approval screens.
+
 ## Screen expectations
 
 The build review uses only recorded facts. It reports Docker free space as unknown when the plan does not measure it.
