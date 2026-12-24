@@ -18,6 +18,7 @@ from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External
 from tests.instances.test_lifecycle import ready
 from tests.instances.test_reuse import EngineHost
+from tests.instances.test_runtime import approve, preview
 from tests.instances.test_verification import API
 from tests.tui.instances.test_managed import activate, launch_then_edit_profile, settle
 from tests.tui.navigation import select_workspace
@@ -75,13 +76,27 @@ def test_verify_reports_only_observed_inference_after_explicit_approval(
             assert "Access: Docker, loopback, GPU" in review
             assert "new-id" not in review
             await activate(pilot, False, "", "s")
-            assert instance.container in rendered(ui)
+            details = rendered(ui)
+            assert instance.container in details
+            assert 'identity_check: "GET /v1/models"' in details
+            assert 'method: "POST"' in details
+            if size == (80, 24):
+                await activate(pilot, False, "", "down", "down", "down", "down")
+                details = rendered(ui)
+            assert 'path: "/v1/chat/completions"' in details
+            assert 'prompt: "Reply with one word: ready."' in details
+            assert "stream: false" in details
+            assert "max_tokens: 128" in details
             assert not ui.screen.query_one("#review-verify").display
             await activate(pilot, False, "", "escape")
             assert ui.focused is ui.screen.query_one("#review-back")
             assert not api.requests
+            assert not any(
+                job.review.operation == "instances.verify" for job in backend.jobs.recent()
+            )
             await activate(pilot, size == (80, 24), "#review-verify", "tab", "enter")
             assert "Inference passed" not in rendered(ui)
+            assert not api.requests
             expected = JobState.SUCCEEDED if passes else JobState.FAILED
             await finish(backend, pilot, "instances.verify", expected)
 
@@ -111,6 +126,45 @@ def test_verify_reports_only_observed_inference_after_explicit_approval(
     }
     assert run.processes[instance.container].status == "running"
     assert "stop" not in run.effects
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_instance_details_labels_verification_historical_when_served_model_changes(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    run = External()
+    backend, instance, _ = launch_then_edit_profile(tmp_path, run)
+    api = API(listing=ready(5190, "/v1/models", b""), model="local-api")
+    backend = replace(backend, verifier=Verifier(api))
+    verify = Request("instances.verify", instance.key)
+    job = backend.run_worker(approve(backend, preview(backend, verify), "verified"), 1)
+    assert job.state == JobState.SUCCEEDED
+    ui = queued(backend)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
+            await settle(pilot)
+            await activate(pilot, False, "", "i")
+            await wait_until(
+                pilot, lambda: "Inference: passed" in rendered(ui), "verified instance"
+            )
+            assert "API model ID: local-api" in rendered(ui)
+
+            api.listing = b'{"data":[{"id":"unexpected-model"}]}'
+            await activate(pilot, False, "", "r")
+            await wait_until(pilot, lambda: "Model mismatch" in rendered(ui), "mismatched model")
+
+            mismatch = check_bar(ui)
+            assert "Configured model ID: local-api (not advertised)" in mismatch
+            assert "Inference: historical passed; not current" in mismatch
+            assert "Inference: passed" not in mismatch
+            assert "unexpected-model" not in mismatch
+
+    asyncio.run(exercise())
+    (row,) = backend.observe(Workspace.INSTANCES).rows
+    assert (row.key, dict(row.details)["container"]) == (instance.key, instance.container)
+    assert len([body for _, _, body in api.requests if body]) == 1
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)

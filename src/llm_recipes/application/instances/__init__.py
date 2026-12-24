@@ -8,7 +8,7 @@ from typing import Protocol
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.contracts import Connection, InstanceKey, Request, Row
 from llm_recipes.application.models.registration import publish_missing
-from llm_recipes.application.verification import Verifier, require_capabilities
+from llm_recipes.application.verification import Verifier, inference_facts, require_capabilities
 from llm_recipes.domain.contracts import (
     Options,
     Problem,
@@ -151,6 +151,7 @@ class Instances:
         instance = connection.instance
         actions = ["logs"]
         state = active.state.title()
+        inference_fact = "historical_inference"
         if active.state == "running":
             try:
                 self.verifier.ready(connection)
@@ -163,6 +164,7 @@ class Instances:
                     state = "API not ready"
             else:
                 state = "Ready"
+                inference_fact = "inference"
                 actions.append("connect")
                 if not active.busy and not active.managed:
                     actions.append("pi")
@@ -186,7 +188,7 @@ class Instances:
                 ("served_id", connection.served_id),
                 ("context", connection.context),
                 *_launch_settings(active),
-                *((("inference", inference),) if inference else ()),
+                *(((inference_fact, inference),) if inference else ()),
                 ("busy", active.busy),
                 ("pi_managed", active.managed),
                 ("started_at", active.started),
@@ -229,6 +231,7 @@ class Instances:
                 )
                 claims = ("verify:" + key,)
                 facts = (
+                    *inference_facts(active.connection),
                     *facts,
                     ("served_id", active.connection.served_id),
                     ("checks", canonical(checks)),

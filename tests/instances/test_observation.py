@@ -100,6 +100,33 @@ def test_observe_reports_mixed_inference_after_conflicting_probes(tmp_path: Path
     assert len([body for _, _, body in api.requests if body]) == 2
 
 
+def test_observe_reports_only_historical_inference_when_model_is_not_advertised(
+    tmp_path: Path,
+) -> None:
+    app, profile = prepared(tmp_path, External())
+    instance = start(app, profile)
+    api = API(listing=ready(5190, "/v1/models", b""), model="local-api")
+    app = replace(app, verifier=Verifier(api))
+    verify = Request("instances.verify", instance.key)
+    plan = preview(app, verify)
+    assert not api.requests
+    job = app.run_worker(approve(app, plan, "verify"), 1)
+    assert job.state == JobState.SUCCEEDED
+    (before,) = app.observe(Workspace.INSTANCES).rows
+    assert dict(before.details)["inference"] == "passed"
+
+    api.listing = b'{"data":[{"id":"unexpected-model"}]}'
+    (mismatch,) = app.observe(Workspace.INSTANCES).rows
+
+    assert mismatch.key == before.key == instance.key
+    assert mismatch.state == "Model mismatch"
+    assert "connect" not in mismatch.actions
+    facts = dict(mismatch.details)
+    assert facts["served_id"] == "local-api"
+    assert facts["historical_inference"] == "passed"
+    assert "inference" not in facts
+
+
 def test_observe_excludes_inference_after_container_replacement(tmp_path: Path) -> None:
     app, profile = prepared(tmp_path, External())
     instance = start(app, profile)
