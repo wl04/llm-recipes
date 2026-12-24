@@ -75,10 +75,122 @@ def test_logs_restore_exact_instance_after_back_when_inventory_reorders(
     asyncio.run(run())
 
 
-def test_logs_bound_tail_and_suspend_reads_when_paused_or_covered() -> None:
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True])
+def test_logs_show_start_of_bounded_tail_when_records_wrap(
+    size: tuple[int, int], pointer: bool
+) -> None:
     async def run() -> None:
         services = Services()
-        services.history = ("old", *("x" * 2048 for _ in range(400)), "latest")
+        services.history = (
+            "excluded record",
+            "first retained record " + "x" * 2048,
+            *(f"event {index:03}" for index in range(198)),
+            "latest record",
+        )
+        app = LauncherApp(services, instances=services)
+        async with app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await activate(pilot, pointer, "#shell-logs", "enter")
+            await app.workers.wait_for_complete()
+            await wait_until(pilot, lambda: "latest record" in rendered(app), "end of log tail")
+            await pilot.press("p")
+
+            log = app.screen.query_one(RichLog)
+            if pointer:
+                scrollbar = log.vertical_scrollbar
+                assert await pilot.mouse_down(scrollbar, offset=(0, scrollbar.size.height - 1))
+                above_scrollbar = (scrollbar.region.x, scrollbar.region.y - 1)
+                await pilot.hover(offset=above_scrollbar)
+                await pilot.mouse_up(offset=above_scrollbar)
+            else:
+                await pilot.press("shift+tab")
+                assert app.focused is log
+                await pilot.press("home")
+
+            await wait_until(pilot, lambda: log.scroll_y == 0, "start of log tail")
+            screen = rendered(app)
+            assert "first retained record" in screen
+            assert "excluded record" not in screen
+            assert services.readers[-1] == (FIRST, 200)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True])
+def test_logs_focus_counterpart_when_activating_toggle(
+    size: tuple[int, int], pointer: bool
+) -> None:
+    async def run() -> None:
+        services = Services()
+        app = LauncherApp(services, instances=services)
+        async with app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await activate(pilot, pointer, "#shell-logs", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            if not pointer:
+                await pilot.press("tab")
+                assert app.focused is app.screen.query_one("#logs-pause")
+            await activate(pilot, pointer, "#logs-pause", "enter")
+
+            assert "Paused" in rendered(app)
+            assert app.focused is app.screen.query_one("#logs-follow")
+
+            if pointer:
+                assert await pilot.click("#logs-follow", offset=(1, 0))
+            else:
+                await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Following" in rendered(app)
+            assert app.focused is app.screen.query_one("#logs-pause")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("reader", [False, True])
+def test_logs_preserve_other_focus_when_using_toggle_shortcuts(
+    size: tuple[int, int], reader: bool
+) -> None:
+    async def run() -> None:
+        services = Services()
+        app = LauncherApp(services, instances=services)
+        async with app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await activate(pilot, False, "", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            control = (
+                app.screen.query_one(RichLog) if reader else app.screen.query_one("#logs-back")
+            )
+            if reader:
+                assert await pilot.click(control)
+            assert app.focused is control
+
+            await pilot.press("p")
+
+            assert "Paused" in rendered(app)
+            assert app.focused is control
+
+            await pilot.press("f")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "Following" in rendered(app)
+            assert app.focused is control
+
+    asyncio.run(run())
+
+
+def test_logs_suspend_reads_when_paused_or_covered() -> None:
+    async def run() -> None:
+        services = Services()
+        services.history = ("latest",)
         app = LauncherApp(services, instances=services)
         async with app.run_test() as pilot:
             await select_workspace(pilot, app, Workspace.INSTANCES)
@@ -86,10 +198,6 @@ def test_logs_bound_tail_and_suspend_reads_when_paused_or_covered() -> None:
             await app.workers.wait_for_complete()
             await pilot.pause()
 
-            log = app.screen.query_one(RichLog)
-            assert log.max_lines == 200
-            assert len(log.lines) <= 200
-            assert services.readers[-1] == (FIRST, 200)
             assert "latest" in rendered(app)
             await pilot.press("p")
             services.history = ("after pause",)

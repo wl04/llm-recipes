@@ -7,6 +7,7 @@ from textual.widgets import RichLog, Static
 
 from llm_recipes.application.contracts import Instances, Observations, Row
 from llm_recipes.domain.contracts import Problem
+from llm_recipes.tui.components.bar import ActionButton
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.navigation.controls import ControlsOrigin
@@ -57,9 +58,7 @@ class Logs(Inspection[tuple[Row, str]]):
         self.reader = Vertical(classes="reader")
         self.panel = Vertical(classes="tail")
         self.caption = Static(classes="caption")
-        self.output = RichLog(
-            max_lines=LIMIT, min_width=1, wrap=True, markup=False, highlight=False
-        )
+        self.output = RichLog(min_width=1, wrap=True, markup=False, highlight=False)
         self.paused = False
         self.target: Row | None = None
         self.container = launch.key.container
@@ -143,13 +142,19 @@ class Logs(Inspection[tuple[Row, str]]):
     def dispatch(self, item: Action) -> None:
         if not self.active or not item.availability(self.context):
             return
-        if item.command == "pause":
-            self.reads.stop()
-            self.paused = True
-            self.show_state()
-        elif item.command == "follow":
-            self.paused = False
-            self.show_state()
-            self.reload()
-        else:
+        if item.command not in ("pause", "follow"):
             super().dispatch(item)
+            return
+
+        focused = self.focused
+        toggle_focused = isinstance(focused, ActionButton) and focused.item == item
+        self.paused = item.command == "pause"
+        if self.paused:
+            self.reads.stop()
+        self.show_state()
+        if toggle_focused:
+            counterpart = self.query_one("#logs-follow" if self.paused else "#logs-pause")
+            if counterpart.display and not counterpart.disabled:
+                self.set_focus(counterpart, scroll_visible=False)
+        if not self.paused:
+            self.reload()
