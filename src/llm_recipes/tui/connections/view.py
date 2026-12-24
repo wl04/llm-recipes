@@ -57,10 +57,10 @@ def _access(
     facts = dict(row.details)
     port = facts.get("port")
     if (
-        row.revision != original.revision
-        or type(port) is not int
+        type(port) is not int
         or not 0 < port <= 65535
         or port != expected.get("port")
+        or facts.get("service") != expected.get("service")
         or facts.get("served_id") != expected.get("served_id")
     ):
         raise Problem(Reason.CHANGED, "Service changed. Return and refresh.")
@@ -205,7 +205,11 @@ class Connect(Inspection[Access]):
 
         def recheck() -> None:
             current = self.query_result()
-            if "pi" not in current.row.actions or current.descriptor != access.descriptor:
+            if (
+                current.row.revision != access.row.revision
+                or "pi" not in current.row.actions
+                or current.descriptor != access.descriptor
+            ):
                 raise Problem(Reason.CHANGED, "Connection changed. Inspect before configuring Pi.")
 
         review = bound_review(
