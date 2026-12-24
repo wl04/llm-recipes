@@ -101,15 +101,22 @@ class InstanceDetails(Inspection[tuple[Snapshot, Row]]):
         snapshot, row = result
         facts = dict(row.details)
         self.heading.show_target(row.label, row.state)
-        self.heading.set_class("connect" in row.actions, "-ready")
+        ready = "connect" in row.actions
+        self.heading.set_class(ready, "-ready")
         self.settings.display = not self.showing_identity
         caption = f"bold {self.app.current_theme.secondary}"
         muted = self.app.get_theme_variable_defaults()["launcher-muted"]
         connection = Text().append("Connection\n\n", caption).append(plain(row.summary))
-        connection.append("\nAPI model ID: ", muted).append(
-            plain(facts.get("served_id", "unknown"))
-        )
-        connection.append("\nInference: ", muted).append(plain(facts.get("inference", "unknown")))
+        model = plain(facts.get("served_id", "unknown"))
+        if ready:
+            connection.append("\nAPI model ID: ", muted).append(model)
+        else:
+            identity = "not advertised" if row.state == "Model mismatch" else "unconfirmed"
+            connection.append("\nConfigured model ID: ", muted).append(f"{model} ({identity})")
+        inference = plain(facts.get("inference", "unknown"))
+        if (historical := facts.get("historical_inference")) is not None:
+            inference = f"historical {plain(historical)}; not current"
+        connection.append("\nInference: ", muted).append(inference)
         connection.append("\nProfile: ", muted).append(
             f"{plain(facts.get('profile', '?'))} r{plain(facts.get('profile_revision', '?'))}"
         )

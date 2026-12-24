@@ -6,7 +6,7 @@ from difflib import unified_diff
 
 from llm_recipes.application.profiles.inventory import preparation_revision
 from llm_recipes.application.runtimes.docker_build import build_flags
-from llm_recipes.domain.contracts import Review, Step, canonical
+from llm_recipes.domain.contracts import Options, Review, Step, canonical
 from llm_recipes.tui.components.inventory import plain
 
 _STRUCTURED = ("identity", "request", "inputs", "settings", "resources", "estimate")
@@ -485,10 +485,11 @@ def fact_text(key: str, value: object) -> str:
     return "\n".join(lines)
 
 
-def details(review: Review) -> str:
+def details(review: Review, *, supplemental: Options = ()) -> str:
     facts = dict(review.facts)
     first = ("resources", "identity", "settings", "estimate")
-    lines = [fact_text(key, facts[key]) for key in first if key in facts]
+    lines = [fact_text(key, value) for key, value in supplemental]
+    lines.extend(fact_text(key, facts[key]) for key in first if key in facts)
     lines.extend(fact_text(key, value) for key, value in review.facts if key not in first)
     for index, step in enumerate(review.steps, 1):
         lines.append(step_summary(index, step))

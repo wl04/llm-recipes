@@ -3,11 +3,13 @@
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import ClassVar
 
 from llm_recipes.application.contracts import Connection
 from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
 from llm_recipes.domain.json_input import document
 
+_MODELS_PATH = "/v1/models"
 _RED = (
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PQQkAAAgA"
     "setfWiP4FgYrsKZeS0BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDgsqnc8OJg"
@@ -33,25 +35,51 @@ def require_capabilities(service: Connection, checks: tuple[str, ...]) -> None:
             raise Problem(Reason.UNSUPPORTED, "Requested check is not supported")
 
 
-def _request(service: Connection, check: str) -> bytes:
-    body: dict[str, object] = {
-        "model": service.served_id,
-        "max_tokens": min(128, service.output_limit or 128),
-        "stream": check == "streaming",
-    }
-    prompt: object = "Reply with one word: ready."
-    if check == "images":
-        prompt = [
-            {"type": "text", "text": "Name the image color in one English word."},
-            {"type": "image_url", "image_url": {"url": _RED}},
-        ]
-    elif check == "tools":
-        prompt = "Call the ping function with no arguments."
-        function = {"name": "ping", "parameters": {"type": "object", "properties": {}}}
-        body["tools"] = [{"type": "function", "function": function}]
-        body["tool_choice"] = {"type": "function", "function": {"name": "ping"}}
-    body["messages"] = [{"role": "user", "content": prompt}]
-    return canonical(body).encode()
+@dataclass(frozen=True, slots=True)
+class _InferenceProbe:
+    max_tokens: int
+    # The loopback transport sends a nonempty chat request as POST.
+    method: ClassVar[str] = "POST"
+    path: ClassVar[str] = "/v1/chat/completions"
+    prompt: ClassVar[str] = "Reply with one word: ready."
+    stream: ClassVar[bool] = False
+
+    def body(self, model: str, check: str) -> bytes:
+        body: dict[str, object] = {
+            "model": model,
+            "max_tokens": self.max_tokens,
+            "stream": self.stream or check == "streaming",
+        }
+        prompt: object = self.prompt
+        if check == "images":
+            prompt = [
+                {"type": "text", "text": "Name the image color in one English word."},
+                {"type": "image_url", "image_url": {"url": _RED}},
+            ]
+        elif check == "tools":
+            prompt = "Call the ping function with no arguments."
+            function = {"name": "ping", "parameters": {"type": "object", "properties": {}}}
+            body["tools"] = [{"type": "function", "function": function}]
+            body["tool_choice"] = {"type": "function", "function": {"name": "ping"}}
+        body["messages"] = [{"role": "user", "content": prompt}]
+        return canonical(body).encode()
+
+
+def _inference_probe(output_limit: int | None) -> _InferenceProbe:
+    return _InferenceProbe(min(128, output_limit or 128))
+
+
+def inference_facts(output_limit: int | None) -> Options:
+    """Describe the fixed probe without changing the persisted review."""
+    probe = _inference_probe(output_limit)
+    return (
+        ("identity_check", f"GET {_MODELS_PATH}"),
+        ("method", probe.method),
+        ("path", probe.path),
+        ("prompt", probe.prompt),
+        ("stream", probe.stream),
+        ("max_tokens", probe.max_tokens),
+    )
 
 
 def _response(raw: bytes, model: str) -> dict[str, object]:
@@ -159,7 +187,7 @@ class Verifier:
     request: Callable[[int, str, bytes], bytes]
 
     def ready(self, service: Connection) -> None:
-        raw = self.request(_port(service), "/v1/models", b"")
+        raw = self.request(_port(service), _MODELS_PATH, b"")
         listing = document(raw)
         models = listing.get("data")
         if "error" in listing or not isinstance(models, list):
@@ -175,10 +203,11 @@ class Verifier:
         require_capabilities(service, ("streaming",))
         if dict(sampling).keys() - {"temperature", "top_p", "top_k", "seed"}:
             raise Problem(Reason.INVALID, "Unexpected sampling parameters")
-        body = document(_request(service, "streaming"))
+        probe = _inference_probe(service.output_limit)
+        body = document(probe.body(service.served_id, "streaming"))
         body.update(sampling)
         body["stream_options"] = {"include_usage": True}
-        raw = self.request(_port(service), "/v1/chat/completions", canonical(body).encode())
+        raw = self.request(_port(service), probe.path, canonical(body).encode())
         if not _stream_passed(raw, service.served_id, require_usage=True):
             raise Problem(Reason.UNSUPPORTED, "Streaming with measured usage is required")
 
@@ -186,6 +215,7 @@ class Verifier:
         self, service: Connection, checks: tuple[str, ...], require_identity: Callable[[], None]
     ) -> Options:
         require_capabilities(service, checks)
+        probe = _inference_probe(service.output_limit)
         results = []
         for check in ("model", "inference", *checks):
             require_identity()
@@ -195,7 +225,7 @@ class Verifier:
                     ok = True
                 else:
                     raw = self.request(
-                        _port(service), "/v1/chat/completions", _request(service, check)
+                        _port(service), probe.path, probe.body(service.served_id, check)
                     )
                     ok = _passed(raw, service.served_id, check)
             except Problem as error:

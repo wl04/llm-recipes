@@ -10,6 +10,7 @@ from llm_recipes import bootstrap
 from llm_recipes.application.contracts import JobState, Request, Workspace
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.database.endpoints import Endpoints
 from llm_recipes.infrastructure.processes import Result
 from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External
@@ -19,7 +20,7 @@ from tests.instances.test_reuse import EngineHost
 from tests.instances.test_runtime import approve, preview
 from tests.tui.instances.test_managed import activate, interface, settle
 from tests.tui.navigation import select_workspace
-from tests.tui.shell.test_shell import rendered
+from tests.tui.shell.test_shell import PRINCIPAL, rendered
 from tests.tui.waits import wait_until
 
 
@@ -189,5 +190,90 @@ def test_connect_shows_management_independently_of_provider_edit_availability(
             assert "Pi managed" in rendered(reopened)
             assert "Pi unmanaged" not in rendered(reopened)
             assert not reopened.screen.query_one("#connect-pi").display
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_connect_returns_to_same_managed_service_after_pi_receipt(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, profile = prepared(tmp_path, External())
+    instance = start(backend, profile)
+    path = tmp_path / ".pi/agent/models.json"
+    path.parent.mkdir(mode=0o700, parents=True)
+    (original,) = backend.observe(Workspace.INSTANCES).rows
+    ui = interface(backend)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
+            await activate(pilot, size == (80, 24), "#shell-connect", "c")
+            connect = ui.screen
+            assert "Pi unmanaged" in rendered(ui)
+            await activate(pilot, True, "#connect-pi")
+            await activate(pilot, True, "#review-pi")
+            finish(backend, "clients.pi")
+            await activate(pilot, False, "", "r")
+            assert "Pi configured" in rendered(ui)
+            (current,) = backend.observe(Workspace.INSTANCES).rows
+            assert current.key == original.key == instance.key
+            assert current.revision != original.revision
+            pi_bytes = path.read_bytes()
+            jobs = backend.jobs.recent()
+
+            await activate(pilot, size == (80, 24), "#review-back", "escape")
+
+            assert ui.screen is connect
+            screen = rendered(ui)
+            assert "Pi managed: a launcher binding reserves this endpoint." in screen
+            assert "http://127.0.0.1:5190/v1" in screen
+            assert "local-api" in screen
+            assert "Read only" in screen
+            assert not ui.screen.query_one("#connect-pi").display
+            assert path.read_bytes() == pi_bytes
+            assert backend.jobs.recent() == jobs
+
+    asyncio.run(exercise())
+
+
+def test_connect_uses_current_pi_revision_after_stale_approval_is_refused(tmp_path: Path) -> None:
+    backend, profile = prepared(tmp_path, External())
+    instance = start(backend, profile)
+    endpoints = Endpoints(backend.store)
+    path = tmp_path / ".pi/agent/models.json"
+    path.parent.mkdir(mode=0o700, parents=True)
+    (original,) = backend.observe(Workspace.INSTANCES).rows
+    ui = interface(backend)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, ui, Workspace.INSTANCES)
+            await activate(pilot, False, "", "c")
+            await activate(pilot, True, "#connect-pi")
+            (endpoint,) = endpoints.list()
+            token = endpoints.edit(
+                endpoint.port, endpoint.service, "llm-recipes-5190", "", "unapplied"
+            )
+            endpoints.confirm(endpoint.port, token, "")
+            (current,) = backend.observe(Workspace.INSTANCES).rows
+            assert current.revision != original.revision
+
+            await activate(pilot, True, "#review-pi")
+
+            assert "Not admitted" in rendered(ui)
+            assert not any(job.review.operation == "clients.pi" for job in backend.jobs.recent())
+            assert not path.exists()
+
+            await activate(pilot, False, "", "escape")
+            assert "Pi unmanaged" in rendered(ui)
+            await activate(pilot, True, "#connect-pi")
+            await activate(pilot, True, "#review-pi")
+
+            (job,) = [job for job in backend.jobs.recent() if job.review.operation == "clients.pi"]
+            assert job.state == JobState.QUEUED
+            assert job.review.target == instance.key
+            assert dict(job.review.facts)["revision"] == current.revision
+            assert not path.exists()
 
     asyncio.run(exercise())

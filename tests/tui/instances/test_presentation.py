@@ -31,14 +31,17 @@ def test_render_preserves_plain_output_and_focus_without_color(
             assert "[31m" not in screen
             assert "\u202e" not in screen
             assert "Following" in screen
-            await pilot.click("#logs-pause")
+            assert await pilot.click("#logs-pause")
             for size in [(80, 24), *BREAKPOINTS]:
                 if size != (80, 24):
                     await pilot.resize_terminal(*size)
                 screen = check_bar(app)
                 assert "Paused" in screen
                 assert "Esc Back" in screen
-                assert app.focused is app.screen.query_one("#logs-back")
+                follow = app.screen.query_one("#logs-follow")
+                assert app.focused is follow
+                x, y = follow.region.offset
+                assert app.screen.get_style_at(x + 2, y).reverse
                 assert "Loading [bold]" in screen
                 assert "[31m" not in screen
             await pilot.resize_terminal(80, 24)

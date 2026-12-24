@@ -51,8 +51,8 @@ def _access(review: Review) -> str:
 def instance_decision(row: Row, review: Review) -> InstancePanel:
     facts = dict(review.facts)
     observed = dict(row.details)
-    model = plain(observed.get("served_id", "unknown"))
     if review.operation == "instances.verify":
+        model = plain(facts.get("served_id", "unknown"))
         return InstancePanel(
             "Review",
             "Verify inference",
@@ -64,6 +64,7 @@ def instance_decision(row: Row, review: Review) -> InstancePanel:
             "The service stays running. This is not a benchmark.",
         )
     if review.operation == "instances.stop":
+        model = plain(observed.get("served_id", "unknown"))
         exited = row.state == "Exited"
         consequence = (
             f"Requests to {model} will be interrupted if the container restarts."

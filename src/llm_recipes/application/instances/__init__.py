@@ -151,6 +151,7 @@ class Instances:
         instance = connection.instance
         actions = ["logs"]
         state = active.state.title()
+        inference_fact = "historical_inference"
         if active.state == "running":
             try:
                 self.verifier.ready(connection)
@@ -163,6 +164,7 @@ class Instances:
                     state = "API not ready"
             else:
                 state = "Ready"
+                inference_fact = "inference"
                 actions.append("connect")
                 if not active.busy and not active.managed:
                     actions.append("pi")
@@ -185,8 +187,9 @@ class Instances:
                 ("image", active.image),
                 ("served_id", connection.served_id),
                 ("context", connection.context),
+                *((("output_limit", connection.output_limit),) if connection.output_limit else ()),
                 *_launch_settings(active),
-                *((("inference", inference),) if inference else ()),
+                *(((inference_fact, inference),) if inference else ()),
                 ("busy", active.busy),
                 ("pi_managed", active.managed),
                 ("started_at", active.started),

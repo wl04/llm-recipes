@@ -48,6 +48,33 @@ def test_observe_omits_inactive_draft_precision_for_tabbyapi(
     assert not {"draft_bits", "vision", "mtp", "compat_bf16"} & facts.keys()
 
 
+def test_verify_runs_queued_review_from_before_request_preview(tmp_path: Path) -> None:
+    app, profile = prepared(tmp_path, External())
+    instance = start(app, profile)
+    api = API(listing=ready(5190, "/v1/models", b""), model="local-api")
+    app = replace(app, verifier=Verifier(api))
+    (row,) = app.observe(Workspace.INSTANCES).rows
+    request = Request("instances.verify", instance.key)
+    observed = dict(row.details)
+    review = replace(
+        preview(app, request),
+        facts=(
+            ("port", 5190),
+            ("service", observed["service"]),
+            ("revision", row.revision),
+            ("served_id", "local-api"),
+            ("checks", "[]"),
+            ("request", "{}"),
+        ),
+    )
+    receipt = app.jobs.admit(review, "queued-verify")
+
+    result = app.run_worker(receipt.job_id, 1)
+
+    assert result.state == JobState.SUCCEEDED
+    assert [path for _, path, body in api.requests if body] == ["/v1/chat/completions"]
+
+
 def test_observe_reports_busy_during_benchmark_lease(tmp_path: Path) -> None:
     app, profile = prepared(tmp_path, External())
     instance = start(app, profile)
@@ -98,6 +125,33 @@ def test_observe_reports_mixed_inference_after_conflicting_probes(tmp_path: Path
     assert passed.state == JobState.SUCCEEDED
     assert dict(second.details)["inference"] == "mixed"
     assert len([body for _, _, body in api.requests if body]) == 2
+
+
+def test_observe_reports_only_historical_inference_when_model_is_not_advertised(
+    tmp_path: Path,
+) -> None:
+    app, profile = prepared(tmp_path, External())
+    instance = start(app, profile)
+    api = API(listing=ready(5190, "/v1/models", b""), model="local-api")
+    app = replace(app, verifier=Verifier(api))
+    verify = Request("instances.verify", instance.key)
+    plan = preview(app, verify)
+    assert not api.requests
+    job = app.run_worker(approve(app, plan, "verify"), 1)
+    assert job.state == JobState.SUCCEEDED
+    (before,) = app.observe(Workspace.INSTANCES).rows
+    assert dict(before.details)["inference"] == "passed"
+
+    api.listing = b'{"data":[{"id":"unexpected-model"}]}'
+    (mismatch,) = app.observe(Workspace.INSTANCES).rows
+
+    assert mismatch.key == before.key == instance.key
+    assert mismatch.state == "Model mismatch"
+    assert "connect" not in mismatch.actions
+    facts = dict(mismatch.details)
+    assert facts["served_id"] == "local-api"
+    assert facts["historical_inference"] == "passed"
+    assert "inference" not in facts
 
 
 def test_observe_excludes_inference_after_container_replacement(tmp_path: Path) -> None:
