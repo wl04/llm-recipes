@@ -8,7 +8,7 @@ from typing import Protocol
 from llm_recipes.application.catalog import Kind, Resource, Resources
 from llm_recipes.application.contracts import Connection, InstanceKey, Request, Row
 from llm_recipes.application.models.registration import publish_missing
-from llm_recipes.application.verification import Verifier, inference_facts, require_capabilities
+from llm_recipes.application.verification import Verifier, require_capabilities
 from llm_recipes.domain.contracts import (
     Options,
     Problem,
@@ -187,6 +187,7 @@ class Instances:
                 ("image", active.image),
                 ("served_id", connection.served_id),
                 ("context", connection.context),
+                *((("output_limit", connection.output_limit),) if connection.output_limit else ()),
                 *_launch_settings(active),
                 *(((inference_fact, inference),) if inference else ()),
                 ("busy", active.busy),
@@ -231,7 +232,6 @@ class Instances:
                 )
                 claims = ("verify:" + key,)
                 facts = (
-                    *inference_facts(active.connection),
                     *facts,
                     ("served_id", active.connection.served_id),
                     ("checks", canonical(checks)),

@@ -20,6 +20,7 @@ from llm_recipes.application.jobs.recovery import (
     RecoveryResult,
     RecoveryState,
 )
+from llm_recipes.application.verification import inference_facts
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import Target, plain
@@ -541,7 +542,11 @@ class ReviewScreen(Inspection[Review]):
         if build:
             self.build_inputs, self.build_notes = build_details(review, self.build_platform)
         else:
-            evidence = details(review)
+            supplemental: Options = ()
+            if self.instance and review.operation == "instances.verify":
+                output_limit = dict(self.instance.details).get("output_limit")
+                supplemental = inference_facts(output_limit if type(output_limit) is int else None)
+            evidence = details(review, supplemental=supplemental)
             self.evidence.update(Text(evidence))
             if self.instance:
                 self.build_notes = f"{self.subject}\n\n{evidence}"

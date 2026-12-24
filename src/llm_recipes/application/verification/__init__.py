@@ -65,12 +65,13 @@ class _InferenceProbe:
         return canonical(body).encode()
 
 
-def _inference_probe(service: Connection) -> _InferenceProbe:
-    return _InferenceProbe(min(128, service.output_limit or 128))
+def _inference_probe(output_limit: int | None) -> _InferenceProbe:
+    return _InferenceProbe(min(128, output_limit or 128))
 
 
-def inference_facts(service: Connection) -> Options:
-    probe = _inference_probe(service)
+def inference_facts(output_limit: int | None) -> Options:
+    """Describe the fixed probe without changing the persisted review."""
+    probe = _inference_probe(output_limit)
     return (
         ("identity_check", f"GET {_MODELS_PATH}"),
         ("method", probe.method),
@@ -202,7 +203,7 @@ class Verifier:
         require_capabilities(service, ("streaming",))
         if dict(sampling).keys() - {"temperature", "top_p", "top_k", "seed"}:
             raise Problem(Reason.INVALID, "Unexpected sampling parameters")
-        probe = _inference_probe(service)
+        probe = _inference_probe(service.output_limit)
         body = document(probe.body(service.served_id, "streaming"))
         body.update(sampling)
         body["stream_options"] = {"include_usage": True}
@@ -214,7 +215,7 @@ class Verifier:
         self, service: Connection, checks: tuple[str, ...], require_identity: Callable[[], None]
     ) -> Options:
         require_capabilities(service, checks)
-        probe = _inference_probe(service)
+        probe = _inference_probe(service.output_limit)
         results = []
         for check in ("model", "inference", *checks):
             require_identity()

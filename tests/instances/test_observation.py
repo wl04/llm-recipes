@@ -48,6 +48,33 @@ def test_observe_omits_inactive_draft_precision_for_tabbyapi(
     assert not {"draft_bits", "vision", "mtp", "compat_bf16"} & facts.keys()
 
 
+def test_verify_runs_queued_review_from_before_request_preview(tmp_path: Path) -> None:
+    app, profile = prepared(tmp_path, External())
+    instance = start(app, profile)
+    api = API(listing=ready(5190, "/v1/models", b""), model="local-api")
+    app = replace(app, verifier=Verifier(api))
+    (row,) = app.observe(Workspace.INSTANCES).rows
+    request = Request("instances.verify", instance.key)
+    observed = dict(row.details)
+    review = replace(
+        preview(app, request),
+        facts=(
+            ("port", 5190),
+            ("service", observed["service"]),
+            ("revision", row.revision),
+            ("served_id", "local-api"),
+            ("checks", "[]"),
+            ("request", "{}"),
+        ),
+    )
+    receipt = app.jobs.admit(review, "queued-verify")
+
+    result = app.run_worker(receipt.job_id, 1)
+
+    assert result.state == JobState.SUCCEEDED
+    assert [path for _, path, body in api.requests if body] == ["/v1/chat/completions"]
+
+
 def test_observe_reports_busy_during_benchmark_lease(tmp_path: Path) -> None:
     app, profile = prepared(tmp_path, External())
     instance = start(app, profile)

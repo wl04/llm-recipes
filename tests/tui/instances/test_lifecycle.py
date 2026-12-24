@@ -171,7 +171,9 @@ def test_connect_presents_selectable_examples_and_evidence_for_exact_launch(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["replacement", "model", "port", "inaccessible", "url"])
+@pytest.mark.parametrize(
+    "change", ["replacement", "model", "identity", "port", "inaccessible", "url"]
+)
 def test_connect_withholds_examples_and_pi_when_descriptor_changes(change: str) -> None:
     async def run() -> None:
         services, planner = Live(), Planner()
@@ -186,8 +188,17 @@ def test_connect_withholds_examples_and_pi_when_descriptor_changes(change: str) 
                 services.rows = (service(FIRST, 8112),)
             elif change == "model":
                 services.descriptor = replace(services.descriptor, served_id="wrong")
-            elif change == "port":
+            elif change == "identity":
                 services.descriptor = replace(services.descriptor, instance=FIRST)
+            elif change == "port":
+                original = services.rows[1]
+                facts = dict(original.details)
+                facts["port"] = 8113
+                services.rows = (
+                    services.rows[0],
+                    replace(original, revision="launch-2", details=tuple(facts.items())),
+                )
+                services.descriptor = replace(services.descriptor, url="http://127.0.0.1:8113/v1")
             elif change == "url":
                 services.descriptor = replace(services.descriptor, url="http://example.invalid")
             else:
@@ -200,6 +211,7 @@ def test_connect_withholds_examples_and_pi_when_descriptor_changes(change: str) 
             assert "unavailable" in rendered(app)
             assert "curl http" not in rendered(app)
             assert "8112/v1" not in rendered(app)
+            assert "8113/v1" not in rendered(app)
             assert "Review Pi setup" not in rendered(app)
             assert "Examples" not in rendered(app)
             await pilot.press("escape")
