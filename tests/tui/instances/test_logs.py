@@ -17,6 +17,7 @@ from tests.tui.instances.services import FIRST, SECOND, Services, service
 from tests.tui.instances.test_managed import activate, interface
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
@@ -212,14 +213,17 @@ def test_logs_preserve_scroll_and_recheck_identity_when_resuming_after_replaceme
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert "event 079" in rendered(app)
+            await pilot.press("p")
+            await wait_until(pilot, lambda: "Paused" in rendered(app), "paused logs")
             log = app.screen.query_one(RichLog)
-            await pilot.click(log)
-            await pilot.press("home", "down")
-            await pilot.pause()
-            assert "event 000" not in rendered(app)
+            assert await pilot.click(log)
+            await pilot.press("home")
+            await wait_until(pilot, lambda: "event 000" in rendered(app), "start of log tail")
+            await pilot.press("down")
+            await wait_until(pilot, lambda: "event 000" not in rendered(app), "one-line log scroll")
             assert "event 001" in rendered(app)
 
-            await pilot.press("p", "r")
+            await pilot.press("r")
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert "event 000" not in rendered(app)

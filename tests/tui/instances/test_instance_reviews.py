@@ -22,6 +22,7 @@ from tests.instances.test_verification import API
 from tests.tui.instances.test_managed import activate, launch_then_edit_profile, settle
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 def queued(backend: Launcher) -> LauncherApp:
@@ -36,10 +37,10 @@ def queued(backend: Launcher) -> LauncherApp:
 async def finish(
     backend: Launcher, pilot: Pilot[None], operation: str, state: JobState = JobState.SUCCEEDED
 ) -> None:
+    await wait_until(pilot, lambda: "Queued" in rendered(pilot.app), f"queued {operation} progress")
     (job,) = [item for item in backend.jobs.recent() if item.review.operation == operation]
     assert job.state == JobState.QUEUED
     assert job.id in rendered(pilot.app)
-    assert "Queued" in rendered(pilot.app)
     result = backend.run_worker(job.id, job.revision)
     assert result.state == state, result.progress
     await activate(pilot, False, "", "r")
