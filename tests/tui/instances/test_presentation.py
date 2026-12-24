@@ -42,7 +42,7 @@ def test_render_preserves_plain_output_and_focus_without_color(
                 assert "Loading [bold]" in screen
                 assert "[31m" not in screen
             await pilot.resize_terminal(80, 24)
-            await pilot.press("escape", "c")
+            await pilot.press("escape", "c", "e")
             assert "[red]model-id" in check_bar(app)
 
     asyncio.run(run())

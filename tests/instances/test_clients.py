@@ -4,14 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.application.contracts import Job, JobState, Request, Workspace
+from llm_recipes.application.contracts import InstanceKey, Job, JobState, Request, Workspace
 from llm_recipes.application.profiles import Profile
+from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason, canonical
 from llm_recipes.infrastructure.database.endpoints import Endpoints
 from tests.instances.external import External
 from tests.instances.test_lifecycle import prepared, start
 from tests.instances.test_runtime import approve, preview
+from tests.instances.test_verification import API
 
 
 def execute(app: Launcher, request: Request, key: str) -> Job:
@@ -20,21 +22,32 @@ def execute(app: Launcher, request: Request, key: str) -> Job:
     return job
 
 
-def bound(tmp_path: Path) -> tuple[Launcher, Profile, Path]:
-    app, profile = prepared(tmp_path, External())
-    instance = start(app, profile)
+def attach(app: Launcher, instance: InstanceKey, tmp_path: Path) -> Path:
     path = tmp_path / ".pi/agent/models.json"
     path.parent.mkdir(mode=0o700, parents=True)
-    path.write_text('{"providers":{"unrelated":{"apiKey":"private-example"}}}')
+    path.write_text(
+        '{"$schema":"models.schema.json","providers":{"unrelated":{"apiKey":"private-example"}}}'
+    )
     path.chmod(0o600)
     (row,) = app.observe(Workspace.INSTANCES).rows
     request = Request("clients.pi", instance.key, (("revision", row.revision),))
     plan = preview(app, request)
     assert "private-example" not in canonical(dict(plan.facts))
-    assert "llm-recipes-5190" in str(dict(plan.facts)["changes"])
+    changes = str(dict(plan.facts)["changes"])
+    assert "llm-recipes-5190" in changes
+    assert "http://127.0.0.1:5190/v1" in changes
+    assert "local-api" in changes
     assert "llm-recipes" not in path.read_text()
-    client = execute(app, request, "attach")
+    client = app.run_worker(approve(app, plan, "attach"), 1)
+    assert client.state == JobState.SUCCEEDED, client.progress
     app.jobs.clear(client.id, client.revision)
+    return path
+
+
+def bound(tmp_path: Path) -> tuple[Launcher, Profile, Path]:
+    app, profile = prepared(tmp_path, External())
+    instance = start(app, profile)
+    path = attach(app, instance, tmp_path)
     execute(app, Request("instances.stop", instance.key), "stop")
     return app, profile, path
 
@@ -52,6 +65,113 @@ def rebind(app: Launcher, profile: Profile) -> Request:
             ("profile_revision", str(profile.revision)),
         ),
     )
+
+
+def verify_inference(app: Launcher, instance: InstanceKey, key: str) -> None:
+    api = API(listing=b'{"data":[{"id":"local-api"}]}', model="local-api")
+    verifying = replace(app, verifier=Verifier(api))
+    plan = preview(verifying, Request("instances.verify", instance.key))
+    job_id = approve(verifying, plan, key)
+    assert not api.requests
+
+    job = verifying.run_worker(job_id, 1)
+
+    assert job.state == JobState.SUCCEEDED, job.progress
+    listing, inference = api.requests
+    assert listing == (5190, "/v1/models", b"")
+    port, path, body = inference
+    assert (port, path) == (5190, "/v1/chat/completions")
+    assert json.loads(body) == {
+        "model": "local-api",
+        "messages": [{"role": "user", "content": "Reply with one word: ready."}],
+        "max_tokens": 128,
+        "stream": False,
+    }
+    connection = app.instances().describe_connection(instance)
+    assert connection.instance == instance
+    assert connection.url == "http://127.0.0.1:5190/v1"
+    assert connection.served_id == "local-api"
+    assert dict(connection.capabilities)["tools"] == "unknown"
+
+
+def assert_pi_binding(content: bytes, served_id: str) -> None:
+    config = json.loads(content)
+    assert config["$schema"] == "models.schema.json"
+    providers = config["providers"]
+    assert providers.keys() == {"unrelated", "llm-recipes-5190"}
+    assert providers["unrelated"] == {"apiKey": "private-example"}
+    provider = providers["llm-recipes-5190"]
+    assert provider["baseUrl"] == "http://127.0.0.1:5190/v1"
+    (model,) = provider["models"]
+    assert model["id"] == served_id
+
+
+def test_restart_preserves_one_pi_binding_when_instance_identity_changes(tmp_path: Path) -> None:
+    run = External()
+    app, profile = prepared(tmp_path, run)
+    ports = Endpoints(app.store)
+    first = start(app, profile)
+    verify_inference(app, first, "verify-first")
+    path = attach(app, first, tmp_path)
+    attached = path.read_bytes()
+    assert_pi_binding(attached, "local-api")
+    (active,) = ports.list()
+    assert active.identity == first
+    assert active.clients == ("llm-recipes-5190",)
+
+    execute(app, Request("instances.stop", first.key), "stop")
+
+    assert run.processes[first.container].status == "exited"
+    assert not app.observe(Workspace.INSTANCES).rows
+    (reserved,) = ports.list()
+    assert reserved.port == 5190
+    assert reserved.identity is None
+    assert reserved.service == active.service
+    assert reserved.clients == active.clients
+    assert path.read_bytes() == attached
+
+    execute(app, Request("instances.start", profile.id), "restart")
+
+    (restarted,) = ports.list()
+    second = restarted.identity
+    assert second is not None
+    assert second.container != first.container
+    assert run.processes[second.container].status == "running"
+    assert restarted.service == active.service
+    assert restarted.clients == active.clients
+    (row,) = app.observe(Workspace.INSTANCES).rows
+    assert row.key == second.key
+    assert dict(row.details)["pi_managed"] is True
+    assert "pi" not in row.actions
+    verify_inference(app, second, "verify-second")
+    assert path.read_bytes() == attached
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_rebind_refuses_review_when_replacement_revision_changes(
+    tmp_path: Path, approved: bool
+) -> None:
+    app, profile, path = bound(tmp_path)
+    ports = Endpoints(app.store)
+    reserved = ports.list()
+    original = path.read_bytes()
+    profiles = app.profiles()
+    replacement = profiles.edit(profile.id, 1, replace(profile.draft, served_id="different"))
+    review = preview(app, rebind(app, replacement))
+    job_id = approve(app, review, "stale") if approved else None
+    profiles.edit(replacement.id, replacement.revision, replace(replacement.draft, name="Renamed"))
+
+    if job_id is None:
+        with pytest.raises(Problem) as stale:
+            approve(app, review, "stale")
+        assert not app.jobs.inspect_submission("stale")
+    else:
+        with pytest.raises(Problem) as stale:
+            app.run_worker(job_id, 1)
+
+    assert stale.value.reason == Reason.CHANGED
+    assert ports.list() == reserved
+    assert path.read_bytes() == original
 
 
 def test_rebind_requires_explicit_review_when_same_api_id_has_different_settings(
@@ -78,7 +198,8 @@ def test_rebind_requires_explicit_review_when_same_api_id_has_different_settings
     execute(app, Request("endpoints.release", row.key, (("revision", row.revision),)), "release")
     assert not ports.list()
     assert json.loads(path.read_bytes()) == {
-        "providers": {"unrelated": {"apiKey": "private-example"}}
+        "$schema": "models.schema.json",
+        "providers": {"unrelated": {"apiKey": "private-example"}},
     }
 
 
@@ -106,8 +227,12 @@ def test_reconcile_locks_old_service_until_interrupted_rebind_is_verified(
         patch.setattr(os, "replace", lost)
         pending = app.run_worker(key, 1)
     assert pending.state == JobState.UNCERTAIN
-    assert Endpoints(app.store).list()[0].service == dict(review.facts)["service"]
+    ports = Endpoints(app.store)
+    (locked,) = ports.list()
+    assert locked.service == dict(review.facts)["service"]
+    assert locked.clients == ("llm-recipes-5190",)
     (row,) = app.observe(Workspace.INSTANCES, "endpoints").rows
+    assert row.state == "Pending"
     assert row.actions == ("reconcile",)
     before = path.read_bytes()
 
@@ -116,8 +241,14 @@ def test_reconcile_locks_old_service_until_interrupted_rebind_is_verified(
     assert path.read_bytes() == before
     assert app.jobs.inspect_job(key).state == (JobState.SUCCEEDED if published else JobState.FAILED)
     expected = "replacement" if published else "service"
-    assert Endpoints(app.store).list()[0].service == dict(review.facts)[expected]
-    assert not Endpoints(app.store).list()[0].intent
+    (resolved,) = ports.list()
+    assert resolved.service == dict(review.facts)[expected]
+    assert resolved.clients == locked.clients
+    assert not resolved.intent
+    assert_pi_binding(before, "different" if published else "local-api")
+    (row,) = app.observe(Workspace.INSTANCES, "endpoints").rows
+    assert row.state == "Reserved"
+    assert set(row.actions) == {"rebind", "release"}
 
 
 @pytest.mark.parametrize("operation", ["clients.pi", "endpoints.release"])

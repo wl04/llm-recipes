@@ -44,7 +44,7 @@ class Serving:
         self.preparation.native.images.docker.access()
         return tuple(e.instance for e in self.endpoints.list() if e.instance)
 
-    def _creation(self, key: str) -> tuple[Creation, Endpoint, str, int, str, float]:
+    def _creation(self, key: str) -> tuple[Creation, Endpoint, str, int, str, float, str]:
         endpoint = next((e for e in self.endpoints.list() if e.instance == key), None)
         if endpoint is None or not endpoint.identity:
             raise Problem(Reason.MISSING, "Instance no longer active", key)
@@ -75,13 +75,22 @@ class Serving:
             raise Problem(Reason.CHANGED, "Serving identity changed")
         docker = self.preparation.native.images.docker
         engine = docker.reconnect(creation.engine, creation.launch)
-        return replace(creation, engine=engine), endpoint, profile, revision, saved.label, started
+        settings = launch.get("settings")
+        return (
+            replace(creation, engine=engine),
+            endpoint,
+            profile,
+            revision,
+            saved.label,
+            started,
+            settings if isinstance(settings, str) else "{}",
+        )
 
     def creation(self, key: str) -> Creation:
         return self._creation(key)[0]
 
     def active(self, key: str) -> Active:
-        creation, endpoint, profile, revision, name, started = self._creation(key)
+        creation, endpoint, profile, revision, name, started, settings = self._creation(key)
         docker = self.preparation.native.images.docker
         state = docker.inspect(creation.engine, creation.container, creation.launch)
         if (state.status == "running") != state.running:
@@ -102,6 +111,7 @@ class Serving:
             creation.engine.route,
             creation.engine.version,
             bool(endpoint.clients),
+            settings,
         )
 
     def logs(self, instance: InstanceKey, limit: int) -> tuple[str, ...]:

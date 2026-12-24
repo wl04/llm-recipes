@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from llm_recipes.application.catalog import Kind, Resource, Resources
@@ -43,6 +43,7 @@ class Active:
     route: str
     engine_version: str
     managed: bool = False
+    settings: str = field(default="{}", repr=False)
 
     @property
     def binding(self) -> Options:
@@ -57,6 +58,17 @@ class Runtime(Protocol):
     def transition(self, step: Step, intent: str, *, recover: bool) -> Options: ...
     def borrow(self, active: Active, intent: str) -> None: ...
     def finish(self, key: str, intent: str) -> None: ...
+
+
+def _launch_settings(active: Active) -> Options:
+    settings = document(active.settings.encode())
+    return tuple(
+        (key, value)
+        for key, value in settings.items()
+        if (key in ("vision", "mtp", "compat_bf16", "draft") and type(value) is bool)
+        or (key == "cache_bits" and type(value) is int)
+        or (key == "draft_bits" and settings.get("draft") is True and type(value) is int)
+    )
 
 
 def _checks(options: Options) -> tuple[str, ...]:
@@ -99,9 +111,42 @@ class Instances:
         return self.runtime.logs(instance, limit)
 
     def rows(self) -> tuple[Row, ...]:
-        return tuple(self._row(self.runtime.active(key)) for key in self.runtime.inventory())
+        keys = self.runtime.inventory()
+        if not keys:
+            return ()
+        inference = self._inference(set(keys))
+        return tuple(self._row(self.runtime.active(key), inference.get(key)) for key in keys)
 
-    def _row(self, active: Active) -> Row:
+    def _inference(self, keys: set[str]) -> dict[str, str]:
+        outcomes: dict[str, str] = {}
+        for record in self.catalog.list(Kind.VERIFICATION):
+            if len(record.inputs) != 1 or not record.ownership:
+                continue
+            role, key = record.inputs[0]
+            if role != "instance" or key not in keys:
+                continue
+            try:
+                owner = document(record.ownership.encode())
+            except Problem:
+                # Other owners may use non-JSON identifiers for verification resources.
+                continue
+            intent = owner.get("intent")
+            if (
+                not isinstance(intent, str)
+                or not intent
+                or record.ownership != canonical({"store": self.store, "intent": intent})
+                or record.id != digest(("verify", self.store, key, intent))
+            ):
+                continue
+            observed = document(record.payload.encode())
+            result = observed.get("inference")
+            if observed.get("model") != "passed" or result not in ("passed", "failed"):
+                continue
+            # Receipts have no chronological order. Never imply which result was latest.
+            outcomes[key] = result if outcomes.get(key, result) == result else "mixed"
+        return outcomes
+
+    def _row(self, active: Active, inference: str | None) -> Row:
         connection = active.connection
         instance = connection.instance
         actions = ["logs"]
@@ -139,6 +184,10 @@ class Instances:
                 ("profile_revision", active.profile_revision),
                 ("image", active.image),
                 ("served_id", connection.served_id),
+                ("context", connection.context),
+                *_launch_settings(active),
+                *((("inference", inference),) if inference else ()),
+                ("busy", active.busy),
                 ("pi_managed", active.managed),
                 ("started_at", active.started),
             ),

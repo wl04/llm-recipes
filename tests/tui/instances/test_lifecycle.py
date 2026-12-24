@@ -67,6 +67,9 @@ def test_instances_show_launch_revision_and_elapsed_without_readiness_while_load
             assert not app.check_action("invoke", ("shell.connect",))
             check_bar(app)
             await pilot.press("i")
+            assert "Settings at launch" in rendered(app)
+            await pilot.press("i")
+            assert "Launch identity" in rendered(app)
             assert FIRST.container in rendered(app)
             await pilot.press("escape", "enter")
             assert app.screen.id == "logs"
@@ -140,13 +143,26 @@ def test_connect_presents_selectable_examples_and_evidence_for_exact_launch(
             assert app.screen.id == "connect"
             assert services.connections == [SECOND]
             screen = rendered(app)
-            for value in ("8112/v1", "model-id", "8192", "1024", "verified", "configured"):
+            assert "OpenAI-compatible connection" in screen
+            assert "Base URL" in screen
+            assert "http://127.0.0.1:8112/v1" in screen
+            assert "Model ID" in screen
+            assert "model-id" in screen
+            assert "Use the host port, not the container port." in screen
+            assert "Read only. No client configuration has changed." in screen
+            assert "curl http" not in screen
+            assert app.focused is app.screen.query_one("#connect-back")
+            await pilot.click("#connect-examples")
+            screen = check_bar(app)
+            for value in ("8192", "1024", "verified", "configured", "curl http"):
                 assert value in screen
             body = app.screen.query_one("#connection-values", Static)
             assert body.allow_select
             assert "curl http" in str(body.content)
             assert "# Python\nprint('[red]model-id')" in str(body.content)
-            check_bar(app)
+            await pilot.press("e")
+            assert "curl http" not in rendered(app)
+            assert "http://127.0.0.1:8112/v1" in rendered(app)
             await pilot.click("#connect-back")
             assert app.table.selected == services.rows[1]
             assert not planner.previews
@@ -163,7 +179,9 @@ def test_connect_withholds_examples_and_pi_when_descriptor_changes(change: str) 
         async with app.run_test() as pilot:
             await select_workspace(pilot, app, Workspace.INSTANCES)
             await pilot.press("down", "c")
-            assert "Configure Pi" in rendered(app)
+            await pilot.press("e")
+            assert "Review Pi setup" in rendered(app)
+            assert "curl http" in rendered(app)
             if change == "replacement":
                 services.rows = (service(FIRST, 8112),)
             elif change == "model":
@@ -181,6 +199,13 @@ def test_connect_withholds_examples_and_pi_when_descriptor_changes(change: str) 
 
             assert "unavailable" in rendered(app)
             assert "curl http" not in rendered(app)
+            assert "8112/v1" not in rendered(app)
+            assert "Review Pi setup" not in rendered(app)
+            assert "Examples" not in rendered(app)
+            await pilot.press("escape")
+            assert len(app.screen_stack) == 1
+            if change == "replacement":
+                assert app.table.selected is None
             assert not planner.previews
             assert not planner.approvals
 
@@ -232,7 +257,7 @@ def test_connect_offers_discovery_without_writes_when_pi_not_available() -> None
             await pilot.press("c", "p")
 
             assert "discovery" in rendered(app)
-            assert "Configure Pi" not in rendered(app)
+            assert "Review Pi setup" not in rendered(app)
             assert not planner.previews
             assert not planner.approvals
 

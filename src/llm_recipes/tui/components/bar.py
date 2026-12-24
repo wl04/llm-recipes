@@ -266,7 +266,10 @@ class ActionBar(Vertical):
                 (
                     item
                     for item in self.layout_result.visible
-                    if item.placement == Placement.PRIMARY
+                    if (
+                        item.placement == Placement.PRIMARY
+                        or (self.context.empty_instances and item.id == "shell.endpoints")
+                    )
                     and item.availability(self.context) is True
                     and item.id
                     not in {"review.cleanup", "review.stop", "review.release", "review.rebind"}

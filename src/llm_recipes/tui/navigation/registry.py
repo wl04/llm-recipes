@@ -1,7 +1,7 @@
 """Navigation policy and graph data. Textual owns the live screen stack."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from llm_recipes.application.contracts import Workspace
@@ -24,7 +24,7 @@ FORMS = (
     "results",
     "manage",
 )
-INSPECTIONS = ("diagnostics", "job", "review", "logs", "connect", "endpoints", *FORMS)
+INSPECTIONS = ("diagnostics", "job", "review", "instance", "logs", "connect", "endpoints", *FORMS)
 DECISIONS = ("cancel", "reconcile", "discard")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
 DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
@@ -71,6 +71,7 @@ class Context:
     recovery_view: bool = False
     disabled_reasons: tuple[tuple[str, str], ...] = ()
     empty_profiles: bool = False
+    empty_instances: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +118,10 @@ class Action:
                 return FIRST_USE_CHOICES[self.id][0]
             if self.id == "shell.details" and context.inline_actions:
                 return "Choose"
+            if self.id == "instance.identity" and "showing_identity" in context.actions:
+                return "Show settings"
+            if self.id == "connect.examples" and "showing_examples" in context.actions:
+                return "Hide examples"
             if self.id == "review.expand" and (
                 context.build_details or "progress_details" in context.actions
             ):
@@ -177,7 +182,7 @@ class Action:
                 "selection",
                 "form",
             )
-            or self.id in ("shell.stop", "shell.connect")
+            or self.id in ("shell.stop", "shell.connect", "shell.logs", "shell.instance_details")
         ) and self.id.removeprefix(f"{self.owner}.") not in current.actions:
             return False
         return None if self.reason(current) else True
@@ -432,6 +437,15 @@ WORKSPACE_ACTIONS = (
     ),
     _form("details", "preview", "Launch preview", "v", primary=True),
     _form("job", "instance", "View instance", "v", "logs", primary=True),
+    _form("instance", "verify", "Verify inference", "h", "review", primary=True),
+    _form("instance", "logs", "Logs", "l", "logs"),
+    _form("instance", "stop", "Stop…", "s", "review"),
+    replace(_form("instance", "identity", "Launch identity", "i"), placement=Placement.OVERFLOW),
+    replace(_form("instance", "connect", "Connect…", "c", "connect"), placement=Placement.OVERFLOW),
+    replace(_form("instance", "monitor", "Monitor…", "z", "monitor"), placement=Placement.OVERFLOW),
+    replace(
+        _form("instance", "benchmark", "Benchmark…", "k", "benchmark"), placement=Placement.OVERFLOW
+    ),
     _form("portable", "open", "Open draft", "ctrl+s", "editor", primary=True),
     _form("duplicate", "confirm", "Duplicate", "ctrl+s", primary=True),
     _form("remove", "confirm", "Remove profile", "ctrl+s", primary=True),
@@ -524,8 +538,24 @@ WORKSPACE_ACTIONS = (
         row=True,
         placement=Placement.OVERFLOW,
     ),
-    _entry("verify", "Verify inference…", "h", "review", Workspace.INSTANCES, row=True),
-    _entry("monitor", "Monitor…", "z", "monitor", Workspace.INSTANCES, row=True),
+    _entry(
+        "verify",
+        "Verify inference…",
+        "h",
+        "review",
+        Workspace.INSTANCES,
+        row=True,
+        placement=Placement.OVERFLOW,
+    ),
+    _entry(
+        "monitor",
+        "Monitor…",
+        "z",
+        "monitor",
+        Workspace.INSTANCES,
+        row=True,
+        placement=Placement.OVERFLOW,
+    ),
     _job_mode("recent", "Back", "escape", Placement.BACK),
     _job_mode("attention", "Needs attention", "ctrl+a"),
     _job_mode("history", "Search retained history"),
@@ -666,10 +696,10 @@ ACTIONS = (
     _open("job", "Open job", "enter", Placement.PRIMARY),
     _instance("logs", "Logs", "enter", "logs"),
     _authenticate("shell"),
-    _instance("connect", "Connect…", "c", "connect"),
+    _instance("instance_details", "Details", "i", "instance"),
     _instance("stop", "Stop…", "s", "review"),
+    _instance("connect", "Connect…", "c", "connect"),
     _instance("endpoints", "Manage endpoints", "e", "endpoints"),
-    _instance("instance_details", "Details", "i", "details"),
     _open("filter", "Filter", "/", Placement.SECONDARY),
     _open("diagnostics", "Diagnostics", "d", Placement.OVERFLOW),
     _open("more", "More", "ctrl+o", Placement.MORE),
@@ -688,13 +718,22 @@ ACTIONS = (
     Action(
         "connect.pi",
         "connect",
-        "Configure Pi…",
+        "Review Pi setup",
         "p",
         Placement.PRIMARY,
         "live connection",
         destination="review",
         returns="origin",
         recovery="Inspect connection",
+    ),
+    Action(
+        "connect.examples",
+        "connect",
+        "Examples",
+        "e",
+        Placement.SECONDARY,
+        "live connection",
+        command="examples",
     ),
     _endpoint("release", "Release endpoint…", "l"),
     _endpoint("rebind", "Rebind…", "b"),
@@ -1003,6 +1042,8 @@ def _validate_route(item: Action) -> None:
         "changes",
     ):
         expected = lookup(f"review.{item.command}")
+    elif owner == "connect" and item.command == "examples":
+        expected = lookup("connect.examples")
     elif owner == "logs" and item.command in ("pause", "follow"):
         expected = lookup(f"logs.{item.command}")
     else:

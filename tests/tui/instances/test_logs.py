@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -7,11 +8,16 @@ from textual.widgets import RichLog
 
 from llm_recipes.application.contracts import InstanceKey, Row, Workspace
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.processes import Result
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.navigation.registry import edges
+from tests.instances.external import External
+from tests.instances.test_lifecycle import prepared, start
 from tests.tui.instances.services import FIRST, SECOND, Services, service
+from tests.tui.instances.test_managed import activate, interface
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
@@ -37,7 +43,14 @@ def test_logs_restore_exact_instance_after_back_when_inventory_reorders(
             assert app.screen.id == "logs"
             assert services.readers
             assert all(key == SECOND for key, _ in services.readers)
-            assert "Loading [bold]" in rendered(app)
+            screen = rendered(app)
+            assert "Logs  ·  last 200 lines" in screen
+            assert "Back closes the reader only" in screen
+            assert "Following" in screen
+            assert app.focused is app.screen.query_one("#logs-back")
+            assert "Loading [bold]" in screen
+            assert "[31m" not in screen
+            assert "\u202e" not in screen
             assert "coding" in rendered(app)
             assert "8112" in rendered(app)
             assert "loading" in rendered(app)
@@ -184,3 +197,117 @@ def test_logs_discard_late_callback_when_reader_replaced() -> None:
             assert services.readers[-1][0] == SECOND
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_logs_preserve_scroll_and_recheck_identity_when_resuming_after_replacement(
+    size: tuple[int, int],
+) -> None:
+    async def run() -> None:
+        services = Services()
+        services.history = tuple(f"event {index:03}" for index in range(80))
+        app = LauncherApp(services, instances=services)
+        async with app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert "event 079" in rendered(app)
+            await pilot.press("p")
+            await wait_until(pilot, lambda: "Paused" in rendered(app), "paused logs")
+            log = app.screen.query_one(RichLog)
+            assert await pilot.click(log)
+            await pilot.press("home")
+            await wait_until(pilot, lambda: "event 000" in rendered(app), "start of log tail")
+            await pilot.press("down")
+            await wait_until(pilot, lambda: "event 000" not in rendered(app), "one-line log scroll")
+            assert "event 001" in rendered(app)
+
+            await pilot.press("r")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert "event 000" not in rendered(app)
+            assert "event 001" in rendered(app)
+            before = services.readers.copy()
+            services.rows = (service(SECOND),)
+            services.history = ("replacement",)
+            app.poll()
+            await pilot.press("question_mark", "escape")
+
+            assert "Paused" in rendered(app)
+            assert "event 000" not in rendered(app)
+            assert "event 001" in rendered(app)
+            assert "event 079" not in rendered(app)
+            assert services.readers == before
+            await pilot.press("f")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            screen = rendered(app)
+            assert "replaced" in screen
+            assert "event 001" not in screen
+            assert "replacement" not in screen
+            assert services.readers == before
+            assert app.focused is app.screen.query_one("#logs-back")
+            await pilot.press("enter")
+            assert len(app.screen_stack) == 1
+            assert app.table.selected is None
+
+    asyncio.run(run())
+
+
+def test_logs_return_to_same_launch_without_following_when_tail_access_denied() -> None:
+    class Denied(Services):
+        def logs(self, instance: InstanceKey, limit: int) -> tuple[str, ...]:
+            self.readers.append((instance, limit))
+            raise Problem(Reason.DENIED, "Log access denied")
+
+    async def run() -> None:
+        services = Denied()
+        app = LauncherApp(services, instances=services)
+        async with app.run_test() as pilot:
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await pilot.press("down", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            screen = check_bar(app)
+            assert "Log access denied" in screen
+            assert "Following" not in screen
+            assert "Pause" not in screen
+            assert app.focused is app.screen.query_one("#logs-back")
+            await pilot.press("p", "f", "enter")
+            assert len(app.screen_stack) == 1
+            assert app.table.selected == services.rows[1]
+            assert services.readers == [(SECOND, 200)]
+
+    asyncio.run(run())
+
+
+def test_logs_redact_credentials_and_render_untrusted_text_literally(tmp_path: Path) -> None:
+    class Untrusted(External):
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if argv[5:7] == ("container", "logs"):
+                return Result(0, "Authorization: Bearer mock-value\n[bold]\x1b[31mready\u202e\n")
+            return super().__call__(argv, foreground=foreground)
+
+    run = Untrusted()
+    backend, profile = prepared(tmp_path, run)
+    instance = start(backend, profile)
+    app = interface(backend)
+
+    async def exercise() -> None:
+        async with app.run_test() as pilot:
+            await select_workspace(pilot, app, Workspace.INSTANCES)
+            await activate(pilot, False, "", "enter")
+
+            screen = rendered(app)
+            assert "[redacted]" in screen
+            assert "mock-value" not in screen
+            assert "[bold]ready" in screen
+            assert "[31m" not in screen
+            assert "\u202e" not in screen
+            await activate(pilot, False, "", "escape")
+            assert run.processes[instance.container].status == "running"
+            assert "stop" not in run.effects
+
+    asyncio.run(exercise())

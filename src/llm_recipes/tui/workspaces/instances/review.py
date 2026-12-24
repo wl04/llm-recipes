@@ -31,8 +31,6 @@ def bound_review(
             "Container:",
             launch.container,
         ]
-        if operation == "instances.stop":
-            lines.append("Managed endpoints stay reserved after stop.")
     else:
         clients = dict(row.details).get("clients", "unknown")
         lines = [plain(f"{row.label} / Clients: {clients}")]
@@ -40,7 +38,7 @@ def bound_review(
         options += (("profile", profile.key), ("profile_revision", profile.revision))
         lines.append(plain(f"Replacement profile: {profile.key} / revision: {profile.revision}"))
     request = Request(operation, row.key, () if operation == "instances.verify" else options)
-    binding = tuple(pair for pair in row.details if pair[0] in ("port", "service"))
+    binding = tuple(pair for pair in row.details if pair[0] in ("port", "service", "served_id"))
 
     def preview() -> Review:
         recheck()
@@ -53,6 +51,7 @@ def bound_review(
         snapshot.offline,
         preview,
         operation=operation,
+        instance=row if launch else None,
         subject="\n".join(lines),
         pinned=options + binding,
     )
