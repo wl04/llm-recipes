@@ -244,7 +244,7 @@ def test_apply_keeps_explicit_correction_after_disabling_prerequisite(
             await pilot.click(Input)
             await pilot.press("end", "backspace", "backspace", "backspace")
             await pilot.click(Checkbox)
-            assert "Model path" not in rendered(app)
+            assert "Requires Vision: Enabled" in rendered(app)
             await apply_draft(pilot, editor)
 
             assert results == [(("vision", False), ("projector", ""))]
@@ -345,7 +345,8 @@ def test_apply_resets_only_conflicting_tabbyapi_precision(
                 assert await pilot.click(Checkbox)
                 assert await pilot.click("#settings-apply")
             else:
-                await pilot.press("tab", "tab", "space")
+                await focus_control(pilot, editor.query_one(Checkbox))
+                await pilot.press("space")
                 await apply_draft(pilot, editor)
 
             assert not results
@@ -373,9 +374,7 @@ def test_apply_resets_only_conflicting_tabbyapi_precision(
             else:
                 await pilot.press("tab", "enter")
                 await apply_draft(pilot, editor)
-            assert results == [
-                (("draft", False), ("draft_bits", 4), ("context", 8192), ("cache_bits", 6))
-            ]
+            assert results == [(("draft", False), ("context", 8192), ("cache_bits", 6))]
 
     asyncio.run(run())
 
@@ -454,7 +453,7 @@ def test_apply_focuses_reset_when_retained_child_has_no_editable_control() -> No
 
             await pilot.press("enter")
             await apply_draft(pilot, editor)
-            assert results == [(("vision", False), ("context", 8))]
+            assert results == [(("vision", False),)]
 
     asyncio.run(run())
 
@@ -475,7 +474,7 @@ def test_reset_leaves_override_unchanged_when_advanced_collapses_before_dispatch
             await pilot.pause()
             assert await pilot.click(Checkbox)
             await apply_draft(pilot, editor)
-            await wait_until(pilot, lambda: "Reset this value" in rendered(app), "visible reset")
+            await wait_until(pilot, lambda: "Requires Vision" in rendered(app), "visible conflict")
             advanced = editor.query_one(Collapsible)
             reset = editor.fields["projector"].query_one(".setting-reset", Button)
 
@@ -483,7 +482,7 @@ def test_reset_leaves_override_unchanged_when_advanced_collapses_before_dispatch
             advanced.collapsed = True
             await pilot.pause()
 
-            assert "Reset this value" not in rendered(app)
+            assert "Requires Vision" not in rendered(app)
             assert not results
             assert await pilot.click(Checkbox)
             await apply_draft(pilot, editor)
@@ -523,5 +522,180 @@ def test_apply_skips_focus_when_advanced_collapses(monkeypatch: pytest.MonkeyPat
 
             assert advanced.collapsed
             assert not hidden_focus
+
+    asyncio.run(run())
+
+
+def test_apply_preserves_sparse_overrides_and_explicit_defaults_when_untouched() -> None:
+    async def run() -> None:
+        draft: Options = (("vision", False), ("projector", ""))
+        results: list[Options | None] = []
+        validated: list[Options] = []
+        editor = SettingsEditor((CONTEXT, VISION, PROJECTOR), draft, validated.append)
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=(120, 30)) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+
+            assert "Requires Vision: Enabled" in rendered(app)
+            assert "(draft)" in rendered(app)
+            assert not editor.has_changes
+            await apply_draft(pilot, editor)
+
+            assert validated == [draft]
+            assert results == [draft]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_reset_removes_explicit_default_and_warns_before_discard(size: tuple[int, int]) -> None:
+    async def run() -> None:
+        draft: Options = (("context", 8), ("vision", True))
+        results: list[Options | None] = []
+        editor = SettingsEditor((CONTEXT, VISION), draft, lambda _: None)
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=size) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+
+            assert await pilot.click(editor.fields["context"].reset_button)
+            assert "tokens (default)" in rendered(app)
+            await pilot.press("escape")
+
+            assert "Discard edits" in rendered(app)
+            assert not results
+            await apply_draft(pilot, editor)
+            assert results == [(("vision", True),)]
+
+    asyncio.run(run())
+
+
+def test_reset_removes_only_selected_unknown_override_with_inline_context() -> None:
+    async def run() -> None:
+        draft: Options = (("old", "[red]raw"), ("context", 12), ("other", 3))
+        results: list[Options | None] = []
+        editor = SettingsEditor((CONTEXT,), draft, lambda _: None, inline=frozenset({"context"}))
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            assert "[red]raw" in rendered(app)
+            assert "other = 3" in rendered(app)
+            assert not editor.fields
+            reset = editor.query_one(".setting-reset", Button)
+
+            await pilot.resize_terminal(79, 24)
+            reset.press()
+            await pilot.pause()
+            await pilot.resize_terminal(80, 24)
+            assert not editor.has_changes
+            await press_button(pilot, reset)
+
+            assert editor.has_changes
+            assert "[red]raw" not in rendered(app)
+            assert "other = 3" in rendered(app)
+            await apply_draft(pilot, editor)
+            assert results == [(("context", 12), ("other", 3))]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("conversion", [True, False, None])
+@pytest.mark.parametrize("size", [*PRINCIPAL, (160, 45)])
+def test_settings_offers_precision_only_for_converted_inline_draft(
+    conversion: bool | None, size: tuple[int, int]
+) -> None:
+    async def run() -> None:
+        draft: Options = (("draft", True), ("context", 8192))
+        results: list[Options | None] = []
+        editor = SettingsEditor(
+            TABBYAPI_SETTINGS,
+            draft,
+            lambda _: None,
+            inline=frozenset({"context", "draft", "cache_bits"}),
+            conversion=conversion,
+        )
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=size) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            screen = rendered(app)
+            assert "Maximum tokens" not in screen
+            assert "Draft model" not in screen
+            assert "KV cache precision" not in screen
+            if conversion:
+                assert "Draft conversion precision" in screen
+                assert "bits/weight (default)" in screen
+                await focus_control(pilot, editor.query_one(Select))
+                await pilot.press("enter", "down", "enter")
+                await apply_draft(pilot, editor)
+                assert results == [(*draft, ("draft_bits", 5))]
+            else:
+                assert not editor.fields
+                assert "No advanced settings" in screen
+                await apply_draft(pilot, editor)
+                assert results == [draft]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("conversion", [False, None])
+def test_reset_removes_retained_inactive_precision_without_editing_inline_fields(
+    conversion: bool | None,
+) -> None:
+    async def run() -> None:
+        draft: Options = (("draft", True), ("draft_bits", 4), ("cache_bits", 6))
+        results: list[Options | None] = []
+        editor = SettingsEditor(
+            TABBYAPI_SETTINGS,
+            draft,
+            lambda _: None,
+            inline=frozenset({"context", "draft", "cache_bits"}),
+            conversion=conversion,
+        )
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            screen = rendered(app)
+            assert "Draft conversion precision" in screen
+            assert "Inactive" in screen
+            assert editor.fields["draft_bits"].control is None
+            assert not editor.has_changes
+
+            assert await pilot.click(".setting-reset")
+
+            assert "No advanced settings" in rendered(app)
+            await apply_draft(pilot, editor)
+            assert results == [(("draft", True), ("cache_bits", 6))]
+
+    asyncio.run(run())
+
+
+def test_apply_focuses_precision_reset_when_inline_prerequisite_defaults_to_disabled() -> None:
+    async def run() -> None:
+        draft: Options = (("draft_bits", 5), ("context", 8192))
+        results: list[Options | None] = []
+
+        def validate(options: Options) -> None:
+            resolve(TABBYAPI_SETTINGS, options)
+
+        editor = SettingsEditor(
+            TABBYAPI_SETTINGS, draft, validate, inline=frozenset({"context", "draft", "cache_bits"})
+        )
+        app = LauncherApp(Catalog())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.push_screen(editor, results.append)
+            await pilot.pause()
+            await apply_draft(pilot, editor)
+
+            assert not results
+            assert app.focused is editor.query_one(".setting-reset", Button)
+            assert "Requires Draft model: Enabled" in rendered(app)
+            assert "Unmet setting prerequisite" in rendered(app)
+            await pilot.press("enter")
+            await apply_draft(pilot, editor)
+            assert results == [(("context", 8192),)]
 
     asyncio.run(run())
