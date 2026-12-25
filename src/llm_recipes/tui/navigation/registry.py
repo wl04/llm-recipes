@@ -27,7 +27,7 @@ FORMS = (
 INSPECTIONS = ("diagnostics", "job", "review", "instance", "logs", "connect", "endpoints", *FORMS)
 DECISIONS = ("cancel", "reconcile", "discard")
 SHELL_DIALOGS = ("details", "filter", "help", "more", "quit", *INSPECTIONS)
-DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker")
+DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker", "receipt_models")
 VIEWS = ("storage", *ROOTS, *DIALOGS, "guard")
 
 FIRST_USE_CHOICES = {
@@ -436,7 +436,7 @@ WORKSPACE_ACTIONS = (
         placement=Placement.PRIMARY,
     ),
     _form("details", "preview", "Launch preview", "v", primary=True),
-    _form("job", "instance", "View instance", "v", "logs", primary=True),
+    _form("job", "instance", "View instance", "v", "instance", primary=True),
     _form("instance", "verify", "Verify inference", "h", "review", primary=True),
     _form("instance", "logs", "Logs", "l", "logs"),
     _form("instance", "stop", "Stop…", "s", "review"),
@@ -489,6 +489,10 @@ WORKSPACE_ACTIONS = (
     ),
     _form("import_gguf", "details", "Details", "s", "details"),
     _form("import_gguf", "model", "View model", "v", "artifacts", primary=True),
+    _form(
+        "import_gguf", "inspect_models", "Inspect Models", "alt+v", "receipt_models", primary=True
+    ),
+    _form("receipt_models", "inspect", "Inspect model", "enter", "artifacts", primary=True),
     Action(
         "import_gguf.use_model",
         "import_gguf",
@@ -562,6 +566,12 @@ WORKSPACE_ACTIONS = (
     _job_mode("lookup", "Find CLI receipt…", "ctrl+l", Placement.OVERFLOW),
     _job_mode("query", "Search", "ctrl+f", Placement.PRIMARY),
     _job_mode("check", "Check submission", "ctrl+k", Placement.PRIMARY),
+    replace(
+        _job_mode("inspect_models", "Inspect Models", "alt+v", Placement.PRIMARY),
+        command="",
+        destination="receipt_models",
+        returns="origin",
+    ),
     _job_mode("previous", "Previous page", "ctrl+left", Placement.OVERFLOW),
     _job_mode("next", "Next page", "ctrl+right"),
     _job_mode("acknowledge", "Dismiss result", placement=Placement.OVERFLOW),

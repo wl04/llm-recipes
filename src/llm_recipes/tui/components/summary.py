@@ -1,12 +1,15 @@
 """Priority of inspection problems, blockers and current row facts."""
 
+import time
 from collections.abc import Sequence
 
 from rich.text import Text
 
-from llm_recipes.application.contracts import Row, Snapshot, Workspace
+from llm_recipes.application.contracts import JobState, Row, Snapshot, Workspace
 from llm_recipes.tui.components.inventory import InventoryTable, plain
+from llm_recipes.tui.reviews.presentation import size
 from llm_recipes.tui.workspaces.instances.identity import busy, guidance, identity, launch_summary
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock
 
 _PROFILE_HINTS = {
     "Prepared": "Prepared. Review the saved profile before starting.",
@@ -149,15 +152,32 @@ def _selected_facts(snapshot: Snapshot, row: Row, muted: str, *, roomy: bool) ->
         content.append("\n\n" if roomy else "\n").append(launch_summary(snapshot, row))
         return content
     if scope == Workspace.JOBS and "steps" in facts:
-        target = plain(facts.get("Target", row.summary))
         completed, steps = facts.get("completed"), facts.get("steps")
         progress = "Unknown"
         if isinstance(completed, int) and isinstance(steps, int) and 0 <= completed <= steps:
             progress = f"{completed} of {steps} steps"
+        transferred, total = facts.get("transferred_bytes"), facts.get("transfer_total_bytes")
+        if type(transferred) is int and type(total) is int and 0 <= transferred <= total:
+            progress = f"{size(transferred)} / {size(total)}"
+        elapsed = (
+            elapsed_clock(
+                JobState(row.state), facts.get("started_at"), facts.get("ended_at"), time.time()
+            )
+            if row.state in STATUS
+            else ""
+        )
+        attempt = facts.get("attempt")
+        if isinstance(attempt, int):
+            progress = f"{progress} / attempt {attempt}"
         return _labeled_facts(
-            (("Store", plain(snapshot.store)), ("Target", target), ("Progress", progress)),
+            (
+                ("Store", plain(snapshot.store)),
+                ("Target", plain(facts.get("Target", row.summary))),
+                ("Progress", progress),
+                ("Elapsed", elapsed or "Not recorded"),
+            ),
             muted,
-            roomy=roomy,
+            roomy=False,
         )
     return Text(f"{plain(row.state)}\n{plain(row.summary)}")
 
@@ -188,6 +208,8 @@ def summary(table: InventoryTable, muted: str, *, roomy: bool) -> tuple[Text, st
             message = plain(row.state)
             if table.scope == Workspace.PROFILES:
                 message = _PROFILE_HINTS.get(message, message)
+            elif table.scope == Workspace.JOBS:
+                message = STATUS.get(row.state, message)
             elif table.scope == Workspace.RUNTIMES and "runtimes.build" in row.actions:
                 message = "Choose an exact release to review a build. No model required."
             tone = {

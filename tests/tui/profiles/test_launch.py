@@ -60,8 +60,8 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
             assert container in str(app.screen.query_one("VerticalScroll Static", Static).content)
             assert await pilot.click("#job-instance")
             await settle(pilot)
-            assert app.screen.id == "logs"
-            assert "Ready" in rendered(app)
+            assert app.screen.id == "instance"
+            assert "127.0.0.1:5190" in rendered(app)
             await pilot.press("escape")
             await settle(pilot)
             assert app.screen.id == "job"

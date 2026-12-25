@@ -44,6 +44,7 @@ from llm_recipes.tui.reviews.submission import (
     acknowledge,
     submission_identity,
 )
+from llm_recipes.tui.workspaces.jobs.browser import cleared_receipt_text
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import open_receipted_job, return_to_inspection
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, progress_label, receipt_text
@@ -228,6 +229,8 @@ class ImportModel(Inspection[Discovery]):
         *,
         available_bytes: Callable[[Path], int] | None = None,
         model_details: Callable[[ImportedVariant], Dialog] | None = None,
+        inspect_models: Callable[[Receipt, bool, Callable[[Problem | None], None]], None]
+        | None = None,
         for_profile: bool = False,
     ) -> None:
         super().__init__(VIEW, reads, snapshot.offline, self.discover, self.show_discovery)
@@ -237,6 +240,7 @@ class ImportModel(Inspection[Discovery]):
         self.snapshot = snapshot
         self.available_bytes = available_bytes
         self.model_details = model_details
+        self.inspect_models = inspect_models
         self.for_profile = for_profile
         self.profile_submission = ""
         self.imported: ImportedVariant | None = None
@@ -1079,6 +1083,8 @@ class ImportModel(Inspection[Discovery]):
         ):
             self.decision = None
             self.show_previews()
+        elif item.destination == "receipt_models":
+            self.open_cleared_models()
         elif item.destination in ("editor", "artifacts"):
             self.open_imported(item)
         elif item.destination == "job" and (receipt := self.receipt) and receipt.detail_id:
@@ -1307,13 +1313,31 @@ class ImportModel(Inspection[Discovery]):
 
         self.reads.start(read, apply, manual=manual)
 
-    def show_cleared(self, receipt: Receipt) -> None:
+    def open_cleared_models(self) -> None:
+        receipt, focus = self.receipt, self.focused
+        if not receipt or not receipt.history_cleared or not self.inspect_models:
+            return
+
+        def back(error: Problem | None) -> None:
+            if not self.active or self.receipt != receipt:
+                return
+            if error:
+                self.show_cleared(receipt, error=error)
+            if focus and focus.is_mounted and focus.display and not focus.disabled:
+                self.set_focus(focus, scroll_visible=False)
+
+        self.inspect_models(receipt, self.offline, back)
+
+    def show_cleared(self, receipt: Receipt, *, error: Problem | None = None) -> None:
         self.receipt = receipt
         self.imported = None
         self.stop_polling()
+        text = cleared_receipt_text(receipt, model_import=True)
         self.present(
-            f"{receipt_text(receipt)}\n{plain(receipt.disposition)}",
-            "History cleared",
+            f"{text}\n{explain(error)}" if error else text,
+            "Receipt unavailable" if error else "History cleared",
+            "warning",
+            actions=("inspect_models",) if self.inspect_models and not error else (),
         )
 
     def show_job(

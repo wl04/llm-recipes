@@ -1,5 +1,6 @@
 """Display job journal evidence without inferring outcomes from elapsed time."""
 
+import math
 import re
 from datetime import UTC, datetime
 
@@ -9,7 +10,7 @@ from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.reviews.presentation import BUILD_EFFECTS, build_daemon
 from llm_recipes.tui.reviews.submission import submission_identity
 
-STATUS = {
+STATUS: dict[str, str] = {
     JobState.QUEUED: "Queued / waiting for a worker",
     JobState.RUNNING: "Running / see current step",
     JobState.BLOCKED: "Blocked / check prerequisites",
@@ -26,6 +27,19 @@ def timestamp(value: float) -> str:
         return datetime.fromtimestamp(value, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     except OSError, OverflowError, ValueError:
         return "unknown"
+
+
+def elapsed_clock(state: JobState, start: object, ended: object, now: float) -> str:
+    end = ended if state.terminal else now
+    if not isinstance(start, int | float) or not isinstance(end, int | float):
+        return ""
+    if isinstance(start, bool) or isinstance(end, bool):
+        return ""
+    elapsed = end - start
+    if elapsed < 0 or not math.isfinite(elapsed):
+        return ""
+    minutes, seconds = divmod(int(elapsed), 60)
+    return f"{minutes:02}:{seconds:02}"
 
 
 def row_progress(row: Row) -> str:
@@ -132,8 +146,8 @@ def job_text(
     lines = [plain(f"{target} / {job.state}")]
     completed = sum(progress.state == "succeeded" for progress in job.progress)
     steps = f"Steps: {completed} / {len(review.steps)} succeeded"
-    end = job.ended_at if job.ended_at is not None else now
-    elapsed = "" if job.started_at is None else f"Elapsed: {end - job.started_at:.0f}s"
+    clock = elapsed_clock(job.state, job.started_at, job.ended_at, now)
+    elapsed = f"Elapsed: {clock}" if clock else ""
     if build:
         if job.state == JobState.SUCCEEDED:
             lines.append(plain(f"Build completed on {build_daemon(review)}."))
@@ -163,7 +177,7 @@ def job_text(
         )
     if job.started_at is not None:
         started = f"Started: {timestamp(job.started_at)}"
-        lines.append(started if build else f"{started} / {elapsed}")
+        lines.append(started if build or not elapsed else f"{started} / {elapsed}")
     else:
         lines.append("Start time not recorded")
     if job.ended_at is not None:

@@ -38,6 +38,7 @@ flowchart LR
     v_portable["Portable"]
     v_profiles["Profiles"]
     v_quit["Quit"]
+    v_receipt_models["Receipt_Models"]
     v_reconcile["Reconcile"]
     v_remove["Remove"]
     v_rename["Rename"]
@@ -91,6 +92,7 @@ flowchart LR
     v_guard -->|"Quit…"| v_quit
     v_import_gguf -->|"Details"| v_details
     v_import_gguf -->|"Help"| v_help
+    v_import_gguf -->|"Inspect Models"| v_receipt_models
     v_import_gguf -->|"View job"| v_job
     v_import_gguf -->|"View model"| v_artifacts
     v_import_gguf -->|"More"| v_more
@@ -106,7 +108,7 @@ flowchart LR
     v_instance -->|"Verify inference"| v_review
     v_job -->|"Cancel job…"| v_cancel
     v_job -->|"Help"| v_help
-    v_job -->|"View instance"| v_logs
+    v_job -->|"View instance"| v_instance
     v_job -->|"More"| v_more
     v_job -->|"Quit…"| v_quit
     v_job -->|"Reconcile…"| v_reconcile
@@ -123,6 +125,7 @@ flowchart LR
     v_portable -->|"Help"| v_help
     v_portable -->|"More"| v_more
     v_portable -->|"Open draft"| v_editor
+    v_receipt_models -->|"Inspect model"| v_artifacts
     v_remove -->|"Help"| v_help
     v_remove -->|"More"| v_more
     v_rename -->|"Help"| v_help
@@ -153,6 +156,7 @@ flowchart LR
     v_instances -->|"Details"| v_instance
     v_shell -->|"Instances"| v_instances
     v_jobs -->|"Open job"| v_job
+    v_jobs -->|"Inspect Models"| v_receipt_models
     v_shell -->|"Jobs"| v_jobs
     v_instances -->|"Logs"| v_logs
     v_jobs -->|"Manage resources…"| v_manage
@@ -195,6 +199,7 @@ flowchart LR
 | --- | --- | --- |
 | artifacts | artifacts.back | import_gguf |
 | artifacts | artifacts.back | models |
+| artifacts | artifacts.back | receipt_models |
 | artifacts | artifacts.help | help |
 | artifacts | artifacts.more | more |
 | artifacts | artifacts.new | editor |
@@ -329,6 +334,7 @@ flowchart LR
 | guard | restore | portable |
 | guard | restore | profiles |
 | guard | restore | quit |
+| guard | restore | receipt_models |
 | guard | restore | reconcile |
 | guard | restore | remove |
 | guard | restore | rename |
@@ -372,6 +378,7 @@ flowchart LR
 | import_gguf | import_gguf.back | profiles |
 | import_gguf | import_gguf.details | details |
 | import_gguf | import_gguf.help | help |
+| import_gguf | import_gguf.inspect_models | receipt_models |
 | import_gguf | import_gguf.job | job |
 | import_gguf | import_gguf.model | artifacts |
 | import_gguf | import_gguf.more | more |
@@ -379,6 +386,7 @@ flowchart LR
 | import_gguf | import_gguf.use_model | editor |
 | import_gguf | resize | guard |
 | instance | instance.back | instances |
+| instance | instance.back | job |
 | instance | instance.benchmark | benchmark |
 | instance | instance.connect | connect |
 | instance | instance.help | help |
@@ -414,7 +422,7 @@ flowchart LR
 | job | job.back | review |
 | job | job.cancel | cancel |
 | job | job.help | help |
-| job | job.instance | logs |
+| job | job.instance | instance |
 | job | job.more | more |
 | job | job.quit | quit |
 | job | job.reconcile | reconcile |
@@ -428,6 +436,7 @@ flowchart LR
 | jobs | shell.help | help |
 | jobs | shell.instances | instances |
 | jobs | shell.job | job |
+| jobs | shell.job_inspect_models | receipt_models |
 | jobs | shell.jobs | jobs |
 | jobs | shell.manage | manage |
 | jobs | shell.models | models |
@@ -438,7 +447,6 @@ flowchart LR
 | jobs | shell.runtimes | runtimes |
 | logs | logs.back | instance |
 | logs | logs.back | instances |
-| logs | logs.back | job |
 | logs | logs.help | help |
 | logs | logs.more | more |
 | logs | resize | guard |
@@ -547,6 +555,10 @@ flowchart LR
 | quit | quit.back | runtimes |
 | quit | quit.back | storage |
 | quit | resize | guard |
+| receipt_models | receipt_models.back | import_gguf |
+| receipt_models | receipt_models.back | jobs |
+| receipt_models | receipt_models.inspect | artifacts |
+| receipt_models | resize | guard |
 | reconcile | reconcile.back | job |
 | reconcile | reconcile.confirm | job |
 | reconcile | resize | guard |

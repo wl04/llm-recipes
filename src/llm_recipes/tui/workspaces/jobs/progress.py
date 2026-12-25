@@ -9,7 +9,7 @@ from llm_recipes.application.contracts import Job, JobState
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.reviews.presentation import build_daemon, preparation_step, size
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock
 
 _STAGES = {
     "register-packaged-bundle": ("Register package", "Registering the package"),
@@ -70,7 +70,9 @@ class BuildProgress(Vertical):
         self.session.update(
             "This session" if local else "Build steps" if build else "Preparation steps"
         )
-        stage = "Build in progress" if build else STATUS[job.state]
+        stage = (
+            "Build in progress" if build and job.state == JobState.RUNNING else STATUS[job.state]
+        )
         note = ""
         steps = Table.grid(expand=True)
         steps.add_column(ratio=1)
@@ -123,17 +125,19 @@ class BuildProgress(Vertical):
             note = guidance.capitalize()
         self.stage.update(Text(plain(stage)))
         completed = sum(p.state == "succeeded" for p in job.progress[: len(job.review.steps)])
-        elapsed = ""
-        end = job.ended_at if job.state.terminal else now
-        if job.started_at is not None and end is not None and end >= job.started_at:
-            minutes, seconds = divmod(int(end - job.started_at), 60)
-            elapsed = f"{minutes:02}:{seconds:02} elapsed"
+        clock = elapsed_clock(job.state, job.started_at, job.ended_at, now)
+        elapsed = f"{clock} elapsed" if clock else ""
         facts = Table.grid(expand=True)
         facts.add_column(ratio=1)
         facts.add_column(justify="right")
         facts.add_row(f"{completed} of {len(job.review.steps)} steps complete", elapsed)
         if note:
             facts.add_row(Text(note, "" if success else muted))
+        if local and job.state == JobState.CANCELLING:
+            facts.add_row(
+                Text("Keep the launcher open.", muted), Text("Quit is unavailable.", muted)
+            )
+            facts.add_row(Text("Back hides progress.", muted))
         self.identity.display = not build
         if not build:
             self.identity.update(Text(plain(f"Job: {job.id}"), muted))

@@ -16,7 +16,7 @@ from llm_recipes.application.contracts import (
     Snapshot,
     Workspace,
 )
-from llm_recipes.application.models.importing import IMPORT
+from llm_recipes.application.models.importing import IMPORT, import_request
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.infrastructure.database.jobs import Jobs as Journal
@@ -25,6 +25,7 @@ from llm_recipes.tui.components.inventory import Target
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from tests.contracts.fakes import Approvals
 from tests.contracts.test_interfaces import Inventory
+from tests.models.fixtures import gguf
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 from tests.tui.waits import wait_until
@@ -90,6 +91,69 @@ class Jobs(Approvals, Inventory):
     def retry_failed(self, job_id: str, revision: int) -> Review:
         self.commands.append(("retry_failed", job_id, revision))
         return replace(self.job.review, steps=(Step("build", "tag2"),))
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_jobs_shows_recorded_elapsed_and_attempt_for_a_completed_operation(
+    size: tuple[int, int],
+) -> None:
+    class CompletedJobs(Jobs):
+        def observe(self, scope: Workspace, subject: str = "") -> Snapshot:
+            snapshot = super().observe(scope, subject)
+            if not snapshot.rows:
+                return snapshot
+            (row,) = snapshot.rows
+            details = (
+                ("steps", 2),
+                ("completed", 2),
+                ("attempt", 3),
+                ("started_at", 10),
+                ("ended_at", 28),
+            )
+            return replace(
+                snapshot, rows=(replace(row, state=JobState.SUCCEEDED, details=details),)
+            )
+
+    async def run() -> None:
+        jobs = CompletedJobs()
+        app = LauncherApp(jobs, operations=jobs)
+        async with app.run_test(size=size) as pilot:
+            await select_workspace(pilot, app, Workspace.JOBS)
+
+            text = rendered(app)
+            assert "2 of 2 steps" in text
+            assert "00:18" in text
+            assert "job1" in text
+            assert "attempt 3" in text
+            assert not jobs.commands
+
+    asyncio.run(run())
+
+
+def test_jobs_shows_measured_transfer_for_running_import(tmp_path: Path) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    source = tmp_path / "model.gguf"
+    payload = gguf("transfer")
+    source.write_bytes(payload)
+    operations = backend.operations(spawn=lambda *_: None)
+    review = operations.preview(
+        import_request((source,), "copy"), backend.observe(Workspace.MODELS)
+    )
+    receipt = backend.jobs.admit(review, "measured-transfer")
+    assert backend.jobs.claim(receipt.job_id, 1, "worker", review.digest)
+    intent = backend.jobs.begin(receipt.job_id, "worker", 0)
+    assert intent is not None
+    backend.jobs.report_import(intent, review.steps[0], 12)
+
+    async def run() -> None:
+        app = LauncherApp(backend, operations=operations)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, Workspace.JOBS)
+
+            assert f"12 B / {len(payload)} B" in rendered(app)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
@@ -442,7 +506,7 @@ def test_resume_uses_durable_identity_and_displays_progress_after_reopen(
             await pilot.press("u", "c", "s")
             assert jobs.inspections == before
             assert "exact-output" in rendered(reopened)
-            assert "8s" in rendered(reopened)
+            assert "Elapsed: 00:08" in rendered(reopened)
             assert reopened.screen.id == "job"
             assert jobs.commands == [("resume", "job1", 7)]
 

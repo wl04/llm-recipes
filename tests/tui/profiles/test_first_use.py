@@ -679,12 +679,18 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             assert container in detail
             assert "View instance" in rendered(app)
             await activate(pilot, pointer, "#job-instance", "v")
+            assert app.screen.id == "instance"
+            assert "127.0.0.1:5190" in rendered(app)
+            await activate(pilot, pointer, "#instance-logs", "l")
             assert app.screen.id == "logs"
             logs = rendered(app)
             assert f"Launch: {profile.id} r{profile.revision}" in logs
             assert "127.0.0.1:5190" in logs
             assert "loading" in logs
             assert "ready" in logs
+            await pilot.press("escape")
+            await settle(pilot)
+            assert app.screen.id == "instance"
             await pilot.press("escape")
             await settle(pilot)
             assert app.screen.id == "job"

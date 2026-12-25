@@ -357,7 +357,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 if self.resources
                 else ()
             )
-            + modes,
+            + tuple(action for action in modes if self.resources or action != "job_inspect_models"),
             prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
             build=(
                 self.runtimes is not None
@@ -1022,6 +1022,30 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
 
         self.run_worker(dismiss(), group="admissions")
 
+    def inspect_job_receipt_models(self, browser: JobBrowser, origin: Origin) -> None:
+        receipt, query = browser.cleared_import, browser.query
+        if not receipt or not query or not browser.origin or not self.resources:
+            return
+
+        def back(error: Problem | None) -> None:
+            table = browser.table
+            result = browser.result
+            if (
+                not self.current_job_query(browser, query)
+                or table.target != origin.target
+                or result is None
+                or result.receipt != receipt
+            ):
+                return
+            if error:
+                browser.error = explain(error)
+            self.present()
+            self.restore_focus(origin, table)
+            table.scroll_to(y=origin.scroll, animate=False)
+            self.reads.schedule(browser.polling)
+
+        self.resources.open_receipt_models(receipt, browser.origin.offline, back)
+
     def open_dialog(self, item: Action) -> None:
         table = self.table
         origin = Origin(
@@ -1030,6 +1054,9 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             table.scroll_y,
             self.focused,
         )
+        if item.destination == "receipt_models" and (browser := self.browsing_jobs):
+            self.inspect_job_receipt_models(browser, origin)
+            return
         self.reads.stop()
         if item.id == "shell.packaged" or item.id == "shell.build":
             snapshot, commands, runtimes = table.snapshot, self.commands, self.runtimes
@@ -1126,13 +1153,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if result and result.action.id in locate_actions and table.snapshot:
             self.locate = Target(table.snapshot.store, result.value, "")
             table.filter_text = ""
-        focus = origin.focus
-        if focus and focus.is_mounted and focus.display and not focus.disabled:
-            self.set_focus(focus, scroll_visible=False)
-        elif self.context.owner == "filter":
-            self.set_focus(self.filters[table.scope], scroll_visible=False)
-        else:
-            self.focus_inventory()
+        self.restore_focus(origin, table)
         if self.context.owner == "filter":
             return
         table.scroll_to(y=origin.scroll, animate=False)
@@ -1141,3 +1162,12 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 self.action_invoke(result.action.id)
             return
         self.refresh_inventory()
+
+    def restore_focus(self, origin: Origin, table: InventoryTable) -> None:
+        focus = origin.focus
+        if focus and focus.is_mounted and focus.display and not focus.disabled:
+            self.set_focus(focus, scroll_visible=False)
+        elif self.context.owner == "filter":
+            self.set_focus(self.filters[table.scope], scroll_visible=False)
+        else:
+            self.focus_inventory()

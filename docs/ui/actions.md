@@ -109,6 +109,7 @@
 | import_gguf.details | Details | import_gguf | form | s | secondary | details | origin | Check selection |
 | import_gguf.hard_link | Hard link | import_gguf | import mode | — | secondary | hard-link | stay | Inspect local model paths |
 | import_gguf.help | Help | import_gguf | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| import_gguf.inspect_models | Inspect Models | import_gguf | form | alt+v | primary | receipt_models | origin | Check selection |
 | import_gguf.job | View job | import_gguf | form | j | secondary | job | origin | Check selection |
 | import_gguf.model | View model | import_gguf | form | v | primary | artifacts | origin | Check selection |
 | import_gguf.more | More | import_gguf | dialog | ctrl+o | more | more | origin | Back |
@@ -138,7 +139,7 @@
 | job.cancel | Cancel job… | job | eligible job | c | overflow | cancel | origin | Back |
 | job.check_access | Check session access | job | eligible job | k | primary | check_access | stay | Inspect job |
 | job.help | Help | job | dialog | question_mark,ctrl+p | hint | help | origin | Back |
-| job.instance | View instance | job | form | v | primary | logs | origin | Check selection |
+| job.instance | View instance | job | form | v | primary | instance | origin | Check selection |
 | job.more | More | job | dialog | ctrl+o | more | more | origin | Back |
 | job.quit | Quit… | job | dialog | ctrl+q | overflow | quit | origin | Back |
 | job.reauthenticate | Authenticate Docker | job | eligible job | g | primary | reauthenticate | stay | Inspect job |
@@ -178,6 +179,8 @@
 | portable.refresh | Refresh | portable | dialog | r | overflow | refresh | stay | Retry refresh |
 | quit.back | Back | quit | dialog | escape | back | back | origin | Restore focus |
 | quit.confirm | Quit launcher | quit | dialog | — | primary | exit | exit | Reopen launcher |
+| receipt_models.back | Back | receipt_models | dialog | escape | back | back | origin | Restore focus |
+| receipt_models.inspect | Inspect model | receipt_models | form | enter | primary | artifacts | origin | Check selection |
 | reconcile.back | Back | reconcile | dialog | escape | back | back | origin | Restore focus |
 | reconcile.confirm | Reconcile | reconcile | dialog | — | primary | reconcile | origin | Inspect job |
 | remove.authenticate | Authenticate and inspect | remove | interactive-required | a | primary | authenticate | stay | Retry inspection |
@@ -251,6 +254,7 @@
 | shell.job_attention | Needs attention | shell | collection | ctrl+a | secondary | job_attention | stay | Return to recent Jobs |
 | shell.job_check | Check submission | shell | collection | ctrl+k | primary | job_check | stay | Return to recent Jobs |
 | shell.job_history | Search retained history | shell | collection | — | secondary | job_history | stay | Return to recent Jobs |
+| shell.job_inspect_models | Inspect Models | shell | collection | alt+v | primary | receipt_models | origin | Return to recent Jobs |
 | shell.job_lookup | Find CLI receipt… | shell | collection | ctrl+l | overflow | job_lookup | stay | Return to recent Jobs |
 | shell.job_next | Next page | shell | collection | ctrl+right | secondary | job_next | stay | Return to recent Jobs |
 | shell.job_previous | Previous page | shell | collection | ctrl+left | overflow | job_previous | stay | Return to recent Jobs |

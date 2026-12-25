@@ -105,6 +105,14 @@ def test_cancel_checks_the_same_build_when_confirming_from_more(
                     pilot, lambda: "Cancellation requested" in rendered(app), "request"
                 )
                 assert "stop not yet confirmed" in rendered(app)
+                assert "1 of 3 steps complete" in rendered(app)
+                assert "Transfer size unknown" in rendered(app)
+                await pilot.press("j")
+                await wait_until(pilot, lambda: app.screen.id == "job", "cancelling Job")
+                assert "1 of 3 steps complete" in rendered(app)
+                assert "Transfer size unknown" in rendered(app)
+                assert "stop not yet confirmed" in rendered(app)
+                await pilot.press("escape")
                 finish.set()
                 assert (await task).cancel_requested
             assert app.screen is review

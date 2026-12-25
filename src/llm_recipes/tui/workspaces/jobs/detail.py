@@ -17,7 +17,6 @@ from llm_recipes.application.models.importing import IMPORT
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.bar import ActionButton
 from llm_recipes.tui.components.inventory import Target, plain, runtime_family_label
-from llm_recipes.tui.logs.view import Logs
 from llm_recipes.tui.navigation.controls import ControlsOrigin, ControlsOverlay
 from llm_recipes.tui.navigation.dialogs import Decision, Result
 from llm_recipes.tui.navigation.registry import DECISIONS, Action
@@ -145,7 +144,11 @@ class JobDetail(Inspection[Job | Receipt]):
             and not (self.outcome and self.outcome[0] == job)
             and "steps" in self.context.actions
             and (
-                (build and job.state == JobState.RUNNING and self.tone == "active")
+                (
+                    build
+                    and job.state in (JobState.RUNNING, JobState.CANCELLING)
+                    and self.tone == "active"
+                )
                 or (prepare is not None and self.message == STATUS[job.state])
             )
         )
@@ -371,10 +374,16 @@ class JobDetail(Inspection[Job | Receipt]):
                 self.app.push_screen(screen, self.restore)
             return
         if item.id == "job.instance" and job and self.commands.launches and (key := launched(job)):
-            self.reads.stop()
+            from llm_recipes.tui.workspaces.instances.details import InstanceDetails
+            from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
+
+            observations, instances = self.commands.launches
+            workspace = InstanceWorkspace(self.reads, observations, instances, self.commands)
             launch = Launch(self.target.store, key)
-            logs = Logs(self.reads, *self.commands.launches, launch, self.offline)
-            self.app.push_screen(logs, self.restore)
+            focus = self.focused
+            self.reads.stop()
+            details = InstanceDetails(workspace, launch, self.offline)
+            self.app.push_screen(details, lambda _: return_to_inspection(self, focus))
             return
         if item.context != "eligible job" or job is None:
             if item.command == "refresh":
