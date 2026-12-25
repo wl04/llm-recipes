@@ -917,8 +917,8 @@ class ReviewScreen(Inspection[Review]):
             self.present(
                 (f"{self.cancel_notice[1]}\n" if self.cancel_notice else "")
                 + job_text(job, time.time(), expanded=True, receipt=receipt),
-                "Back returns to progress.",
-                actions=self.progress_actions(job, "job", "expand", "progress_details"),
+                "Read only. Back returns to progress.",
+                actions=("job", "expand", "progress_details"),
             )
             return
         self.add_class("-progress")
@@ -1058,8 +1058,8 @@ class ReviewScreen(Inspection[Review]):
                     self.show_instance_heading(self.instance, panel)
                     self.present(
                         notice + job_text(result, time.time(), expanded=True, receipt=receipt),
-                        "Back returns to progress.",
-                        actions=self.progress_actions(result, "job", "expand", "progress_details"),
+                        "Read only. Back returns to progress.",
+                        actions=("job", "expand", "progress_details"),
                     )
                 else:
                     self.present(
