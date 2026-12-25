@@ -30,7 +30,8 @@ from llm_recipes.tui.settings.editor import SettingsEditor
 from llm_recipes.tui.settings.native import INLINE, NativeRow, origin
 from llm_recipes.tui.workspaces.models.import_model import ImportChoice
 
-from .presentation import estimate
+from .devices import DevicePicker, Devices
+from .presentation import amount, capacity_notice, estimate, exceeds_vram
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,7 @@ class Choices:
     roles: tuple[str, ...]
     warnings: tuple[str, ...]
     release: str
+    devices: Devices
     family: str = ""
 
 
@@ -199,7 +201,7 @@ class Editor(Inspection[Choices]):
             release = profile.draft.release
         warnings: list[str] = []
         rows = {}
-        for key in ("model", "release", "device"):
+        for key in ("model", "release"):
             try:
                 rows[key] = self.service.choices(key)
             except Problem as error:
@@ -220,25 +222,27 @@ class Editor(Inspection[Choices]):
         fields: tuple[Setting, ...] = ()
         roles: tuple[str, ...] = ()
         family = ""
+        devices = Devices()
         if release:
             try:
                 fields = self.service.profiles.descriptors(release)
                 bundle = self.service.materials.release(release)
                 family = bundle.family
                 adapter = self.service.adapter(bundle)
+                devices = Devices.observe(self.service, bundle.architecture)
                 roles = tuple(role for role, _ in adapter.assets)
                 if "projector" in roles:
                     rows["projector"] = self.service.choices("projector")
             except Problem as error:
                 warnings.append(explain(error))
-        return Choices(profile, rows, fields, roles, tuple(warnings), release, family)
+        return Choices(profile, rows, fields, roles, tuple(warnings), release, devices, family)
 
-    def show_heading(self) -> None:
+    def show_heading(self, state: str = "Draft") -> None:
         title = "Edit" if self.target else "Import" if self.imported else "New"
         target = f"{title} profile"
         if self.previous:
             target += f" · revision {self.previous.revision} / {self.profile_label}"
-        self.heading.show_target(target, "Draft", detail="Save does not prepare or start")
+        self.heading.show_target(target, state, detail="Save does not prepare or start")
 
     def reload(self, *, manual: bool = False) -> None:
         if self.saved and self.active:
@@ -253,7 +257,8 @@ class Editor(Inspection[Choices]):
             and isinstance(self.focused.parent, NativeRow)
             and self.focused.parent.key != "context"
         ):
-            self.registration_focus = self.focused
+            if self.registration_focus is None:
+                self.registration_focus = self.focused
             self.set_focus(self.evidence, scroll_visible=False)
         self.native["context"].reset.disabled = True
         for key, row in self.native.items():
@@ -342,6 +347,7 @@ class Editor(Inspection[Choices]):
             for control in self.controls:
                 control.disabled = False
             self.set_focus(self.name_input, scroll_visible=False)
+        self.bind_sole_device(choices.devices)
         family = {"strata": "Strata", "tabbyapi": "TabbyAPI", "radiance": "Radiance"}
         title = family.get(choices.family)
         self.settings_heading.update(f"{title} settings" if title else "Effective configuration")
@@ -358,6 +364,12 @@ class Editor(Inspection[Choices]):
         ):
             self.set_focus(focus, scroll_visible=False)
 
+    def bind_sole_device(self, devices: Devices) -> None:
+        if self.device or self.target or self.imported or len(devices.candidates) != 1:
+            return
+        _, self.device = devices.candidates[0]
+        self.selected["device"] = self.device.claim
+
     def default_context(self) -> str:
         for setting in self.catalog.fields if self.catalog else ():
             if setting.key == "context":
@@ -369,7 +381,6 @@ class Editor(Inspection[Choices]):
         for role, key in (
             ("Model F2", "model"),
             ("Runtime F3", "release"),
-            ("Device F4", "device"),
         ):
             selected = self.selected.get(key)
             row = next((r for r in choices.rows[key] if r.key == selected), None)
@@ -377,6 +388,14 @@ class Editor(Inspection[Choices]):
             lines.append(
                 plain(f"{role}: {label[:40]}" + (f" / {selected[:18]}" if selected else ""))
             )
+        gpu = self.device
+        blocker = choices.devices.blocker(gpu)
+        if gpu:
+            capacity = "unverified" if blocker else amount(gpu.vram_bytes)
+            label = f"{gpu.gfx} · {gpu.pci} · {capacity}"
+        else:
+            label = blocker
+        lines.append(plain(f"GPU F4: {label}"))
         return ("\n\n" if roomy_rows(self.size) else "\n").join(lines)
 
     def fingerprint(self) -> str:
@@ -400,17 +419,20 @@ class Editor(Inspection[Choices]):
             values.pop("context", None)
         return tuple(sorted(values.items()))
 
-    def draft(self) -> Draft:
+    def draft(self, *, candidate: GPU | None = None) -> Draft:
         if not self.port.value.isascii() or not self.port.value.isdecimal():
             raise Problem(Reason.INVALID, "Use a port between 1 and 65535")
-        missing = [k for k in ("model", "release", "device") if not self.selected.get(k)]
+        device = candidate.claim if candidate else self.selected.get("device", "")
+        missing = [k for k in ("model", "release") if not self.selected.get(k)]
+        if not device:
+            missing.append("device")
         if missing:
             raise Problem(Reason.MISSING, "Choose " + ", ".join(missing))
         return Draft(
             self.name_input.value,
             self.selected["model"],
             self.selected["release"],
-            self.selected["device"],
+            device,
             int(self.port.value),
             self.served.value,
             self.options(),
@@ -553,6 +575,7 @@ class Editor(Inspection[Choices]):
         self.confirming = ""
         self.projection = None
         self.conversion_pending = False
+        self.show_heading()
         if self.catalog:
             self.show_native(self.catalog)
             try:
@@ -567,6 +590,14 @@ class Editor(Inspection[Choices]):
                     remedy = "F5 Reset precision or enable draft"
                 self.show_dependency(f"{key or 'Settings'}: {error.detail}", warning=True)
                 self.describe(explain(error), remedy, "warning")
+                self.restore_scroll()
+                return
+            if self.catalog.release and (blocker := self.catalog.devices.blocker(self.device)):
+                devices = self.catalog.devices
+                state = "Needs a GPU" if devices.candidates else "Blocked"
+                self.show_heading("Inspection failed" if devices.failure else state)
+                hint = "F4 Choose device" if self.catalog.devices.candidates else "F4 Recheck GPUs"
+                self.describe(blocker, hint + " · draft preserved", "warning")
                 self.restore_scroll()
                 return
         try:
@@ -587,22 +618,39 @@ class Editor(Inspection[Choices]):
         )
         self.reads.start(
             lambda: self.service.inspect(draft, previous, cached=cached, expected_hardware=device),
-            lambda result: self.projected(draft, result),
+            lambda result: self.projected(draft, device, result),
         )
 
-    def projected(self, draft: Draft, result: Projection | Problem) -> None:
-        if not self.active:
+    def projected(self, draft: Draft, device: GPU | None, result: Projection | Problem) -> None:
+        if not self.active or device != self.device:
+            return
+        try:
+            if draft != self.draft():
+                return
+        except Problem:
             return
         self.conversion_pending = False
         if isinstance(result, Problem):
             self.describe(explain(result), "Check settings and selection / F4 device", "warning")
             self.restore_scroll()
             return
+        for check in result.plan.assessment.compatibility.checks:
+            if check.subject in ("device", draft.device) and not check.supported:
+                self.describe(check.reason, "F4 Choose a compatible GPU", "warning")
+                self.restore_scroll()
+                return
         self.projection = result
         self.reviewed = draft
         self.cached = result.inputs
         hint = "Draft only / F5 settings / Ctrl+S save"
         tone = "normal"
+        if notice := capacity_notice(result):
+            if exceeds_vram(result):
+                self.show_heading("Warning")
+                hint = "Estimate only · F4 Choose another GPU or Ctrl+S Save profile"
+            else:
+                hint = plain(notice)
+            tone = "warning"
         conversion = self.draft_conversion()
         if conversion is not None:
             self.show_dependency(
@@ -659,22 +707,50 @@ class Editor(Inspection[Choices]):
         )
 
     def choose_device(self, catalog: Choices) -> None:
-        def observed(devices: tuple[tuple[Row, GPU], ...] | Problem) -> None:
-            if not self.active:
+        architecture = catalog.devices.architecture
+        if not architecture:
+            self.describe("Select a verified runtime first", "F3 Choose runtime", "warning")
+            return
+
+        def observed(devices: Devices | Problem) -> None:
+            if not self.active or self.catalog is not catalog:
                 return
             if isinstance(devices, Problem):
+                devices = Devices(architecture, failure=explain(devices))
+            self.catalog = replace(catalog, devices=devices)
+            self.bind_sole_device(devices)
+            self.resources.update(Text(self.selection_text(self.catalog)))
+            if not devices.candidates or (
+                not catalog.devices.candidates and not devices.blocker(self.device)
+            ):
                 self.return_scroll = 0.0
-                self.describe(explain(devices), "Device inspection unavailable", "warning")
+                self.recalculate()
                 return
-            rows = tuple(row for row, _ in devices)
-            self.pick("device", replace(catalog, rows={**catalog.rows, "device": rows}), devices)
+            try:
+                draft = self.draft(candidate=devices.candidates[0][1])
+            except Problem:
+                draft = None
+            picker = DevicePicker(
+                self.snapshot, devices, self.device, self.reads, self.service, draft, self.previous
+            )
+
+            def chosen(value: Target | None) -> None:
+                if value:
+                    for row, gpu in devices.candidates:
+                        if (row.key, row.revision) == (value.key, value.revision):
+                            self.picked = "device", value, gpu
+                            self.registration_focus = self.evidence
+                            break
+                self.reload()
+
+            self.app.push_screen(picker, chosen)
 
         self.projection = None
         self.return_scroll = self.evidence.scroll_y
         self.present("Inspecting available devices…", "Reading devices…")
-        self.reads.start(self.service.device_choices, observed)
+        self.reads.start(lambda: Devices.observe(self.service, architecture), observed)
 
-    def pick(self, key: str, catalog: Choices, devices: tuple[tuple[Row, GPU], ...] = ()) -> None:
+    def pick(self, key: str, catalog: Choices) -> None:
         current = self.selected.get(key)
         if key == "release":
             picker = self.pick_release(current or "")
@@ -683,8 +759,6 @@ class Editor(Inspection[Choices]):
             target = None
             if current:
                 revision = next((r.revision for r in rows if r.key == current), "")
-                if key == "device":
-                    revision = str(self.device.unique_id) if self.device else ""
                 target = Target(self.snapshot.store, current, revision)
             picker = ResourcePicker(
                 replace(self.snapshot, scope=Workspace.MODELS, rows=rows), target
@@ -693,15 +767,7 @@ class Editor(Inspection[Choices]):
 
         def chosen(value: Target | None) -> None:
             if value:
-                device = next(
-                    (
-                        gpu
-                        for row, gpu in devices
-                        if (row.key, row.revision) == (value.key, value.revision)
-                    ),
-                    None,
-                )
-                self.picked = key, value, device
+                self.picked = key, value, None
             self.reload()
 
         self.reads.stop()
@@ -856,7 +922,7 @@ class Editor(Inspection[Choices]):
             except Problem:
                 self.recalculate()
                 return
-            if draft != self.reviewed:
+            if draft != self.reviewed or self.device != self.projection.hardware:
                 self.recalculate()
                 return
             self.pending = True
@@ -897,7 +963,14 @@ class Editor(Inspection[Choices]):
                 row.disabled = False
             for control in self.controls:
                 control.disabled = False
-            if self.saved.reason == Reason.CHANGED:
+            if self.saved.reason in (
+                Reason.CHANGED,
+                Reason.UNAVAILABLE,
+                Reason.DENIED,
+                Reason.MISSING,
+                Reason.FAILED,
+                Reason.UNSUPPORTED,
+            ):
                 self.projection = None
             self.describe(explain(self.saved), "Not saved / keep editing", "failed")
             self.saved = None

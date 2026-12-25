@@ -16,7 +16,7 @@ from llm_recipes.application.profiles import Profile
 from llm_recipes.tui.app import LauncherApp
 from scripts.ui_preview import SIZES
 from tests.adapters.tabbyapi.fixture import write_model
-from tests.instances.external import External
+from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_projector import PIN, SOURCE, setup_projector
 from tests.instances.test_providers import configured
 from tests.models.import_fixture import queue_import
@@ -121,6 +121,9 @@ def test_strata_frames_show_the_vision_dependency_until_a_projector_is_chosen(
 def test_runtime_frames_show_only_applicable_controls_when_reopening_a_saved_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], mode: str, family: str
 ) -> None:
+    if family == "radiance":
+        gpu = replace(DEVICE, vram_bytes=32 << 30)
+        monkeypatch.setattr(Hardware, "gpus", lambda _: (gpu,))
     backend, original, _ = configured(tmp_path, family, External(), monkeypatch)
     if family == "tabbyapi":
         draft = replace(original.draft, settings=(("context", 8192), ("cache_bits", 6)))
@@ -153,6 +156,9 @@ def test_runtime_frames_show_only_applicable_controls_when_reopening_a_saved_pro
                 text = capture(
                     "P09", "32768", "Radiance settings", "tokens · Saved", "i8", "One text slot"
                 )
+                assert "Estimated VRAM" in text
+                assert "32 GiB" in text
+                assert "exceeds VRAM" not in text
                 assert "KV cache precision" not in text
                 assert "Draft model" not in text
             assert "CPU vision" not in text
