@@ -4,15 +4,16 @@ import asyncio
 import shlex
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from os.path import commonpath
 from pathlib import Path
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.events import Key
 from textual.timer import Timer
-from textual.widgets import Input, Select, Static
+from textual.widgets import Button, Input, Select, Static
 
 from llm_recipes.application.contracts import Job, JobState, Receipt, Snapshot
 from llm_recipes.application.jobs.recovery import (
@@ -28,12 +29,12 @@ from llm_recipes.application.models.naming import Discovery, display_name
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.workspace import ImportedVariant, completed_import
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
-from llm_recipes.tui.components.bar import ActionButton
+from llm_recipes.tui.components.bar import ActionButton, PointerButton
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.navigation.controls import ControlsOrigin
 from llm_recipes.tui.navigation.dialogs import Dialog, Result
-from llm_recipes.tui.navigation.registry import Action, owned
+from llm_recipes.tui.navigation.registry import Action, lookup, owned
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.submission import (
@@ -55,6 +56,7 @@ PATH_PANEL_MAX_WIDTH = 94
 CHECK_SUBMISSION = "Check the original submission. Checking cannot create another Job."
 BACK_LEAVES_IMPORT = "Back does not cancel the import."
 REVIEW_LINE_CELLS = 76
+PREVIEW_LINE_CELLS = 68
 REVIEW_DIRECTORY_LIMIT = 3
 
 
@@ -110,9 +112,9 @@ def _effects(mode: str, review: Review) -> str:
     return effect[mode]
 
 
-def _review_line(line: str) -> str:
+def _review_line(line: str, cells: int = REVIEW_LINE_CELLS) -> str:
     text = Text(plain(line))
-    text.truncate(REVIEW_LINE_CELLS, overflow="ellipsis")
+    text.truncate(cells, overflow="ellipsis")
     return text.plain
 
 
@@ -185,6 +187,36 @@ class ImportModel(Inspection[Discovery]):
         background: $launcher-on-focus; color: $primary;
     }
     ImportModel.-path-entry #import-gguf-paths:nocolor:focus { text-style: reverse bold; }
+    ImportModel.-selection .import-form { max-width: 100%; padding: 0; background: $background; }
+    ImportModel.-selection .title, ImportModel.-selection .import-hint { display: none; }
+    ImportModel.-selection .path-entry-only { display: block; }
+    ImportModel.-selection .import-inputs { height: auto; background: $panel; }
+    ImportModel.-selection .path-caption, ImportModel.-selection .path-guidance { display: none; }
+    ImportModel .import-fields { height: auto; }
+    ImportModel.-selection.-import-wide .import-fields { layout: horizontal; }
+    ImportModel.-selection.-import-wide .import-fields > * { width: 1fr; }
+    ImportModel.-selection .import-feedback, ImportModel.-selection .path-readout {
+        height: auto; padding: 0 2; background: $panel;
+    }
+    ImportModel .method-comparison { height: auto; margin: 1 0; }
+    ImportModel .method-list { width: 2fr; height: auto; background: $panel; }
+    ImportModel .method-list > Static {
+        height: 1; padding: 0 2; color: $secondary; text-style: bold;
+    }
+    ImportModel .method-preview {
+        width: 3fr; height: auto; margin-left: 1; padding: 0 2; background: $panel;
+    }
+    """
+    CSS = """
+    ImportModel .method-list ActionButton {
+        width: 100%; height: 1; min-height: 1; padding: 0 2; content-align: left middle;
+        text-align: left;
+        background: $panel; color: $foreground; tint: transparent;
+    }
+    ImportModel .method-list ActionButton.-selected { background: $launcher-selected; }
+    ImportModel .method-list ActionButton:disabled { color: $text-muted; }
+    ImportModel .method-list ActionButton:focus { background: $primary; color: $launcher-on-focus; }
+    ImportModel:nocolor .method-list ActionButton:focus { text-style: reverse bold; }
     """
 
     def __init__(
@@ -218,6 +250,10 @@ class ImportModel(Inspection[Discovery]):
         self.display_name = Input(placeholder="Display name", id="import-model-name")
         self.display_name.border_title = "Display name (Esc ends edit)"
         self.display_name.display = False
+        self.recheck = PointerButton("Recheck source", id="import-recheck-source", flat=True)
+        self.recheck.display = False
+        self.selected_source = ""
+        self.method_return: tuple[str, ActionButton] | None = None
         self.inputs = Vertical(
             Static(
                 "Local paths · one folder or a complete file set",
@@ -233,8 +269,8 @@ class ImportModel(Inspection[Discovery]):
                 classes="import-hint",
             ),
             self.path,
-            self.choice,
-            self.display_name,
+            self.recheck,
+            Vertical(self.choice, self.display_name, classes="import-fields"),
             classes="import-inputs",
         )
         self.workspace_strip = WorkspaceStrip("Models")
@@ -244,7 +280,29 @@ class ImportModel(Inspection[Discovery]):
         self.path_heading.show_target("Import a model", "Local files")
         self.body.add_class("import-feedback")
         self.path_readout = Static(classes="path-entry-only path-readout")
-        self.viewport = VerticalScroll(self.body, self.path_readout)
+        self.method_buttons = tuple(
+            button for button in self.bar.buttons if button.item.context == "import mode"
+        )
+        self.bar.buttons = tuple(
+            button for button in self.bar.buttons if button not in self.method_buttons
+        )
+        self.bar.row = Horizontal(*self.bar.buttons)
+        for button in self.method_buttons:
+            button.styles.width = "100%"
+            button.disabled = True
+        self.method_preview = Static(classes="method-preview")
+        self.comparison = Horizontal(
+            Vertical(
+                Static("Transfer methods"),
+                *self.method_buttons,
+                id="import-methods",
+                classes="method-list",
+            ),
+            self.method_preview,
+            classes="method-comparison",
+        )
+        self.comparison.display = False
+        self.viewport = VerticalScroll(self.body, self.comparison, self.path_readout)
         self.debounce: Timer | None = None
         self.job_poll: Timer | None = None
         # Do not allow a new draft to bypass an unanswered submission on this store.
@@ -279,21 +337,122 @@ class ImportModel(Inspection[Discovery]):
 
     def present_bar(self) -> None:
         self.inputs.display = "details" not in self.context.actions
+        comparing = "choose_mode" in self.context.actions
+        selecting = (
+            self.inputs.display
+            and not self.path.disabled
+            and (self.variant_lost or self.choice.display or self.result is not None)
+        )
+        self.set_class(selecting, "-selection")
+        self.comparison.display = comparing
+        if comparing:
+            self.update_method_rows()
+        else:
+            for button in self.method_buttons:
+                button.disabled = True
+        self.recheck.display = selecting and self.variant_lost
+        self.set_class(self.app.size.width >= 120, "-import-wide")
         path_entry = self.has_class("-path-entry")
+        self.path_readout.display = path_entry or comparing
+        framed = path_entry or selecting
         columns = self.app.size.width
-        margin = 0
+        margin = frame_margin(columns) if framed else 0
         if path_entry:
-            margin = max(frame_margin(columns), (columns - PATH_PANEL_MAX_WIDTH + 1) // 2)
+            margin = max(margin, (columns - PATH_PANEL_MAX_WIDTH + 1) // 2)
+        if framed:
             self.path_heading.align_below_strip(columns)
-        self.inputs.styles.margin = (1 if path_entry else 0, margin, 0, margin)
+        self.inputs.styles.margin = (1 if framed else 0, margin, 0, margin)
         self.viewport.styles.margin = (0, margin)
-        self.bar.set_class(path_entry, "-frame")
+        self.bar.set_class(framed, "-frame")
         focus_check = "check" in self.context.actions and "check" not in self.bar.context.actions
-        super().present_bar()
+        context = replace(self.context, inline_actions=tuple(item.id for item in TRANSFER_ACTIONS))
+        self.bar.present(context, ("Offline / " if self.offline else "") + self.message, self.tone)
         if focus_check and self.active:
             check = self.query_one("#import_gguf-check", ActionButton)
             if check.display and not check.disabled:
                 self.set_focus(check, scroll_visible=False)
+
+    def update_method_rows(self) -> None:
+        for button in self.method_buttons:
+            selected = button.item.command == self.mode
+            blocked = button.item.command not in self.reviewed
+            suffix = " · Unavailable" if blocked else " · Selected" if selected else ""
+            button.display = True
+            button.disabled = blocked
+            button.label = Text(button.item.label + suffix)
+            button.set_class(selected and not blocked, "-selected")
+        self.show_method_preview()
+
+    def show_method_preview(self) -> None:
+        focused = self.focused
+        item: Action | None
+        if focused in self.method_buttons and isinstance(focused, ActionButton):
+            item = focused.item
+        else:
+            item = next(
+                (action for action in TRANSFER_ACTIONS if action.command == self.mode), None
+            )
+        review = self.reviewed.get(item.command) if item else None
+        if item and review:
+            lines = [f"{item.label} preview", _effects(item.command, review)]
+        elif self.reviewed:
+            lines = [
+                "Focus a method to preview its effects.",
+                "Enter or click selects it without importing.",
+            ]
+        else:
+            lines = ["No transfer method available"]
+        reasons = dict(self.context.disabled_reasons)
+        lines.extend(
+            f"{item.label} unavailable: {reasons[item.id]}"
+            for item in TRANSFER_ACTIONS
+            if item.id in reasons
+        )
+        self.method_preview.update(Text("\n".join(lines)))
+
+    def on_descendant_focus(self) -> None:
+        if self.active and "choose_mode" in self.context.actions:
+            self.show_method_preview()
+
+    def on_key(self, event: Key) -> None:
+        if not self.active or "choose_mode" not in self.context.actions:
+            return
+        enabled = tuple(button for button in self.method_buttons if not button.disabled)
+        focused = self.focused
+        if not isinstance(focused, ActionButton) or focused not in enabled:
+            return
+        index = enabled.index(focused)
+        match event.key:
+            case "up":
+                index = max(0, index - 1)
+            case "down":
+                index = min(len(enabled) - 1, index + 1)
+            case "home":
+                index = 0
+            case "end":
+                index = len(enabled) - 1
+            case _:
+                return
+        event.stop()
+        event.prevent_default()
+        self.set_focus(enabled[index])
+
+    def remember_method_focus(self) -> None:
+        focused = self.focused
+        if isinstance(focused, ActionButton) and focused in self.method_buttons and self.selected:
+            self.method_return = (self.selected, focused)
+
+    def on_screen_suspend(self) -> None:
+        self.remember_method_focus()
+        super().on_screen_suspend()
+        for button in (*self.method_buttons, self.recheck):
+            button.pointer_press.cancel()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button is self.recheck:
+            event.stop()
+            if self.recheck.display and self.variant_lost:
+                self.dispatch(lookup(f"{VIEW}.refresh"))
 
     def action_back(self) -> None:
         if self.active and self.focused is self.display_name:
@@ -376,10 +535,11 @@ class ImportModel(Inspection[Discovery]):
             self.preview_modes()
 
     def present_paths(self, message: str, text: str = "", tone: str = "normal") -> None:
-        if self.choice.display or self.display_name.display:
+        if self.variant_lost or self.choice.display or self.display_name.display:
             self.present(text or "\n".join(self.source_lines()), message, tone)
             return
         self.add_class("-path-entry")
+        self.path_heading.show_target("Import a model", "Local files")
         path_text = self.path_text or shlex.join(str(path) for path in self.paths)
         self.path_readout.update(Text(plain(path_text), overflow="fold"))
         self.present(text, message, tone)
@@ -387,6 +547,7 @@ class ImportModel(Inspection[Discovery]):
     def reload(self, *, manual: bool = False) -> None:
         if not self.active:
             return
+        self.remember_method_focus()
         self.remove_class("-path-entry")
         attempt = self.commands.unanswered.get(self.intent)
         if isinstance(attempt, ImportSubmission):
@@ -498,6 +659,8 @@ class ImportModel(Inspection[Discovery]):
             self.decision = None
             self.keys = ()
             self.variant_lost = False
+            self.selected_source = ""
+            self.method_return = None
             with self.prevent(Select.Changed):
                 self.choice.clear()
             self.choice.display = False
@@ -517,6 +680,37 @@ class ImportModel(Inspection[Discovery]):
             lambda result: self.receive(result) if paths == self.paths else None,
         )
 
+    def receive(self, result: Discovery | Problem) -> None:
+        if (
+            self.active
+            and isinstance(result, Problem)
+            and result.reason == Reason.MISSING
+            and (self.selected or self.variant_lost)
+        ):
+            self.show_source_loss(result)
+        else:
+            super().receive(result)
+
+    def show_source_loss(self, problem: Problem) -> None:
+        source = self.selected_source
+        self.invalidate(reset_source=True)
+        self.selected_source = source
+        self.variant_lost = True
+        self.bind_name("")
+        self.path_heading.show_target("Import a model", "Unavailable")
+        self.present(
+            "\n".join(
+                (
+                    "Selected variant is no longer available. Recheck the source.",
+                    explain(problem),
+                    *self.source_lines(),
+                )
+            ),
+            "Source missing" if problem.reason == Reason.MISSING else "Variant unavailable",
+            "warning",
+        )
+        self.set_focus(self.recheck, scroll_visible=False)
+
     def show_discovery(self, result: Discovery) -> None:
         self.remove_class("-path-entry")
         selected = self.selected
@@ -528,12 +722,24 @@ class ImportModel(Inspection[Discovery]):
             return
         if selected and selected not in keys:
             self.variant_lost = True
+        if not keys or not selected:
+            self.path_heading.show_target(
+                "Import a model", "Unavailable" if self.variant_lost else "Choose variant"
+            )
         if self.name_variant not in keys:
             self.bind_name("")
         if keys != self.keys:
             with self.prevent(Select.Changed):
                 self.choice.set_options(
-                    (Text(plain(f"{name.variant.name} / {variant.files[0].name}")), key)
+                    (
+                        Text(
+                            plain(
+                                f"{name.variant.name} / {variant.files[0].name}"
+                                f" · Files: {len(variant.files)}"
+                            )
+                        ),
+                        key,
+                    )
                     for name, variant, key in zip(
                         result.names, result.scan.variants, keys, strict=True
                     )
@@ -573,6 +779,8 @@ class ImportModel(Inspection[Discovery]):
             lines = [f"{count} complete model variants"]
             if self.variant_lost:
                 lines.insert(0, "Selected variant is no longer available. Choose a replacement.")
+                if self.selected_source:
+                    lines.insert(1, f"Unavailable: {self.selected_source}")
             lines.extend(f"Excluded: {plain(reason)}" for reason in result.scan.blockers)
             lines.extend(self.source_lines())
             self.present(
@@ -580,6 +788,8 @@ class ImportModel(Inspection[Discovery]):
                 "Choose a variant" if count else "No complete model variant",
                 "warning",
             )
+            if self.variant_lost and self.recheck.display:
+                self.set_focus(self.recheck, scroll_visible=False)
             return
         suggested = result.display_name((self.keys.index(key),))
         self.display_name.placeholder = suggested
@@ -599,21 +809,28 @@ class ImportModel(Inspection[Discovery]):
                         paths, action.command, selected=key, name=name, offline=self.offline
                     )
                     review = self.commands.operations.preview(request, self.snapshot)
+                    facts = dict(review.facts)
                     if (
                         review.store,
                         review.operation,
                         review.target,
-                        dict(review.facts).get("mode"),
+                        facts.get("mode"),
                     ) != (self.snapshot.store, IMPORT, request.target, action.command):
                         raise Problem(Reason.CHANGED, "Import preview scope changed")
-                    previews.append(review)
-                    destination = dict(review.facts).get("destination")
-                    if isinstance(destination, str):
-                        destinations.add(destination)
                 except Problem as error:
+                    if error.reason in (Reason.MISSING, Reason.CHANGED):
+                        raise
                     previews.append(error)
                 except OSError:
                     previews.append(Problem(Reason.UNAVAILABLE, "Cannot preview transfer"))
+                else:
+                    if "variants" in facts:
+                        raise Problem(
+                            Reason.CHANGED, "The file set no longer confirms this variant"
+                        )
+                    previews.append(review)
+                    if isinstance(destination := facts.get("destination"), str):
+                        destinations.add(destination)
             space = None
             if self.available_bytes and len(destinations) == 1:
                 (destination,) = destinations
@@ -629,7 +846,10 @@ class ImportModel(Inspection[Discovery]):
             ):
                 return
             if isinstance(previews, Problem):
-                self.present(explain(previews), "Import unavailable", "failed")
+                if previews.reason in (Reason.MISSING, Reason.CHANGED):
+                    self.show_source_loss(previews)
+                else:
+                    self.present(explain(previews), "Import unavailable", "failed")
                 return
             self.previews = previews
             self.reviewed_input = inputs
@@ -643,17 +863,18 @@ class ImportModel(Inspection[Discovery]):
             return
         index = self.keys.index(self.selected)
         variant = result.scan.variants[index]
+        self.selected_source = plain(variant.files[0].name)
         name = self.display_name.value
         label = display_name(name) if name else result.display_name((index,))
         quantization = ", ".join(variant.quantization) or "unknown quantization"
-        architecture = variant.architecture or "unknown architecture"
         unit = "shard" if variant.format == "gguf" else "file"
         unit += "s" if len(variant.files) != 1 else ""
-        heading = plain(
-            f"Model: {label} / {architecture} / {quantization} / {len(variant.files)} {unit}"
+        heading = _review_line(f"Model: {label}", PREVIEW_LINE_CELLS)
+        scope = _review_line(
+            f"{variant.format.upper()} · {len(variant.files)} {unit} · {quantization}",
+            PREVIEW_LINE_CELLS,
         )
         self.reviewed.clear()
-        choices: list[str] = []
         blocked: list[tuple[str, str]] = []
         for action, review in zip(TRANSFER_ACTIONS, self.previews.reviews, strict=True):
             try:
@@ -661,10 +882,8 @@ class ImportModel(Inspection[Discovery]):
                     raise review
                 review.require(self.snapshot.store, review.digest)
                 self.reviewed[action.command] = review
-                choices.append(_effects(action.command, review))
             except Problem as error:
                 reason = explain(error)
-                choices.append(f"{action.label} unavailable: {reason}")
                 blocked.append((action.id, reason))
 
         selected = self.reviewed.get(self.mode)
@@ -676,7 +895,7 @@ class ImportModel(Inspection[Discovery]):
         if changed:
             self.decision = None
         exclusions = [f"Excluded: {plain(reason)}" for reason in result.scan.blockers]
-        source = plain(f"Source: {variant.files[0].name}")
+        source = _review_line(f"Source: {self.selected_source}", PREVIEW_LINE_CELLS)
         mode = next(
             (action.label for action in TRANSFER_ACTIONS if action.command == self.mode),
             "Choose a method",
@@ -723,9 +942,10 @@ class ImportModel(Inspection[Discovery]):
             return
 
         actions = ("choose_mode", *self.reviewed)
+        warning: tuple[str, ...] = ()
         if changed:
             status = "Import review changed"
-            exclusions.insert(0, "Dismiss the absent attempt in Jobs, then refresh here.")
+            warning = ("Dismiss the absent attempt in Jobs, then refresh here.",)
         elif expired:
             status = "Import review changed / review again"
         elif selected:
@@ -734,16 +954,17 @@ class ImportModel(Inspection[Discovery]):
             status = "Choose a transfer mode" if self.reviewed else "No transfer mode available"
         if selected and not changed:
             actions += (f"review_{method}",)
+        self.path_heading.show_target("Import a model", "Choose method")
+        evidence = (*exclusions, "Original paths:", *(plain(file.path) for file in variant.files))
+        self.path_readout.update(Text("\n".join(evidence), overflow="fold"))
         self.present(
             "\n".join(
                 (
                     heading,
+                    scope,
                     transfer,
                     source,
-                    *choices,
-                    *exclusions,
-                    "Original paths:",
-                    *(plain(file.path) for file in variant.files),
+                    *warning,
                 )
             ),
             status,
@@ -751,6 +972,11 @@ class ImportModel(Inspection[Discovery]):
             actions=actions,
             disabled_reasons=tuple(blocked),
         )
+        returning, self.method_return = self.method_return, None
+        if returning and returning[0] == self.selected and self.focused is self.bar.buttons[0]:
+            button = returning[1]
+            if not button.disabled:
+                self.set_focus(button)
 
     @property
     def controls_origin(self) -> ControlsOrigin:
@@ -758,7 +984,10 @@ class ImportModel(Inspection[Discovery]):
         if self.result and self.selected:
             index = self.keys.index(self.selected)
             name = self.display_name.value
-            label = display_name(name) if name else self.result.display_name((index,))
+            label = self.result.display_name((index,))
+            if name:
+                with suppress(Problem):
+                    label = display_name(name)
             variant = self.result.scan.variants[index]
             target = " · ".join((label, *variant.quantization))
         if "choose_mode" in self.context.actions:
@@ -768,6 +997,7 @@ class ImportModel(Inspection[Discovery]):
                 "Transfer methods",
                 (
                     "Tab to a method and press Enter, or click it, to select it.",
+                    "Up and Down preview another method without changing the selection.",
                     "Choose Review for the selected method to see its effects.",
                     "Only Approve starts the selected transfer.",
                 ),
