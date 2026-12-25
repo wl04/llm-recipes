@@ -35,7 +35,7 @@ class Document(Inspection[Imported]):
         action: str,
         row: Row | None,
         registration: Callable[[str], Dialog],
-        pick_release: Callable[[str], ResourcePicker] | None = None,
+        pick_release: Callable[[str], ResourcePicker],
     ) -> None:
         view = "portable" if action == "import" else action
         super().__init__(view, reads, snapshot.offline, self.load, self.open_draft)

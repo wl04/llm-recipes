@@ -4,12 +4,14 @@ from pathlib import Path
 from threading import Event
 
 import pytest
+from textual.containers import VerticalScroll
 from textual.pilot import Pilot
 from textual.widgets import Input, Static
 
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU, Row, Snapshot, Workspace
 from llm_recipes.application.profiles import Draft, Profile, Profiles
+from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import DEVICE, External, Hardware
@@ -315,9 +317,49 @@ def test_first_use_hides_setup_choices_when_assets_exist_without_profiles(tmp_pa
     asyncio.run(exercise())
 
 
+def test_model_selection_refuses_changed_variant_on_picker_return(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, _ = selected(tmp_path, External())
+    app = ui(backend)
+    choices = ProfileWorkspace.choices
+
+    def changed(workspace: ProfileWorkspace, role: str) -> tuple[Row, ...]:
+        rows = choices(workspace, role)
+        if role == "model":
+            return (replace(rows[0], revision="changed"),)
+        return rows
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            await pilot.press("f2")
+            await settle(pilot)
+            monkeypatch.setattr(ProfileWorkspace, "choices", changed)
+
+            await pilot.press("enter")
+            await settle(pilot)
+
+            assert "Model changed" in rendered(app)
+            assert "model.gguf" not in rendered(app)
+            await pilot.press("escape")
+            await settle(pilot)
+            assert app.focused is app.table
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [True, False])
 @pytest.mark.parametrize("release_first", [True, False])
 def test_new_profile_selects_resources_in_either_order_and_saves_without_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_first: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    release_first: bool,
+    pointer: bool,
+    size: tuple[int, int],
 ) -> None:
     run = External()
     backend, original = selected(tmp_path, run)
@@ -337,15 +379,22 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
     monkeypatch.setattr(Launcher, "observe", delay_after_save)
 
     async def exercise() -> None:
-        async with app.run_test(size=(80, 24)) as pilot:
+        async with app.run_test(size=size) as pilot:
             await settle(pilot)
             await pilot.press("n")
             await settle(pilot)
             check_bar(app)
             app.screen.query_one("#profile-name", Input).value = "A profile"
-            await select(pilot, "f3" if release_first else "f2")
-            await select(pilot, "f2" if release_first else "f3")
-            await select(pilot, "f4")
+            order = ("f3", "f2") if release_first else ("f2", "f3")
+            for key in (*order, "f4"):
+                if pointer:
+                    action = {"f2": "model", "f3": "release", "f4": "device"}[key]
+                    assert await click_action(pilot, f"#editor-{action}")
+                    await settle(pilot)
+                    assert await pilot.click("#picker-choose")
+                    await settle(pilot)
+                else:
+                    await select(pilot, key)
             body = app.screen.query_one("#profile-estimate", Static)
             assert "GPU" in str(body.content)
             assert "8192" in str(body.content)
@@ -355,11 +404,14 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             assert "2048" in str(body.content)
             await pilot.resize_terminal(79, 23)
             assert app.screen.id == "guard"
-            await pilot.resize_terminal(80, 24)
+            await pilot.resize_terminal(*size)
             await settle(pilot)
             assert context.value == "2048"
             try:
-                assert await pilot.click("#editor-save")
+                if pointer:
+                    assert await pilot.click("#editor-save")
+                else:
+                    await pilot.press("ctrl+s")
                 assert await asyncio.to_thread(started.wait, 2)
             finally:
                 release.set()
@@ -453,6 +505,183 @@ def test_quit_identifies_saved_profile_when_draft_name_changes(tmp_path: Path) -
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize(
+    ("field", "invalid", "hint"),
+    [("served", "bad id", "API ID must"), ("port", "65536", "port between 1 and 65535")],
+)
+def test_save_identifies_invalid_field_without_losing_edits(
+    tmp_path: Path, field: str, invalid: str, hint: str
+) -> None:
+    backend, original = selected(tmp_path, External())
+    jobs = backend.jobs.recent()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            name = app.screen.query_one("#profile-name", Input)
+            name.value = "Desk"
+            control = app.screen.query_one(f"#profile-{field}", Input)
+            valid = control.value
+            control.value = invalid
+            await settle(pilot)
+
+            await pilot.press("ctrl+s")
+            await settle(pilot)
+
+            assert hint in rendered(app)
+            assert "Edit profile · revision 1 / Local" in rendered(app)
+            assert backend.profiles().get(original.id) == original
+            assert name.value == "Desk"
+            control.value = valid
+            await settle(pilot)
+            await pilot.press("ctrl+s", "ctrl+s")
+            await wait_for_profile(pilot, app, original.id, original.revision + 1)
+
+    asyncio.run(exercise())
+    saved = backend.profiles().get(original.id)
+    assert saved.revision == original.revision + 1
+    assert saved.draft.name == "Desk"
+    assert backend.jobs.recent() == jobs
+
+
+def test_rename_keeps_saved_revision_visible_when_name_is_long(tmp_path: Path) -> None:
+    backend, profile = selected(tmp_path, External())
+    saved_name = "Original " + "a" * 90 + " desk"
+    backend.profiles().edit(profile.id, 1, replace(profile.draft, name=saved_name))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            app.screen.query_one("#profile-name", Input).value = "Renamed"
+            await pilot.pause()
+            await settle(pilot)
+
+            text = rendered(app)
+            assert "revision 2" in text
+            assert "Original" in text
+            assert "Renamed" in text
+            assert saved_name in str(app.screen.query_one("#profile-estimate", Static).content)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_back_keeps_pending_model_choice_when_catalog_read_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dirty: bool
+) -> None:
+    backend, _ = selected(tmp_path, External())
+    app = ui(backend)
+    started, release = Event(), Event()
+    choices = ProfileWorkspace.choices
+
+    def delayed(workspace: ProfileWorkspace, role: str) -> tuple[Row, ...]:
+        if role == "model":
+            started.set()
+            assert release.wait(timeout=10)
+        return choices(workspace, role)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            if dirty:
+                await pilot.press("x")
+            await pilot.press("f2")
+            await settle(pilot)
+            monkeypatch.setattr(ProfileWorkspace, "choices", delayed)
+            try:
+                await pilot.press("enter")
+                assert await asyncio.to_thread(started.wait, 2)
+                await pilot.press("escape")
+                assert "Keep editing" in rendered(app)
+                await pilot.press("escape")
+            finally:
+                release.set()
+
+            await settle(pilot)
+            assert "Model F2: model.gguf" in rendered(app)
+            assert app.screen.query_one("#profile-name", Input).value == ("x" if dirty else "")
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("key", ["f2", "f3", "f4", "alt+i", "ctrl+t", "resize", "invalid"])
+def test_editor_restores_selection_and_scroll_after_cancel(tmp_path: Path, key: str) -> None:
+    backend, profile = selected(tmp_path, External())
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            name = app.screen.query_one("#profile-name", Input)
+            name.value = "Unsaved profile"
+            if key == "invalid":
+                app.screen.query_one("#profile-served", Input).value = "bad id"
+            offset = 1 if key == "invalid" else 3
+            await settle(pilot)
+            await pilot.press("end", "shift+left")
+            selection = name.selection
+            evidence = app.screen.query_one(VerticalScroll)
+            evidence.scroll_to(y=offset, animate=False)
+            await pilot.pause()
+            assert evidence.scroll_y == offset
+
+            if key == "resize":
+                await pilot.resize_terminal(79, 23)
+                await pilot.resize_terminal(80, 24)
+            else:
+                await pilot.press("f3" if key == "invalid" else key)
+                await settle(pilot)
+                assert app.screen.id != "editor"
+                await pilot.press("escape")
+            await settle(pilot)
+
+            assert app.focused is name
+            assert name.value == "Unsaved profile"
+            assert name.selection == selection
+            assert evidence.scroll_y == offset
+
+    asyncio.run(exercise())
+    assert backend.profiles().get(profile.id) == profile
+
+
+def test_release_cancel_reports_changed_profile_and_restores_input(tmp_path: Path) -> None:
+    backend, profile = selected(tmp_path, External())
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            name = app.screen.query_one("#profile-name", Input)
+            name.value = "Unsaved profile"
+            await pilot.press("end", "shift+left")
+            selection = name.selection
+            await pilot.press("f3")
+            await settle(pilot)
+            backend.profiles().edit(profile.id, 1, replace(profile.draft, name="Another editor"))
+
+            await pilot.press("escape")
+            await settle(pilot)
+
+            assert "revision changed" in rendered(app)
+            assert app.focused is name
+            assert name.selection == selection
+            assert name.value == "Unsaved profile"
+
+    asyncio.run(exercise())
+
+
 def test_editor_keeps_unsaved_input_when_another_client_updates_profile(tmp_path: Path) -> None:
     backend, profile = selected(tmp_path, External())
     app = ui(backend)
@@ -464,6 +693,7 @@ def test_editor_keeps_unsaved_input_when_another_client_updates_profile(tmp_path
             await settle(pilot)
             name = app.screen.query_one("#profile-name", Input)
             name.value = "My edit"
+            await pilot.pause()
             await settle(pilot)
             backend.profiles().edit(profile.id, 1, replace(profile.draft, name="Other editor"))
             await pilot.press("ctrl+s")
