@@ -1,13 +1,16 @@
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
-from textual.widgets import Checkbox, Input
+from textual.widgets import Checkbox, Input, Select
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import JobState
+from llm_recipes.application.contracts import JobState, Row
 from llm_recipes.application.models.importing import import_request
+from llm_recipes.application.profiles import Profile, Profiles
+from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.tui.settings.editor import SettingsEditor
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from tests.adapters.tabbyapi.fixture import write_model
@@ -90,8 +93,25 @@ def test_settings_offers_conversion_only_for_unquantized_draft(
             await settle(pilot)
             await pilot.press("u")
             await settle(pilot)
-            assert not app.screen.query_one("#profile-draft", Checkbox).value
-            assert await pilot.click("#profile-draft")
+            editor = app.screen
+            assert isinstance(editor, Editor)
+            assert not editor.query_one("#profile-draft", Checkbox).value
+            started, release = Event(), Event()
+            memory = editor.service.memory
+
+            def delayed_memory() -> int:
+                started.set()
+                assert release.wait(timeout=10)
+                return memory()
+
+            editor.service = replace(editor.service, memory=delayed_memory)
+            try:
+                assert await pilot.click("#profile-draft")
+                assert await asyncio.to_thread(started.wait, 2)
+                await pilot.press("f5")
+                assert app.screen.id == "editor"
+            finally:
+                release.set()
             await settle(pilot)
             assert ("Native EXL3" if native else "Unquantized") in rendered(app)
             await pilot.press("f5")
@@ -224,3 +244,72 @@ def test_choose_mtp_preserves_disabled_switch_until_explicit_edit(
 
     asyncio.run(exercise())
     assert not run.effects
+
+
+def test_reload_disables_native_controls_until_choices_return(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, _, _ = configured(tmp_path, "strata", External(), monkeypatch)
+    app = ui(backend)
+    started, release = Event(), Event()
+    choices = ProfileWorkspace.choices
+
+    def delayed(workspace: ProfileWorkspace, role: str) -> tuple[Row, ...]:
+        started.set()
+        assert release.wait(timeout=10)
+        return choices(workspace, role)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("u")
+            await settle(pilot)
+            vision = app.screen.query_one("#profile-vision", Checkbox)
+            await pilot.press("f2")
+            await settle(pilot)
+            monkeypatch.setattr(ProfileWorkspace, "choices", delayed)
+            try:
+                await pilot.press("escape")
+                assert await asyncio.to_thread(started.wait, 2)
+                await pilot.click(vision)
+                assert not vision.value
+            finally:
+                release.set()
+            await settle(pilot)
+            assert await pilot.click(vision)
+            await settle(pilot)
+            assert vision.value
+
+    asyncio.run(exercise())
+
+
+def test_cache_exposes_retained_invalid_precision_and_accepts_first_valid_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, profile, _ = configured(tmp_path, "tabbyapi", External(), monkeypatch)
+    app = ui(backend)
+    invalid = replace(profile.draft, settings=(("cache_bits", 5),))
+
+    def retained(_profiles: Profiles, key: str) -> Profile:
+        assert key == profile.id
+        return replace(profile, draft=invalid)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await settle(pilot)
+            monkeypatch.setattr(Profiles, "get", retained)
+            await pilot.press("u")
+            await settle(pilot)
+            editor = app.screen
+            assert isinstance(editor, Editor)
+            assert "Invalid: 5" in rendered(app)
+            assert "4 bits" not in rendered(app)
+            cache = editor.query_one("#profile-cache-bits", Select)
+            await pilot.click(cache)
+            assert cache.expanded
+            await pilot.press("home", "enter")
+            await settle(pilot)
+            assert editor.options() == (("cache_bits", 4),)
+            assert "4 bits" in rendered(app)
+
+    asyncio.run(exercise())

@@ -73,7 +73,11 @@ class SettingsEditor(ModalScreen[Options]):
                 if self.conversion is False:
                     inactive = "Native EXL3 drafts need no conversion."
                 elif self.inline:
-                    inactive = "Select an unquantized draft to configure conversion."
+                    inactive = (
+                        "Conversion requires a matching unquantized draft."
+                        if self.draft.get("draft")
+                        else "Draft model is off. Reset only this value or go Back to enable it."
+                    )
             if not inactive or key in self.draft:
                 self.fields[key] = Field(item, self.draft, inactive=inactive)
         with Vertical(classes="dialog"):

@@ -86,14 +86,15 @@ def test_strata_frames_show_the_vision_dependency_until_a_projector_is_chosen(
             capture("P03", "CPU vision", "On · Draft", "F7 Choose projector", "MTP drafting")
 
             await pilot.resize_terminal(80, 24)
-            x, y = vision.region.center
+            x, y = vision.region.offset
             await pilot.resize_terminal(79, 23)
-            await pilot.press("space", "f7")
+            await pilot.press("f5", "f7")
             await pilot.click(offset=(int(x), int(y)))
             assert app.screen.id == "guard"
             assert vision.value
             for width, height in ((120, 29), (120, 30), (160, 24), size):
                 await pilot.resize_terminal(width, height)
+                await settle(pilot)
                 assert app.screen is editor
                 assert app.focused is vision
                 assert context.value == "16384"

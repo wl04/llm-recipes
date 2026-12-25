@@ -247,6 +247,11 @@ class Editor(Inspection[Choices]):
             return
         self.confirming = ""
         self.catalog = None
+        if self.focused and isinstance(self.focused.parent, NativeRow):
+            self.registration_focus = self.focused
+        for key, row in self.native.items():
+            if key != "context":
+                row.disabled = True
         if self.picked or self.import_return or manual:
             self.return_scroll = 0.0
         elif not self.return_scroll:
@@ -310,6 +315,8 @@ class Editor(Inspection[Choices]):
                     ),
                 )
         self.catalog = choices
+        for row in self.native.values():
+            row.disabled = False
         if not self.initial:
             self.previous = choices.profile
             self.show_heading()
@@ -488,7 +495,9 @@ class Editor(Inspection[Choices]):
                 self.confirming = ""
                 self.reload()
 
-    def describe(self, text: str, message: str, tone: str = "normal") -> None:
+    def describe(
+        self, text: str, message: str, tone: str = "normal", *, checking_draft: bool = False
+    ) -> None:
         if not self.catalog:
             return
         actions = ["model", "release", "device"]
@@ -497,7 +506,9 @@ class Editor(Inspection[Choices]):
         if self.register:
             actions.extend(("import_gguf", "install"))
         if self.catalog.fields:
-            actions.extend(("settings", *self.catalog.roles))
+            if not checking_draft:
+                actions.append("settings")
+            actions.extend(self.catalog.roles)
         if (
             self.overrides
             or self.context_input.value
@@ -535,6 +546,8 @@ class Editor(Inspection[Choices]):
             except Problem as error:
                 key = error.resource
                 remedy = "Fix context" if key == "context" else "F5 Settings"
+                if key in INLINE and key != "context":
+                    remedy = f"Check {self.native[key].caption} or Reset"
                 if key == "draft_bits":
                     remedy = "F5 Reset precision or enable draft"
                 self.show_dependency(f"{key or 'Settings'}: {error.detail}", warning=True)
@@ -550,7 +563,12 @@ class Editor(Inspection[Choices]):
         cached = self.cached
         previous = self.previous
         device = self.device
-        self.describe("Checking selected inputs…", "Estimating…")
+        checking_draft = bool(dict(draft.settings).get("draft") and "draft" in self.selected)
+        self.describe(
+            "Checking selected inputs…",
+            "Checking draft conversion…" if checking_draft else "Estimating…",
+            checking_draft=checking_draft,
+        )
         self.reads.start(
             lambda: self.service.inspect(draft, previous, cached=cached, expected_hardware=device),
             lambda result: self.projected(draft, result),

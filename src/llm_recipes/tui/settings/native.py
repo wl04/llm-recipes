@@ -72,6 +72,14 @@ class NativeRow(Horizontal):
             yield self.picker
         yield self.reset
 
+    def on_descendant_focus(self) -> None:
+        if isinstance(self.control, Checkbox) and self.control.has_focus and self.app.no_color:
+            self.control.label = Text(self.caption, style="bold reverse")
+
+    def on_descendant_blur(self) -> None:
+        if isinstance(self.control, Checkbox) and self.app.no_color:
+            self.control.label = self.caption
+
     def show_value(self, setting: Setting, value: Scalar, source: str) -> None:
         self.display = True
         self.reset.display = source != "Default"
@@ -87,15 +95,21 @@ class NativeRow(Horizontal):
                 source = f"{'On' if value else 'Off'} · {source}"
         else:
             with control.prevent(Select.Changed):
-                if self.choices != setting.choices:
-                    self.choices = setting.choices
+                choices = setting.choices
+                index = next((i for i, v in enumerate(choices) if same(value, v)), None)
+                if index is None:
+                    index = len(choices)
+                    choices = (*choices, value)
+                if self.choices != choices:
+                    self.choices = choices
                     control.set_options(
-                        (f"{choice} {setting.unit}", index)
-                        for index, choice in enumerate(self.choices)
+                        (
+                            f"{choice} {setting.unit}"
+                            if i < len(setting.choices)
+                            else f"Invalid: {plain(canonical(choice))}",
+                            i,
+                        )
+                        for i, choice in enumerate(choices)
                     )
-                index = next((i for i, v in enumerate(self.choices) if same(value, v)), None)
-                if index is not None:
-                    control.value = index
-                else:
-                    source = f"Invalid: {plain(canonical(value))}"
+                control.value = index
         self.source.update(Text(source))
