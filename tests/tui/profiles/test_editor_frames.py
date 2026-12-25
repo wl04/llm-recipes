@@ -1,0 +1,142 @@
+"""Pair the mounted Edit journey with the Proposal C profile frames."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from textual.widgets import Input
+
+from scripts.ui_preview import SIZES, load_screens
+from scripts.ui_preview.contract import contract
+from scripts.ui_preview.layout import render
+from scripts.ui_preview.review import DESIGN, TEMPLATES
+from tests.instances.external import External
+from tests.instances.test_prepare import selected
+from tests.tui.instances.test_managed import settle
+from tests.tui.profiles.test_editor import ui
+from tests.tui.reviews.test_proposal_c import painted_runs, reference_palette
+from tests.tui.reviews.visual import compare, measure
+from tests.tui.reviews.visual_report import MODES, REVISION, image
+from tests.tui.shell.test_shell import check_bar, screen_text
+from tests.tui.waits import wait_for_profile
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", SIZES.items())
+@pytest.mark.parametrize("mode", MODES)
+def test_editor_frames_show_targets_and_focus_when_editing_a_saved_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], mode: str
+) -> None:
+    mono = mode == "mono"
+    if mono:
+        monkeypatch.setenv("NO_COLOR", "1")
+    else:
+        monkeypatch.delenv("NO_COLOR", raising=False)
+    deck = load_screens(DESIGN / "screens.toml")
+    css = (TEMPLATES / "terminal.css").read_text(encoding="utf-8")
+    palette = reference_palette("light" if mode == "light" else "dark")
+    backend, profile = selected(tmp_path, External())
+    app = ui(backend)
+    app.theme = "textual-light" if mode == "light" else "textual-dark"
+
+    missing: list[str] = []
+
+    def capture(key: str, focus: str, *facts: str) -> None:
+        proposal = render(deck[key], *size)
+        svg = app.export_screenshot()
+        (tmp_path / f"{key}.svg").write_text(svg, encoding="utf-8")
+        (tmp_path / f"{key}.html").write_text(
+            f'<!doctype html><meta charset="utf-8"><title>{key} · {mode}</title><style>{css}'
+            "main {display:grid; grid-template-columns:1fr 1fr; gap:1em}"
+            "section {container-type:inline-size} pre {line-height:1.204; padding:0}"
+            "img {width:100%}</style>"
+            f"<main><section><h2>Proposal C · {REVISION[:8]}</h2>"
+            f'<pre class="{mode}" style="font-size:{100 / (size[0] * 0.6021)}cqw">'
+            f"{proposal.html}</pre></section><section><h2>Mounted {key} · {mode}</h2>"
+            f'<img alt="{key}" src="data:image/svg+xml;base64,{image(svg)}"></section></main>',
+            encoding="utf-8",
+        )
+        expected = contract(proposal)
+        observed = measure(app.screen, painted_runs(svg), palette, mono=mono)
+        gaps = compare(expected, observed, mono=mono)
+        comparison = {
+            "reference": REVISION,
+            "mode": mode,
+            "expected": expected,
+            "observed": observed,
+            "gaps": gaps,
+        }
+        (tmp_path / f"{key}.json").write_text(json.dumps(comparison, indent=2), encoding="utf-8")
+        if key == "P02" and not mono:
+            assert "panels" not in gaps
+            assert "badge" not in gaps
+        if key == "P01":
+            for selector in ("#picker-back", "#picker-choose"):
+                button = app.screen.query_one(selector)
+                assert button.region.y == size[1] - 1
+                assert app.screen.get_widget_at(*button.region.offset)[0] is button
+            text = screen_text(svg)
+        else:
+            text = check_bar(app, snapshot=svg)
+        text = " ".join(text.split())
+        missing.extend(f"{key}: {fact}" for fact in facts if fact not in text)
+        if not any(focus in label for _, _, _, label in observed["roles"].get("focus", [])):
+            missing.append(f"{key}: focus on {focus}")
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await wait_for_profile(pilot, app, profile.id, profile.revision)
+            assert app.no_color == mono
+            capture("W01", "Local", "Saved profiles", "u Edit")
+            await pilot.press("u")
+            await settle(pilot)
+            editor = app.screen
+            name = editor.query_one("#profile-name", Input)
+            assert app.focused is name
+
+            await pilot.press("f2")
+            await settle(pilot)
+            capture("P00", "model.gguf", "Choose primary model", "Enter Choose", "Esc Back")
+            await pilot.press("escape")
+            assert app.screen is editor
+            assert app.focused is name
+
+            await pilot.press("f3")
+            await settle(pilot)
+            capture("P01", "Strata", "v0.2.33", "Registered", "Enter Use release", "Esc Back")
+            await pilot.press("escape")
+            assert app.screen is editor
+            assert app.focused is name
+
+            await pilot.press("end")
+            await settle(pilot)
+            capture(
+                "P02",
+                "Local",
+                "Effective configuration",
+                "model.gguf",
+                "v0.2.33",
+                "local-api",
+                "5190",
+                "Ctrl+S Save",
+                "Esc Back",
+            )
+            await pilot.press("x", "escape")
+            assert app.focused is app.screen.query_one("#discard-back")
+            capture(
+                "X11",
+                "Keep editing",
+                "Discard edits to Local?",
+                "The unsaved profile settings will be lost.",
+                "The saved profile stays unchanged.",
+                "Esc Keep editing",
+                "Discard edits",
+            )
+            assert await pilot.click("#discard-back")
+            assert app.screen is editor
+            assert app.focused is name
+            assert name.value == "Localx"
+
+    asyncio.run(exercise())
+    assert not missing

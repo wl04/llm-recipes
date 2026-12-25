@@ -18,6 +18,7 @@ from llm_recipes.application.profiles.ranking import compare
 from llm_recipes.application.profiles.workspace import Evidence, ProfileWorkspace, Projection
 from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
 from llm_recipes.domain.settings import resolve
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.controls import ControlsOrigin
@@ -38,20 +39,37 @@ class Choices:
     fields: tuple[Setting, ...]
     roles: tuple[str, ...]
     warnings: tuple[str, ...]
+    release: str
 
 
 class Editor(Inspection[Choices]):
     BINDINGS = bindings("editor")
     AUTO_FOCUS = "#profile-name"
     DEFAULT_CSS = """
-    Editor .dialog { width: 100%; max-width: 112; height: 100%; }
-    Editor .title { height: 1; }
-    Editor Horizontal.entry { height: 2; }
-    Editor .entry Static { width: 12; }
+    Editor { background: $background; }
+    Editor #draft-panels { height: 1fr; }
+    Editor .draft-panel { padding: 1 2 0 2; background: $panel; }
+    Editor #draft-identity { height: 8; margin-bottom: 1; }
+    Editor #draft-effective { height: 1fr; }
+    Editor.-wide #draft-panels { layout: horizontal; }
+    Editor.-wide .draft-panel { width: 1fr; }
+    Editor.-wide #draft-identity { height: 11; margin: 0 3 0 0; }
+    Editor.-wide #draft-effective { height: 11; }
+    Editor .caption { height: 1; color: $secondary; text-style: bold; }
+    Editor Horizontal.entry { height: 1; }
+    Editor.-roomy .caption { height: 2; }
+    Editor .entry Static { width: 10; }
     Editor .entry Input { width: 1fr; }
-    Editor .entry Input:focus { background: $boost; text-style: bold; }
+    Editor .entry Input:focus {
+        background: $primary; background-tint: transparent;
+        color: $launcher-on-focus; text-style: bold;
+    }
+    Editor .entry Input:focus > .input--selection {
+        background: $launcher-on-focus; color: $primary;
+    }
     Editor #profile-estimate { height: auto; }
-    Editor .selectors { height: auto; max-height: 5; }
+    Editor .selectors { height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
+    Editor.-roomy .selectors { height: 5; }
     """
 
     def __init__(
@@ -64,7 +82,7 @@ class Editor(Inspection[Choices]):
         variant: str = "",
         imported: Imported | None = None,
         register: Callable[[str], Dialog] | None = None,
-        pick_release: Callable[[str], ResourcePicker] | None = None,
+        pick_release: Callable[[str], ResourcePicker],
     ) -> None:
         super().__init__("editor", reads, snapshot.offline, self.load, self.populate)
         self.service = service
@@ -87,11 +105,17 @@ class Editor(Inspection[Choices]):
         self.controls = (self.name_input, self.served, self.port, self.context_input)
         for control in self.controls:
             control.disabled = True
+        self.heading = ScreenHeading()
+        self.panels = Vertical(id="draft-panels")
+        self.evidence = VerticalScroll()
+        self.return_scroll = 0.0
         self.body = Static(id="profile-estimate")
         self.resources = Static(classes="selectors")
         self.initial = ""
         self.confirming = ""
         self.saved: Profile | Problem | None = None
+        self.picked: tuple[str, Target, GPU | None] | None = None
+        self.reviewed: Draft | None = None
         self.import_return: tuple[ImportedVariant, str] | None = None
         self.registration_focus: Widget | None = None
         if imported:
@@ -103,25 +127,40 @@ class Editor(Inspection[Choices]):
             self.overrides = portable.settings
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
-            title = "Edit" if self.target else "Import" if self.imported else "New"
-            yield Static(f"{title} profile / Save does not prepare or start", classes="title")
-            with Horizontal(classes="entry"):
-                yield Static("Name")
-                yield self.name_input
-            yield self.resources
-            with Horizontal(classes="entry"):
-                yield Static("API ID")
-                yield self.served
-                yield Static("  Port")
-                yield self.port
-            with Horizontal(classes="entry"):
-                yield Static("Context")
-                yield self.context_input
-                yield Static("  tokens")
-            with VerticalScroll():
-                yield self.body
-            yield self.bar
+        yield WorkspaceStrip("Profiles")
+        yield self.heading
+        with self.panels:
+            with Vertical(id="draft-identity", classes="draft-panel"):
+                yield Static("Profile", classes="caption")
+                with Horizontal(classes="entry"):
+                    yield Static("Name")
+                    yield self.name_input
+                yield self.resources
+                with Horizontal(classes="entry"):
+                    yield Static("API ID")
+                    yield self.served
+                with Horizontal(classes="entry"):
+                    yield Static("Port")
+                    yield self.port
+            with Vertical(id="draft-effective", classes="draft-panel"):
+                yield Static("Effective configuration", classes="caption")
+                with Horizontal(classes="entry"):
+                    yield Static("Context")
+                    yield self.context_input
+                    yield Static("  tokens")
+                with self.evidence:
+                    yield self.body
+        yield self.bar
+
+    def on_resize(self) -> None:
+        columns = self.size.width
+        margin = frame_margin(columns)
+        self.heading.align_below_strip(columns)
+        self.panels.styles.margin = (2 if columns >= 120 else 1, margin, 1, margin)
+        self.set_class(columns >= 120, "-wide")
+        self.set_class(roomy_rows(self.size), "-roomy")
+        if self.catalog:
+            self.resources.update(Text(self.selection_text(self.catalog)))
 
     def load(self) -> Choices:
         if self.snapshot.store != self.service.materials.models.store:
@@ -140,6 +179,18 @@ class Editor(Inspection[Choices]):
             except Problem as error:
                 rows[key] = ()
                 warnings.append(explain(error))
+        if self.picked and self.picked[0] == "release":
+            target = self.picked[1]
+            try:
+                if (
+                    target.store != self.snapshot.store
+                    or not any(row.key == target.key for row in rows["release"])
+                    or self.service.materials.release(target.key).sha256 != target.revision
+                ):
+                    raise Problem(Reason.CHANGED, "Runtime changed. Choose again.")
+                release = target.key
+            except Problem as error:
+                warnings.insert(0, explain(error))
         fields: tuple[Setting, ...] = ()
         roles: tuple[str, ...] = ()
         if release:
@@ -151,7 +202,14 @@ class Editor(Inspection[Choices]):
                     rows["projector"] = self.service.choices("projector")
             except Problem as error:
                 warnings.append(explain(error))
-        return Choices(profile, rows, fields, roles, tuple(warnings))
+        return Choices(profile, rows, fields, roles, tuple(warnings), release)
+
+    def show_heading(self) -> None:
+        title = "Edit" if self.target else "Import" if self.imported else "New"
+        target = f"{title} profile"
+        if self.previous:
+            target += f" · revision {self.previous.revision} / {self.profile_label}"
+        self.heading.show_target(target, "Draft", detail="Save does not prepare or start")
 
     def reload(self, *, manual: bool = False) -> None:
         if self.saved and self.active:
@@ -161,6 +219,11 @@ class Editor(Inspection[Choices]):
             return
         self.confirming = ""
         self.catalog = None
+        if self.picked or self.import_return or manual:
+            self.return_scroll = 0.0
+        elif not self.return_scroll:
+            self.return_scroll = self.evidence.scroll_y
+        self.show_heading()
         self.resources.update("Reading available choices…")
         self.context_input.placeholder = "Checking runtime…"
         self.cached = None
@@ -171,9 +234,33 @@ class Editor(Inspection[Choices]):
     def receive(self, result: Choices | Problem) -> None:
         if self.active and isinstance(result, Problem):
             self.import_return = None
+            self.picked = None
+            self.return_scroll = 0.0
         super().receive(result)
 
     def populate(self, choices: Choices) -> None:
+        picked, self.picked = self.picked, None
+        if picked:
+            key, target, device = picked
+            if key == "release":
+                if choices.release:
+                    self.selected[key] = choices.release
+            elif key == "device" and device and target.store == self.snapshot.store:
+                # Bind the observed GPU, not a replacement using the same claim.
+                self.selected[key] = target.key
+                self.device = device
+            elif (
+                key != "device"
+                and target.store == self.snapshot.store
+                and any(
+                    row.key == target.key and row.revision == target.revision
+                    for row in choices.rows.get(key, choices.rows["model"])
+                )
+            ):
+                self.selected[key] = target.key
+            else:
+                warning = f"{key.capitalize()} changed. Choose again."
+                choices = replace(choices, warnings=(warning, *choices.warnings))
         returned, self.import_return = self.import_return, None
         if returned:
             imported, draft_fingerprint = returned
@@ -197,6 +284,7 @@ class Editor(Inspection[Choices]):
         self.catalog = choices
         if not self.initial:
             self.previous = choices.profile
+            self.show_heading()
             if self.previous:
                 draft = self.previous.draft
                 self.name_input.value = draft.name
@@ -238,7 +326,7 @@ class Editor(Inspection[Choices]):
             lines.append(
                 plain(f"{role}: {label[:40]}" + (f" / {selected[:18]}" if selected else ""))
             )
-        return "\n".join(lines)
+        return ("\n\n" if roomy_rows(self.size) else "\n").join(lines)
 
     def fingerprint(self) -> str:
         return canonical(
@@ -309,7 +397,9 @@ class Editor(Inspection[Choices]):
             actions.append("save")
             if self.projection.preset:
                 actions.append("preset")
-        notes = list(self.catalog.warnings)
+        notes = [*self.catalog.warnings, text]
+        if self.previous and self.previous.draft.name != self.name_input.value:
+            notes.append(f"Saved profile: {self.profile_label} · revision {self.previous.revision}")
         if self.imported:
             notes.extend(f"At import: {plain(x)}" for x in self.imported.blockers)
         notes.extend(f"{plain(k)}: {plain(v)}" for k, v in self.selected.items())
@@ -320,7 +410,7 @@ class Editor(Inspection[Choices]):
         except Problem:
             explicit = self.overrides
         notes.append("Explicit settings: " + plain(canonical(explicit)))
-        self.present("\n".join((text, *notes)), message, tone, actions=tuple(actions))
+        self.present("\n".join(notes), message, tone, actions=tuple(actions))
 
     def recalculate(self) -> None:
         self.reads.stop()
@@ -329,7 +419,8 @@ class Editor(Inspection[Choices]):
         try:
             draft = self.draft()
         except Problem as error:
-            self.describe(explain(error), "Draft incomplete / F2 model, F3 runtime, F4 device")
+            self.describe(explain(error), "Draft incomplete / check inputs", "warning")
+            self.restore_scroll()
             return
         cached = self.cached
         previous = self.previous
@@ -337,18 +428,26 @@ class Editor(Inspection[Choices]):
         self.describe("Checking selected inputs…", "Estimating…")
         self.reads.start(
             lambda: self.service.inspect(draft, previous, cached=cached, expected_hardware=device),
-            self.projected,
+            lambda result: self.projected(draft, result),
         )
 
-    def projected(self, result: Projection | Problem) -> None:
+    def projected(self, draft: Draft, result: Projection | Problem) -> None:
         if not self.active:
             return
         if isinstance(result, Problem):
             self.describe(explain(result), "Check settings and selection / F4 device", "warning")
+            self.restore_scroll()
             return
         self.projection = result
+        self.reviewed = draft
         self.cached = result.inputs
         self.describe(estimate(result), "Draft only / F5 settings / Ctrl+S save")
+        self.restore_scroll()
+
+    def restore_scroll(self) -> None:
+        if self.return_scroll:
+            self.evidence.scroll_to(y=self.return_scroll, animate=False)
+            self.return_scroll = 0.0
 
     def rank(self, catalog: Choices) -> None:
         try:
@@ -380,54 +479,45 @@ class Editor(Inspection[Choices]):
             if not self.active:
                 return
             if isinstance(devices, Problem):
+                self.return_scroll = 0.0
                 self.describe(explain(devices), "Device inspection unavailable", "warning")
                 return
             rows = tuple(row for row, _ in devices)
             self.pick("device", replace(catalog, rows={**catalog.rows, "device": rows}), devices)
 
         self.projection = None
+        self.return_scroll = self.evidence.scroll_y
         self.present("Inspecting available devices…", "Reading devices…")
         self.reads.start(self.service.device_choices, observed)
 
     def pick(self, key: str, catalog: Choices, devices: tuple[tuple[Row, GPU], ...] = ()) -> None:
-        if key == "release" and self.pick_release:
-            picker = self.pick_release(self.selected.get("release", ""))
-
-            def use_release(value: Target | None) -> None:
-                if value and value.store == self.snapshot.store:
-                    self.selected["release"] = value.key
-                    self.reload()
-
-            self.reads.stop()
-            self.app.push_screen(picker, use_release)
-            return
-        rows = catalog.rows.get(key, catalog.rows["model"])
-        scope = Workspace.RUNTIMES if key == "release" else Workspace.MODELS
         current = self.selected.get(key)
-        target = None
-        if current:
-            revision = next((r.revision for r in rows if r.key == current), "")
-            if key == "device":
-                revision = str(self.device.unique_id) if self.device else ""
-            target = Target(self.snapshot.store, current, revision)
-        picker = ResourcePicker(replace(self.snapshot, scope=scope, rows=rows), target)
-        picker.heading = "Choose " + {"model": "primary model", "release": "runtime release"}.get(
-            key, key
-        )
+        if key == "release":
+            picker = self.pick_release(current or "")
+        else:
+            rows = catalog.rows.get(key, catalog.rows["model"])
+            target = None
+            if current:
+                revision = next((r.revision for r in rows if r.key == current), "")
+                if key == "device":
+                    revision = str(self.device.unique_id) if self.device else ""
+                target = Target(self.snapshot.store, current, revision)
+            picker = ResourcePicker(
+                replace(self.snapshot, scope=Workspace.MODELS, rows=rows), target
+            )
+            picker.heading = "Choose " + ("primary model" if key == "model" else key)
 
         def chosen(value: Target | None) -> None:
-            if (
-                value
-                and value.store == self.snapshot.store
-                and any(r.key == value.key and r.revision == value.revision for r in rows)
-            ):
-                self.selected[key] = value.key
-                if key == "device":
-                    self.device = next(
+            if value:
+                device = next(
+                    (
                         gpu
                         for row, gpu in devices
-                        if row.key == value.key and row.revision == value.revision
-                    )
+                        if (row.key, row.revision) == (value.key, value.revision)
+                    ),
+                    None,
+                )
+                self.picked = key, value, device
             self.reload()
 
         self.reads.stop()
@@ -467,7 +557,9 @@ class Editor(Inspection[Choices]):
 
     @property
     def exit_warning(self) -> str:
-        if self.initial and self.initial != self.fingerprint():
+        if self.initial and (
+            self.picked or self.import_return or self.initial != self.fingerprint()
+        ):
             consequence = (
                 "The saved profile stays unchanged."
                 if self.previous
@@ -491,7 +583,10 @@ class Editor(Inspection[Choices]):
                 return
             if result and result.action.id == "discard.confirm" and self.fingerprint() == draft:
                 self.dismiss()
-            elif focus and focus.is_mounted and focus.display and not focus.disabled:
+                return
+            if not self.catalog or not self.projection:
+                self.reload()
+            if focus and focus.is_mounted and focus.display and not focus.disabled:
                 self.set_focus(focus, scroll_visible=False)
 
         self.app.push_screen(
@@ -561,6 +656,9 @@ class Editor(Inspection[Choices]):
             try:
                 draft = self.draft()
             except Problem:
+                self.recalculate()
+                return
+            if draft != self.reviewed:
                 self.recalculate()
                 return
             self.pending = True

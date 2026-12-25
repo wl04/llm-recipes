@@ -36,17 +36,25 @@ class Draft:
     def __post_init__(self) -> None:
         validate_options(self.settings)
         validate_options(self.assets)
+        if type(self.port) is not int or not 1 <= self.port <= 65535:
+            raise Problem(Reason.INVALID, "Use a port between 1 and 65535")
+        if not isinstance(self.served_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", self.served_id
+        ):
+            raise Problem(
+                Reason.INVALID,
+                "API ID must start with a letter or digit. Use A-Z, a-z, 0-9, _, . or -.",
+            )
         if (
-            type(self.port) is not int
-            or not 1 <= self.port <= 65535
-            or not isinstance(self.served_id, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", self.served_id)
-            or not isinstance(self.name, str)
+            not isinstance(self.name, str)
             or not self.name.strip()
             or self.name != self.name.strip()
             or len(self.name) > 128
             or not self.name.isprintable()
-            or not isinstance(self.device, str)
+        ):
+            raise Problem(Reason.INVALID, "Enter a profile name without leading or trailing spaces")
+        if (
+            not isinstance(self.device, str)
             or not self.device.startswith("gpu:")
             or any(role not in ASSET_ROLES for role, _ in self.assets)
         ):

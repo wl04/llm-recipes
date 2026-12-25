@@ -70,9 +70,9 @@ def estimate(view: Projection) -> str:
     lines.extend(f"Warning: {w}" for w in (*fit.warnings, *projection.warnings))
     ranking = assessment.rank()
     if ranking.eligible:
-        lines.append("Eligible: compatible with estimated memory and staging requirements.")
+        lines.insert(0, "Eligible: compatible with estimated memory and staging requirements.")
     else:
-        lines.append("Not recommended: " + "; ".join(ranking.excluded[0].reasons))
+        lines.insert(0, "Not recommended: " + "; ".join(ranking.excluded[0].reasons))
     if view.preset:
         lines.append("Compact: 2048 tokens for less cache; explicit overrides win.")
         for change in view.preset.differences:
