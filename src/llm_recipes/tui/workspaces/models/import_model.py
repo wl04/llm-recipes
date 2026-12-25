@@ -2,12 +2,14 @@
 
 import asyncio
 import shlex
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from os.path import commonpath
 from pathlib import Path
 
+from rich.segment import Segment
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -47,7 +49,12 @@ from llm_recipes.tui.reviews.submission import (
 from llm_recipes.tui.workspaces.jobs.browser import cleared_receipt_text
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import open_receipted_job, return_to_inspection
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, progress_label, receipt_text
+from llm_recipes.tui.workspaces.jobs.presentation import (
+    STATUS,
+    elapsed_clock,
+    progress_label,
+    receipt_text,
+)
 
 VIEW = "import_gguf"
 TRANSFER_ACTIONS = tuple(item for item in owned(VIEW) if item.context == "import mode")
@@ -119,13 +126,26 @@ def _review_line(line: str, cells: int = REVIEW_LINE_CELLS) -> str:
     return text.plain
 
 
+def _path_fact(label: str, locator: str) -> str:
+    segment = Segment(plain(locator))
+    budget = PREVIEW_LINE_CELLS - Text(label).cell_len
+    if segment.cell_length <= budget:
+        return label + segment.text
+    head_cells = (budget - 3) // 3
+    tail_cells = budget - 3 - head_cells
+    head, _ = segment.split_cells(head_cells)
+    _, tail = segment.split_cells(segment.cell_length - tail_cells)
+    return f"{label}{head.text.rstrip()} … {tail.text.lstrip()}"
+
+
 def _move_sources(directories: set[Path]) -> tuple[str, ...]:
     if len(directories) == 1:
         directory = next(iter(directories))
-        line = f"Source directory: {directory}"
-        if Text(plain(line)).cell_len > REVIEW_LINE_CELLS:
-            line = f"Source directory: …/{directory.name}"
-        return (_review_line(line),)
+        locator = str(directory)
+        label = "Source directory: "
+        if Text(plain(label + locator)).cell_len > PREVIEW_LINE_CELLS:
+            locator = f"…/{directory.name}"
+        return (_path_fact(label, locator),)
 
     ancestor = Path(commonpath(directories))
     if ancestor in directories:
@@ -133,10 +153,10 @@ def _move_sources(directories: set[Path]) -> tuple[str, ...]:
     lines = [f"Source directories: {len(directories)}"]
     for directory in sorted(directories)[:REVIEW_DIRECTORY_LIMIT]:
         locator = plain(directory)
-        if Text(locator).cell_len > REVIEW_LINE_CELLS:
+        if Text(locator).cell_len > PREVIEW_LINE_CELLS:
             suffix = directory.relative_to(ancestor)
             locator = f"…/{suffix}"
-        lines.append(_review_line(locator))
+        lines.append(_path_fact("", locator))
     if (remaining := len(directories) - REVIEW_DIRECTORY_LIMIT) > 0:
         lines.append(f"{remaining} more in Details.")
     return tuple(lines)
@@ -157,17 +177,12 @@ class ImportModel(Inspection[Discovery]):
     AUTO_FOCUS = "#import-gguf-paths"
     DEFAULT_CSS = """
     ImportModel .import-form {
-        width: 100%; max-width: 120; height: 100%; padding: 0 1; background: $panel;
+        width: 100%; height: 100%; background: $background;
     }
-    ImportModel .import-hint { height: auto; }
     ImportModel .import-inputs { height: auto; }
     ImportModel VerticalScroll { height: 1fr; }
     ImportModel .path-entry-only { display: none; }
     ImportModel.-path-entry .path-entry-only { display: block; }
-    ImportModel.-path-entry .import-form {
-        max-width: 100%; padding: 0; background: $background;
-    }
-    ImportModel.-path-entry .title, ImportModel.-path-entry .import-hint { display: none; }
     ImportModel.-path-entry .import-inputs { background: $panel; padding-top: 1; }
     ImportModel.-path-entry .path-caption { padding: 0 2; text-style: bold; color: $secondary; }
     ImportModel.-path-entry .path-guidance { height: auto; padding: 0 2; margin: 0 0 1 0; }
@@ -188,8 +203,6 @@ class ImportModel(Inspection[Discovery]):
         background: $launcher-on-focus; color: $primary;
     }
     ImportModel.-path-entry #import-gguf-paths:nocolor:focus { text-style: reverse bold; }
-    ImportModel.-selection .import-form { max-width: 100%; padding: 0; background: $background; }
-    ImportModel.-selection .title, ImportModel.-selection .import-hint { display: none; }
     ImportModel.-selection .path-entry-only { display: block; }
     ImportModel.-selection .import-inputs { height: auto; background: $panel; }
     ImportModel.-selection .path-caption, ImportModel.-selection .path-guidance { display: none; }
@@ -199,6 +212,18 @@ class ImportModel(Inspection[Discovery]):
     ImportModel.-selection .import-feedback, ImportModel.-selection .path-readout {
         height: auto; padding: 0 2; background: $panel;
     }
+    ImportModel .operation-panels { height: auto; }
+    ImportModel.-operation .operation-panels { margin-top: 1; }
+    ImportModel.-operation .import-feedback, ImportModel .operation-details {
+        height: auto; padding: 1 2; background: $panel;
+    }
+    ImportModel .operation-details { margin-top: 1; }
+    ImportModel.-operation.-import-wide .operation-panels { layout: horizontal; }
+    ImportModel.-operation.-import-wide .operation-panels > * { width: 1fr; }
+    ImportModel.-operation.-import-wide .operation-details { margin: 0 0 0 1; }
+    ImportModel.-operation-warning ScreenHeading .badge { color: $warning; }
+    ImportModel.-operation-active ScreenHeading .badge { color: $launcher-key; }
+    ImportModel.-operation-good ScreenHeading .badge { color: $success; }
     ImportModel .method-comparison { height: auto; margin: 1 0; }
     ImportModel .method-list { width: 2fr; height: auto; background: $panel; }
     ImportModel .method-list > Static {
@@ -267,20 +292,14 @@ class ImportModel(Inspection[Discovery]):
                 "Enter absolute paths. Quote paths with spaces.",
                 classes="path-entry-only path-guidance",
             ),
-            Static(
-                "One folder or all files in a set. Quote paths with spaces.\n"
-                "Enter inspects paths without importing.",
-                classes="import-hint",
-            ),
             self.path,
             self.recheck,
             Vertical(self.choice, self.display_name, classes="import-fields"),
             classes="import-inputs",
         )
         self.workspace_strip = WorkspaceStrip("Models")
-        self.workspace_strip.add_class("path-entry-only")
         self.path_heading = ScreenHeading()
-        self.path_heading.add_class("path-entry-only")
+        self.transfer_target = "Import a model"
         self.path_heading.show_target("Import a model", "Local files")
         self.body.add_class("import-feedback")
         self.path_readout = Static(classes="path-entry-only path-readout")
@@ -306,7 +325,10 @@ class ImportModel(Inspection[Discovery]):
             classes="method-comparison",
         )
         self.comparison.display = False
-        self.viewport = VerticalScroll(self.body, self.comparison, self.path_readout)
+        self.operation_details = Static(classes="operation-details")
+        self.operation_details.display = False
+        panels = Vertical(self.body, self.operation_details, classes="operation-panels")
+        self.viewport = VerticalScroll(panels, self.comparison, self.path_readout)
         self.debounce: Timer | None = None
         self.job_poll: Timer | None = None
         # Do not allow a new draft to bypass an unanswered submission on this store.
@@ -334,13 +356,18 @@ class ImportModel(Inspection[Discovery]):
         with Vertical(classes="import-form"):
             yield self.workspace_strip
             yield self.path_heading
-            yield Static("Import model", classes="title")
             yield self.inputs
             yield self.viewport
             yield self.bar
 
     def present_bar(self) -> None:
-        self.inputs.display = "details" not in self.context.actions
+        path_entry = self.has_class("-path-entry")
+        reviewing = "details" in self.context.actions
+        tracking = not path_entry and bool(
+            self.receipt or self.saved_attempt or self.intent in self.commands.unanswered
+        )
+        operation = reviewing or tracking
+        self.inputs.display = not operation
         comparing = "choose_mode" in self.context.actions
         selecting = (
             self.inputs.display
@@ -355,19 +382,27 @@ class ImportModel(Inspection[Discovery]):
             for button in self.method_buttons:
                 button.disabled = True
         self.recheck.display = selecting and self.variant_lost
-        self.set_class(self.app.size.width >= 120, "-import-wide")
-        path_entry = self.has_class("-path-entry")
-        self.path_readout.display = path_entry or comparing
-        framed = path_entry or selecting
         columns = self.app.size.width
-        margin = frame_margin(columns) if framed else 0
+        self.set_class(columns >= 120, "-import-wide")
+        self.set_class(operation, "-operation")
+        self.set_class(operation and self.tone in ("warning", "failed"), "-operation-warning")
+        self.set_class(operation and self.tone == "active", "-operation-active")
+        self.set_class(operation and self.tone == "success", "-operation-good")
+        if not operation:
+            self.operation_details.display = False
+        if operation or not (path_entry or selecting):
+            state = self.message.partition(" / ")[0]
+            target = self.transfer_target if operation else "Import a model"
+            target_cells = (columns - 2 * frame_margin(columns)) // 2
+            self.path_heading.show_target(_review_line(target, target_cells), state)
+        self.path_readout.display = path_entry or comparing
+        margin = frame_margin(columns)
         if path_entry:
             margin = max(margin, (columns - PATH_PANEL_MAX_WIDTH + 1) // 2)
-        if framed:
-            self.path_heading.align_below_strip(columns)
-        self.inputs.styles.margin = (1 if framed else 0, margin, 0, margin)
+        self.path_heading.align_below_strip(columns)
+        self.inputs.styles.margin = (1, margin, 0, margin)
         self.viewport.styles.margin = (0, margin)
-        self.bar.set_class(framed, "-frame")
+        self.bar.add_class("-frame")
         focus_check = "check" in self.context.actions and "check" not in self.bar.context.actions
         context = replace(self.context, inline_actions=tuple(item.id for item in TRANSFER_ACTIONS))
         self.bar.present(context, ("Offline / " if self.offline else "") + self.message, self.tone)
@@ -375,6 +410,25 @@ class ImportModel(Inspection[Discovery]):
             check = self.query_one("#import_gguf-check", ActionButton)
             if check.display and not check.disabled:
                 self.set_focus(check, scroll_visible=False)
+
+    def present_transfer(
+        self,
+        lines: tuple[str, ...],
+        message: str,
+        tone: str,
+        *,
+        review: Review | None = None,
+        details: tuple[str, ...] = (),
+        actions: tuple[str, ...] = (),
+    ) -> None:
+        self.remove_class("-path-entry")
+        name = dict(review.facts).get("model") if review else None
+        self.transfer_target = f"Import {plain(name)}" if name else "Import a model"
+        self.operation_details.display = bool(details)
+        if details:
+            heading = Text(details[0], style="bold")
+            self.operation_details.update(heading.append("\n" + "\n".join(details[1:]), "not bold"))
+        self.present("\n".join(lines), message, tone, actions=actions)
 
     def update_method_rows(self) -> None:
         for button in self.method_buttons:
@@ -620,7 +674,11 @@ class ImportModel(Inspection[Discovery]):
         self.saved_attempt = saved
         self.journal_checked = False
         self.lock_draft()
-        self.present(submission_identity(saved.store, saved.submission_id), "Checking submission…")
+        self.present_transfer(
+            (submission_identity(saved.store, saved.submission_id),),
+            "Checking submission…",
+            "active",
+        )
         self.reads.start(lambda: recovery.check(saved), self.show_saved)
 
     def show_saved(self, result: RecoveryResult | Problem | None = None) -> None:
@@ -643,8 +701,8 @@ class ImportModel(Inspection[Discovery]):
                 return
         status = result.state if isinstance(result, RecoveryResult) else "Submission unanswered"
         detail = explain(result) if isinstance(result, Problem) else CHECK_SUBMISSION
-        self.present(
-            submission_identity(saved.store, saved.submission_id) + f"\n{detail}",
+        self.present_transfer(
+            (detail, submission_identity(saved.store, saved.submission_id)),
             status,
             "warning",
             actions=("check",),
@@ -899,7 +957,7 @@ class ImportModel(Inspection[Discovery]):
         if changed:
             self.decision = None
         exclusions = [f"Excluded: {plain(reason)}" for reason in result.scan.blockers]
-        source = _review_line(f"Source: {self.selected_source}", PREVIEW_LINE_CELLS)
+        source = _path_fact("Source: ", self.selected_source)
         mode = next(
             (action.label for action in TRANSFER_ACTIONS if action.command == self.mode),
             "Choose a method",
@@ -925,22 +983,24 @@ class ImportModel(Inspection[Discovery]):
                 if self.mode == "move"
                 else ()
             )
-            self.present(
-                "\n".join(
-                    (
-                        _review_line(f"Model: {label}"),
-                        _review_line(f"Scope: {len(variant.files)} {unit} / {quantization}"),
-                        *source_directories,
-                        _effects(self.mode, selected),
-                        _review_line(f"Destination: model library / {Path(destination).name}"),
-                        free,
-                        "Register one model. No overwrite.",
-                        exclusions_summary,
-                        "The launcher does not claim imported files for cleanup.",
-                    )
+            self.present_transfer(
+                (
+                    _review_line(f"Scope: {len(variant.files)} {unit} / {quantization}"),
+                    source,
+                    *source_directories,
+                    _path_fact("Destination: model library / ", Path(destination).name),
+                    "Register one model. No overwrite.",
+                    exclusions_summary,
                 ),
                 f"Review {mode.lower()}",
                 "warning" if self.mode == "move" else "normal",
+                review=selected,
+                details=(
+                    "Transfer effects",
+                    _effects(self.mode, selected),
+                    free,
+                    "No ownership claim for cleanup.",
+                ),
                 actions=(f"approve_{method}", "details"),
             )
             return
@@ -1031,7 +1091,14 @@ class ImportModel(Inspection[Discovery]):
             plain(f"Architecture: {variant.architecture or 'unknown'}"),
             plain(f"Quantization: {', '.join(variant.quantization) or 'unknown'}"),
         ]
-        self.open_controls(Dialog("details", text="\n".join(lines)))
+
+        def back(_: Result | None) -> None:
+            if self.active:
+                self.set_focus(self.bar.buttons[0], scroll_visible=False)
+                self.reload()
+
+        self.reads.stop()
+        self.app.push_screen(Dialog("details", text="\n".join(lines)), back)
 
     def restore(self, result: Result | None) -> None:
         # Approval requires its visible, focused control, never a More selection.
@@ -1176,14 +1243,16 @@ class ImportModel(Inspection[Discovery]):
             if attempt.sending
             else f"Work may be active. Back does not cancel it.\n{CHECK_SUBMISSION}"
         )
-        self.present(
-            f"{guidance}\n"
-            + (f"{error}\n" if error else "")
-            + submission_identity(attempt.review.store, attempt.id)
-            + "\n"
-            + plain(f"{facts.get('mode')}: {facts.get('destination')}"),
+        self.present_transfer(
+            (
+                guidance,
+                *((error,) if error else ()),
+                submission_identity(attempt.review.store, attempt.id),
+                plain(f"Transfer: {facts.get('mode')} / {facts.get('destination')}"),
+            ),
             "Submitting…" if attempt.sending else "Submission unknown",
-            "warning",
+            "active" if attempt.sending else "warning",
+            review=attempt.review,
             actions=() if attempt.sending else ("check",),
         )
 
@@ -1217,11 +1286,16 @@ class ImportModel(Inspection[Discovery]):
             self.show_cleared(receipt)
             return
         destination = dict(review.facts).get("destination") if review else None
-        self.present(
-            f"{BACK_LEAVES_IMPORT}\n{receipt_text(receipt)}"
-            + (f"\nDestination: {plain(destination)}" if destination else ""),
+        self.present_transfer(
+            (
+                "The import was accepted. Checking Job progress.",
+                BACK_LEAVES_IMPORT,
+                receipt_text(receipt),
+                *((f"Destination: {plain(destination)}",) if destination else ()),
+            ),
             "Admitted",
             "active",
+            review=review,
         )
         self.job_poll = self.set_interval(POLL_SECONDS, self.poll_job)
         self.poll_job()
@@ -1262,8 +1336,8 @@ class ImportModel(Inspection[Discovery]):
                     if isinstance(result, Problem)
                     else "Model registration changed. Refresh to recheck."
                 )
-                self.present(
-                    f"{receipt_text(receipt)}\n{detail}",
+                self.present_transfer(
+                    (detail, receipt_text(receipt)),
                     "Imported variant unavailable",
                     "warning",
                     actions=("job",),
@@ -1333,8 +1407,8 @@ class ImportModel(Inspection[Discovery]):
         self.imported = None
         self.stop_polling()
         text = cleared_receipt_text(receipt, model_import=True)
-        self.present(
-            f"{text}\n{explain(error)}" if error else text,
+        self.present_transfer(
+            (text, explain(error)) if error else (text,),
             "Receipt unavailable" if error else "History cleared",
             "warning",
             actions=("inspect_models",) if self.inspect_models and not error else (),
@@ -1351,25 +1425,52 @@ class ImportModel(Inspection[Discovery]):
             return
         identity = receipt_text(self.receipt)
         if isinstance(result, Problem):
-            self.present(
-                f"{identity}\n{explain(result)}",
+            self.present_transfer(
+                (identity, explain(result)),
                 "Job progress unavailable",
                 "warning",
             )
             return
         facts = dict(result.review.facts)
-        lines = [
-            *(() if result.state.terminal else (BACK_LEAVES_IMPORT,)),
-            identity,
-            plain(f"Transfer: {facts.get('mode')} / {facts.get('destination')}"),
-            STATUS[result.state],
-        ]
-        steps = tuple(zip(result.review.steps, result.progress, strict=False))
-        finished = sum(progress.state == "succeeded" for _, progress in steps)
-        lines.append(f"Steps: {finished} / {len(result.review.steps)} succeeded")
-        for step, progress in steps:
-            if progress.state not in ("succeeded", "pending"):
-                lines.append(f"{plain(Path(step.target).name)}: {progress_label(progress)}")
+        mode = facts.get("mode")
+        mode_label = next(
+            (item.label for item in TRANSFER_ACTIONS if item.command == mode), "Transfer"
+        )
+        destination = facts.get("destination")
+        status = STATUS[result.state]
+        finished = sum(progress.state == "succeeded" for progress in result.progress)
+        clock = elapsed_clock(result.state, result.started_at, result.ended_at, time.time())
+        lines = [status, f"Steps: {finished} / {len(result.review.steps)} succeeded"]
+        if clock:
+            lines.append(f"Elapsed: {clock}")
+        if not result.state.terminal:
+            lines.append(BACK_LEAVES_IMPORT)
+        if destination:
+            lines.append(_path_fact(f"{mode_label} to: ", str(destination)))
+        lines.append(identity)
+        steps = ["Import steps"]
+        for index, step in enumerate(result.review.steps):
+            progress = result.progress[index] if index < len(result.progress) else None
+            if step.kind == TRANSFER:
+                caption = _review_line(f"{mode_label} {Path(step.target).name}", PREVIEW_LINE_CELLS)
+            else:
+                caption = "Register model"
+            if progress is None:
+                state = "No evidence"
+            elif progress.state == "running":
+                if step.kind == TRANSFER and progress.completed is not None:
+                    amount = (
+                        f"{progress.completed} / {progress.total} B"
+                        if progress.total is not None
+                        else f"{progress.completed} B · total unknown"
+                    )
+                    lines.insert(1, f"Transfer: {amount} · current file")
+                state = plain(f"Running {progress.detail}").strip()
+            else:
+                state = progress_label(progress)
+                if progress.state in ("failed", "uncertain", "blocked") and progress.detail:
+                    lines.insert(1, _review_line(f"{caption}: {progress.detail}"))
+            steps.append(f"{caption}: {state}")
         actions = ["job"]
         if isinstance(imported, Problem):
             lines.append(f"Imported variant unavailable: {explain(imported)}")
@@ -1381,7 +1482,19 @@ class ImportModel(Inspection[Discovery]):
                 actions.append("use_model")
             elif self.model_details:
                 actions.append("model")
-        self.present("\n".join(lines), STATUS[result.state], actions=tuple(actions))
+        tone = "warning"
+        if self.imported:
+            tone = "success"
+        elif result.state in (JobState.RUNNING, JobState.QUEUED):
+            tone = "active"
+        self.present_transfer(
+            tuple(lines),
+            status,
+            tone,
+            review=result.review,
+            details=tuple(steps),
+            actions=tuple(actions),
+        )
         if result.state.terminal:
             self.stop_polling()
 
