@@ -16,10 +16,11 @@ from llm_recipes.application.jobs.recovery import (
     RecoveryResult,
     RecoveryState,
 )
+from llm_recipes.application.models.importing import IMPORT
 from llm_recipes.domain.contracts import Problem
 from llm_recipes.tui.components.inventory import InventoryTable, Target, plain
 from llm_recipes.tui.observations.reads import explain
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, timestamp
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, receipt_text, timestamp
 
 type Mode = Literal["attention", "history", "lookup"]
 
@@ -38,6 +39,14 @@ class Query:
 class Page:
     jobs: JobPage
     attempts: tuple[Attempt, ...] = ()
+
+
+def cleared_receipt_text(receipt: Receipt, *, model_import: bool) -> str:
+    operation = "Model import" if model_import else "Submission"
+    return (
+        f"{receipt_text(receipt)}\n{operation} was accepted, not necessarily completed.\n"
+        f"Job details unavailable. Recorded disposition: {plain(receipt.disposition)}."
+    )
 
 
 class JobBrowser:
@@ -184,6 +193,19 @@ class JobBrowser:
         return None
 
     @property
+    def cleared_import(self) -> Receipt | None:
+        result, attempt = self.result, self.selected_attempt
+        if (
+            not (self.pending or self.error)
+            and attempt
+            and attempt.operation == IMPORT
+            and result
+            and result.state == RecoveryState.CLEARED
+        ):
+            return result.receipt
+        return None
+
+    @property
     def destination(self) -> tuple[Target, str, Receipt | None] | None:
         if self.pending or self.dirty or self.error:
             return None
@@ -208,13 +230,15 @@ class JobBrowser:
             return tuple(actions)
         if self.mode == "history" or (self.mode == "lookup" and self.field.value.strip()):
             actions.append("job_query")
-        if self.selected_attempt:
+        if self.cleared_import:
+            actions.append("job_inspect_models")
+        elif self.selected_attempt:
             actions.append("job_check")
-            if self.result:
-                if self.result.state == RecoveryState.ABSENT:
-                    actions.append("job_abandon")
-                elif self.result.receipt:
-                    actions.append("job_acknowledge")
+        if self.selected_attempt and self.result and not self.error:
+            if self.result.state == RecoveryState.ABSENT:
+                actions.append("job_abandon")
+            elif self.result.receipt:
+                actions.append("job_acknowledge")
         if not self.dirty and len(self.cursors) > 1:
             actions.append("job_previous")
         if not self.dirty and self.next_cursor:
@@ -235,9 +259,16 @@ class JobBrowser:
         if self.dirty:
             return Text("Submit the search to update the result."), label, "normal"
         if self.error:
+            if (result := self.result) and result.receipt and result.receipt.history_cleared:
+                submission = receipt_text(result.receipt) + "\n"
             return Text(submission + self.error), f"{label} / Unavailable", "warning"
         if result := self.result:
             if receipt := result.receipt:
+                if result.state == RecoveryState.CLEARED:
+                    body = cleared_receipt_text(
+                        receipt, model_import=bool(attempt and attempt.operation == IMPORT)
+                    )
+                    return Text(body), str(result.state), "warning"
                 name = result.job.review.target if result.job else "Original submission"
                 return (
                     Text(

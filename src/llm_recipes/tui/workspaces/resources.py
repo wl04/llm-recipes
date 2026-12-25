@@ -1,16 +1,25 @@
 """Route fresh catalog selections to the shared workspace forms."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from llm_recipes.application.contracts import Snapshot, Workspace
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.widgets import DataTable, Input
+
+from llm_recipes.application.contracts import Receipt, Snapshot, Workspace
 from llm_recipes.application.models.workspace import ImportedVariant
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
-from llm_recipes.tui.components.inventory import InventoryTable, Target
-from llm_recipes.tui.navigation.dialogs import Dialog
-from llm_recipes.tui.navigation.registry import WORKSPACE_ACTIONS, Action
-from llm_recipes.tui.observations.reads import Reads
+from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.tui.components.frame import WorkspaceFrame, WorkspaceStrip
+from llm_recipes.tui.components.inventory import InventoryTable, Target, plain
+from llm_recipes.tui.navigation.dialogs import Dialog, Result
+from llm_recipes.tui.navigation.registry import WORKSPACE_ACTIONS, Action, lookup
+from llm_recipes.tui.observations.inspection import Inspection, bindings
+from llm_recipes.tui.observations.inventory import Selection
+from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.workspaces.benchmark import Benchmark
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
@@ -55,7 +64,7 @@ class Resources:
             for action in WORKSPACE_ACTIONS
             if table.scope in action.scopes
             # Only the Jobs browser knows which recovery commands are actionable.
-            and not action.command.startswith("job_")
+            and not action.id.startswith("shell.job_")
             and (action.id != "shell.packaged" or starting)
             and not (
                 action.id == "shell.import_gguf"
@@ -76,6 +85,25 @@ class Resources:
                 or (table.selected and action.id.removeprefix("shell.") in table.selected.actions)
             )
         )
+
+    def open_receipt_models(
+        self, receipt: Receipt, offline: bool, restore: Callable[[Problem | None], None]
+    ) -> None:
+        if not receipt.history_cleared or not self.matches_store(receipt.store):
+            return
+        app = self.reads.app
+        caller = app.screen
+        inspection = ReceiptModels(self, receipt, offline)
+
+        def back_error(error: Problem | None) -> None:
+            if app.screen is caller:
+                restore(error)
+
+        def back(_: Result | None) -> None:
+            if app.screen is caller:
+                self.reads.start(inspection.check_receipt, back_error)
+
+        app.push_screen(inspection, back)
 
     def release_picker(self, snapshot: Snapshot, current: str) -> ReleasePicker:
         return build_picker(
@@ -123,6 +151,7 @@ class Resources:
                 snapshot,
                 available_bytes=materials.imports.available_bytes if materials.imports else None,
                 model_details=details,
+                inspect_models=self.open_receipt_models,
                 for_profile=for_profile,
             )
         return Discover(self.reads, self.commands, self.profiles.materials.models, snapshot)
@@ -181,3 +210,110 @@ class Resources:
         if item.destination in ("discover", "bundle", "import_gguf"):
             return self.register(snapshot, key)
         return None
+
+
+class ReceiptModels(Inspection[Snapshot]):
+    """Inspect the Models inventory without leaving or changing the cleared receipt."""
+
+    BINDINGS = bindings("receipt_models")
+    AUTO_FOCUS = "InventoryTable"
+    DEFAULT_CSS = "ReceiptModels { background: $background; }"
+
+    def __init__(self, resources: Resources, receipt: Receipt, offline: bool) -> None:
+        self.resources = resources
+        self.receipt = receipt
+        self.table = InventoryTable(Workspace.MODELS)
+        self.frame = WorkspaceFrame(Workspace.MODELS, self.table, Input())
+        super().__init__(
+            "receipt_models", resources.reads, offline, self.read_models, self.show_models
+        )
+        self.bar.add_class("-frame")
+
+    def compose(self) -> ComposeResult:
+        yield WorkspaceStrip("Models")
+        yield self.frame
+        yield self.bar
+
+    def check_receipt(self) -> None:
+        if self.resources.commands.receipt_job(self.receipt) != self.receipt:
+            raise Problem(Reason.CHANGED, "Original cleared receipt changed")
+
+    def read_models(self) -> Snapshot:
+        self.check_receipt()
+        observations = self.resources.commands.observations
+        if observations is None:
+            raise Problem(Reason.UNAVAILABLE, "Models inventory unavailable")
+        snapshot = Selection(Workspace.MODELS, None, None, "").read(observations)
+        if snapshot.problem or not snapshot.fresh:
+            raise Problem(snapshot.problem or Reason.UNAVAILABLE, "Models inventory unavailable")
+        if snapshot.store != self.receipt.store:
+            raise Problem(Reason.CHANGED, "Models inventory is not in the original store")
+        self.check_receipt()
+        return snapshot
+
+    def reload(self, *, manual: bool = False) -> None:
+        if self.active:
+            self.table.loading = True
+            self.frame.heading.show_target("Inspect Models", "Unconfirmed")
+            self.present_selection()
+            super().reload(manual=manual)
+
+    def receive(self, result: Snapshot | Problem) -> None:
+        if self.active and isinstance(result, Problem):
+            self.table.observe(Selection.capture(self.table).failure(result))
+            self.frame.heading.show_target("Inspect Models", "Unavailable")
+            self.frame.show_selection("")
+            self.frame.body.update(Text(explain(result)))
+            self.present(
+                "", "Inspection unavailable / Back returns to the original receipt", "warning"
+            )
+        else:
+            super().receive(result)
+
+    def show_models(self, snapshot: Snapshot) -> None:
+        self.table.observe(snapshot)
+        self.present_selection()
+
+    def present_selection(self) -> None:
+        row = self.table.selected
+        self.frame.show_selection(row.label if row else "")
+        self.frame.body.update(
+            Text(
+                "A matching name is not proof.\n"
+                + plain(f"No evidence ties a model to Job {self.receipt.job_id}.\n")
+                + "Back returns to the original receipt. The outcome remains unknown."
+            )
+        )
+        self.present(
+            "",
+            "Unconfirmed / Read-only inventory",
+            "warning",
+            actions=("inspect",) if row and not self.table.loading else (),
+        )
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.data_table is self.table and self.active and self.table.selected:
+            self.present_selection()
+
+    def on_inventory_table_activated(self, event: InventoryTable.Activated) -> None:
+        event.stop()
+        if event.table is self.table and event.target == self.table.target:
+            self.dispatch(lookup("receipt_models.inspect"))
+
+    def dispatch(self, item: Action) -> None:
+        if item.id != "receipt_models.inspect":
+            super().dispatch(item)
+            return
+        snapshot, row = self.table.snapshot, self.table.selected
+        if not (self.active and item.availability(self.context) and snapshot and row):
+            return
+        self.app.push_screen(
+            Artifacts(
+                self.reads,
+                self.resources.commands,
+                self.resources.profiles.materials.models,
+                snapshot,
+                row,
+                receipt_check=self.check_receipt,
+            )
+        )

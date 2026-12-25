@@ -34,7 +34,7 @@ from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.jobs.recovery import Recovery
 from llm_recipes.application.materials import Materials
 from llm_recipes.application.models import ModelFile, Variant
-from llm_recipes.application.models.importing import Imports, Stamp
+from llm_recipes.application.models.importing import TRANSFER, Imports, Stamp
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation import Provider
@@ -584,26 +584,35 @@ class Launcher:
             details=details,
         )
 
+    @staticmethod
+    def _job_row(job: Job) -> Row:
+        details: Options = (
+            ("steps", len(job.progress)),
+            ("attempt", job.attempt),
+            ("completed", sum(step.state == "succeeded" for step in job.progress)),
+            ("started_at", job.started_at),
+            ("ended_at", job.ended_at),
+        )
+        for step, progress in zip(job.review.steps, job.progress, strict=False):
+            if step.kind == TRANSFER and progress.state == "running" and progress.total:
+                details += (
+                    ("transferred_bytes", progress.completed),
+                    ("transfer_total_bytes", progress.total),
+                )
+                break
+        return Row(
+            job.id,
+            str(job.revision),
+            job.review.operation,
+            job.state,
+            job.review.target,
+            details,
+            job.actions,
+        )
+
     def _rows(self, scope: Workspace, store: str) -> tuple[Row, ...]:
         if scope == Workspace.JOBS:
-            return tuple(
-                Row(
-                    job.id,
-                    str(job.revision),
-                    job.review.operation,
-                    job.state,
-                    job.review.target,
-                    (
-                        ("steps", len(job.progress)),
-                        ("attempt", job.attempt),
-                        ("completed", sum(step.state == "succeeded" for step in job.progress)),
-                        ("started_at", job.started_at),
-                        ("ended_at", job.ended_at),
-                    ),
-                    job.actions,
-                )
-                for job in self.jobs.recent()
-            )
+            return tuple(self._job_row(job) for job in self.jobs.recent())
         if scope == Workspace.MODELS:
             return self.materials(store).model_inventory()
         if scope == Workspace.RUNTIMES:

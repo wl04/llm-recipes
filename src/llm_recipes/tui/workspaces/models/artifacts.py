@@ -81,7 +81,9 @@ class Artifacts(Inspection[Registration]):
         models: Models,
         snapshot: Snapshot,
         row: Row | ImportedVariant,
-        editor: Callable[[str], Dialog],
+        editor: Callable[[str], Dialog] | None = None,
+        *,
+        receipt_check: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(
             "artifacts",
@@ -95,6 +97,7 @@ class Artifacts(Inspection[Registration]):
         self.snapshot = snapshot
         self.row = row
         self.editor = editor
+        self.receipt_check = receipt_check
         self.model: Registration | None = None
         self.selected: Target | None = None
         if isinstance(row, ImportedVariant):
@@ -102,9 +105,21 @@ class Artifacts(Inspection[Registration]):
         self.viewport = VerticalScroll(self.body)
 
     def inspect(self, *, verify: bool = False) -> Registration:
+        if self.receipt_check:
+            self.receipt_check()
         row = self.row
         if isinstance(row, Row):
-            return registration(self.models, row.key, verify=verify)
+            if self.receipt_check is None:
+                return registration(self.models, row.key, verify=verify)
+            changed = "Model changed. Go Back to the receipt, then reopen Inspect Models."
+            current = self.models.catalog.get(row.key)
+            if (current.fingerprint, current.label) != (row.revision, row.label):
+                raise Problem(Reason.CHANGED, changed)
+            model = registration(self.models, row.key, verify=verify)
+            if self.models.catalog.get(row.key) != current:
+                raise Problem(Reason.CHANGED, changed)
+            self.receipt_check()
+            return model
         if row.store != self.models.store or self.models.catalog.get(row.model.id) != row.model:
             raise Problem(
                 Reason.CHANGED, "Imported model changed. Refresh the import.", row.model.id
@@ -151,21 +166,25 @@ class Artifacts(Inspection[Registration]):
             lines.append(explain(model.failure))
         elif model.verified:
             message, tone = "Verified / file identity matches this registration", "success"
-        lines.append("New profile compares all choices for a runtime and GPU.")
+        if self.editor:
+            lines.append("New profile compares all choices for a runtime and GPU.")
         actions = ["select", "check"]
-        if not local_import:
+        if self.editor and not local_import:
             actions.append("repair")
         others = []
+        selected = False
         for variant in model.variants:
             row = _row(variant)
             summary = f"{row.label} / {row.summary}"
             if self.selected == Target(self.models.store, row.key, row.revision):
-                actions.append("new")
+                selected = True
+                if self.editor:
+                    actions.append("new")
                 lines.append(f"Selected: {summary}")
                 lines.extend(_details(variant, dict(model.import_links)))
             else:
                 others.append(summary)
-        if self.selected and "new" not in actions:
+        if self.selected and not selected:
             message, tone = "Selection unavailable / choose another variant", "warning"
         lines.extend(others)
         lines.extend(
@@ -173,12 +192,20 @@ class Artifacts(Inspection[Registration]):
                 f"Source: {model.source}",
                 f"Source revision: {model.proof}",
                 *(f"{pin.name}: {pin.url}" for pin in model.pins),
-                "For replacement local files, open Import model from Models."
-                if local_import
-                else "Repair reviews a new download using the recorded pins.",
-                "Verifying files does not change files or profiles.",
             )
         )
+        if self.editor:
+            lines.append(
+                "For replacement local files, open Import model from Models."
+                if local_import
+                else "Repair reviews a new download using the recorded pins."
+            )
+        else:
+            lines.insert(
+                0, "A matching name is not proof. This inspection cannot confirm the import."
+            )
+            message, tone = f"Unconfirmed / {message}", "warning"
+        lines.append("Verifying files does not change files or profiles.")
         self.present("\n".join(map(plain, lines)), message, tone, actions=tuple(actions))
 
     def choose(self, target: Target | None) -> None:
@@ -198,7 +225,7 @@ class Artifacts(Inspection[Registration]):
             rows = tuple(_row(v) for v in self.model.variants)
             picker = ResourcePicker(replace(self.snapshot, rows=rows), self.selected)
             self.app.push_screen(picker, self.choose)
-        elif item.id == "artifacts.new" and self.selected:
+        elif item.id == "artifacts.new" and self.editor and self.selected:
             self.app.push_screen(
                 self.editor(self.selected.key), lambda _: self.reload(preserve_focus=True)
             )
@@ -206,7 +233,7 @@ class Artifacts(Inspection[Registration]):
             self.present("Checking files…", "Verifying this model…")
             query = partial(self.inspect, verify=True)
             self.reads.start(query, self.receive, manual=True)
-        elif item.id == "artifacts.repair":
+        elif item.id == "artifacts.repair" and self.editor:
             discover = Discover(self.reads, self.commands, self.models, self.snapshot)
             discover.path.value = self.model.source
             self.app.push_screen(discover, self.restore)

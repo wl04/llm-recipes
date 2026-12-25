@@ -201,12 +201,19 @@ async def launch_from_profile(
         assert job.id in str(ui.screen.query_one("VerticalScroll Static", Static).content)
         await pilot.press("v")
         await settle()
+        assert ui.screen.id == "instance"
+        assert "127.0.0.1:5190" in ui.export_screenshot()
+        await pilot.press("l")
+        await settle()
         assert ui.screen.id == "logs"
         logs = ui.export_screenshot().replace("&#160;", " ")
         assert f"Launch: {profile} r1" in logs
         assert "127.0.0.1:5190" in logs
         assert "loading" in logs
         assert "ready" in logs
+        await pilot.press("escape")
+        await settle()
+        assert ui.screen.id == "instance"
         await pilot.press("escape")
         await settle()
         assert ui.screen.id == "job"

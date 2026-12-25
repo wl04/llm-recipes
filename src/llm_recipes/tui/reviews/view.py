@@ -869,6 +869,12 @@ class ReviewScreen(Inspection[Review]):
         self.show_instance_heading(row, panel)
         return "\n\n".join(panel.rows)
 
+    def progress_actions(self, job: Job, *actions: str) -> tuple[str, ...]:
+        identity = job.review.store, job.id
+        if identity not in self.commands.pending and "cancel" in eligible(job, self.offline):
+            return (*actions, "cancel")
+        return actions
+
     def show_build_progress(self, receipt: Receipt, job: Job) -> None:
         identity = receipt.store, receipt.job_id
         local = self.commands.running_here == identity
@@ -884,13 +890,13 @@ class ReviewScreen(Inspection[Review]):
                 if local
                 else "Running outside this session. Back hides progress."
             )
-            if identity not in self.commands.pending and "cancel" in eligible(job, self.offline):
-                actions.append("cancel")
+            if job.state == JobState.CANCELLING:
+                hint = STATUS[job.state]
         text = ""
         if self.progress_details:
             self.build_heading.show_target(
                 f"Build {self.subject}",
-                "Succeeded" if success else "Running",
+                STATUS[job.state].partition(" / ")[0],
                 detail=self.build_detail,
             )
             text = job_text(job, time.time(), expanded=True, receipt=receipt)
@@ -901,19 +907,16 @@ class ReviewScreen(Inspection[Review]):
             self.progress_panel.show_job(
                 job, time.time(), f"Build {self.subject}", self.build_detail, local=local
             )
-        if self.cancel_notice:
-            note = self.cancel_notice[1]
-            self.progress_panel.notice.update(Text(note))
-            if self.progress_details:
-                text = f"{note}\n{text}"
-        self.progress_panel.notice.display = self.cancel_notice is not None
-        self.present(text, hint, actions=tuple(actions))
+        if self.cancel_notice and self.progress_details:
+            text = f"{self.cancel_notice[1]}\n{text}"
+        self.present(text, hint, actions=self.progress_actions(job, *actions))
 
     def show_preparation_progress(self, receipt: Receipt, job: Job, title: str) -> None:
         if self.progress_details:
             self.build_heading.show_target(title, job.state.value.capitalize())
             self.present(
-                job_text(job, time.time(), expanded=True, receipt=receipt),
+                (f"{self.cancel_notice[1]}\n" if self.cancel_notice else "")
+                + job_text(job, time.time(), expanded=True, receipt=receipt),
                 "Read only. Back returns to progress.",
                 actions=("job", "expand", "progress_details"),
             )
@@ -929,7 +932,7 @@ class ReviewScreen(Inspection[Review]):
                 if local
                 else "Back only closes progress. Preparation continues while the worker runs."
             )
-        self.present("", hint, actions=("job", "expand"))
+        self.present("", hint, actions=self.progress_actions(job, "job", "expand"))
 
     def review_cancellation(self, item: Action) -> None:
         receipt, expected = self.receipt, self.progress
@@ -945,7 +948,11 @@ class ReviewScreen(Inspection[Review]):
                 self.show_progress(latest)
                 return
             local = self.commands.running_here == identity
-            label = f"Build {self.subject} {self.build_detail}".strip()
+            label = (
+                f"Build {self.subject} {self.build_detail}".strip()
+                if self.action == "build"
+                else ""
+            )
             self.app.push_screen(job_decision(item, expected, local=local, label=label), confirm)
 
         def confirm(result: Result | None) -> None:
@@ -963,12 +970,12 @@ class ReviewScreen(Inspection[Review]):
             self.pending = True
             self.commands.pending.add(identity)
             self.present("", "Request in progress…")
-            self.app.run_worker(self.cancel_build(receipt, expected), group="job-commands")
+            self.app.run_worker(self.cancel_job(receipt, expected), group="job-commands")
 
         self.cancel_notice = None
         self.reads.start(lambda: self.commands.receipt_job(receipt), decide, manual=True)
 
-    async def cancel_build(self, receipt: Receipt, expected: Job) -> None:
+    async def cancel_job(self, receipt: Receipt, expected: Job) -> None:
         target = Target(receipt.store, receipt.job_id, "")
         try:
             observed: Job | Receipt | Problem
@@ -1020,6 +1027,8 @@ class ReviewScreen(Inspection[Review]):
         if self.cancel_notice and self.cancel_notice[0] != result:
             self.cancel_notice = None
         notice = self.cancel_notice[1] + "\n" if self.cancel_notice else ""
+        self.progress_panel.notice.update(Text(notice.rstrip()))
+        self.progress_panel.notice.display = bool(notice)
         self.progress_panel.display = False
         self.viewport.display = True
         self.remove_class("-progress")
@@ -1039,11 +1048,7 @@ class ReviewScreen(Inspection[Review]):
                 "warning",
             )
         else:
-            guidance = (
-                f"Submission: {receipt.submission_id}\n"
-                "Back closes progress. View job for available actions."
-            )
-            guidance = notice + guidance
+            guidance = notice + "Back closes progress. View job for available actions."
             build = self.action == "build"
             tone = "normal" if result.state.terminal else "active"
             if self.instance and (result.review.operation, result.review.target) == self.scope[1:]:
@@ -1052,16 +1057,16 @@ class ReviewScreen(Inspection[Review]):
                 if self.progress_details:
                     self.show_instance_heading(self.instance, panel)
                     self.present(
-                        job_text(result, time.time(), expanded=True, receipt=receipt),
+                        notice + job_text(result, time.time(), expanded=True, receipt=receipt),
                         "Read only. Back returns to progress.",
                         actions=("job", "expand", "progress_details"),
                     )
                 else:
                     self.present(
-                        self.show_instance_panel(self.instance, panel),
+                        notice + self.show_instance_panel(self.instance, panel),
                         panel.hint,
                         panel.tone,
-                        actions=("job", "expand"),
+                        actions=self.progress_actions(result, "job", "expand"),
                     )
                 self.reads.schedule(self.polling)
                 return
@@ -1069,7 +1074,11 @@ class ReviewScreen(Inspection[Review]):
                 self.show_preparation_progress(receipt, result, title)
                 self.reads.schedule(self.polling)
                 return
-            if build and result.state in (JobState.RUNNING, JobState.SUCCEEDED):
+            if build and result.state in (
+                JobState.RUNNING,
+                JobState.CANCELLING,
+                JobState.SUCCEEDED,
+            ):
                 self.show_build_progress(receipt, result)
                 self.reads.schedule(self.polling)
                 return
@@ -1091,12 +1100,18 @@ class ReviewScreen(Inspection[Review]):
                     time.time(),
                     expanded=False,
                     guidance=guidance,
+                    receipt=receipt,
                     subject=f"{self.subject}   {self.build_detail}".rstrip() if build else "",
                 ),
                 STATUS[result.state],
                 tone,
-                actions=("installation", "job")
-                if self.installation and result.state == JobState.SUCCEEDED
-                else ("job",),
+                actions=self.progress_actions(
+                    result,
+                    *(
+                        ("installation", "job")
+                        if self.installation and result.state == JobState.SUCCEEDED
+                        else ("job",)
+                    ),
+                ),
             )
         self.reads.schedule(self.polling)

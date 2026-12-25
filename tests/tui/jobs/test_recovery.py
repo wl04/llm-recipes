@@ -355,6 +355,8 @@ def test_resume_keeps_progress_and_quit_guard_across_back_and_resize_while_runni
                 assert "Docker command may continue" in " ".join(rendered(app).split())
                 assert await pilot.click("#cancel-confirm")
                 await wait_until(pilot, lambda: "Cancellation requested" in rendered(app), "cancel")
+                assert "Keep the launcher open" in rendered(app)
+                assert "Quit is unavailable" in rendered(app)
                 assert jobs.commands == [("resume", "job1", 7), ("cancel", "job1", 8)]
                 if compact:
                     await pilot.resize_terminal(79, 24)
