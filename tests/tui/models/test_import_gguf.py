@@ -10,7 +10,7 @@ from textual.pilot import Pilot
 from textual.widgets import Input, OptionList, Select
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import Job, JobState, Receipt, Workspace
+from llm_recipes.application.contracts import Job, JobState, Receipt, Request, Snapshot, Workspace
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.jobs.recovery import Attempt, Intent
 from llm_recipes.application.models.importing import IMPORT, TRANSFER, import_request
@@ -28,7 +28,8 @@ from llm_recipes.tui.workspaces.profiles.editor import Editor
 from tests.models.fixtures import gguf, split_gguf
 from tests.models.import_fixture import queue_import
 from tests.tui.instances.test_managed import settle
-from tests.tui.navigation import activate_action, select_workspace
+from tests.tui.navigation import activate_action, focus_control, select_workspace
+from tests.tui.reviews.test_proposal_c import caption_cell, reference_palette, visible_evidence
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_until
 
@@ -63,6 +64,201 @@ async def open_review(pilot: Pilot[None], mode: str, *, select: bool = True) -> 
         await use_action(pilot, mode)
     await use_action(pilot, f"review_{mode}")
     await wait_for_text(pilot, f"Approve {mode.replace('_', ' ')}")
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True], ids=["keyboard", "pointer"])
+def test_import_preview_preserves_selected_method_when_focus_moves(
+    tmp_path: Path, size: tuple[int, int], pointer: bool
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "local.gguf"
+    source.write_bytes(gguf("preview"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            ui.screen.query_one(Input).value = str(source)
+            await wait_for_text(pilot, "Choose a transfer mode")
+
+            if pointer:
+                assert await click_action(pilot, "#import_gguf-copy")
+            else:
+                await pilot.press("tab", "tab", "tab", "down", "enter")
+            await wait_for_text(pilot, "Review copy")
+            await pilot.press("end")
+
+            await wait_for_text(pilot, "Hard link preview")
+            assert "Review copy" in rendered(ui)
+            selected = ui.screen.query_one("#import_gguf-copy").content_region
+            focused = ui.screen.query_one("#import_gguf-hard_link").content_region
+            svg = ui.export_screenshot()
+            selected_style = ui.screen.get_style_at(*caption_cell(svg, "Copy · Selected", selected))
+            focused_style = ui.screen.get_style_at(*caption_cell(svg, "Hard link", focused))
+            if ui.no_color:
+                assert focused_style.reverse
+                assert not selected_style.reverse
+            else:
+                palette = ui.get_theme_variable_defaults()
+                assert selected_style.bgcolor is not None
+                assert focused_style.bgcolor is not None
+                assert selected_style.bgcolor.get_truecolor().hex == palette["launcher-selected"]
+                assert (
+                    focused_style.bgcolor.get_truecolor().hex == reference_palette("dark")["focus"]
+                )
+            for overlay in ("help", "guard"):
+                if overlay == "help":
+                    await pilot.press("ctrl+p")
+                    assert ui.screen.id == "help"
+                    await pilot.press("escape")
+                else:
+                    await pilot.resize_terminal(79, 24)
+                    assert ui.screen.id == "guard"
+                    await pilot.resize_terminal(*size)
+                await wait_for_text(pilot, "Hard link preview")
+                assert "Review copy" in rendered(ui)
+                assert ui.screen.focused is ui.screen.query_one("#import_gguf-hard_link")
+            assert "Approve copy" not in rendered(ui)
+            assert source.is_file()
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_import_review_returns_to_same_draft_when_back_is_clicked(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "model.gguf"
+    source.write_bytes(gguf("draft"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await settle(pilot)
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = str(source)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            name = screen.query_one("#import-model-name", Input)
+            name.value = "Kept draft"
+            await wait_for_text(pilot, "Model: Kept draft")
+            await wait_for_text(pilot, "Choose a transfer mode")
+            await open_review(pilot, "copy")
+
+            await use_action(pilot, "back")
+
+            await wait_for_text(pilot, "Transfer methods")
+            assert ui.screen is screen
+            assert "Model: Kept draft" in rendered(ui)
+            assert "Review copy" in rendered(ui)
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("loss", ["discovery", "method-preview", "variant-preview"])
+def test_import_requires_reselection_when_missing_source_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loss: str
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "models"
+    source.mkdir()
+    path = source / "local.gguf"
+    path.write_bytes(gguf("local"))
+    variant_only = loss == "variant-preview"
+    if variant_only:
+        (source / "another.gguf").write_bytes(gguf("another"))
+    removed = path if variant_only else source
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = str(source)
+            if variant_only:
+                await wait_for_text(pilot, "2 complete model variants")
+                await pilot.press("tab", "enter", "end", "enter")
+            await wait_for_text(pilot, "Choose a transfer mode")
+            await use_action(pilot, "copy")
+            moved = tmp_path / "moved"
+            if loss != "discovery":
+                preview = Controls.preview
+
+                def remove_source(
+                    controls: Controls, request: Request, snapshot: Snapshot
+                ) -> Review:
+                    if dict(request.options).get("mode") == "hard-link" and not moved.exists():
+                        removed.rename(moved)
+                    return preview(controls, request, snapshot)
+
+                monkeypatch.setattr(Controls, "preview", remove_source)
+            else:
+                removed.rename(moved)
+            await pilot.press("r")
+            await wait_for_text(pilot, "Variant unavailable" if variant_only else "Source missing")
+            assert ui.screen.focused is screen.query_one("#import-recheck-source")
+
+            moved.rename(removed)
+            await pilot.press("enter")
+            await wait_for_text(pilot, "Choose a replacement")
+
+            assert "Review copy" not in rendered(ui)
+            assert path.is_file()
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
+def test_import_preview_ignores_an_older_transfer_read_when_source_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    old_source, new_source = tmp_path / "older.gguf", tmp_path / "newer.gguf"
+    old_source.write_bytes(gguf("older"))
+    new_source.write_bytes(gguf("newer"))
+    started, release, finished = Event(), Event(), Event()
+    preview = Controls.preview
+
+    def hold(controls: Controls, request: Request, snapshot: Snapshot) -> Review:
+        review = preview(controls, request, snapshot)
+        if request.target == str(old_source) and dict(request.options).get("mode") == "hard-link":
+            started.set()
+            if not release.wait(5):
+                raise AssertionError("Test did not release the old transfer preview")
+            finished.set()
+        return review
+
+    monkeypatch.setattr(Controls, "preview", hold)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            field = ui.screen.query_one(Input)
+            field.value = str(old_source)
+            try:
+                await wait_until(pilot, started.is_set, "old transfer preview")
+                field.value = str(new_source)
+                await wait_for_text(pilot, "Source: newer.gguf")
+            finally:
+                release.set()
+            await wait_until(pilot, finished.is_set, "old transfer preview completed")
+
+            assert "Source: older.gguf" not in rendered(ui)
+            await open_review(pilot, "copy")
+            await pilot.press("s")
+            await wait_for_text(pilot, "newer.gguf")
+            assert "older.gguf" not in rendered(ui)
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
 
 
 def test_import_model_displays_snapshot_modes_without_admitting_a_job(tmp_path: Path) -> None:
@@ -159,8 +355,7 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
                 "Tiny Import Model",
                 "1 shard",
                 "tiny.gguf",
-                "Move removes",
-                f"Copy: {path.stat().st_size} B",
+                "Transfer methods",
                 "Symlink",
                 "Hard link",
             ):
@@ -168,6 +363,16 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
             method = mode.replace("-", "_")
             await use_action(pilot, method, pointer=pointer)
             await wait_for_text(pilot, f"Transfer: {button}")
+            effect = {
+                "move": "Move removes",
+                "copy": f"Copy: {path.stat().st_size} B",
+                "symlink": "keep the original targets available",
+                "hard-link": "file contents are shared",
+            }[mode]
+            await wait_for_text(pilot, f"{button} preview")
+            preview_region = screen.query_one(".method-preview").region
+            painted = visible_evidence(ui.export_screenshot(), preview_region)
+            assert "".join(effect.split()) in "".join(painted.split())
             assert not backend.jobs.recent()
             assert path.exists()
             await use_action(pilot, f"review_{method}", pointer=pointer)
@@ -281,8 +486,11 @@ def test_import_preserves_structured_paths_and_edited_name_when_mode_changes(
             assert isinstance(screen, ImportModel)
 
             screen.set_paths((first, second))
+            await wait_for_text(pilot, "Choose a transfer mode")
+            await focus_control(pilot, screen.query_one("#import_gguf-move"))
             await wait_for_text(pilot, "Move removes")
             name = screen.query_one("#import-model-name", Input)
+            await focus_control(pilot, name)
             name.value = " "
             await pilot.press("ctrl+s")
             await wait_for_text(pilot, "Check the display name")
@@ -290,6 +498,7 @@ def test_import_preserves_structured_paths_and_edited_name_when_mode_changes(
             name.value = "My model [é]"
             await pilot.press("enter")
             await wait_for_text(pilot, "My model [é]")
+            await wait_for_text(pilot, "Choose a transfer mode")
             assert await pilot.click("#import_gguf-copy")
             await wait_for_text(pilot, "Transfer: Copy")
             await pilot.press("ctrl+p", "escape")
@@ -480,6 +689,12 @@ def test_import_requires_explicit_replacement_when_selected_variant_changes(
             assert not backend.jobs.recent()
             assert replacement.exists()
             assert "Selected variant is no longer available" in rendered(ui)
+            assert "Unavailable: Beta.gguf" in rendered(ui)
+            assert ui.screen.focused is screen.query_one("#import-recheck-source")
+            await pilot.press("enter")
+            await wait_for_text(pilot, "Selected variant is no longer available")
+            assert "Review move" not in rendered(ui)
+            assert not backend.jobs.recent()
             assert name.value == ""
             await pilot.click(choice)
             assert choice.query_one(OptionList).has_focus
