@@ -18,6 +18,7 @@ from tests.instances.external import External
 from tests.instances.test_providers import configured
 from tests.instances.test_runtime import approve, preview
 from tests.tui.instances.test_managed import settle
+from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import PRINCIPAL, rendered
 from tests.tui.waits import wait_until
@@ -110,6 +111,11 @@ def test_settings_offers_conversion_only_for_unquantized_draft(
                 assert await asyncio.to_thread(started.wait, 2)
                 await pilot.press("f5")
                 assert app.screen.id == "editor"
+                if not native:
+                    await activate_action(pilot, app, "editor.reset")
+                    assert "Clear overrides" in rendered(app)
+                    await pilot.press("f5")
+                    assert app.screen.id == "editor"
             finally:
                 release.set()
             await settle(pilot)
@@ -265,6 +271,9 @@ def test_reload_disables_native_controls_until_choices_return(
             await pilot.press("u")
             await settle(pilot)
             vision = app.screen.query_one("#profile-vision", Checkbox)
+            context = app.screen.query_one("#profile-context", Input)
+            port = app.screen.query_one("#profile-port", Input)
+            assert await pilot.click(context)
             await pilot.press("f2")
             await settle(pilot)
             monkeypatch.setattr(ProfileWorkspace, "choices", delayed)
@@ -273,9 +282,11 @@ def test_reload_disables_native_controls_until_choices_return(
                 assert await asyncio.to_thread(started.wait, 2)
                 await pilot.click(vision)
                 assert not vision.value
+                assert await pilot.click(port)
             finally:
                 release.set()
             await settle(pilot)
+            assert app.focused is port
             assert await pilot.click(vision)
             await settle(pilot)
             assert vision.value

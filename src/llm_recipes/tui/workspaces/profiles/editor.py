@@ -103,6 +103,7 @@ class Editor(Inspection[Choices]):
         self.catalog: Choices | None = None
         self.cached: Evidence | None = None
         self.projection: Projection | None = None
+        self.conversion_pending = False
         self.selected: dict[str, str] = {"model": variant} if variant else {}
         self.device = imported.hardware if imported else None
         self.overrides: Options = ()
@@ -247,8 +248,14 @@ class Editor(Inspection[Choices]):
             return
         self.confirming = ""
         self.catalog = None
-        if self.focused and isinstance(self.focused.parent, NativeRow):
+        if (
+            self.focused
+            and isinstance(self.focused.parent, NativeRow)
+            and self.focused.parent.key != "context"
+        ):
             self.registration_focus = self.focused
+            self.set_focus(self.evidence, scroll_visible=False)
+        self.native["context"].reset.disabled = True
         for key, row in self.native.items():
             if key != "context":
                 row.disabled = True
@@ -315,6 +322,7 @@ class Editor(Inspection[Choices]):
                     ),
                 )
         self.catalog = choices
+        self.native["context"].reset.disabled = False
         for row in self.native.values():
             row.disabled = False
         if not self.initial:
@@ -341,7 +349,13 @@ class Editor(Inspection[Choices]):
         self.resources.update(Text(self.selection_text(choices)))
         self.recalculate()
         focus, self.registration_focus = self.registration_focus, None
-        if focus and focus.is_mounted and focus.display and not focus.disabled:
+        if (
+            focus
+            and focus.is_mounted
+            and focus.display
+            and not focus.disabled
+            and (not isinstance(focus.parent, NativeRow) or self.focused is self.evidence)
+        ):
             self.set_focus(focus, scroll_visible=False)
 
     def default_context(self) -> str:
@@ -538,6 +552,7 @@ class Editor(Inspection[Choices]):
         self.reads.stop()
         self.confirming = ""
         self.projection = None
+        self.conversion_pending = False
         if self.catalog:
             self.show_native(self.catalog)
             try:
@@ -564,6 +579,7 @@ class Editor(Inspection[Choices]):
         previous = self.previous
         device = self.device
         checking_draft = bool(dict(draft.settings).get("draft") and "draft" in self.selected)
+        self.conversion_pending = checking_draft
         self.describe(
             "Checking selected inputs…",
             "Checking draft conversion…" if checking_draft else "Estimating…",
@@ -577,6 +593,7 @@ class Editor(Inspection[Choices]):
     def projected(self, draft: Draft, result: Projection | Problem) -> None:
         if not self.active:
             return
+        self.conversion_pending = False
         if isinstance(result, Problem):
             self.describe(explain(result), "Check settings and selection / F4 device", "warning")
             self.restore_scroll()
@@ -691,6 +708,10 @@ class Editor(Inspection[Choices]):
         self.app.push_screen(picker, chosen)
 
     def edit_settings(self, catalog: Choices) -> None:
+        if self.conversion_pending:
+            # More can interrupt inspection and return through a different action.
+            self.recalculate()
+            return
         try:
             options = self.options()
         except Problem as error:
