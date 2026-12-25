@@ -90,6 +90,7 @@ flowchart LR
     v_export -->|"More"| v_more
     v_filter -->|"Help"| v_help
     v_guard -->|"Quit…"| v_quit
+    v_import_gguf -->|"Cancel job…"| v_cancel
     v_import_gguf -->|"Details"| v_details
     v_import_gguf -->|"Help"| v_help
     v_import_gguf -->|"Inspect Models"| v_receipt_models
@@ -221,8 +222,10 @@ flowchart LR
 | bundle | bundle.more | more |
 | bundle | bundle.register | review |
 | bundle | resize | guard |
+| cancel | cancel.back | import_gguf |
 | cancel | cancel.back | job |
 | cancel | cancel.back | review |
+| cancel | cancel.confirm | import_gguf |
 | cancel | cancel.confirm | job |
 | cancel | cancel.confirm | review |
 | cancel | resize | guard |
@@ -376,6 +379,7 @@ flowchart LR
 | import_gguf | import_gguf.back | editor |
 | import_gguf | import_gguf.back | models |
 | import_gguf | import_gguf.back | profiles |
+| import_gguf | import_gguf.cancel | cancel |
 | import_gguf | import_gguf.details | details |
 | import_gguf | import_gguf.help | help |
 | import_gguf | import_gguf.inspect_models | receipt_models |

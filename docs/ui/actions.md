@@ -104,6 +104,7 @@
 | import_gguf.approve_symlink | Approve symlink | import_gguf | form | — | primary | approve_symlink | stay | Check selection |
 | import_gguf.authenticate | Authenticate and inspect | import_gguf | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | import_gguf.back | Back | import_gguf | dialog | escape | back | back | origin | Restore focus |
+| import_gguf.cancel | Cancel job… | import_gguf | eligible job | c | overflow | cancel | origin | Back |
 | import_gguf.check | Check submission | import_gguf | form | ctrl+k | primary | check | stay | Check selection |
 | import_gguf.copy | Copy | import_gguf | import mode | — | secondary | copy | stay | Inspect local model paths |
 | import_gguf.details | Details | import_gguf | form | s | secondary | details | origin | Check selection |

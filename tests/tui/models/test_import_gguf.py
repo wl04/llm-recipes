@@ -376,12 +376,13 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
             assert not backend.jobs.recent()
             assert path.exists()
             await use_action(pilot, f"review_{method}", pointer=pointer)
+            await wait_for_text(pilot, f"Approve {button.lower()}")
             text = check_bar(ui)
             assert f"Approve {button.lower()}" in text
             assert "Destination:" in text
             assert "B available at last check" in text
             assert "Register one model. No overwrite." in text
-            assert "does not claim imported files for cleanup" in text
+            assert "No ownership claim for cleanup" in text
             assert "→" not in text
             assert "Details" in text
             assert not backend.jobs.recent()
@@ -417,7 +418,9 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
                 worker = replace(operations, perform=perform)
                 running = asyncio.create_task(asyncio.to_thread(worker.run, job.id, job.revision))
                 try:
-                    await wait_for_text(pilot, f"running 7 / {path.stat().st_size}")
+                    await wait_for_text(pilot, f"Transfer: 7 / {path.stat().st_size} B")
+                    assert "Elapsed:" in rendered(ui)
+                    assert "Steps: 0 / 2 succeeded" in rendered(ui)
                     assert "Back does not cancel the import." in rendered(ui)
                 finally:
                     proceed.set()
@@ -910,12 +913,18 @@ def test_import_review_keeps_decision_facts_visible_with_long_metadata(
             await open_review(pilot, "copy")
 
             text = rendered(ui)
+            assert "Import 模模模" in text
+            screen = ui.screen
+            assert isinstance(screen, ImportModel)
+            summary = visible_evidence(ui.export_screenshot(), screen.body.region)
+            assert "模" * 120 in "".join(summary.split())
+            assert "Source: long-metadata.gguf" in text
             assert "1 shard" in text
             assert "originals stay" in text
             assert "Destination: model library" in text
             assert "B available at last check" in text
             assert "Register one model. No overwrite." in text
-            assert "does not claim imported files for cleanup" in text
+            assert "No ownership claim for cleanup" in text
             assert "exotic-" not in text
             await pilot.press("s")
             await wait_for_text(pilot, "exact source and destination")
@@ -923,7 +932,282 @@ def test_import_review_keeps_decision_facts_visible_with_long_metadata(
             await pilot.press("down", "down", "down", "down", "down")
             await wait_for_text(pilot, "Architecture:")
             await wait_for_text(pilot, "exotic-")
+            await pilot.press("escape")
+            await wait_for_text(pilot, "Approve copy")
+            assert ui.focused is ui.screen.query_one("#import_gguf-back", ActionButton)
             assert not backend.jobs.recent()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("job_changed", [False, True], ids=["same-revision", "stale-decision"])
+def test_cancel_import_checks_the_receipted_job_revision_on_confirmation(
+    tmp_path: Path, job_changed: bool
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "original.gguf"
+    source.write_bytes(gguf("tiny"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            screen.query_one(Input).value = str(source)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            await open_review(pilot, "copy")
+            await use_action(pilot, "approve_copy")
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+
+            await pilot.press("c")
+            await wait_for_text(pilot, "Cancel job")
+            assert ui.screen.id == "cancel"
+            assert ui.focused is ui.screen.query_one("#cancel-back")
+            assert job.id in rendered(ui)
+            await pilot.press("escape")
+            assert ui.screen is screen
+            assert backend.jobs.recent()[0].state == JobState.QUEUED
+
+            await pilot.press("c")
+            await wait_for_text(pilot, "Cancel job")
+            if job_changed:
+                finished = await asyncio.to_thread(backend.run_worker, job.id, job.revision)
+                assert finished.state == JobState.SUCCEEDED
+            assert await pilot.click("#cancel-confirm")
+            if job_changed:
+                await wait_for_text(pilot, "Already finished. No cancellation requested.")
+            else:
+                await wait_for_text(pilot, "Cancelled")
+            (observed,) = backend.jobs.recent()
+            assert observed.id == job.id
+            assert observed.state == (JobState.SUCCEEDED if job_changed else JobState.CANCELLED)
+            assert source.is_file()
+
+    asyncio.run(exercise())
+
+
+def test_cancel_import_leaves_job_inspection_available_while_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "original.gguf"
+    source.write_bytes(gguf("tiny"))
+    release = Event()
+    requests: list[str] = []
+    cancel = Controls.cancel
+
+    def pause_cancel(controls: Controls, job_id: str, revision: int) -> Job:
+        requests.append(job_id)
+        assert release.wait(timeout=15)
+        return cancel(controls, job_id, revision)
+
+    monkeypatch.setattr(Controls, "cancel", pause_cancel)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            importer = ui.screen
+            importer.query_one(Input).value = str(source)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            await open_review(pilot, "copy")
+            await use_action(pilot, "approve_copy")
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+
+            await pilot.press("c")
+            await wait_for_text(pilot, "Cancel this Job?")
+            assert await pilot.click("#cancel-confirm")
+            try:
+                await wait_for_text(pilot, "Requesting cancellation")
+                await pilot.press("c")
+                assert ui.screen is importer
+                await use_action(pilot, "job")
+                await wait_for_text(pilot, job.id)
+                assert ui.screen.id == "job"
+                await pilot.press("escape")
+                assert ui.screen is importer
+            finally:
+                release.set()
+
+            await wait_for_text(pilot, "Cancelled")
+            assert requests == [job.id]
+
+    asyncio.run(exercise())
+
+
+def test_import_review_shows_the_planned_registration_name_for_unsorted_shards(
+    tmp_path: Path,
+) -> None:
+    _, ui = setup_import(tmp_path)
+    sources = (
+        tmp_path / "zulu/model-00001-of-00002.gguf",
+        tmp_path / "alpha/model-00002-of-00002.gguf",
+    )
+    for index, source in enumerate(sources):
+        source.parent.mkdir()
+        source.write_bytes(split_gguf(index))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            ui.screen.query_one(Input).value = shlex.join(map(str, sources))
+            await wait_for_text(pilot, "Model: zulu")
+            ui.screen.query_one("#import_gguf-copy", ActionButton).scroll_visible(animate=False)
+            await pilot.pause()
+
+            await open_review(pilot, "copy")
+
+            text = rendered(ui)
+            assert "Register as: alpha" in text
+            assert "Register as: zulu" not in text
+
+    asyncio.run(exercise())
+
+
+def test_move_approval_stays_unavailable_until_exact_paths_fit(tmp_path: Path) -> None:
+    backend, ui = setup_import(tmp_path)
+    directory = tmp_path.joinpath(*("long-directory-" + "q" * 170 for _ in range(5)))
+    directory.mkdir(parents=True)
+    source = directory / "move.gguf"
+    source.write_bytes(gguf("tiny"))
+
+    async def exercise() -> None:
+        async with ui.run_test(size=(160, 45)) as pilot:
+            await select_workspace(pilot, ui, Workspace.MODELS)
+            await pilot.press("alt+i")
+            screen = ui.screen
+            assert isinstance(screen, ImportModel)
+            screen.path.value = str(source)
+            await wait_for_text(pilot, "Choose a transfer mode")
+            await use_action(pilot, "move")
+            await use_action(pilot, "review_move")
+            await wait_for_text(pilot, "Approve move")
+            approval = screen.query_one("#import_gguf-approve_move", ActionButton)
+            details = screen.query_one(".import-feedback").region
+            summary = visible_evidence(ui.export_screenshot(), details)
+            assert str(directory) in "".join(summary.split())
+
+            await pilot.resize_terminal(80, 24)
+            await wait_for_text(pilot, "Enlarge the terminal")
+            screen.dispatch(approval.item)
+
+            assert "Approve move" not in rendered(ui)
+            assert not backend.jobs.recent()
+            assert source.is_file()
+            assert ui.screen is screen
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("pointer", [False, True], ids=["keyboard", "pointer"])
+def test_first_use_import_recovers_the_exact_model_after_a_lost_reply(
+    tmp_path: Path, size: tuple[int, int], pointer: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, ui = setup_import(tmp_path)
+    source = tmp_path / "incoming"
+    source.mkdir()
+    stem = "atlas-" + "q" * 90
+    chosen = tuple(source / f"{stem}-{index:05}-of-00002.gguf" for index in (1, 2))
+    for index, path in enumerate(chosen):
+        path.write_bytes(split_gguf(index))
+    excluded = source / "z-other.gguf"
+    excluded.write_bytes(gguf("tiny"))
+    original_approve = Controls.approve
+    submissions: list[str] = []
+
+    def lose_reply(controls: Controls, review: Review, submission_id: str) -> Receipt | Review:
+        submissions.append(submission_id)
+        original_approve(controls, review, submission_id)
+        raise OSError("Simulated lost response")
+
+    monkeypatch.setattr(Controls, "approve", lose_reply)
+
+    async def exercise() -> None:
+        async with ui.run_test(size=size) as pilot:
+            await wait_until(pilot, lambda: ui.focused is ui.first_use, "first-use menu")
+            if pointer:
+                assert await pilot.click(ui.first_use, offset=(3, 2))
+            else:
+                await pilot.press("home", "down", "enter")
+            screen = ui.screen
+            assert isinstance(screen, ImportModel)
+            screen.query_one(Input).value = str(source)
+            await wait_for_text(pilot, "2 complete model variants")
+            await pilot.press("tab", "enter", "home", "down", "enter")
+            await wait_for_text(pilot, "Choose a transfer mode")
+            await wait_for_text(pilot, "Transfer methods")
+            screen.query_one("#import_gguf-copy", ActionButton).scroll_visible(animate=False)
+            await pilot.pause()
+            await use_action(pilot, "copy", pointer=pointer)
+            await use_action(pilot, "review_copy", pointer=pointer)
+            await wait_for_text(pilot, "Approve copy")
+            assert "2 shards" in rendered(ui)
+            assert "Excluded variants: 1" in rendered(ui)
+            assert not backend.jobs.recent()
+
+            await use_action(pilot, "approve_copy", pointer=pointer)
+            await wait_for_text(pilot, "Submission unknown")
+            assert "View job" not in rendered(ui)
+            await use_action(pilot, "check", pointer=pointer)
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+            (submission,) = submissions
+            assert f"Submission: {submission}" in rendered(ui)
+            assert job.id in rendered(ui)
+            transfers = [step for step in job.review.steps if step.kind == TRANSFER]
+            reviewed_sources = tuple(dict(step.inputs)["source"] for step in transfers)
+            assert reviewed_sources == tuple(map(str, chosen))
+
+            release = Event()
+            operations = backend.operations(job_id=job.id)
+
+            def transfer(step: Step, intent: str) -> Options:
+                if step.kind == TRANSFER and Path(step.target).name == chosen[1].name:
+                    backend.jobs.report_import(intent, step, 7)
+                    assert release.wait(10)
+                return operations.perform(step, intent)
+
+            worker = replace(operations, perform=transfer)
+            running = asyncio.create_task(asyncio.to_thread(worker.run, job.id, job.revision))
+            total = sum(path.stat().st_size for path in chosen)
+            overall = f"Overall: {chosen[0].stat().st_size + 7} / {total} B"
+            try:
+                await wait_for_text(pilot, overall)
+                assert "00002-of-00002.gguf" in rendered(ui)
+                assert "Shard 2 of 2" in rendered(ui)
+                await use_action(pilot, "job", pointer=pointer)
+                await wait_for_text(pilot, job.id)
+                assert ui.screen.id == "job"
+                await pilot.press("escape")
+                await wait_for_text(pilot, overall)
+                assert ui.screen is screen
+                assert ui.focused is screen.query_one("#import_gguf-job", ActionButton)
+            finally:
+                release.set()
+                finished = await running
+            assert finished.state == JobState.SUCCEEDED
+            await wait_for_text(pilot, "View model")
+            assert ui.screen is screen
+            assert "Use this model" not in rendered(ui)
+            for original, step in zip(chosen, transfers, strict=True):
+                assert Path(step.target).read_bytes() == original.read_bytes()
+            assert excluded.is_file()
+            assert not (Path(transfers[0].target).parent / excluded.name).exists()
+            assert not backend.profiles().catalog.list(Kind.PROFILE)
+
+            await use_action(pilot, "model", pointer=pointer)
+            model_key = str(dict(finished.progress[-1].outputs)["model"])
+            model = backend.editor().materials.models.catalog.get(model_key)
+            ((_, variant),) = model.inputs
+            await wait_for_text(pilot, variant)
+            assert ui.screen.id == "artifacts"
+            await pilot.press("escape")
+            assert ui.screen is screen
+            assert tuple(item.id for item in backend.jobs.recent()) == (job.id,)
 
     asyncio.run(exercise())
 
@@ -1049,7 +1333,7 @@ def test_recovery_preserves_the_open_import_draft_after_another_client_abandons(
             if scenario == "refresh":
                 await pilot.press("r")
             elif scenario == "replacement":
-                replacement = replace(attempt, submission_id="another-client")
+                replacement = replace(attempt, submission_id="another-client", digest="f" * 64)
                 with recovery.attempts.sending(replacement, repeat=False):
                     pass
                 started, release = Event(), Event()
@@ -1070,6 +1354,10 @@ def test_recovery_preserves_the_open_import_draft_after_another_client_abandons(
                 finally:
                     release.set()
                 await wait_for_text(pilot, "Submission unanswered")
+                text = rendered(ui)
+                assert "Submission: another-client" in text
+                assert "Import a model" in text
+                assert "Draft edited name" not in text
                 assert screen.display_name.disabled
             else:
                 assert await pilot.click("#import_gguf-check")
@@ -1390,8 +1678,10 @@ def test_import_requires_a_named_review_with_safe_focus_when_moving(
 
             assert ui.focused is screen.query_one("#import_gguf-back", ActionButton)
             assert "original" in rendered(ui).lower()
-            assert "Source directory:" in rendered(ui)
-            assert source.parent.name in rendered(ui)
+            assert "Remove from" in rendered(ui)
+            assert isinstance(screen, ImportModel)
+            summary = visible_evidence(ui.export_screenshot(), screen.body.region)
+            assert source.parent.name in "".join(summary.split())
             approval = screen.query_one("#import_gguf-approve_move").content_region
             details = screen.query_one("#import_gguf-details").content_region
             assert (
@@ -1413,8 +1703,14 @@ def test_import_requires_a_named_review_with_safe_focus_when_moving(
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize(
     "folders",
-    [("north/shards", "south/shards"), ("shards", "shards/shards")],
-    ids=["siblings", "nested"],
+    [
+        ("north/shards", "south/shards"),
+        ("shards", "shards/shards"),
+        ("same-prefix-" + "q" * 90 + "-north", "same-prefix-" + "q" * 90 + "-south"),
+        ("q" * 40 + "north" + "x" * 65, "q" * 40 + "south" + "x" * 65),
+        ("q" * 52 + " north", "q" * 52 + "  north"),
+    ],
+    ids=["siblings", "nested", "long-siblings", "middle-difference", "spaces-at-wrap"],
 )
 def test_import_move_review_identifies_sources_when_shards_span_directories(
     tmp_path: Path, size: tuple[int, int], folders: tuple[str, str]
@@ -1441,10 +1737,19 @@ def test_import_move_review_identifies_sources_when_shards_span_directories(
 
             text = rendered(ui)
             assert "Source directories: 2" in text
-            assert {f"…/{folder}" for folder in folders} <= set(text.splitlines())
+            assert isinstance(screen, ImportModel)
+            summary = "".join(visible_evidence(ui.export_screenshot(), screen.body.region).split())
+            common = root / "shards" if folders[0] == "shards" else root
+            assert f"Removefrom{common}:" in summary
+            for source in sources:
+                relative = str(source.relative_to(common)).replace(" ", "␠")
+                assert relative in summary
+            assert screen.decision is not None
+            destination = Path(str(dict(screen.decision.facts)["destination"]))
+            assert destination.name[-13:] in text
             assert "Move removes 2 original paths" in text
             assert "Register one model. No overwrite." in text
-            assert "does not claim imported files for cleanup" in text
+            assert "No ownership claim for cleanup" in text
             assert screen.query_one("#import_gguf-back", ActionButton).has_focus
             assert not backend.jobs.recent()
 
