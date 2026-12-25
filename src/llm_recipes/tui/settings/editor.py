@@ -39,32 +39,65 @@ class SettingsEditor(ModalScreen[Options]):
     BINDINGS: ClassVar[list[BindingType]] = [("escape", "back", "Back")]
 
     def __init__(
-        self, descriptors: tuple[Setting, ...], draft: Options, validate: Callable[[Options], None]
+        self,
+        descriptors: tuple[Setting, ...],
+        draft: Options,
+        validate: Callable[[Options], None],
+        *,
+        inline: frozenset[str] = frozenset(),
+        conversion: bool | None = None,
     ) -> None:
         super().__init__(id="settings")
         validate_options(draft)
         self.draft = dict(draft)
         self.validate_draft = validate
-        self.descriptors = descriptors
-        if len({item.key for item in descriptors}) != len(descriptors):
+        self.descriptors = {item.key: item for item in descriptors}
+        if len(self.descriptors) != len(descriptors):
             raise Problem(Reason.INVALID, "Duplicate setting descriptor")
+        self.inline = inline
+        self.conversion = conversion
+        self.unknown: dict[Button, tuple[str, Vertical]] = {}
+        self.removed: set[str] = set()
+        self.empty = Static("No advanced settings apply. Edit the supported values in the profile.")
         self.status = Static(classes="status")
         self.discard = Button("Discard edits", id="settings-discard", compact=True)
         self.discard.display = False
 
     def compose(self) -> ComposeResult:
-        self.fields = {item.key: Field(item, self.draft) for item in self.descriptors}
+        self.fields: dict[str, Field] = {}
+        for key, item in self.descriptors.items():
+            if key in self.inline:
+                continue
+            inactive = ""
+            if key == "draft_bits" and self.conversion is not True:
+                if self.conversion is False:
+                    inactive = "Native EXL3 drafts need no conversion."
+                elif self.inline:
+                    inactive = (
+                        "Conversion requires a matching unquantized draft."
+                        if self.draft.get("draft")
+                        else "Draft model is off. Reset only this value or go Back to enable it."
+                    )
+            if not inactive or key in self.draft:
+                self.fields[key] = Field(item, self.draft, inactive=inactive)
         with Vertical(classes="dialog"):
             yield Static("Settings / edit draft", classes="title")
             with VerticalScroll():
                 for key, value in self.draft.items():
-                    if key not in self.fields:
-                        text = plain(f"Unsupported / retained: {key} = {canonical(value)}")
-                        yield Static(Text(text))
+                    if key not in self.descriptors and key not in self.inline:
+                        text = plain(f"Unsupported / retained: {key} = {canonical(value)} (draft)")
+                        reset = Button("Reset this value", classes="setting-reset", compact=True)
+                        row = Vertical(Static(Text(text)), reset)
+                        self.unknown[reset] = (key, row)
+                        row.styles.height = "auto"
+                        yield row
+                yield self.empty
+                advanced = []
                 for field in self.fields.values():
-                    if not field.setting.advanced:
+                    if field.setting.advanced and not self.inline:
+                        advanced.append(field)
+                    else:
                         yield field
-                advanced = [field for field in self.fields.values() if field.setting.advanced]
                 if advanced:
                     with Collapsible(title="Advanced", collapsed=True):
                         yield from advanced
@@ -92,7 +125,11 @@ class SettingsEditor(ModalScreen[Options]):
         self.render_fields(*self.read_fields())
 
     def read_fields(self) -> tuple[dict[str, Scalar], dict[str, Problem]]:
-        values: dict[str, Scalar] = {}
+        values = {
+            key: self.draft.get(key, setting.default)
+            for key, setting in self.descriptors.items()
+            if key in self.inline
+        }
         errors: dict[str, Problem] = {}
         for key, field in self.fields.items():
             try:
@@ -105,17 +142,19 @@ class SettingsEditor(ModalScreen[Options]):
         for key, field in self.fields.items():
             missing = unmet_requirements(field.setting, values)
             value = values.get(key)
-            non_default = key not in values or not same(value, field.setting.default)
-            blocked = bool(missing) and non_default
-            problems = [self.requirement_label(*item) for item in missing] if blocked else []
+            overridden = key not in values or field.overridden(value)
+            problems = [self.requirement_label(*item) for item in missing] if overridden else []
             if (error := errors.get(key)) is not None:
                 problems.append(explain(error))
-            field.display = not missing or bool(problems)
-            field.describe(key not in values or not same(value, field.initial), problems)
+            field.display = (not missing and not field.inactive) or overridden or bool(problems)
+            field.describe(value, overridden, problems)
+        self.empty.display = len(self.unknown) == len(self.removed) and not any(
+            field.display for field in self.fields.values()
+        )
 
     def requirement_label(self, key: str, required: Scalar) -> str:
-        controller = self.fields.get(key)
-        label = controller.setting.label if controller else key
+        controller = self.descriptors.get(key)
+        label = controller.label if controller else key
         if isinstance(required, bool):
             value = "Enabled" if required else "Disabled"
         else:
@@ -134,11 +173,12 @@ class SettingsEditor(ModalScreen[Options]):
             self.show_problem(self.fields[next(iter(errors))], values, errors)
             return
 
-        overrides = self.draft.copy()
+        overrides = {key: value for key, value in self.draft.items() if key not in self.removed}
         for key, field in self.fields.items():
-            value = values[key]
-            if not unmet_requirements(field.setting, values) or not same(value, field.initial):
-                overrides[key] = value
+            if field.overridden(values[key]):
+                overrides[key] = values[key]
+            else:
+                overrides.pop(key, None)
         options = tuple(overrides.items())
         try:
             self.validate_draft(options)
@@ -155,7 +195,7 @@ class SettingsEditor(ModalScreen[Options]):
     ) -> None:
         self.render_fields(values, errors)
         self.status.update("Fix the indicated setting, then Apply draft.")
-        if field.setting.advanced:
+        if field.setting.advanced and not self.inline:
             advanced = self.query_one(Collapsible)
             advanced.collapsed = False
             # Queue field focus after the section's own scroll request.
@@ -168,7 +208,11 @@ class SettingsEditor(ModalScreen[Options]):
             self.active
             and field.display
             and field.reset_button.display
-            and (not field.setting.advanced or not self.query_one(Collapsible).collapsed)
+            and (
+                bool(self.inline)
+                or not field.setting.advanced
+                or not self.query_one(Collapsible).collapsed
+            )
         )
 
     def focus_problem(self, field: Field) -> None:
@@ -189,7 +233,11 @@ class SettingsEditor(ModalScreen[Options]):
     @property
     def has_changes(self) -> bool:
         try:
-            return any(not same(field.value(), field.initial) for field in self.fields.values())
+            for key, field in self.fields.items():
+                value = field.value()
+                if not same(value, field.initial) or field.overridden(value) != (key in self.draft):
+                    return True
+            return bool(self.removed)
         except Problem:
             return True
 
@@ -210,5 +258,12 @@ class SettingsEditor(ModalScreen[Options]):
             self.action_apply()
         elif self.active and event.button is self.discard and self.discard.display:
             self.dismiss()
+        elif self.active and event.button in self.unknown:
+            key, row = self.unknown[event.button]
+            if key not in self.removed:
+                self.removed.add(key)
+                row.display = False
+                self.refresh_fields()
+                self.set_focus(self.query_one("#settings-apply", Button))
         elif isinstance(field := event.button.parent, Field) and event.button is field.reset_button:
             self.reset_field(field)

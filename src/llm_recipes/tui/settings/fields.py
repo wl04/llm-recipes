@@ -28,7 +28,7 @@ def bounds(setting: Setting, value: Scalar) -> str:
 
 
 class Field(Vertical):
-    def __init__(self, setting: Setting, draft: dict[str, Scalar]) -> None:
+    def __init__(self, setting: Setting, draft: dict[str, Scalar], *, inactive: str = "") -> None:
         super().__init__()
         self.setting = setting
         self.initial = draft.get(setting.key, setting.default)
@@ -37,9 +37,11 @@ class Field(Vertical):
         self.caption = Static()
         self.reset_button = Button("Reset this value", classes="setting-reset", compact=True)
         self.reset_button.display = False
-        self._use_default = False
-        self.source = "draft" if setting.key in draft else "default"
+        self._explicit = setting.key in draft
+        self.inactive = inactive
         self.unsupported = bool(bounds(setting, self.initial))
+        if inactive:
+            return
         if self.choices and setting.kind in ("choice", "str", "int", "float", "bool"):
             index = next((i for i, v in enumerate(self.choices) if same(v, self.initial)), None)
             if index is None:
@@ -76,21 +78,26 @@ class Field(Vertical):
         control = self.control
         default = self.setting.default
         if isinstance(control, Checkbox) and isinstance(default, bool):
-            control.value = default
+            with control.prevent(Checkbox.Changed):
+                control.value = default
         elif isinstance(control, Input):
-            control.value = str(default)
+            with control.prevent(Input.Changed):
+                control.value = str(default)
         elif isinstance(control, Select):
             for index, choice in enumerate(self.choices):
                 if same(choice, default):
-                    control.value = index
+                    with control.prevent(Select.Changed):
+                        control.value = index
                     break
-        elif control is None:
-            self._use_default = True
+        self._explicit = False
+
+    def overridden(self, value: Scalar) -> bool:
+        return self._explicit or not same(value, self.setting.default)
 
     def value(self) -> Scalar:
-        if self._use_default:
-            return self.setting.default
         control = self.control
+        if control is None:
+            return self.initial if self._explicit else self.setting.default
         if isinstance(control, Checkbox):
             return control.value
         if isinstance(control, Select) and isinstance(control.value, int):
@@ -111,9 +118,11 @@ class Field(Vertical):
             raise Problem(Reason.INVALID, f"{self.setting.label}: {reason}")
         return number
 
-    def describe(self, edited: bool, problems: list[str]) -> None:
+    def describe(self, value: Scalar, overridden: bool, problems: list[str]) -> None:
         setting = self.setting
-        source = "edited" if edited else self.source
+        source = "default"
+        if overridden:
+            source = "draft" if self._explicit and same(value, self.initial) else "edited"
         labels = [
             f"{setting.label} {setting.unit} ({source})",
             f"default: {canonical(setting.default)}",
@@ -122,10 +131,14 @@ class Field(Vertical):
             labels.append(f"min: {setting.minimum}")
         if setting.maximum is not None:
             labels.append(f"max: {setting.maximum}")
+        if setting.multiple_of is not None:
+            labels.append(f"multiple of {setting.multiple_of}")
         if setting.effects:
             labels.append(", ".join(setting.effects))
-        if self.unsupported and not edited:
+        if self.inactive:
+            labels.append(f"Inactive / retained: {canonical(value)} / {self.inactive}")
+        elif self.unsupported and source == "draft":
             labels.append(f"Unsupported / retained: {canonical(self.initial)}")
         lines = (" / ".join(labels), *problems, setting.description)
         self.caption.update(Text("\n".join(plain(line) for line in lines)))
-        self.reset_button.display = bool(problems)
+        self.reset_button.display = overridden or bool(problems)

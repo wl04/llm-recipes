@@ -49,11 +49,14 @@ def estimate(view: Projection) -> str:
     lines = [
         f"{fit.outcome.replace('_', ' ')} / {projection.fit} / context {settings.get('context')}"
     ]
+    totals = []
     for device in (*assessment.selection.devices, "host"):
         items = tuple(a for a in projection.allocations if a.device == device)
         margin = _total(tuple(a for a in items if a.component == "safety"))
         label = "Host" if device == "host" else "GPU"
-        lines.append(f"{label} {amount(_total(items))} including safety {amount(margin)}")
+        total = f"{label} {amount(_total(items))}"
+        totals.append(total)
+        lines.append(f"{total} including safety {amount(margin)}")
     lines.append(f"Peak model staging: {amount(projection.peak_disk)} / image costs in Prepare")
     effects = [
         name
@@ -70,7 +73,8 @@ def estimate(view: Projection) -> str:
     lines.extend(f"Warning: {w}" for w in (*fit.warnings, *projection.warnings))
     ranking = assessment.rank()
     if ranking.eligible:
-        lines.insert(0, "Eligible: compatible with estimated memory and staging requirements.")
+        lines[0] = f"Eligible: {lines[0]}"
+        lines.insert(1, " / ".join(totals))
     else:
         lines.insert(0, "Not recommended: " + "; ".join(ranking.excluded[0].reasons))
     if view.preset:

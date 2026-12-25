@@ -8,7 +8,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widget import Widget
-from textual.widgets import Input, Static
+from textual.widgets import Button, Checkbox, Input, Select, Static
 
 from llm_recipes.application.contracts import GPU, Row, Setting, Snapshot, Workspace
 from llm_recipes.application.models.workspace import ImportedVariant
@@ -16,7 +16,7 @@ from llm_recipes.application.profiles import Draft, Profile
 from llm_recipes.application.profiles.portable import Imported, parse_portable
 from llm_recipes.application.profiles.ranking import compare
 from llm_recipes.application.profiles.workspace import Evidence, ProfileWorkspace, Projection
-from llm_recipes.domain.contracts import Options, Problem, Reason, canonical
+from llm_recipes.domain.contracts import Options, Problem, Reason, Scalar, canonical
 from llm_recipes.domain.settings import resolve
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import Target, plain
@@ -27,6 +27,7 @@ from llm_recipes.tui.navigation.registry import Action, lookup
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.settings.editor import SettingsEditor
+from llm_recipes.tui.settings.native import INLINE, NativeRow, origin
 from llm_recipes.tui.workspaces.models.import_model import ImportChoice
 
 from .presentation import estimate
@@ -40,6 +41,7 @@ class Choices:
     roles: tuple[str, ...]
     warnings: tuple[str, ...]
     release: str
+    family: str = ""
 
 
 class Editor(Inspection[Choices]):
@@ -67,6 +69,12 @@ class Editor(Inspection[Choices]):
     Editor .entry Input:focus > .input--selection {
         background: $launcher-on-focus; color: $primary;
     }
+    Editor #native-dependency, Editor #context-limits {
+        height: 1; text-wrap: nowrap; text-overflow: ellipsis;
+    }
+    Editor #context-limits { color: $text-muted; }
+    Editor #native-dependency.-warning { color: $warning; }
+    Editor NativeRow .setting-unit { width: 17; }
     Editor #profile-estimate { height: auto; }
     Editor .selectors { height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
     Editor.-roomy .selectors { height: 5; }
@@ -95,14 +103,30 @@ class Editor(Inspection[Choices]):
         self.catalog: Choices | None = None
         self.cached: Evidence | None = None
         self.projection: Projection | None = None
+        self.conversion_pending = False
         self.selected: dict[str, str] = {"model": variant} if variant else {}
         self.device = imported.hardware if imported else None
         self.overrides: Options = ()
         self.name_input = Input(id="profile-name", compact=True, max_length=128)
         self.port = Input(value="5190", id="profile-port", compact=True, max_length=5)
         self.served = Input(value="local-api", id="profile-served", compact=True, max_length=96)
-        self.context_input = Input(id="profile-context", compact=True, max_length=9)
-        self.controls = (self.name_input, self.served, self.port, self.context_input)
+        self.native = {
+            row.key: row
+            for row in (
+                NativeRow("context", "Context"),
+                NativeRow("vision", "CPU vision", "F7 Projector…"),
+                NativeRow("mtp", "MTP drafting", "F8 MTP…"),
+                NativeRow("cache_bits", "KV cache precision"),
+                NativeRow("draft", "Draft model", "F9 Draft…"),
+            )
+        }
+        context = self.native["context"].control
+        assert isinstance(context, Input)
+        self.context_input = context
+        self.controls = (self.name_input, self.served, self.port, context)
+        self.settings_heading = Static("Effective configuration", classes="caption")
+        self.limits = Static(id="context-limits")
+        self.dependency = Static(id="native-dependency")
         for control in self.controls:
             control.disabled = True
         self.heading = ScreenHeading()
@@ -143,11 +167,13 @@ class Editor(Inspection[Choices]):
                     yield Static("Port")
                     yield self.port
             with Vertical(id="draft-effective", classes="draft-panel"):
-                yield Static("Effective configuration", classes="caption")
-                with Horizontal(classes="entry"):
-                    yield Static("Context")
-                    yield self.context_input
-                    yield Static("  tokens")
+                yield self.settings_heading
+                yield self.native["context"]
+                yield self.limits
+                for key, row in self.native.items():
+                    if key != "context":
+                        yield row
+                yield self.dependency
                 with self.evidence:
                     yield self.body
         yield self.bar
@@ -193,16 +219,19 @@ class Editor(Inspection[Choices]):
                 warnings.insert(0, explain(error))
         fields: tuple[Setting, ...] = ()
         roles: tuple[str, ...] = ()
+        family = ""
         if release:
             try:
                 fields = self.service.profiles.descriptors(release)
-                adapter = self.service.adapter(self.service.materials.release(release))
+                bundle = self.service.materials.release(release)
+                family = bundle.family
+                adapter = self.service.adapter(bundle)
                 roles = tuple(role for role, _ in adapter.assets)
                 if "projector" in roles:
                     rows["projector"] = self.service.choices("projector")
             except Problem as error:
                 warnings.append(explain(error))
-        return Choices(profile, rows, fields, roles, tuple(warnings), release)
+        return Choices(profile, rows, fields, roles, tuple(warnings), release, family)
 
     def show_heading(self) -> None:
         title = "Edit" if self.target else "Import" if self.imported else "New"
@@ -219,6 +248,17 @@ class Editor(Inspection[Choices]):
             return
         self.confirming = ""
         self.catalog = None
+        if (
+            self.focused
+            and isinstance(self.focused.parent, NativeRow)
+            and self.focused.parent.key != "context"
+        ):
+            self.registration_focus = self.focused
+            self.set_focus(self.evidence, scroll_visible=False)
+        self.native["context"].reset.disabled = True
+        for key, row in self.native.items():
+            if key != "context":
+                row.disabled = True
         if self.picked or self.import_return or manual:
             self.return_scroll = 0.0
         elif not self.return_scroll:
@@ -282,6 +322,9 @@ class Editor(Inspection[Choices]):
                     ),
                 )
         self.catalog = choices
+        self.native["context"].reset.disabled = False
+        for row in self.native.values():
+            row.disabled = False
         if not self.initial:
             self.previous = choices.profile
             self.show_heading()
@@ -292,19 +335,27 @@ class Editor(Inspection[Choices]):
                 self.served.value = draft.served_id
                 self.selected = {**dict(draft.references), "device": draft.device}
                 self.device = self.previous.hardware
-                self.overrides = draft.settings
-            value = dict(self.overrides).get("context")
-            if value is not None:
-                self.context_input.value = str(value)
+                self.apply_options(draft.settings)
+            elif self.imported:
+                self.apply_options(self.overrides)
             self.initial = self.fingerprint()
             for control in self.controls:
                 control.disabled = False
             self.set_focus(self.name_input, scroll_visible=False)
+        family = {"strata": "Strata", "tabbyapi": "TabbyAPI", "radiance": "Radiance"}
+        title = family.get(choices.family)
+        self.settings_heading.update(f"{title} settings" if title else "Effective configuration")
         self.context_input.placeholder = self.default_context()
         self.resources.update(Text(self.selection_text(choices)))
         self.recalculate()
         focus, self.registration_focus = self.registration_focus, None
-        if focus and focus.is_mounted and focus.display and not focus.disabled:
+        if (
+            focus
+            and focus.is_mounted
+            and focus.display
+            and not focus.disabled
+            and (not isinstance(focus.parent, NativeRow) or self.focused is self.evidence)
+        ):
             self.set_focus(focus, scroll_visible=False)
 
     def default_context(self) -> str:
@@ -343,7 +394,7 @@ class Editor(Inspection[Choices]):
         text = self.context_input.value
         if text:
             if not text.isascii() or not text.isdecimal():
-                raise Problem(Reason.INVALID, "Context requires an integer token count")
+                raise Problem(Reason.INVALID, "Context requires an integer token count", "context")
             values["context"] = int(text)
         else:
             values.pop("context", None)
@@ -373,6 +424,83 @@ class Editor(Inspection[Choices]):
             self.selected.get("installation"),
         )
 
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        row = event.checkbox.parent
+        if isinstance(row, NativeRow) and event.checkbox.value == event.value:
+            self.change_native(row, event.value)
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        row = event.select.parent
+        if (
+            isinstance(row, NativeRow)
+            and event.value == event.select.value
+            and isinstance(event.value, int)
+            and 0 <= event.value < len(row.choices)
+        ):
+            self.change_native(row, row.choices[event.value])
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        row = event.button.parent
+        if not isinstance(row, NativeRow) or not self.active or self.pending or not row.display:
+            return
+        if event.button is row.reset and row.reset.display:
+            self.change_native(row, None)
+            row.control.focus()
+        elif event.button is row.picker:
+            role = "projector" if row.key == "vision" else row.key
+            self.dispatch(lookup(f"editor.{role}"))
+
+    def change_native(self, row: NativeRow, value: Scalar) -> None:
+        if not self.active or self.pending or not self.catalog or not row.display:
+            return
+        if row.key == "context":
+            self.context_input.value = ""
+            return
+        values = dict(self.overrides)
+        if value is None:
+            values.pop(row.key, None)
+        else:
+            values[row.key] = value
+        self.overrides = tuple(sorted(values.items()))
+        self.recalculate()
+
+    def show_native(self, catalog: Choices) -> None:
+        saved = dict(self.previous.draft.settings) if self.previous else {}
+        values = dict(self.overrides)
+        text = self.context_input.value
+        if text:
+            values["context"] = int(text) if text.isascii() and text.isdecimal() else text
+        fields = {item.key: item for item in catalog.fields}
+        for key, row in self.native.items():
+            setting = fields.get(key)
+            if not setting:
+                row.display = key == "context"
+                row.reset.display = bool(text)
+                continue
+            row.show_value(setting, values.get(key, setting.default), origin(key, values, saved))
+        context = fields.get("context")
+        self.limits.display = bool(context)
+        if context:
+            self.limits.update(
+                f"Default {context.default} · {context.minimum}-{context.maximum} tokens"
+                f" · step {context.multiple_of}"
+            )
+        self.show_dependency(
+            "i8 · fixed  /  One text slot · fixed" if catalog.family == "radiance" else ""
+        )
+
+    def show_dependency(self, detail: str, *, warning: bool = False) -> None:
+        self.dependency.display = bool(detail)
+        self.dependency.set_class(warning, "-warning")
+        self.dependency.update(Text(plain(detail)))
+
+    def draft_conversion(self) -> bool | None:
+        if self.projection and "draft" in dict(self.projection.inputs.roles):
+            for check in self.projection.plan.assessment.compatibility.checks:
+                if check.subject == "draft" and check.supported:
+                    return check.preparation
+        return None
+
     def on_input_changed(self) -> None:
         if self.active and self.initial and not self.pending:
             if self.catalog:
@@ -381,7 +509,9 @@ class Editor(Inspection[Choices]):
                 self.confirming = ""
                 self.reload()
 
-    def describe(self, text: str, message: str, tone: str = "normal") -> None:
+    def describe(
+        self, text: str, message: str, tone: str = "normal", *, checking_draft: bool = False
+    ) -> None:
         if not self.catalog:
             return
         actions = ["model", "release", "device"]
@@ -390,8 +520,14 @@ class Editor(Inspection[Choices]):
         if self.register:
             actions.extend(("import_gguf", "install"))
         if self.catalog.fields:
-            actions.extend(("settings", *self.catalog.roles))
-        if self.overrides or self.selected.keys() - {"model", "release", "device"}:
+            if not checking_draft:
+                actions.append("settings")
+            actions.extend(self.catalog.roles)
+        if (
+            self.overrides
+            or self.context_input.value
+            or self.selected.keys() - {"model", "release", "device"}
+        ):
             actions.append("reset")
         if self.projection:
             actions.append("save")
@@ -416,6 +552,23 @@ class Editor(Inspection[Choices]):
         self.reads.stop()
         self.confirming = ""
         self.projection = None
+        self.conversion_pending = False
+        if self.catalog:
+            self.show_native(self.catalog)
+            try:
+                if self.catalog.fields:
+                    resolve(self.catalog.fields, self.options())
+            except Problem as error:
+                key = error.resource
+                remedy = "Fix context" if key == "context" else "F5 Settings"
+                if key in INLINE and key != "context":
+                    remedy = f"Check {self.native[key].caption} or Reset"
+                if key == "draft_bits":
+                    remedy = "F5 Reset precision or enable draft"
+                self.show_dependency(f"{key or 'Settings'}: {error.detail}", warning=True)
+                self.describe(explain(error), remedy, "warning")
+                self.restore_scroll()
+                return
         try:
             draft = self.draft()
         except Problem as error:
@@ -425,7 +578,13 @@ class Editor(Inspection[Choices]):
         cached = self.cached
         previous = self.previous
         device = self.device
-        self.describe("Checking selected inputs…", "Estimating…")
+        checking_draft = bool(dict(draft.settings).get("draft") and "draft" in self.selected)
+        self.conversion_pending = checking_draft
+        self.describe(
+            "Checking selected inputs…",
+            "Checking draft conversion…" if checking_draft else "Estimating…",
+            checking_draft=checking_draft,
+        )
         self.reads.start(
             lambda: self.service.inspect(draft, previous, cached=cached, expected_hardware=device),
             lambda result: self.projected(draft, result),
@@ -434,6 +593,7 @@ class Editor(Inspection[Choices]):
     def projected(self, draft: Draft, result: Projection | Problem) -> None:
         if not self.active:
             return
+        self.conversion_pending = False
         if isinstance(result, Problem):
             self.describe(explain(result), "Check settings and selection / F4 device", "warning")
             self.restore_scroll()
@@ -441,7 +601,31 @@ class Editor(Inspection[Choices]):
         self.projection = result
         self.reviewed = draft
         self.cached = result.inputs
-        self.describe(estimate(result), "Draft only / F5 settings / Ctrl+S save")
+        hint = "Draft only / F5 settings / Ctrl+S save"
+        tone = "normal"
+        conversion = self.draft_conversion()
+        if conversion is not None:
+            self.show_dependency(
+                "Unquantized · F5 conversion precision"
+                if conversion
+                else "Native EXL3 · no conversion"
+            )
+        for check in result.plan.assessment.compatibility.checks:
+            if check.supported and check.subject == "vision" and dict(draft.settings).get("vision"):
+                self.show_dependency("Projector · matching BF16 reference")
+            if check.supported and check.subject == "mtp" and dict(draft.settings).get("mtp"):
+                self.show_dependency("MTP · matching tensors")
+            if check.subject in INLINE and not check.supported:
+                tone = "warning"
+                hint = {
+                    "vision": "F7 Choose projector or turn CPU vision off",
+                    "mtp": "F8 Choose MTP tensors or turn MTP off",
+                    "draft": "F9 Choose matching draft or turn drafting off",
+                    "context": "Check model context limit",
+                }.get(check.subject, check.remedy)
+                self.show_dependency(f"{check.subject}: {check.reason}", warning=True)
+                break
+        self.describe(estimate(result), hint, tone)
         self.restore_scroll()
 
     def restore_scroll(self) -> None:
@@ -524,6 +708,10 @@ class Editor(Inspection[Choices]):
         self.app.push_screen(picker, chosen)
 
     def edit_settings(self, catalog: Choices) -> None:
+        if self.conversion_pending:
+            # More can interrupt inspection and return through a different action.
+            self.recalculate()
+            return
         try:
             options = self.options()
         except Problem as error:
@@ -533,17 +721,27 @@ class Editor(Inspection[Choices]):
         def validate(values: Options) -> None:
             resolve(catalog.fields, values)
 
+        original = self.fingerprint()
+
         def applied(values: Options | None) -> None:
-            if values is not None:
-                self.apply_options(values)
+            if values is not None and self.fingerprint() == original:
+                self.overrides = tuple(sorted((k, v) for k, v in values if k != "context"))
             self.recalculate()
 
         self.reads.stop()
-        self.app.push_screen(SettingsEditor(catalog.fields, options, validate), applied)
+        modal = SettingsEditor(
+            catalog.fields,
+            options,
+            validate,
+            inline=INLINE.intersection(field.key for field in catalog.fields),
+            conversion=self.draft_conversion(),
+        )
+        self.app.push_screen(modal, applied)
 
     def apply_options(self, values: Options) -> None:
-        self.overrides = values
-        self.context_input.value = str(dict(values).get("context", ""))
+        options = dict(values)
+        self.context_input.value = str(options.pop("context", ""))
+        self.overrides = tuple(sorted(options.items()))
 
     @property
     def profile_label(self) -> str:
@@ -664,6 +862,8 @@ class Editor(Inspection[Choices]):
             self.pending = True
             self.reads.stop()
             self.present("Saving references only…", "Saving…")
+            for row in self.native.values():
+                row.disabled = True
             for control in self.controls:
                 control.disabled = True
             self.app.run_worker(self.save(draft, self.projection.hardware), group="profiles")
@@ -693,6 +893,8 @@ class Editor(Inspection[Choices]):
         if isinstance(self.saved, Profile):
             self.dismiss(Result(lookup("editor.save"), self.saved.id))
         elif isinstance(self.saved, Problem):
+            for row in self.native.values():
+                row.disabled = False
             for control in self.controls:
                 control.disabled = False
             if self.saved.reason == Reason.CHANGED:
