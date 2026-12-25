@@ -73,7 +73,7 @@ def estimate(view: Projection) -> str:
     lines.extend(f"Warning: {w}" for w in (*fit.warnings, *projection.warnings))
     ranking = assessment.rank()
     if ranking.eligible:
-        lines[0] = f"Eligible / {lines[0]}"
+        lines[0] = f"Eligible: {lines[0]}"
         lines.insert(1, " / ".join(totals))
     else:
         lines.insert(0, "Not recommended: " + "; ".join(ranking.excluded[0].reasons))
