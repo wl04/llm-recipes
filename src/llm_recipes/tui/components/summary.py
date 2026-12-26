@@ -12,6 +12,7 @@ from llm_recipes.tui.workspaces.instances.identity import busy, guidance, identi
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock
 
 _PROFILE_HINTS = {
+    "Check preparation": "Review preparation for this revision. No service will start.",
     "Prepared": "Prepared. Review the saved profile before starting.",
     "Prepared / recheck at Start": "Prepared. Review the saved profile. Start rechecks readiness.",
 }
@@ -182,7 +183,9 @@ def _selected_facts(snapshot: Snapshot, row: Row, muted: str, *, roomy: bool) ->
     return Text(f"{plain(row.state)}\n{plain(row.summary)}")
 
 
-def summary(table: InventoryTable, muted: str, *, roomy: bool) -> tuple[Text, str, str]:
+def summary(
+    table: InventoryTable, muted: str, *, roomy: bool, no_work: bool = False
+) -> tuple[Text, str, str]:
     snapshot = table.snapshot
     row = table.selected
     tone = "normal"
@@ -207,7 +210,10 @@ def summary(table: InventoryTable, muted: str, *, roomy: bool) -> tuple[Text, st
         if row and not message and not snapshot.blockers:
             message = plain(row.state)
             if table.scope == Workspace.PROFILES:
-                message = _PROFILE_HINTS.get(message, message)
+                if no_work and message == "Check preparation":
+                    message = "No preparation needed at last check. Review start separately."
+                else:
+                    message = _PROFILE_HINTS.get(message, message)
             elif table.scope == Workspace.JOBS:
                 message = STATUS.get(row.state, message)
             elif table.scope == Workspace.RUNTIMES and "runtimes.build" in row.actions:

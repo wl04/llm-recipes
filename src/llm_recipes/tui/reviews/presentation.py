@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from difflib import unified_diff
 
 from llm_recipes.application.profiles.inventory import preparation_revision
-from llm_recipes.application.runtimes.docker_build import build_flags
+from llm_recipes.application.runtimes.docker_build import PROVISIONING_WARNINGS, build_flags
 from llm_recipes.domain.contracts import Options, Review, Step, canonical
 from llm_recipes.tui.components.inventory import plain
 
@@ -226,6 +226,28 @@ def _gpu_at_start(device: object, allocations: list[dict[str, object]]) -> str:
     return _disk(sum(amounts)) if amounts else "unknown"
 
 
+def _preparation_device(review: Review) -> tuple[str, str]:
+    identity = _unpack("identity", dict(review.facts).get("identity"))
+    device = identity.get("device") if isinstance(identity, dict) else None
+    if not isinstance(device, str) or not device:
+        return "unknown", "unknown"
+    kind, _, address = device.partition(":")
+    host, _, pci = address.partition(":")
+    if kind == "gpu" and len(host) > 12 and pci:
+        return device, f"gpu:{host[:8]}…:{pci}"
+    return device, device
+
+
+def preparation_notices(review: Review, notices: list[str]) -> str:
+    device, label = _preparation_device(review)
+    warnings = [plain(f"Warning: {w}") for w in review.warnings if w not in PROVISIONING_WARNINGS]
+    if any(w in PROVISIONING_WARNINGS for w in review.warnings) and any(
+        step.kind in ("pull-base", "build-image") for step in review.steps
+    ):
+        warnings.append("Docker disk use may be higher. See Details for build assumptions.")
+    return "\n".join((*notices, *warnings)).replace(plain(device), plain(label))
+
+
 def preparation_panels(review: Review) -> DecisionPanels:
     facts = dict(review.facts)
     engine = _build_engine(review)
@@ -249,30 +271,39 @@ def preparation_panels(review: Review) -> DecisionPanels:
             if cpu_projector and dict(step.inputs).get("role") == "projector"
             else ""
         )
+        + (" · GPU access" if "gpu" in step.access else "")
         for i, step in enumerate(review.steps, 1)
     )
-    identity = _unpack("identity", facts.get("identity"))
-    device = identity.get("device") if isinstance(identity, dict) else None
+
+    device, label = _preparation_device(review)
     gpu = _gpu_at_start(device, allocations)
     resources = _unpack("resources", facts.get("resources"))
     verified = (
-        {
+        [
             role
             for item in resources
             if isinstance(item, dict)
             and item.get("state") == "verified"
             and isinstance(role := item.get("role"), str)
-        }
+        ]
         if isinstance(resources, list)
-        else set()
+        else []
     )
+    conversions = verified.count("conversion")
     reuse = [
         label
-        for role, label in (("runtime", "runtime image"), ("conversion", "conversion"))
+        for role, label in (
+            ("runtime", "runtime image"),
+            ("conversion", "conversion" if conversions == 1 else f"{conversions} conversions"),
+            ("model", "model"),
+            ("projector", "projector source"),
+            ("draft", "draft"),
+            ("mtp", "MTP"),
+        )
         if role in verified
     ]
     if reuse:
-        choices += ("Reuse verified " + " and ".join(reuse),)
+        choices += ("Reuse verified " + ", ".join(reuse),)
     return DecisionPanels(
         caption="Changes",
         effects=choices or ("No work proposed",),
@@ -282,7 +313,7 @@ def preparation_panels(review: Review) -> DecisionPanels:
         transfer=f"Size {size(facts.get('transfer_bytes'))} · network {_network(review)}",
         docker=plain(f"{engine.get('daemon') or 'Unknown daemon'} · {route or 'access unknown'}"),
         allowed=route in ("direct", "cached"),
-        recheck="Rechecked at execution",
+        recheck=f"GPU: {plain(label)}",
     )
 
 
@@ -299,6 +330,13 @@ def preparation_delta(previous: Review, current: Review) -> tuple[str, ...]:
     ]
     if previous.steps != current.steps:
         changes.append("Approved steps or inputs changed")
+    for key, label in (
+        ("identity", "Target or hardware"),
+        ("resources", "Required or verified assets"),
+        ("estimate", "Capacity estimate"),
+    ):
+        if before.get(key) != after.get(key):
+            changes.append(f"{label} changed")
     return tuple(changes) or ("Other reviewed inputs changed. See Details.",)
 
 

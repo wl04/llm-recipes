@@ -431,7 +431,8 @@ def test_prepare_refuses_approval_when_scope_or_prerequisites_fail(state: str) -
             screen = rendered(app)
             assert "Approve preparation" not in screen
             if state == "empty":
-                assert "No work needed" in screen
+                assert "No preparation needed" in screen
+                assert "Blocked" not in screen
             elif state == "blocked":
                 assert "Access denied" in screen
             elif state == "offline":

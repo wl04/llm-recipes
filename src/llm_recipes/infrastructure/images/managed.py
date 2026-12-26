@@ -11,6 +11,7 @@ from llm_recipes.application.models.registration import publish_missing
 from llm_recipes.application.preparation import Target
 from llm_recipes.application.runtimes.adapters import Build
 from llm_recipes.application.runtimes.bundles import Bundle
+from llm_recipes.application.runtimes.docker_build import PROVISIONING_WARNINGS
 from llm_recipes.application.runtimes.starters import (
     Starter,
     matches_registration,
@@ -103,12 +104,7 @@ class ManagedImages:
         return Target(
             tuple(needs),
             identity,
-            warnings=(
-                "For an installed runtime, verified bases show build provenance, "
-                "not local availability.",
-                "Unmeasured Docker provisioning allowance: 32 GiB each for base and scratch, "
-                "64 GiB each for image and build scratch. Actual usage can exceed this estimate.",
-            ),
+            warnings=PROVISIONING_WARNINGS,
         )
 
     def _engine(self, step: Step, *, dispatch: bool = False) -> Engine:
