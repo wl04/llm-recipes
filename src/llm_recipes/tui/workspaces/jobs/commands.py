@@ -13,6 +13,7 @@ from llm_recipes.application.contracts import (
     Receipt,
 )
 from llm_recipes.application.jobs.recovery import Attempt, Intent, Recovery
+from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target
 from llm_recipes.tui.reviews.submission import REFUSALS, Submission
@@ -58,6 +59,7 @@ class JobCommands:
     session_failure: tuple[Job, Problem] | None = None
     recovery: Recovery | None = None
     observations: Observations | None = None
+    profiles: ProfileWorkspace | None = None
 
     @property
     def running_here(self) -> tuple[str, str] | None:

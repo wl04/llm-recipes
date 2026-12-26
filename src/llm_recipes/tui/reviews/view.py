@@ -176,7 +176,7 @@ class BuildDecision(Vertical):
 @dataclass(frozen=True)
 class StartPreview:
     review: Review
-    profile: Row
+    profile: Row | None
     warning: str
     estimate: str
     projected: str
@@ -874,7 +874,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         if isinstance(result, Review):
             self.absent_attempt = None
             del self.commands.unanswered[self.intent]
-            if self.action == "start":
+            if self.scope[1] == "instances.start":
                 self.reload()
             else:
                 self.show_review(result)

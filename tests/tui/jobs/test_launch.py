@@ -68,7 +68,7 @@ def test_reopen_start_polls_for_expected_model_after_job_succeeds(
             screen = check_bar(app)
             assert "Local is serving local-api" in screen
             assert "http://127.0.0.1:5190/v1" in screen
-            assert "Not tested" in screen
+            assert "Inference unknown" in " ".join(screen.split())
             assert container in str(app.screen.query_one("VerticalScroll Static", Static).content)
             for width, height in [(120, 30), (160, 45), (80, 24)]:
                 await pilot.resize_terminal(width, height)

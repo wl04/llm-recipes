@@ -103,7 +103,7 @@ def observe_start(job: Job, commands: JobCommands) -> StartProgress:
     if row.state == "Ready":
         if "connect" not in row.actions:
             return _unconfirmed(job, "Expected model advertisement not confirmed.")
-        inference = dict(row.details).get("inference", "Not tested")
+        inference = dict(row.details).get("inference", "unknown")
         return StartProgress(
             job,
             "Ready",
