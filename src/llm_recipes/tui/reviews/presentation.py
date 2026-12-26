@@ -231,11 +231,15 @@ def _preparation_device(review: Review) -> tuple[str, str]:
     device = identity.get("device") if isinstance(identity, dict) else None
     if not isinstance(device, str) or not device:
         return "unknown", "unknown"
+    return device, device_label(device)
+
+
+def device_label(device: str) -> str:
     kind, _, address = device.partition(":")
     host, _, pci = address.partition(":")
     if kind == "gpu" and len(host) > 12 and pci:
-        return device, f"gpu:{host[:8]}…:{pci}"
-    return device, device
+        return f"gpu:{host[:8]}…:{pci}"
+    return device
 
 
 def preparation_notices(review: Review, notices: list[str]) -> str:
@@ -375,17 +379,7 @@ def build_details(review: Review, platform: str) -> tuple[tuple[str, ...], str]:
 def summary(review: Review, retry: bool) -> str:
     facts = dict(review.facts)
     lines = [plain(f"{review.operation}: {review.target}")]
-    if review.operation == "instances.start":
-        lines.extend(
-            (
-                plain(f"127.0.0.1:{facts.get('port')} / API model: {facts.get('served_id')}"),
-                plain(f"Device: {facts.get('device')} / daemon: {facts.get('daemon')}"),
-                plain(f"Image: {facts.get('image')}"),
-                plain(f"Settings: {facts.get('settings')}"),
-                "Start does not verify inference. Check API readiness in Instances.",
-            )
-        )
-    elif review.operation == "runtimes.build":
+    if review.operation == "runtimes.build":
         identity = _unpack("identity", facts.get("identity"))
         if isinstance(identity, dict):
             engine = _unpack("identity", identity.get("engine"))
