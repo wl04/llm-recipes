@@ -296,7 +296,7 @@ def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Pat
     assert not backend.store.registration.exists()
 
 
-def test_first_use_hides_setup_choices_when_assets_exist_without_profiles(tmp_path: Path) -> None:
+def test_first_use_keeps_setup_choices_after_last_profile_is_removed(tmp_path: Path) -> None:
     run = External()
     backend, original = selected(tmp_path, run)
     backend.profiles().remove(original.id, original.revision)
@@ -305,14 +305,30 @@ def test_first_use_hides_setup_choices_when_assets_exist_without_profiles(tmp_pa
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await settle(pilot)
-            await pilot.press("alt+i")
-
-            assert len(app.screen_stack) == 1
             screen = check_bar(app)
             assert "No saved profiles" in screen
-            assert "Build a runtime" not in screen
-            assert "Import a model" not in screen
+            assert "Build a runtime" in screen
+            assert "Import a model" in screen
             assert "Create a profile" in screen
+
+            await pilot.press("up", "r")
+            await settle(pilot)
+            await pilot.resize_terminal(120, 30)
+            await settle(pilot)
+            await pilot.press("enter")
+            await settle(pilot)
+            assert app.screen.id == "import_gguf"
+            await pilot.press("escape")
+            await settle(pilot)
+            assert app.focused is app.first_use
+            assert app.first_use.highlighted_option is not None
+            assert app.first_use.highlighted_option.id == "shell.import_gguf"
+            await pilot.press("alt+i")
+            await settle(pilot)
+            assert app.screen.id == "import_gguf"
+            await pilot.press("escape")
+            await settle(pilot)
+            assert not run.effects
 
     asyncio.run(exercise())
 
@@ -421,6 +437,8 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             assert app.table.selected
             assert app.table.selected.label == "A profile"
             assert not app.screen.query_one("#shell-new").display
+            assert "Get started" not in rendered(app)
+            assert "Saved profiles" in rendered(app)
             assert app.focused is app.table
 
             saved = backend.profiles().get(record.id)
