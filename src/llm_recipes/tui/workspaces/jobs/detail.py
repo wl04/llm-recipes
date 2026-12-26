@@ -23,12 +23,11 @@ from llm_recipes.tui.navigation.registry import DECISIONS, Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.presentation import preparation_target
-from llm_recipes.tui.workspaces.instances.identity import Launch
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, checked, eligible
+from llm_recipes.tui.workspaces.jobs.launch import StartProgress, observe_start, open_instance
 from llm_recipes.tui.workspaces.jobs.presentation import (
     STATUS,
     job_text,
-    launched,
     receipt_text,
     report_target,
 )
@@ -98,7 +97,7 @@ def job_decision(item: Action, expected: Job, *, local: bool, label: str = "") -
     )
 
 
-class JobDetail(Inspection[Job | Receipt]):
+class JobDetail(Inspection[Job | Receipt | StartProgress]):
     BINDINGS = bindings("job")
 
     def __init__(
@@ -113,7 +112,7 @@ class JobDetail(Inspection[Job | Receipt]):
         receipt: Receipt | None = None,
     ) -> None:
         super().__init__(
-            "job", reads, offline, self.inspect_job, self.show_job, screen_id=screen_id
+            "job", reads, offline, self.inspect_detail, self.show_job, screen_id=screen_id
         )
         self.commands = commands
         self.target = target
@@ -121,6 +120,7 @@ class JobDetail(Inspection[Job | Receipt]):
         self.expected_digest = expected_digest
         self.receipt = receipt
         self.job: Job | None = None
+        self.start_progress: StartProgress | None = None
         self.expanded = False
         self.outcome: tuple[Job, str | Problem | _DecisionChange] | None = None
         self.access: tuple[Job, Problem | None] | None = None
@@ -150,8 +150,14 @@ class JobDetail(Inspection[Job | Receipt]):
                     and self.tone == "active"
                 )
                 or (prepare is not None and self.message == STATUS[job.state])
+                or (
+                    self.start_progress is not None
+                    and not self.access
+                    and not self.session_problem(job)
+                )
             )
         )
+        entering_progress = framed and not self.progress_panel.display
         self.set_class(framed, "-progress")
         self.bar.set_class(framed, "-frame")
         self.viewport.display = not framed
@@ -160,6 +166,14 @@ class JobDetail(Inspection[Job | Receipt]):
             super().present_bar()
             return
         local = self.commands.running_here == self.identity
+        if self.start_progress:
+            self.progress_panel.show_start(self.start_progress, local=local)
+            self.bar.present(self.context, self.start_progress.hint, self.tone)
+            if self.focused is None or (
+                entering_progress and not isinstance(self.focused, ActionButton)
+            ):
+                self.set_focus(self.bar.buttons[0], scroll_visible=False)
+            return
         self.progress_panel.show_job(
             job,
             time.time(),
@@ -195,11 +209,24 @@ class JobDetail(Inspection[Job | Receipt]):
             raise Problem(Reason.CHANGED, "Job no longer matches the selected target")
         return job
 
+    def inspect_detail(self) -> Job | Receipt | StartProgress:
+        job = self.inspect_job()
+        if isinstance(job, Job) and job.review.operation == "instances.start":
+            return observe_start(job, self.commands)
+        return job
+
     @property
     def polling(self) -> bool:
-        return self.job is not None and not self.job.state.terminal and not self.pending
+        return (
+            self.job is not None
+            and not self.pending
+            and (
+                not self.job.state.terminal
+                or bool(self.start_progress and self.start_progress.poll)
+            )
+        )
 
-    def receive(self, result: Job | Receipt | Problem) -> None:
+    def receive(self, result: Job | Receipt | StartProgress | Problem) -> None:
         if not self.active:
             return
         if isinstance(result, Problem):
@@ -208,7 +235,7 @@ class JobDetail(Inspection[Job | Receipt]):
             self.show_job(result)
 
     def show_unavailable_detail(self, result: Receipt | Problem, *, note: str = "") -> None:
-        self.job = self.access = None
+        self.job = self.access = self.start_progress = None
         lines = [note] if note else []
         if isinstance(result, Receipt):
             lines.extend((receipt_text(result), plain(result.disposition)))
@@ -225,7 +252,10 @@ class JobDetail(Inspection[Job | Receipt]):
             )
         self.reads.schedule(False)
 
-    def show_job(self, job: Job | Receipt) -> None:
+    def show_job(self, job: Job | Receipt | StartProgress) -> None:
+        self.start_progress = job if isinstance(job, StartProgress) else None
+        if isinstance(job, StartProgress):
+            job = job.job
         if isinstance(job, Receipt):
             self.show_unavailable_detail(job)
             return
@@ -233,7 +263,7 @@ class JobDetail(Inspection[Job | Receipt]):
         if self.access and self.access[0] != job:
             self.access = None
         actions = eligible(job, self.offline) if self.identity not in self.commands.pending else ()
-        if self.commands.launches and launched(job):
+        if self.start_progress and self.start_progress.launch:
             actions += ("instance",)
         if self.commands.performance and report_target(job):
             actions += ("results",)
@@ -307,6 +337,12 @@ class JobDetail(Inspection[Job | Receipt]):
             disabled_reasons=disabled_reasons,
         )
         self.reads.schedule(self.polling)
+        if (
+            job.review.operation == "instances.start"
+            and job.state == JobState.SUCCEEDED
+            and not self.start_progress
+        ):
+            self.reload()
 
     def job_body(self, job: Job, *, guidance: str = "") -> str:
         return job_text(
@@ -373,17 +409,8 @@ class JobDetail(Inspection[Job | Receipt]):
                 screen = Results(self.reads, self.commands.performance, self.offline, target=target)
                 self.app.push_screen(screen, self.restore)
             return
-        if item.id == "job.instance" and job and self.commands.launches and (key := launched(job)):
-            from llm_recipes.tui.workspaces.instances.details import InstanceDetails
-            from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
-
-            observations, instances = self.commands.launches
-            workspace = InstanceWorkspace(self.reads, observations, instances, self.commands)
-            launch = Launch(self.target.store, key)
-            focus = self.focused
-            self.reads.stop()
-            details = InstanceDetails(workspace, launch, self.offline)
-            self.app.push_screen(details, lambda _: return_to_inspection(self, focus))
+        if item.id == "job.instance" and self.start_progress and self.start_progress.launch:
+            open_instance(self, self.commands, self.start_progress.launch)
             return
         if item.context != "eligible job" or job is None:
             if item.command == "refresh":
@@ -394,7 +421,7 @@ class JobDetail(Inspection[Job | Receipt]):
             super().dispatch(item)
         elif item.command == "steps":
             self.expanded = not self.expanded
-            self.show_job(job)
+            self.show_job(self.start_progress or job)
         elif item.command == "check_access":
             self.check_session_access(job)
         elif item.command == "run_here":

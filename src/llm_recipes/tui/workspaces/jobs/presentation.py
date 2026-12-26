@@ -73,6 +73,7 @@ def launched(job: Job) -> InstanceKey | None:
         or job.state != JobState.SUCCEEDED
         or len(review.steps) != 1
         or review.steps[0].kind != "start"
+        or review.steps[0].target != review.target
         or len(job.progress) != 1
         or job.progress[0].state != "succeeded"
     ):
@@ -81,7 +82,9 @@ def launched(job: Job) -> InstanceKey | None:
     endpoint, daemon = receipt.get("endpoint"), receipt.get("daemon")
     container = receipt.get("container")
     if (
-        not isinstance(endpoint, str)
+        len(receipt) != len(job.progress[0].outputs)
+        or len(facts) != len(review.facts)
+        or not isinstance(endpoint, str)
         or not endpoint
         or endpoint != facts.get("endpoint")
         or not isinstance(daemon, str)

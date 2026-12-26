@@ -1,0 +1,148 @@
+"""Show Start evidence separately from the outcome of the creation Job."""
+
+from dataclasses import dataclass
+
+from llm_recipes.application.contracts import Job, JobState, Row
+from llm_recipes.domain.contracts import Problem
+from llm_recipes.tui.components.inventory import plain
+from llm_recipes.tui.observations.inspection import Inspection
+from llm_recipes.tui.observations.reads import explain
+from llm_recipes.tui.workspaces.instances.identity import Launch
+from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, launched
+
+
+@dataclass(frozen=True, slots=True)
+class StartProgress:
+    job: Job
+    state: str
+    hint: str
+    stage: str
+    rows: tuple[tuple[str, str], ...]
+    launch: Launch | None = None
+
+    @property
+    def poll(self) -> bool:
+        # The service bounds this state and reports Startup timeout itself.
+        return self.state == "Starting" and self.launch is not None
+
+
+def _matches_review(job: Job, row: Row) -> bool:
+    expected, actual = dict(job.review.facts), dict(row.details)
+    return (
+        actual.get("profile") == job.review.target
+        and all(
+            expected.get(key) and actual.get(key) == expected[key]
+            for key in ("profile_revision", "port", "image", "service", "served_id")
+        )
+        and row.summary == f"http://127.0.0.1:{expected['port']}/v1"
+    )
+
+
+def _unconfirmed(job: Job, reason: str) -> StartProgress:
+    return StartProgress(
+        job,
+        "Unconfirmed",
+        "Refresh to check the recorded instance. Do not repeat Start.",
+        "Instance not confirmed",
+        ((reason, ""),),
+    )
+
+
+def observe_start(job: Job, commands: JobCommands) -> StartProgress:
+    """Read the exact instance only after a successful Start receipt."""
+    facts = dict(job.review.facts)
+    name = plain(facts.get("profile_name", job.review.target))
+    if job.state == JobState.QUEUED:
+        return StartProgress(
+            job,
+            "Queued",
+            "Back leaves the job queued.",
+            f"Waiting to start {name}",
+            (
+                ("The launcher accepted the request. No container has started yet.", ""),
+                ("Local port", plain(facts.get("port", "unknown"))),
+            ),
+        )
+    if job.state == JobState.UNCERTAIN:
+        return StartProgress(
+            job,
+            "Needs a check",
+            "The port stays reserved until the result is known.",
+            "The container may already exist",
+            (
+                ("Docker did not confirm the result. Do not repeat Start.", ""),
+                ("Check the original job on", plain(facts.get("daemon", "the reviewed host"))),
+            ),
+        )
+    if job.state != JobState.SUCCEEDED:
+        title, _, hint = STATUS[job.state].partition(" / ")
+        detail = next((plain(step.detail) for step in job.progress if step.detail), "")
+        return StartProgress(
+            job, title, hint.capitalize(), f"Start {name}", ((detail or STATUS[job.state], ""),)
+        )
+    key = launched(job)
+    if not key or not commands.launches:
+        return _unconfirmed(job, "Exact launch evidence unavailable.")
+    launch = Launch(job.review.store, key)
+    try:
+        _, row = launch.inspect(commands.launches[0])
+    except Problem as error:
+        return _unconfirmed(job, explain(error))
+    if not _matches_review(job, row):
+        return _unconfirmed(job, "Instance settings do not match the Start review.")
+    model = plain(facts["served_id"])
+    if row.state == "Ready":
+        if "connect" not in row.actions:
+            return _unconfirmed(job, "Expected model advertisement not confirmed.")
+        inference = dict(row.details).get("inference", "Not tested")
+        return StartProgress(
+            job,
+            "Ready",
+            "The service stays running when you leave the launcher.",
+            f"{name} is serving {model}",
+            (
+                (plain(row.summary), ""),
+                ("Model advertised", "Confirmed"),
+                ("Inference", plain(inference)),
+            ),
+            launch,
+        )
+    if row.state == "Starting":
+        return StartProgress(
+            job,
+            "Starting",
+            "Back does not stop the service.",
+            f"Waiting for {model}",
+            (
+                ("Container created", "Done"),
+                ("Container running", "Confirmed"),
+                ("Local API", "Waiting…"),
+                ("Expected model advertised", "Not yet"),
+            ),
+            launch,
+        )
+    return StartProgress(
+        job,
+        plain(row.state),
+        "Inspect the instance and its logs. Do not repeat Start.",
+        f"Expected model not confirmed: {model}",
+        (("Service", plain(row.state)), ("Expected model advertised", "Not confirmed")),
+        launch,
+    )
+
+
+def open_instance[T](screen: Inspection[T], commands: JobCommands, launch: Launch) -> None:
+    """Open the exact launch; recheck the origin when the operator returns."""
+    from llm_recipes.tui.workspaces.instances.details import InstanceDetails
+    from llm_recipes.tui.workspaces.instances.workspace import InstanceWorkspace
+    from llm_recipes.tui.workspaces.jobs.detail import return_to_inspection
+
+    if not screen.active or not commands.launches:
+        return
+    observations, instances = commands.launches
+    workspace = InstanceWorkspace(screen.reads, observations, instances, commands)
+    focus = screen.focused
+    screen.reads.stop()
+    details = InstanceDetails(workspace, launch, screen.offline)
+    screen.app.push_screen(details, lambda _: return_to_inspection(screen, focus))
