@@ -134,7 +134,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.locate: Target | None = None
         self.no_work_target: Target | None = None
         self.welcome: Welcome | None = None
-        self.empty_profiles_snapshot: Snapshot | None = None
+        self.first_use_snapshot: Snapshot | None = None
+        self.first_use_default: tuple[str, str] | None = None
         self.reads = Reads(self, authenticate)
         self.commands = (
             JobCommands(
@@ -325,7 +326,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             and row
             else ()
         )
-        starting = table.scope == Workspace.PROFILES and self.first_use.display
+        starting = self.show_first_use(table)
         instances = self.instances if table.scope == Workspace.INSTANCES else None
         browser = self.browsing_jobs
         modes: tuple[str, ...] = ()
@@ -350,7 +351,6 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             ),
             recovery_view=browser is not None,
             inline_actions=tuple(FIRST_USE_CHOICES) if starting else (),
-            empty_profiles=self.show_empty_profiles(table),
             empty_instances=instances is not None and not table.display,
             instance_rows=instances is not None,
             actions=(
@@ -429,7 +429,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             return
         for scope in (Workspace.PROFILES, Workspace.RUNTIMES):
             self.tables[scope].set_roomy(roomy_rows(self.size))
-        if self.welcome and self.first_use.display:
+        if self.welcome and self.show_first_use(self.table):
             frame = self.frames[Workspace.PROFILES]
             frame.body.update(self.present_device_panel(frame, self.welcome))
         elif self.context.owner == "shell" and not self.table.loading:
@@ -452,14 +452,14 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if event.pane.id == self.tabs.active and self.context.owner == "shell":
             self.refresh_inventory()
 
-    def show_empty_profiles(self, table: InventoryTable) -> bool:
+    def show_first_use(self, table: InventoryTable) -> bool:
         return (
             table.scope == Workspace.PROFILES
             and not table.loading
             and not table.filter_text
             and not self.filters[table.scope].display
-            and self.empty_profiles_snapshot is not None
-            and table.snapshot is self.empty_profiles_snapshot
+            and self.first_use_snapshot is not None
+            and table.snapshot is self.first_use_snapshot
         )
 
     def focus_empty_instances(self, table: InventoryTable) -> None:
@@ -473,10 +473,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
 
     def focus_inventory(self) -> None:
         table = self.table
-        if table.scope == Workspace.PROFILES and self.first_use.display:
+        if self.show_first_use(table):
             self.set_focus(self.first_use)
-        elif self.show_empty_profiles(table):
-            self.set_focus(self.bar.query_one("#shell-new", ActionButton))
         elif table.scope == Workspace.INSTANCES and not table.display:
             # A background refresh can finish while the action bar is unmounting.
             button = self.bar.query_one_optional("#shell-endpoints", ActionButton)
@@ -495,23 +493,16 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         screen = self.screen
         selection = Selection.capture(table)
         focus = self.focused
-        refresh_focus: Widget = table
         if not background:
             # Disabling a focused action otherwise transfers Enter to its neighbour.
-            move_from_empty = (
-                isinstance(focus, ActionButton)
-                and focus.item.id == "shell.new"
-                and self.show_empty_profiles(table)
-            )
             if isinstance(focus, ActionButton) and (
                 focus.item.requires_row or focus.item.context == "interactive-required"
             ):
                 self.set_focus(table)
             table.loading = True
             self.present()
-            if move_from_empty:
-                refresh_focus = self.tabs.query_one(Tabs)
-                self.set_focus(refresh_focus)
+            if focus is self.first_use:
+                self.set_focus(table)
 
         def read() -> tuple[Snapshot, Welcome | None, bool]:
             snapshot = selection.read(self.observations)
@@ -545,18 +536,20 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 self.refresh_inventory(background=background)
                 return
             focus_before_apply = self.focused
-            snapshot, self.welcome, has_inputs = (
+            snapshot, welcome, has_inputs = (
                 (selection.failure(result), None, False) if isinstance(result, Problem) else result
             )
-            self.empty_profiles_snapshot = snapshot if has_inputs else None
-            table.observe(snapshot)
             if table.scope == Workspace.PROFILES:
-                show_choices = self.welcome is not None and not table.filter_text
-                self.first_use.display = show_choices
-                self.tabs.set_class(show_choices, "-welcome")
-                self.frames[Workspace.PROFILES].inventory_title.update(
-                    "What would you like to do?" if show_choices else "Saved profiles"
-                )
+                self.welcome = welcome
+                self.first_use_snapshot = snapshot if welcome or has_inputs else None
+                if self.first_use_snapshot:
+                    choice = "shell.new" if has_inputs else "shell.packaged"
+                    if self.first_use_default != (snapshot.store, choice):
+                        self.first_use.highlighted = self.first_use.get_option_index(choice)
+                        self.first_use_default = (snapshot.store, choice)
+                elif snapshot.fresh and snapshot.rows:
+                    self.first_use_default = None
+            table.observe(snapshot)
             if self.locate and not snapshot.problem and snapshot.fresh:
                 target, self.locate = self.locate, None
                 if snapshot.store == target.store:
@@ -571,18 +564,17 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                     self.first_read
                     or self.focused is None
                     or (focus_before_apply is table and not table.display)
-                    or (focus is self.first_use and not self.first_use.display)
+                    or (focus_before_apply is self.first_use and not self.first_use.display)
                 ):
                     self.focus_inventory()
                 elif (
                     isinstance(focus, ActionButton)
-                    and self.focused is refresh_focus
+                    and self.focused is table
                     and not background
+                    and focus.display
+                    and not focus.disabled
                 ):
-                    if focus.display and not focus.disabled:
-                        self.set_focus(focus)
-                    elif refresh_focus is not table:
-                        self.focus_inventory()
+                    self.set_focus(focus)
                 if table.scope == Workspace.INSTANCES and not table.display:
                     self.call_after_refresh(self.focus_empty_instances, table)
                 self.first_read = False
@@ -620,31 +612,33 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
     def present_profile_entry(
         self, table: InventoryTable, frame: WorkspaceFrame, body: Text, message: str, tone: str
     ) -> tuple[Text, str, str]:
-        empty = self.show_empty_profiles(table)
-        frame.inventory.display = not empty
-        table.display = not (self.first_use.display or empty)
-        frame.heading.badge.display = not empty
+        starting = self.show_first_use(table)
+        self.first_use.display = starting
+        self.tabs.set_class(starting, "-welcome")
+        frame.inventory_title.update("What would you like to do?" if starting else "Saved profiles")
+        table.display = not starting
         snapshot = table.snapshot
         pane = frame.summary
-        if pane.has_class("-multi-gpu") and not self.first_use.display:
-            pane.remove_class("-multi-gpu")
+        if not starting or not self.welcome:
+            pane.remove_class("-multi-gpu", "-padded-device", "-roomy-device")
             pane.styles.max_height = None
-        if self.welcome and self.first_use.display:
+        if starting and self.welcome:
             frame.heading.show_target("Get started", "Empty library")
-            if not table.loading:
-                if self.welcome.blockers:
-                    message, tone = plain(self.welcome.blockers[0]), "warning"
-                else:
-                    message = "Storage verified. Use the arrow keys, then Enter to choose."
-                if snapshot and snapshot.offline:
-                    message = f"Offline / {message}"
+            if self.welcome.blockers:
+                message, tone = plain(self.welcome.blockers[0]), "warning"
+            else:
+                message = "Storage verified. Use the arrow keys, then Enter to choose."
+            if snapshot and snapshot.offline:
+                message = f"Offline / {message}"
             return self.present_device_panel(frame, self.welcome), message, tone
-        if empty:
-            frame.heading.show_target("Library", "")
-            frame.show_selection("No saved profiles")
+        if starting:
+            frame.heading.show_target("Get started", "No saved profiles")
+            frame.show_selection("Next step")
             if snapshot and not snapshot.blockers:
-                message = "Offline" if snapshot.offline else ""
-            return Text("Create a profile from a model or start with a runtime."), message, tone
+                message = "Use the arrow keys, then Enter to choose."
+                if snapshot.offline:
+                    message = f"Offline / {message}"
+            return Text("Choose a model and runtime to create your first profile."), message, tone
         return body, message, tone
 
     def present_frame(self, table: InventoryTable) -> tuple[Text, str, str]:
@@ -759,8 +753,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if (
             self.context.owner == "shell"
             and identifier in self.context.inline_actions
-            and self.welcome
-            and not self.table.loading
+            and self.show_first_use(self.table)
             and not self.first_use.disabled
         ):
             self.action_invoke(identifier)
@@ -798,7 +791,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         field = self.filters[table.scope]
         if apply:
             table.filter_text = field.value
-        if table.scope == Workspace.PROFILES and self.empty_profiles_snapshot is not None:
+        if table.scope == Workspace.PROFILES and self.first_use_snapshot is not None:
             table.loading = True
         field.display = False
         self.tabs.query_one(Tabs).disabled = False
@@ -1112,7 +1105,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 expected_digest=digest,
             )
         elif item.scopes and self.resources and table.scope != Workspace.INSTANCES:
-            dialog = self.resources.dialog(item, table, starting=self.first_use.display)
+            dialog = self.resources.dialog(item, table, starting=self.show_first_use(table))
             if not dialog:
                 self.refresh_inventory()
                 return

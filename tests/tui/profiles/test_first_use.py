@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Input, OptionList, Static, Tabs
 
 from llm_recipes.adapters import strata
 from llm_recipes.application.catalog import Kind
@@ -28,12 +28,14 @@ from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker
 from tests.adapters.strata.fixture import gguf
 from tests.instances.external import DEVICE, IMAGE, External, Hardware
 from tests.instances.test_lifecycle import ready
+from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import install, preview
 from tests.runtimes.test_workspace import RUNTIMES
 from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import activate, settle
 from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import select, ui
+from tests.tui.profiles.test_editor_frames import capture_frame, mounted_editor
 from tests.tui.reviews.test_proposal_c import caption_cell
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_for_profile, wait_until
@@ -364,6 +366,20 @@ async def register_runtime(
     return str(dict(job.progress[0].outputs)["release"])
 
 
+def check_resource_menu(app: LauncherApp) -> None:
+    screen = check_bar(app)
+    assert "Get started" in screen
+    assert "Empty library" not in screen
+    assert screen.count("No saved profiles") == 1
+    assert "Next step" in screen
+    assert "Choose a model and runtime to create your first profile." in screen
+    for label in ("Build a runtime", "Import a model", "Create a profile", "Import a profile"):
+        assert screen.count(label) == 1
+    assert app.focused is app.first_use
+    assert app.first_use.highlighted_option is not None
+    assert app.first_use.highlighted_option.id == "shell.new"
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_profiles_offer_creation_without_saving_after_local_import(
     tmp_path: Path, size: tuple[int, int]
@@ -386,11 +402,9 @@ def test_profiles_offer_creation_without_saving_after_local_import(
 
             assert await pilot.click(app.tabs.get_tab(Workspace.PROFILES))
             await settle(pilot)
-            text = rendered(app)
-            assert "No saved profiles" in text
-            assert "start with a runtime" in text
-            assert "Create a profile" in check_bar(app)
-            assert "No profiles" not in text
+            await pilot.press("tab")
+            await settle(pilot)
+            check_resource_menu(app)
             (tmp_path / f"after-import-{size[0]}x{size[1]}.svg").write_text(
                 app.export_screenshot(), encoding="utf-8"
             )
@@ -407,16 +421,18 @@ def test_profiles_offer_creation_without_saving_after_local_import(
             await pilot.press("escape")
             await settle(pilot)
             for pointer in (False, True):
-                origin = app.screen.query_one("#shell-new") if pointer else app.focused
-                await activate(pilot, pointer, "#shell-new", "n")
+                if pointer:
+                    assert await pilot.click("#first-use", offset=(3, 4))
+                else:
+                    await pilot.press("enter")
+                await settle(pilot)
                 assert app.screen.id == "editor"
                 assert app.screen.query_one("#profile-name", Input).value == ""
                 assert "Model F2: Choose" in rendered(app)
                 assert "Runtime F3: Choose" in rendered(app)
                 await pilot.press("escape")
                 await settle(pilot)
-                assert app.focused is origin, (pointer, app.focused, origin)
-                assert "No saved profiles" in rendered(app)
+                check_resource_menu(app)
                 assert app.tabs.active == Workspace.PROFILES
                 assert not backend.profiles().catalog.list(Kind.PROFILE)
                 assert backend.jobs.recent() == jobs
@@ -430,42 +446,40 @@ def test_profiles_offer_creation_without_saving_after_local_import(
 def test_profiles_keep_creation_visible_when_runtime_only_library_reflows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    if mode == "mono":
-        monkeypatch.setenv("NO_COLOR", "1")
     backend = launcher(
         None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=External()
     )
     store = backend.store.initialize()
     install(backend, tmp_path / "source")
     assert not backend.materials(store).models.catalog.list(Kind.VARIANT)
-    app = ui(backend)
-    app.theme = "textual-light" if mode == "light" else "textual-dark"
+    app = mounted_editor(backend, monkeypatch, mode)
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            create = app.screen.query_one("#shell-new")
-            await wait_until(pilot, lambda: app.focused is create, "creation focus")
+            await settle(pilot)
             assert app.no_color == (mode == "mono")
-            for width, height in ((80, 24), (120, 30), (160, 45), (80, 24)):
+            for width, height in ((80, 24), (120, 29), (120, 30), (160, 24), (160, 45), (80, 24)):
                 await pilot.resize_terminal(width, height)
                 await settle(pilot)
-                assert app.focused is create
-                text = check_bar(app)
-                assert text.count("No saved profiles") == 1
-                assert "start with a runtime" in text
-                assert "Create a profile" in text
-                assert "Get started" not in text
-                (tmp_path / f"profiles-{mode}-{width}x{height}.svg").write_text(
-                    app.export_screenshot(), encoding="utf-8"
-                )
+                check_resource_menu(app)
+                if (width, height) in (*PRINCIPAL, (160, 45)):
+                    directory = tmp_path / f"{width}x{height}-{mode}"
+                    directory.mkdir(exist_ok=True)
+                    capture_frame(app, directory, mode, "B00", "Create a profile", "Next step")
+                    assert await pilot.click(app.first_use, offset=(3, 4))
+                    await settle(pilot)
+                    assert app.screen.id == "editor"
+                    await pilot.press("escape")
+                    await settle(pilot)
+                    check_resource_menu(app)
 
             await pilot.resize_terminal(79, 24)
             await wait_until(pilot, lambda: len(app.screen_stack) == 2, "resize guard")
             await pilot.press("n", "enter")
-            assert not await pilot.click(create)
+            assert not await pilot.click(app.first_use, offset=(3, 4))
             await pilot.resize_terminal(80, 24)
-            await wait_until(pilot, lambda: app.focused is create, "creation focus after guard")
+            await settle(pilot)
+            check_resource_menu(app)
             assert len(app.screen_stack) == 1
             assert not backend.profiles().catalog.list(Kind.PROFILE)
             assert [job.review.operation for job in backend.jobs.recent()] == ["runtimes.install"]
@@ -495,8 +509,104 @@ def test_profiles_withhold_creation_guidance_when_runtime_store_does_not_match(
             await settle(pilot)
             text = rendered(app)
             assert "Inspection unavailable" in text
-            assert "No saved profiles" not in text
+            assert "Get started" not in text
             assert "Create a profile" not in text
+
+    asyncio.run(exercise())
+
+
+def test_profiles_show_saved_row_when_another_client_saves_during_empty_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, original = selected(tmp_path, External())
+    backend.profiles().remove(original.id, original.revision)
+    app = ui(backend)
+    observe = Launcher.observe
+    started, release = Event(), Event()
+
+    def delayed(launcher: Launcher, scope: Workspace, subject: str = "") -> Snapshot:
+        snapshot = observe(launcher, scope, subject)
+        if scope == Workspace.PROFILES and not started.is_set():
+            started.set()
+            assert release.wait(timeout=5)
+        return snapshot
+
+    monkeypatch.setattr(Launcher, "observe", delayed)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                assert "Get started" not in rendered(app)
+                saved = backend.profiles().create(original.draft)
+            finally:
+                release.set()
+            await wait_for_profile(pilot, app, saved.id, saved.revision)
+
+            assert "Get started" not in rendered(app)
+            assert "Saved profiles" in rendered(app)
+            assert app.focused is app.table
+
+    asyncio.run(exercise())
+
+
+def test_refresh_preserves_tab_focus_when_quick_start_read_is_delayed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    backend.profiles().remove(profile.id, profile.revision)
+    app = ui(backend)
+    observe = Launcher.observe
+    started, release = Event(), Event()
+
+    def delayed(launcher: Launcher, scope: Workspace, subject: str = "") -> Snapshot:
+        started.set()
+        assert release.wait(timeout=5)
+        return observe(launcher, scope, subject)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            check_resource_menu(app)
+            monkeypatch.setattr(Launcher, "observe", delayed)
+            tabs = app.tabs.query_one(Tabs)
+
+            try:
+                await pilot.press("r")
+                assert await asyncio.to_thread(started.wait, 2)
+                assert "Get started" not in rendered(app)
+                tabs.focus()
+                await pilot.pause()
+                assert app.focused is tabs
+            finally:
+                release.set()
+            await settle(pilot)
+
+            assert "Get started" in rendered(app)
+            assert app.focused is tabs
+
+    asyncio.run(exercise())
+
+
+def test_filter_restores_highlight_when_returning_to_same_quick_start(tmp_path: Path) -> None:
+    backend, profile = selected(tmp_path, External())
+    backend.profiles().remove(profile.id, profile.revision)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            check_resource_menu(app)
+            await pilot.press("up", "/", "x", "enter")
+            await settle(pilot)
+            assert "No matches" in rendered(app)
+
+            await pilot.press("/", "ctrl+a", "ctrl+k", "enter")
+            await settle(pilot)
+
+            assert app.focused is app.first_use
+            assert app.first_use.highlighted_option is not None
+            assert app.first_use.highlighted_option.id == "shell.import_gguf"
 
     asyncio.run(exercise())
 
@@ -538,14 +648,14 @@ def test_profiles_require_a_current_unfiltered_read_for_creation_guidance(
             await pilot.press("/", *"absent", "enter")
             await settle(pilot)
             assert "No matches" in rendered(app)
-            assert "No saved profiles" not in rendered(app)
+            assert "Get started" not in rendered(app)
 
             delay = True
             try:
                 await pilot.press("/", "ctrl+a", "ctrl+k", "enter")
                 assert await asyncio.to_thread(started.wait, 2)
                 assert "Refreshing" in rendered(app)
-                assert "No saved profiles" not in rendered(app)
+                assert "Get started" not in rendered(app)
                 await pilot.press("n")
                 assert len(app.screen_stack) == 1
                 status = "stale"
@@ -556,7 +666,7 @@ def test_profiles_require_a_current_unfiltered_read_for_creation_guidance(
                 release.set()
             assert await asyncio.to_thread(finished.wait, 2)
             await pilot.pause()
-            assert "No saved profiles" not in rendered(app)
+            assert "Get started" not in rendered(app)
 
             status = "failed"
             await pilot.press("r")
@@ -567,7 +677,7 @@ def test_profiles_require_a_current_unfiltered_read_for_creation_guidance(
             status = "fresh"
             await pilot.press("r")
             await settle(pilot)
-            assert "No saved profiles" in rendered(app)
+            check_resource_menu(app)
 
     asyncio.run(exercise())
 
