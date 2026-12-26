@@ -271,6 +271,7 @@ class ActionBar(Vertical):
                         or (self.context.empty_instances and item.id == "shell.endpoints")
                     )
                     and item.availability(self.context) is True
+                    and not (self.context.prefer_prepare and item.id == "shell.start")
                     and item.id
                     not in {"review.cleanup", "review.stop", "review.release", "review.rebind"}
                 ),

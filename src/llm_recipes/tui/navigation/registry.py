@@ -72,6 +72,7 @@ class Context:
     disabled_reasons: tuple[tuple[str, str], ...] = ()
     empty_profiles: bool = False
     empty_instances: bool = False
+    prefer_prepare: bool = False
 
 
 @dataclass(frozen=True, slots=True)

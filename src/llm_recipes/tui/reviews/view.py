@@ -43,6 +43,7 @@ from llm_recipes.tui.reviews.presentation import (
     details,
     difference,
     preparation_delta,
+    preparation_notices,
     preparation_panels,
     preparation_target,
     summary,
@@ -245,6 +246,7 @@ class ReviewScreen(Inspection[Review]):
         self.build_decision = BuildDecision()
         self.build_decision.display = False
         self.details_return: tuple[Context, Offset] | None = None
+        self.no_preparation_needed = False
         self.framed_intent = self.action in ("build", "prepare") or self.instance is not None
         if self.instance:
             self.instance_caption = Static(classes="instance-caption")
@@ -372,9 +374,15 @@ class ReviewScreen(Inspection[Review]):
         if self.changes:
             evidence.append(f"\n\n{self.changes}")
         self.evidence.update(evidence)
-        self.bar.present(self.context, "Read only. Return to the review to approve.")
+        hint = (
+            "Read only. Back returns to preparation review."
+            if self.action == "prepare"
+            else "Read only. Return to the review to approve."
+        )
+        self.bar.present(self.context, hint)
 
     def reset_decision_view(self) -> None:
+        self.no_preparation_needed = False
         self.details_return = None
         self.instance_panel = None
         self.build_decision.display = False
@@ -520,6 +528,7 @@ class ReviewScreen(Inspection[Review]):
         build = self.action == "build"
         prepare = preparation_target(review) if self.action == "prepare" else None
         framed = build or prepare is not None
+        cached = prepare is not None and not review.steps and not review.blockers
         previous = self.submission
         if previous is None or previous.review.digest != review.digest:
             self.changes = difference(previous.review, review) if previous else ""
@@ -552,7 +561,9 @@ class ReviewScreen(Inspection[Review]):
                 self.build_notes = f"{self.subject}\n\n{evidence}"
             if prepare:
                 self.build_inputs = ()
-                self.build_notes = "\n".join((*warnings, *map(plain, review.blockers), evidence))
+                self.build_notes = "\n".join(
+                    filter(None, (self.subject, *warnings, *map(plain, review.blockers), evidence))
+                )
         self.viewport.scroll_to(y=0, animate=False)
         if framed:
             if build:
@@ -566,9 +577,14 @@ class ReviewScreen(Inspection[Review]):
                 hint = estimate + "No model will start or run tests."
             else:
                 caption = prepare or ""
-                self.build_heading.show_target(caption, "Review")
+                state = "Cached" if cached else "Blocked" if review.blockers else "Review"
+                self.build_heading.show_target(caption, state, detail=self.subject)
                 panels = preparation_panels(review)
-                hint = "No service will start. Start requires a separate review."
+                hint = (
+                    "No preparation needed. Back to Profiles for Review start."
+                    if cached
+                    else "No service will start. Start requires a separate review."
+                )
             self.build_decision.show_decision(panels, caption, hint)
             self.build_decision.display = True
             notices: list[str] = []
@@ -578,7 +594,7 @@ class ReviewScreen(Inspection[Review]):
                 notices.append(f"{first}{more}")
             if prepare:
                 notices[0:0] = [plain(f"Blocked: {item}") for item in review.blockers[1:]]
-            text = "\n".join((*notices, *warnings))
+            text = preparation_notices(review, notices) if prepare else "\n".join(notices)
         elif self.instance:
             panel = instance_decision(self.instance, review)
             text = self.show_instance_panel(self.instance, panel)
@@ -610,6 +626,10 @@ class ReviewScreen(Inspection[Review]):
             return
         if self.changes and not framed and not self.instance:
             text = f"{self.changes}\n\n{text}"
+        if cached:
+            self.no_preparation_needed = True
+            self.present(text, "No Job submitted.", "success", actions=("expand",))
+            return
         try:
             review.require(self.scope[0], review.digest)
             if self.offline and any("network" in step.access for step in review.steps):

@@ -131,6 +131,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         super().__init__()
         self.observations = observations
         self.locate: Target | None = None
+        self.no_work_target: Target | None = None
         self.welcome: Welcome | None = None
         self.empty_profiles_snapshot: Snapshot | None = None
         self.reads = Reads(self, authenticate)
@@ -359,6 +360,12 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             )
             + tuple(action for action in modes if self.resources or action != "job_inspect_models"),
             prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
+            prefer_prepare=bool(
+                row
+                and "prepare" in actions
+                and row.state == "Check preparation"
+                and table.target != self.no_work_target
+            ),
             build=(
                 self.runtimes is not None
                 and table.scope == Workspace.RUNTIMES
@@ -477,6 +484,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             self.set_focus(table)
 
     def refresh_inventory(self, *, manual: bool = False, background: bool = False) -> None:
+        if manual:
+            self.no_work_target = None
         if browser := self.browsing_jobs:
             self.refresh_job_browser(browser, manual=manual)
             return
@@ -695,7 +704,12 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 message = f"Offline / {message}"
             return body, message, tone
         muted = self.get_theme_variable_defaults()["launcher-muted"]
-        body, message, tone = summary(table, muted, roomy=roomy_rows(self.size))
+        body, message, tone = summary(
+            table,
+            muted,
+            roomy=roomy_rows(self.size),
+            no_work=self.no_work_target is not None and table.target == self.no_work_target,
+        )
         if scope == Workspace.PROFILES:
             return self.present_profile_entry(table, frame, body, message, tone)
         return body, message, tone
@@ -704,6 +718,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if not self.screen_stack:
             return
         table = self.table
+        if not table.loading and table.target != self.no_work_target:
+            self.no_work_target = None
         frame = self.frames[table.scope]
         body, message, tone = self.present_frame(table)
         if self.filters[table.scope].display:
@@ -1114,14 +1130,26 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             if not snapshot or not target or not commands or not self.context.prepare:
                 return
             request = Request("prepare", target.key)
-            dialog = ReviewScreen(
+            review_screen = ReviewScreen(
                 self.reads,
                 commands,
                 target,
                 snapshot.offline,
                 lambda: commands.operations.preview(request, snapshot),
+                subject=(
+                    plain(f"{table.selected.label} · {table.selected.summary}")
+                    if table.selected
+                    else ""
+                ),
                 guard=lambda review: guard_preparation(target, review),
             )
+
+            def return_to_profile(result: Result | None) -> None:
+                self.no_work_target = target if review_screen.no_preparation_needed else None
+                self.restore(origin, result)
+
+            self.push_screen(review_screen, return_to_profile)
+            return
         elif item.destination in ("more", "help"):
             row = table.selected
             scope = table.scope

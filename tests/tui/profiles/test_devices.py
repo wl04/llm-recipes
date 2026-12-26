@@ -6,9 +6,10 @@ from pathlib import Path
 from threading import Event
 
 import pytest
+from textual.widgets import Static
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import GPU, JobState
+from llm_recipes.application.contracts import GPU, JobState, Request
 from llm_recipes.application.models.importing import import_request
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.picker import ResourcePicker
@@ -20,8 +21,9 @@ from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf as unsupported_gguf
 from tests.tui.instances.test_managed import settle
 from tests.tui.profiles.test_editor import select, ui
+from tests.tui.profiles.test_editor_frames import capture_frame, mounted_editor
 from tests.tui.shell.test_shell import PRINCIPAL, rendered
-from tests.tui.waits import wait_until
+from tests.tui.waits import wait_for_profile, wait_until
 
 OTHER = replace(DEVICE, unique_id=43, pci="0000:05:00.0", render="/dev/dri/renderD131")
 UNSUPPORTED = replace(OTHER, gfx="gfx1100")
@@ -125,6 +127,7 @@ def test_device_picker_binds_only_confirmed_gpu_when_labels_match(
 ) -> None:
     backend, profile = selected(tmp_path, External())
     monkeypatch.setattr(Hardware, "gpus", lambda _: (DEVICE, OTHER))
+    jobs = backend.jobs.recent()
     app = ui(backend)
 
     async def exercise() -> None:
@@ -143,9 +146,9 @@ def test_device_picker_binds_only_confirmed_gpu_when_labels_match(
                 await settle(pilot)
                 await pilot.press("down")
                 await settle(pilot)
-                preview = rendered(app)
-                assert OTHER.render in preview
-                assert "Estimated VRAM" in preview
+                device_preview = rendered(app)
+                assert OTHER.render in device_preview
+                assert "Estimated VRAM" in device_preview
                 assert backend.profiles().get(profile.id) == profile
                 await pilot.press("enter" if confirm else "escape")
                 await settle(pilot)
@@ -164,6 +167,23 @@ def test_device_picker_binds_only_confirmed_gpu_when_labels_match(
             assert saved.draft.device == OTHER.claim
             assert saved.draft.settings == (("context", 2048),)
             assert saved.revision == 2
+            assert backend.jobs.recent() == jobs
+            await wait_for_profile(pilot, app, saved.id, saved.revision)
+
+            await pilot.press("p")
+            await settle(pilot)
+            decision = rendered(app)
+            assert OTHER.claim in decision
+            assert DEVICE.claim not in decision
+            assert saved.id in decision
+            assert "r2" in decision
+            assert backend.jobs.recent() == jobs
+            review = preview(backend, Request("prepare", saved.id))
+            assert await pilot.click("#review-prepare")
+            await settle(pilot)
+            (job,) = [job for job in backend.jobs.recent() if job not in jobs]
+            assert job.review == review
+            assert job.state == JobState.QUEUED
 
     asyncio.run(exercise())
 
@@ -236,13 +256,14 @@ def test_editor_ignores_late_estimate_after_draft_change(
 def test_save_preserves_references_when_capacity_is_unknown_or_overrun(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unknown: bool
 ) -> None:
-    gpu = DEVICE if unknown else replace(DEVICE, vram_bytes=1 << 30)
+    gpu = replace(DEVICE, host="a" * 64, vram_bytes=DEVICE.vram_bytes if unknown else 1 << 30)
+    monkeypatch.setattr("tests.instances.test_prepare.DEVICE", gpu)
     monkeypatch.setattr(Hardware, "gpus", lambda _: (gpu,))
     backend, profile = selected(tmp_path, External())
     if unknown:
         monkeypatch.setattr(Hardware, "memory", lambda _: None)
     jobs = backend.jobs.recent()
-    app = ui(backend)
+    app = mounted_editor(backend, monkeypatch, "dark")
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
@@ -263,6 +284,29 @@ def test_save_preserves_references_when_capacity_is_unknown_or_overrun(
             assert saved.hardware == gpu
             assert saved.revision == 2
             assert backend.jobs.recent() == jobs
+            await wait_for_profile(pilot, app, saved.id, saved.revision)
+            await pilot.press("p")
+            await settle(pilot)
+
+            decision = capture_frame(app, tmp_path, "dark", "P06", "Back", gpu.pci)
+            assert saved.id in decision
+            if unknown:
+                assert "Blocked: host: missing or stale capacity" in decision
+                assert "Approve preparation" not in decision
+            else:
+                assert "estimated demand" in decision
+                assert "(warning)" in decision
+                assert "Approve preparation" in decision
+            assert backend.jobs.recent() == jobs
+            await pilot.press("s")
+            assert gpu.claim in str(app.screen.query_one("#review-details", Static).content)
+            await pilot.press("escape")
+            if not unknown:
+                assert not app.screen.query_one("#review-prepare").disabled
+                assert await pilot.click("#review-prepare")
+                await settle(pilot)
+                (job,) = [job for job in backend.jobs.recent() if job not in jobs]
+                assert job.review.operation == "prepare"
 
     asyncio.run(exercise())
 
