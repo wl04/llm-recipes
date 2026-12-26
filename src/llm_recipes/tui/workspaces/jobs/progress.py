@@ -9,6 +9,7 @@ from llm_recipes.application.contracts import Job, JobState
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.reviews.presentation import build_daemon, preparation_step, size
+from llm_recipes.tui.workspaces.jobs.launch import StartProgress
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock
 
 _STAGES = {
@@ -25,7 +26,8 @@ class BuildProgress(Vertical):
     BuildProgress { height: 1fr; }
     BuildProgress VerticalScroll { width: 100%; }
     BuildProgress .progress-notice { color: $warning; padding: 0 2; height: auto; }
-    BuildProgress.-success .session { display: none; }
+    BuildProgress.-success .session, BuildProgress.-start .session { display: none; }
+    BuildProgress.-warning .caption, BuildProgress.-warning .badge { color: $warning; }
     """
 
     def __init__(self, workspace: str) -> None:
@@ -48,11 +50,11 @@ class BuildProgress(Vertical):
 
     def reflow(self, columns: int) -> None:
         margin = frame_margin(columns)
-        success = self.has_class("-success")
+        single = self.has_class("-success") or self.has_class("-start")
         self.heading.align_below_strip(columns)
-        inset = max(margin, (columns - 94) // 2) if success else margin
-        self.scroll.styles.padding = (2 if success or columns >= 120 else 1, inset, 0, inset)
-        self.set_class(columns >= 120 and not success, "-side")
+        inset = max(margin, (columns - 94) // 2) if single else margin
+        self.scroll.styles.padding = (2 if single or columns >= 120 else 1, inset, 0, inset)
+        self.set_class(columns >= 120 and not single, "-side")
         gap = int(roomy_rows(self.app.size))
         padding = (gap, 0, gap, 0)
         for widget in (self.steps, self.facts):
@@ -60,6 +62,27 @@ class BuildProgress(Vertical):
             if isinstance(grid, Table) and grid.padding != padding:
                 grid.padding = padding
                 widget.update(grid)
+
+    def show_start(self, progress: StartProgress, *, local: bool) -> None:
+        job = progress.job
+        self.set_class(True, "-start")
+        self.set_class(progress.state == "Starting", "-starting")
+        self.set_class(progress.state == "Ready", "-success")
+        self.set_class(progress.state not in {"Ready", "Queued", "Running", "Starting"}, "-warning")
+        self.heading.show_target(progress.target, progress.state)
+        self.stage.update(Text(progress.stage))
+        rows = Table.grid(expand=True, padding=(0, 1))
+        rows.add_column(ratio=1)
+        rows.add_column(justify="right")
+        for label, value in progress.rows:
+            style = self.app.current_theme.success if value in {"Done", "Confirmed"} else ""
+            rows.add_row(Text(label), Text(value, style or ""))
+        self.facts.update(rows)
+        self.identity.display = local and not job.state.terminal
+        if self.identity.display:
+            self.identity.update(Text("Keep the launcher open. Quit is unavailable."))
+        self.reflow(self.app.size.width)
+        self.display = True
 
     def show_job(self, job: Job, now: float, title: str, detail: str, *, local: bool) -> None:
         build = job.review.operation == "runtimes.build"

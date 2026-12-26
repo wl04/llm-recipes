@@ -194,7 +194,7 @@ class Resources:
                 target = Target(snapshot.store, job, "")
                 return JobDetail(self.reads, self.commands, target, snapshot.offline)
         if key == "start" and row and "start" in row.actions:
-            return start(self.reads, self.commands, snapshot, row)
+            return start(self.reads, self.commands, snapshot, row, self.profiles)
         if item.destination == "editor":
             return editor()
         if key == "versions" and row:

@@ -137,8 +137,10 @@ flowchart LR
     v_review -->|"Cancel job…"| v_cancel
     v_review -->|"Help"| v_help
     v_review -->|"View installation"| v_details
+    v_review -->|"View instance"| v_instance
     v_review -->|"View job"| v_job
     v_review -->|"More"| v_more
+    v_review -->|"Review start"| v_review
     v_models -->|"Download…"| v_discover
     v_shell -->|"Benchmark…"| v_benchmark
     v_runtimes -->|"Build only…"| v_picker
@@ -391,6 +393,7 @@ flowchart LR
 | import_gguf | resize | guard |
 | instance | instance.back | instances |
 | instance | instance.back | job |
+| instance | instance.back | review |
 | instance | instance.benchmark | benchmark |
 | instance | instance.connect | connect |
 | instance | instance.help | help |
@@ -592,12 +595,15 @@ flowchart LR
 | review | review.back | manage |
 | review | review.back | picker |
 | review | review.back | profiles |
+| review | review.back | review |
 | review | review.back | versions |
 | review | review.cancel | cancel |
 | review | review.help | help |
 | review | review.installation | details |
+| review | review.instance | instance |
 | review | review.job | job |
 | review | review.more | more |
+| review | review.review_start | review |
 | runtimes | resize | guard |
 | runtimes | shell.build | picker |
 | runtimes | shell.details | details |

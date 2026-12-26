@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from importlib.resources import files
 from typing import ClassVar
 
@@ -80,7 +81,7 @@ from llm_recipes.tui.workspaces.jobs.browser import JobBrowser, Mode, Page, Quer
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.profiles.editor import Editor
-from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation
+from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation, start
 from llm_recipes.tui.workspaces.profiles.presentation import introductory
 from llm_recipes.tui.workspaces.resources import Resources
 from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker, build_picker
@@ -1142,6 +1143,18 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                     else ""
                 ),
                 guard=lambda review: guard_preparation(target, review),
+                review_start=(
+                    partial(
+                        start,
+                        self.reads,
+                        commands,
+                        snapshot,
+                        table.selected,
+                        self.resources.profiles,
+                    )
+                    if self.resources and table.selected
+                    else None
+                ),
             )
 
             def return_to_profile(result: Result | None) -> None:
