@@ -41,6 +41,32 @@ def _total(items: tuple[Allocation, ...]) -> int | None:
     )
 
 
+def gpu_total(view: Projection) -> int | None:
+    allocations = view.plan.assessment.estimate.allocations
+    return _total(tuple(a for a in allocations if a.device == view.hardware.claim))
+
+
+def vram(view: Projection) -> str:
+    capacity = amount(view.hardware.vram_bytes).replace(".00 GiB", " GiB")
+    return f"Estimated VRAM {amount(gpu_total(view))} / {capacity}"
+
+
+def exceeds_vram(view: Projection) -> bool:
+    total = gpu_total(view)
+    return total is not None and total > view.hardware.vram_bytes
+
+
+def capacity_notice(view: Projection) -> str:
+    projection = view.plan.assessment.estimate
+    if projection.blockers:
+        return f"Launch blocked: {projection.blockers[0]}"
+    if exceeds_vram(view):
+        return "Projected GPU use exceeds VRAM · not measured"
+    if projection.warnings:
+        return "Projected use · " + projection.warnings[0]
+    return ""
+
+
 def estimate(view: Projection) -> str:
     assessment = view.plan.assessment
     projection = assessment.estimate
@@ -49,13 +75,14 @@ def estimate(view: Projection) -> str:
     lines = [
         f"{fit.outcome.replace('_', ' ')} / {projection.fit} / context {settings.get('context')}"
     ]
-    totals = []
+    totals = [vram(view)]
     for device in (*assessment.selection.devices, "host"):
         items = tuple(a for a in projection.allocations if a.device == device)
         margin = _total(tuple(a for a in items if a.component == "safety"))
         label = "Host" if device == "host" else "GPU"
         total = f"{label} {amount(_total(items))}"
-        totals.append(total)
+        if device == "host":
+            totals.append(total)
         lines.append(f"{total} including safety {amount(margin)}")
     lines.append(f"Peak model staging: {amount(projection.peak_disk)} / image costs in Prepare")
     effects = [
@@ -74,9 +101,13 @@ def estimate(view: Projection) -> str:
     ranking = assessment.rank()
     if ranking.eligible:
         lines[0] = f"Eligible: {lines[0]}"
-        lines.insert(1, " / ".join(totals))
     else:
         lines.insert(0, "Not recommended: " + "; ".join(ranking.excluded[0].reasons))
+    summary = " · ".join(totals)
+    if notice := capacity_notice(view):
+        lines[:0] = [notice, summary]
+    else:
+        lines.insert(1, summary)
     if view.preset:
         lines.append("Compact: 2048 tokens for less cache; explicit overrides win.")
         for change in view.preset.differences:

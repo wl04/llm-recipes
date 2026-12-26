@@ -386,9 +386,9 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             check_bar(app)
             app.screen.query_one("#profile-name", Input).value = "A profile"
             order = ("f3", "f2") if release_first else ("f2", "f3")
-            for key in (*order, "f4"):
+            for key in order:
                 if pointer:
-                    action = {"f2": "model", "f3": "release", "f4": "device"}[key]
+                    action = {"f2": "model", "f3": "release"}[key]
                     assert await click_action(pilot, f"#editor-{action}")
                     await settle(pilot)
                     assert await pilot.click("#picker-choose")

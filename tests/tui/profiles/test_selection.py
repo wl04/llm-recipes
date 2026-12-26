@@ -9,7 +9,8 @@ import pytest
 from textual.widgets import Input
 
 from llm_recipes.application.catalog import Kind
-from llm_recipes.application.contracts import GPU, Snapshot, Workspace
+from llm_recipes.application.contracts import GPU, Row, Snapshot, Workspace
+from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.bootstrap import Launcher
 from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.workspaces.profiles.editor import Editor
@@ -178,12 +179,15 @@ def test_editor_defers_typing_until_catalog_establishes_the_draft_baseline(
     backend, profile = selected(tmp_path, External())
     started, resume = Event(), Event()
 
-    def inventory(_host: Hardware) -> tuple[GPU, ...]:
-        started.set()
-        assert resume.wait(5)
-        return (DEVICE,)
+    choices = ProfileWorkspace.choices
 
-    monkeypatch.setattr(Hardware, "gpus", inventory)
+    def inventory(service: ProfileWorkspace, role: str) -> tuple[Row, ...]:
+        if role == "model":
+            started.set()
+            assert resume.wait(5)
+        return choices(service, role)
+
+    monkeypatch.setattr(ProfileWorkspace, "choices", inventory)
     app = ui(backend)
 
     async def exercise() -> None:

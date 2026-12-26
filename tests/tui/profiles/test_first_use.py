@@ -621,7 +621,7 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             release = await register_runtime(backend, app, pilot, pointer, tmp_path / "source")
             assert app.screen.id == "editor"
             assert app.screen.query_one("#profile-name", Input).value == "local"
-            for key in ("f2", "f3", "f4"):
+            for key in ("f2", "f3"):
                 await select(pilot, key)
             estimate = rendered(app)
             assert "GPU" in estimate
