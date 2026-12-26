@@ -65,13 +65,11 @@ class BuildProgress(Vertical):
 
     def show_start(self, progress: StartProgress, *, local: bool) -> None:
         job = progress.job
-        facts = dict(job.review.facts)
-        name = plain(facts.get("profile_name", job.review.target))
-        revision = plain(facts.get("profile_revision", "?"))
         self.set_class(True, "-start")
+        self.set_class(progress.state == "Starting", "-starting")
         self.set_class(progress.state == "Ready", "-success")
         self.set_class(progress.state not in {"Ready", "Queued", "Running", "Starting"}, "-warning")
-        self.heading.show_target(f"{name}  ·  r{revision}", progress.state)
+        self.heading.show_target(progress.target, progress.state)
         self.stage.update(Text(progress.stage))
         rows = Table.grid(expand=True, padding=(0, 1))
         rows.add_column(ratio=1)

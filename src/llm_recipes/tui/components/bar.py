@@ -40,7 +40,12 @@ def button_width(item: Action, context: Context | None = None) -> int:
     if context and context.owner == "review" and {"job", "expand"} <= set(context.actions):
         if item.id == "review.expand":
             return cell_len("s Hide details") + 2
-        if item.id in ("review.installation", "review.job"):
+        if item.id in (
+            "review.review_start",
+            "review.instance",
+            "review.installation",
+            "review.job",
+        ):
             return cell_len(item.caption) + 2
     # Reserve the longest hint so focus changes never move a pointer target.
     if "ctrl+p" in item.keys and (

@@ -217,6 +217,7 @@
 | review.help | Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | review.install_tool | Install tool | review | review state | — | primary | install_tool | stay | Check submission |
 | review.installation | View installation | review | review state | i | primary | details | origin | Back |
+| review.instance | View instance | review | review state | v | primary | instance | origin | Back |
 | review.job | View job | review | review state | j | primary | job | origin | Back |
 | review.more | More | review | dialog | ctrl+o | more | more | origin | Back |
 | review.pi | Configure Pi | review | review state | — | primary | pi | stay | Check submission |
@@ -227,6 +228,7 @@
 | review.register_bundle | Register bundle | review | review state | — | primary | register_bundle | stay | Check submission |
 | review.release | Release endpoint | review | review state | — | primary | release | stay | Check submission |
 | review.retry | Retry failed steps | review | review state | — | primary | retry | stay | Check submission |
+| review.review_start | Review start | review | review state | g | primary | review | origin | Back |
 | review.start | Start instance | review | review state | — | primary | start | stay | Check submission |
 | review.stop | Stop instance | review | review state | — | primary | stop | stay | Check submission |
 | review.verify | Verify inference | review | review state | — | primary | verify | stay | Check submission |

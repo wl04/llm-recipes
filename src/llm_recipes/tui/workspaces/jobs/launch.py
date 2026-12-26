@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from llm_recipes.application.contracts import Job, JobState, Row
-from llm_recipes.domain.contracts import Problem
+from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.reads import explain
@@ -20,6 +20,13 @@ class StartProgress:
     stage: str
     rows: tuple[tuple[str, str], ...]
     launch: Launch | None = None
+    interactive: bool = False
+
+    @property
+    def target(self) -> str:
+        facts = dict(self.job.review.facts)
+        name = facts.get("profile_name", self.job.review.target)
+        return plain(f"{name}  ·  r{facts.get('profile_revision', '?')}")
 
     @property
     def poll(self) -> bool:
@@ -39,13 +46,14 @@ def _matches_review(job: Job, row: Row) -> bool:
     )
 
 
-def _unconfirmed(job: Job, reason: str) -> StartProgress:
+def _unconfirmed(job: Job, reason: str, *, interactive: bool = False) -> StartProgress:
     return StartProgress(
         job,
         "Unconfirmed",
         "Refresh to check the recorded instance. Do not repeat Start.",
         "Instance not confirmed",
         ((reason, ""),),
+        interactive=interactive,
     )
 
 
@@ -88,7 +96,7 @@ def observe_start(job: Job, commands: JobCommands) -> StartProgress:
     try:
         _, row = launch.inspect(commands.launches[0])
     except Problem as error:
-        return _unconfirmed(job, explain(error))
+        return _unconfirmed(job, explain(error), interactive=error.reason == Reason.INTERACTIVE)
     if not _matches_review(job, row):
         return _unconfirmed(job, "Instance settings do not match the Start review.")
     model = plain(facts["served_id"])

@@ -3,7 +3,7 @@
 import asyncio
 import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from rich.cells import cell_len
 from rich.text import Text
@@ -35,6 +35,7 @@ from llm_recipes.tui.reviews.instances import (
     instance_delta,
     instance_progress,
 )
+from llm_recipes.tui.reviews.launch import StartPanels, start_delta, start_details, start_panels
 from llm_recipes.tui.reviews.presentation import (
     DecisionPanels,
     build_delta,
@@ -61,6 +62,7 @@ from llm_recipes.tui.workspaces.jobs.detail import (
     open_receipted_job,
     unrecorded_cancellation,
 )
+from llm_recipes.tui.workspaces.jobs.launch import StartProgress, observe_start, open_instance
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text
 from llm_recipes.tui.workspaces.jobs.progress import BuildProgress
 
@@ -121,8 +123,9 @@ class BuildDecision(Vertical):
         changes = Vertical(
             self.caption, self.effects, id="build-effects-panel", classes="build-panel"
         )
+        self.cost_caption = Static("Cost and access", classes="build-caption")
         costs = Vertical(
-            Static("Cost and access", classes="build-caption"),
+            self.cost_caption,
             self.disk,
             self.transfer,
             self.docker,
@@ -135,18 +138,24 @@ class BuildDecision(Vertical):
         self.mode = ""
         self.hint = ""
 
-    def show_decision(self, panels: DecisionPanels, target: str, hint: str) -> None:
+    def show_decision(self, panels: DecisionPanels | StartPanels, target: str, hint: str) -> None:
         self.full_target.update(Text(target))
         self.caption.update(Text(panels.caption))
         self.steps = panels.effects
+        self.mode = panels.mode
+        self.hint = hint
+        if isinstance(panels, StartPanels):
+            self.cost_caption.update("Execution target")
+            fields = (self.disk, self.transfer, self.docker, self.recheck)
+            for field, value in zip(fields, panels.target_rows, strict=True):
+                field.update(Text(value))
+            return
         muted = self.app.get_theme_variable_defaults()["launcher-muted"]
         success = f"bold {self.app.current_theme.success}" if panels.allowed else ""
         self.disk.update(Text.assemble(("Disk peak".ljust(15), muted), panels.disk))
         self.transfer.update(Text.assemble(("Download".ljust(15), muted), panels.transfer))
         self.docker.update(Text.assemble(("Docker".ljust(15), muted), (panels.docker, success)))
         self.recheck.update(Text(panels.recheck))
-        self.mode = panels.mode
-        self.hint = hint
 
     def reflow(self, columns: int, *, hint_in_bar: bool, notice: bool) -> None:
         width = columns - 2 * frame_margin(columns)
@@ -164,7 +173,16 @@ class BuildDecision(Vertical):
         self.notes.display = any(notes)
 
 
-class ReviewScreen(Inspection[Review]):
+@dataclass(frozen=True)
+class StartPreview:
+    review: Review
+    profile: Row
+    warning: str
+    estimate: str
+    projected: str
+
+
+class ReviewScreen(Inspection[Review | StartPreview]):
     BINDINGS = bindings("review")
     AUTO_FOCUS = "#review-back"
     DEFAULT_CSS = """
@@ -176,6 +194,9 @@ class ReviewScreen(Inspection[Review]):
         padding: 1 2; background: $panel;
     }
     ReviewScreen .instance-caption { height: auto; margin-bottom: 1; text-style: bold; }
+    ReviewScreen.-blocked-start #review-summary {
+        margin: 1 2; padding: 1 2; background: $panel;
+    }
     ReviewScreen.-stop WorkspaceStrip { visibility: hidden; }
     """
 
@@ -185,7 +206,7 @@ class ReviewScreen(Inspection[Review]):
         commands: JobCommands,
         target: Target,
         offline: bool,
-        preview: Callable[[], Review],
+        preview: Callable[[], Review | StartPreview],
         *,
         retry: Job | None = None,
         operation: str = "prepare",
@@ -193,12 +214,15 @@ class ReviewScreen(Inspection[Review]):
         instance: Row | None = None,
         pinned: Options = (),
         guard: Callable[[Review], None] | None = None,
+        review_start: Callable[[], ReviewScreen] | None = None,
         purpose: str = "",
         installation: Callable[[Review, Job | None], str] | None = None,
         build_platform: str = "",
         build_architecture: str = "",
     ) -> None:
-        super().__init__("review", reads, offline, preview, self.show_review)
+        stack = reads.app.screen_stack
+        screen_id = f"review-{len(stack)}" if any(s.id == "review" for s in stack) else None
+        super().__init__("review", reads, offline, preview, self.show_review, screen_id=screen_id)
         self.commands = commands
         self.retry = retry
         if operation not in INTENTS:
@@ -212,6 +236,10 @@ class ReviewScreen(Inspection[Review]):
             self.action = purpose
             self.heading = "Review " + purpose.replace("_", " ")
         self.guard = guard
+        self.review_start = review_start
+        self.start_preview: StartPreview | None = None
+        self.start_progress: StartProgress | None = None
+        self.ready_focused = False
         self.installation = installation
         self.subject = subject
         self.instance = instance if self.action in ("verify", "stop", "pi") else None
@@ -247,7 +275,11 @@ class ReviewScreen(Inspection[Review]):
         self.build_decision.display = False
         self.details_return: tuple[Context, Offset] | None = None
         self.no_preparation_needed = False
-        self.framed_intent = self.action in ("build", "prepare") or self.instance is not None
+        self.framed_intent = (
+            self.action in ("build", "prepare")
+            or self.scope[1] == "instances.start"
+            or self.instance is not None
+        )
         if self.instance:
             self.instance_caption = Static(classes="instance-caption")
             self.instance_caption.display = False
@@ -256,10 +288,18 @@ class ReviewScreen(Inspection[Review]):
         else:
             self.viewport = VerticalScroll(self.body, self.build_decision, self.evidence)
         self.set_class(self.action == "build", "-build")
+        self.set_class(self.scope[1] == "instances.start", "-launch")
+
+    def on_mount(self) -> None:
+        if self.has_class("-launch"):
+            # Details and the decision share a viewport with different scroll extents.
+            self.watch(self.viewport, "virtual_size", self.check_decision_layout, init=False)
 
     @property
     def controls_origin(self) -> ControlsOrigin:
         target = self.subject or self.receipt_target or self.intent[2]
+        if self.start_progress:
+            target = self.start_progress.target
         if self.progress:
             target = f"{target} · Job {self.progress.id}"
             return ControlsOrigin(target, self.progress.state.value.capitalize(), "Job commands")
@@ -286,7 +326,9 @@ class ReviewScreen(Inspection[Review]):
                 return
             decision = self.build_decision.display or self.instance_panel is not None
             expanded = self.details_return is not None
-            framed = decision or expanded or self.progress_details
+            framed = (
+                decision or expanded or self.progress_details or self.has_class("-blocked-start")
+            )
             self.set_class(framed, "-decision")
             self.set_class(expanded, "-inputs")
             self.bar.set_class(framed, "-frame")
@@ -295,6 +337,7 @@ class ReviewScreen(Inspection[Review]):
                 self.set_class(self.instance_caption.display, "-instance")
                 self.body.styles.color = self.app.current_theme.foreground
                 self.set_class(self.action == "stop" and not self.receipt, "-stop")
+
             columns = self.app.size.width
             margin = frame_margin(columns)
             self.viewport.styles.padding = (
@@ -382,6 +425,7 @@ class ReviewScreen(Inspection[Review]):
         self.bar.present(self.context, hint)
 
     def reset_decision_view(self) -> None:
+        self.remove_class("-blocked-start")
         self.no_preparation_needed = False
         self.details_return = None
         self.instance_panel = None
@@ -396,7 +440,11 @@ class ReviewScreen(Inspection[Review]):
             self.body.display = self.build_decision.display = False
             self.evidence.display = True
             self.present_bar()
-            focus = self.query_one("#review-expand") if self.action == "build" else self.viewport
+            focus = (
+                self.query_one("#review-expand")
+                if self.action in ("build", "start")
+                else self.viewport
+            )
             self.set_focus(focus, scroll_visible=False)
             self.viewport.scroll_home(animate=False, immediate=True)
         else:
@@ -423,7 +471,11 @@ class ReviewScreen(Inspection[Review]):
         return (
             self.receipt is not None
             and not self.receipt.history_cleared
-            and (self.progress is None or not self.progress.state.terminal)
+            and (
+                self.progress is None
+                or not self.progress.state.terminal
+                or (self.start_progress is not None and self.start_progress.poll)
+            )
         )
 
     def reload(self, *, manual: bool = False) -> None:
@@ -445,13 +497,13 @@ class ReviewScreen(Inspection[Review]):
             return
         absent = self.absent_attempt
 
-        def resolve() -> Attempt | Review:
+        def resolve() -> Attempt | Review | StartPreview:
             saved = recovery.find(self.intent)
             return saved if saved and saved != absent else self.query_result()
 
         self.reads.start(resolve, self.receive_review, manual=manual)
 
-    def receive_review(self, result: Attempt | Review | Problem) -> None:
+    def receive_review(self, result: Attempt | Review | StartPreview | Problem) -> None:
         if not self.active:
             return
         if isinstance(result, Attempt):
@@ -459,7 +511,25 @@ class ReviewScreen(Inspection[Review]):
             self.show_saved()
         else:
             self.saved_attempt = None
-            super().receive(result)
+            self.receive(result)
+
+    def receive(self, result: Review | StartPreview | Problem) -> None:
+        if self.active and self.action == "start" and isinstance(result, Problem):
+            self.start_blocked(result)
+            return
+        super().receive(result)
+
+    def start_blocked(self, problem: Problem) -> None:
+        self.reset_decision_view()
+        self.add_class("-blocked-start")
+        self.build_heading.show_target(self.subject, "Start unavailable")
+        self.set_focus(self.bar.buttons[0], scroll_visible=False)
+        self.present(
+            f"{explain(problem)}\n\nStart is blocked. No target was substituted.",
+            "Start unavailable / R: recheck or Back to review the profile",
+            "warning",
+            interactive=problem.reason == Reason.INTERACTIVE,
+        )
 
     def check_saved(self, recovery: Recovery, saved: Attempt) -> None:
         self.saved_attempt = saved
@@ -495,7 +565,12 @@ class ReviewScreen(Inspection[Review]):
             actions=("check",),
         )
 
-    def show_review(self, review: Review) -> None:
+    def show_review(self, result: Review | StartPreview) -> None:
+        if isinstance(result, StartPreview):
+            self.start_preview = result
+            review = result.review
+        else:
+            review = result
         self.reset_decision_view()
         if self.guard:
             try:
@@ -527,14 +602,15 @@ class ReviewScreen(Inspection[Review]):
             return
         build = self.action == "build"
         prepare = preparation_target(review) if self.action == "prepare" else None
-        framed = build or prepare is not None
+        launch = review.operation == "instances.start"
+        framed = build or prepare is not None or launch
         cached = prepare is not None and not review.steps and not review.blockers
         previous = self.submission
         if previous is None or previous.review.digest != review.digest:
             self.changes = difference(previous.review, review) if previous else ""
             self.build_changes = ()
             if previous and framed:
-                delta = build_delta if build else preparation_delta
+                delta = build_delta if build else start_delta if launch else preparation_delta
                 self.build_changes = delta(previous.review, review)
             elif previous and self.instance:
                 self.build_changes = instance_delta(previous.review, review)
@@ -566,6 +642,7 @@ class ReviewScreen(Inspection[Review]):
                 )
         self.viewport.scroll_to(y=0, animate=False)
         if framed:
+            panels: DecisionPanels | StartPanels
             if build:
                 target = self.subject or plain(review.target)
                 self.build_heading.show_target(
@@ -575,6 +652,18 @@ class ReviewScreen(Inspection[Review]):
                 panels = build_panels(review)
                 estimate = "Disk use may be higher. " if review.warnings else ""
                 hint = estimate + "No model will start or run tests."
+            elif launch:
+                caption = (
+                    f"Retry Start · Job {self.retry.id}" if self.retry else f"Start {self.subject}"
+                )
+                self.build_heading.show_target(caption, "Review")
+                self.build_notes = start_details(review)
+                if preview := self.start_preview:
+                    panels = start_panels(review, preview.profile, projected=preview.projected)
+                    self.build_notes += f"\n\n{preview.estimate}"
+                else:
+                    panels = start_panels(review)
+                hint = "Runs until stopped. No build, download or inference test."
             else:
                 caption = prepare or ""
                 state = "Cached" if cached else "Blocked" if review.blockers else "Review"
@@ -588,6 +677,8 @@ class ReviewScreen(Inspection[Review]):
             self.build_decision.show_decision(panels, caption, hint)
             self.build_decision.display = True
             notices: list[str] = []
+            if self.start_preview and self.start_preview.warning:
+                notices.append(plain(f"Warning: {self.start_preview.warning}"))
             if self.build_changes:
                 first, *remaining = self.build_changes
                 more = f" / {len(remaining)} more in Details" if remaining else ""
@@ -685,6 +776,13 @@ class ReviewScreen(Inspection[Review]):
         if item.command == "check" and self.saved_attempt and (recovery := self.commands.recovery):
             self.check_saved(recovery, self.saved_attempt)
             return
+        if item.id == "review.review_start" and self.review_start and self.progress:
+            if self.can_review_start(self.progress):
+                self.open_controls(self.review_start())
+            return
+        if item.id == "review.instance" and self.start_progress and self.start_progress.launch:
+            open_instance(self, self.commands, self.start_progress.launch)
+            return
         if item.id == "review.installation":
             self.open_installation()
             return
@@ -736,7 +834,7 @@ class ReviewScreen(Inspection[Review]):
         ):
             return
         if (
-            (self.action == "prepare" and self.build_decision.display) or self.instance_panel
+            (self.action != "build" and self.build_decision.display) or self.instance_panel
         ) and self.decision_overflows():
             self.set_focus(self.bar.buttons[0], scroll_visible=False)
             self.bar.present(self.context, _DECISION_NEEDS_ROOM, "warning")
@@ -776,10 +874,16 @@ class ReviewScreen(Inspection[Review]):
         if isinstance(result, Review):
             self.absent_attempt = None
             del self.commands.unanswered[self.intent]
-            self.show_review(result)
+            if self.action == "start":
+                self.reload()
+            else:
+                self.show_review(result)
         elif isinstance(result, Problem) and result.reason in REFUSALS:
             self.absent_attempt = self.submission = None
             del self.commands.unanswered[self.intent]
+            if self.action == "start":
+                self.start_blocked(result)
+                return
             self.present(explain(result), "Not admitted / refresh to review", "failed")
         else:
             self.checked(attempt, result)
@@ -952,7 +1056,19 @@ class ReviewScreen(Inspection[Review]):
                 if local
                 else "Back only closes progress. Preparation continues while the worker runs."
             )
-        self.present("", hint, actions=self.progress_actions(job, "job", "expand"))
+        actions = ["job", "expand"]
+        if self.can_review_start(job):
+            actions.append("review_start")
+        self.present("", hint, actions=self.progress_actions(job, *actions))
+
+    def can_review_start(self, job: Job) -> bool:
+        if not self.review_start or not self.guard or job.state != JobState.SUCCEEDED:
+            return False
+        try:
+            self.guard(job.review)
+        except Problem:
+            return False
+        return True
 
     def review_cancellation(self, item: Action) -> None:
         receipt, expected = self.receipt, self.progress
@@ -965,7 +1081,7 @@ class ReviewScreen(Inspection[Review]):
                 return
             if latest != expected or identity in self.commands.pending:
                 self.cancel_notice = (latest, "Job changed before confirmation. Check its state.")
-                self.show_progress(latest)
+                self.after_cancellation(latest)
                 return
             local = self.commands.running_here == identity
             label = (
@@ -1023,7 +1139,40 @@ class ReviewScreen(Inspection[Review]):
             self.pending = False
             self.commands.pending.discard((receipt.store, receipt.job_id))
         if self.is_mounted and self.active and self.receipt == receipt:
-            self.show_progress(observed)
+            self.after_cancellation(observed)
+
+    def after_cancellation(self, result: Job | Receipt | Problem) -> None:
+        if isinstance(result, Job) and result.review.operation == "instances.start":
+            self.read_progress(manual=True)
+        else:
+            self.show_progress(result)
+
+    def show_start_progress(self, receipt: Receipt, progress: StartProgress) -> None:
+        job = progress.job
+        if self.progress_details:
+            self.build_heading.show_target(progress.target, progress.state)
+            self.present(
+                job_text(job, time.time(), expanded=True, receipt=receipt),
+                "Read only. Back returns to progress.",
+                actions=("job", "expand", "progress_details"),
+            )
+            return
+        self.add_class("-progress")
+        self.viewport.display = False
+        local = self.commands.running_here == (receipt.store, receipt.job_id)
+        self.progress_panel.show_start(progress, local=local)
+        actions = ["job", "expand"]
+        if progress.launch:
+            actions.append("instance")
+        self.present(
+            "",
+            progress.hint,
+            interactive=progress.interactive,
+            actions=self.progress_actions(job, *actions),
+        )
+        if progress.state == "Ready" and not self.ready_focused:
+            self.ready_focused = True
+            self.set_focus(self.query_one("#review-job"), scroll_visible=False)
 
     def read_progress(self, *, manual: bool = False, open_detail: bool = False) -> None:
         receipt = self.receipt
@@ -1031,14 +1180,22 @@ class ReviewScreen(Inspection[Review]):
             return
         focus = self.focused
 
-        def apply(result: Job | Receipt | Problem) -> None:
+        def query() -> Job | Receipt | StartProgress:
+            result = self.commands.receipt_job(receipt)
+            if isinstance(result, Job) and result.review.operation == "instances.start":
+                return observe_start(result, self.commands)
+            return result
+
+        def apply(result: Job | Receipt | StartProgress | Problem) -> None:
             if not self.active or self.receipt != receipt:
                 return
-            self.show_progress(result)
-            if open_detail and isinstance(result, Job):
+            self.start_progress = result if isinstance(result, StartProgress) else None
+            current = result.job if isinstance(result, StartProgress) else result
+            self.show_progress(current)
+            if open_detail and isinstance(current, Job):
                 open_receipted_job(self, self.commands, receipt, focus)
 
-        self.reads.start(lambda: self.commands.receipt_job(receipt), apply, manual=manual)
+        self.reads.start(query, apply, manual=manual)
 
     def show_progress(self, result: Job | Receipt | Problem) -> None:
         receipt = self.receipt
@@ -1088,6 +1245,10 @@ class ReviewScreen(Inspection[Review]):
                         panel.tone,
                         actions=self.progress_actions(result, "job", "expand"),
                     )
+                self.reads.schedule(self.polling)
+                return
+            if self.start_progress and self.start_progress.job == result:
+                self.show_start_progress(receipt, self.start_progress)
                 self.reads.schedule(self.polling)
                 return
             if self.action == "prepare" and (title := preparation_target(result.review)):

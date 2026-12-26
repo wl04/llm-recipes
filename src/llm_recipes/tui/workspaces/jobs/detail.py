@@ -334,6 +334,7 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
             message,
             tone,
             actions=("steps", *actions),
+            interactive=bool(self.start_progress and self.start_progress.interactive),
             disabled_reasons=disabled_reasons,
         )
         self.reads.schedule(self.polling)

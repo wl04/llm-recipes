@@ -70,7 +70,7 @@ def _network(access: tuple[str, ...]) -> str:
     return "outbound allowed" if "egress-unrestricted" in access else "outbound unknown"
 
 
-def start_panels(review: Review, profile: Row | None = None) -> StartPanels:
+def start_panels(review: Review, profile: Row | None = None, *, projected: str = "") -> StartPanels:
     facts = dict(review.facts)
     references = _record(facts.get("references"))
     model, runtime = _labels(profile, review, references)
@@ -80,6 +80,9 @@ def start_panels(review: Review, profile: Row | None = None) -> StartPanels:
     device = device_label(str(facts.get("device", "unknown")))
     memory = gpu.get("vram_bytes")
     capacity = f"{memory / (1 << 30):g} GiB" if type(memory) is int else "unknown VRAM"
+    gpu_label = f"{gpu.get('gfx', 'unknown')} · {device}"
+    if not projected:
+        gpu_label += f" · {capacity}"
     installation = str(references.get("installation", "unknown"))[:12]
     image = str(facts.get("image", "unknown"))[:19]
     access = review.steps[0].access if review.steps else ()
@@ -87,18 +90,18 @@ def start_panels(review: Review, profile: Row | None = None) -> StartPanels:
     return StartPanels(
         caption=plain(f"Start one service · {name} r{revision}"),
         effects=(
-            plain(f"Model       {model}"),
-            plain(f"Runtime     {runtime}"),
-            plain(f"Context     {_settings(_record(facts.get('settings')))}"),
-            plain(f"GPU         {gpu.get('gfx', 'unknown')} · {device} · {capacity}"),
-            plain(f"Install     {installation} · Image {image}"),
+            plain(f"Model     {model}"),
+            plain(f"Runtime   {runtime}"),
+            plain(f"Context   {_settings(_record(facts.get('settings')))}"),
+            plain(f"GPU       {gpu_label}"),
+            plain(f"Install   {installation} · Image {image}"),
         ),
         mode="",
         target_rows=(
             plain(f"http://127.0.0.1:{facts.get('port')}/v1 · Model ID {facts.get('served_id')}"),
             plain(f"Docker      {facts.get('daemon')} · {route}"),
             f"Access      Model files read-only · {_network(access)}",
-            "Runs until stopped. No build or download.",
+            projected or "Runs until stopped. No build or download.",
         ),
     )
 
@@ -122,6 +125,9 @@ def start_details(review: Review) -> str:
         arguments,
         f"127.0.0.1:{facts.get('port')} → {launch.get('container_port')}/tcp · {_network(access)}",
         f"GPU {facts.get('device')} · {gpu.get('gfx')} · /dev/kfd · {gpu.get('render')}",
+        f"Physical GPU ID: {gpu.get('unique_id', 'unknown')}",
+        f"Docker endpoint: {facts.get('endpoint')}",
+        f"Service identity: {facts.get('service')}",
     ]
     lines.append("Model files are read-only.")
     mounts = launch.get("mounts")

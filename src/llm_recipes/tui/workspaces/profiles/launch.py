@@ -5,14 +5,16 @@ from textual.widgets import Static
 from llm_recipes.application.contracts import Request, Row, Snapshot
 from llm_recipes.application.instances import START
 from llm_recipes.application.profiles.inventory import preparation_revision
+from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target, details, plain
 from llm_recipes.tui.navigation.controls import ControlsOrigin
 from llm_recipes.tui.navigation.registry import Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads
-from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.reviews.view import ReviewScreen, StartPreview
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
+from llm_recipes.tui.workspaces.profiles.presentation import capacity_notice, estimate, vram
 
 
 def guard_preparation(target: Target, review: Review) -> None:
@@ -42,14 +44,38 @@ def _guard(snapshot: Snapshot, row: Row, review: Review) -> None:
         raise Problem(Reason.CHANGED, "Profile revision changed. Return and refresh profiles.")
 
 
-def start(reads: Reads, commands: JobCommands, snapshot: Snapshot, row: Row) -> ReviewScreen:
-    request = Request(START, row.key)
+def start(
+    reads: Reads, commands: JobCommands, snapshot: Snapshot, row: Row, profiles: ProfileWorkspace
+) -> ReviewScreen:
+    def inspect() -> StartPreview:
+        profile = profiles.profiles.get(row.key)
+        if (
+            str(profile.revision) != row.revision
+            or profiles.materials.models.store != snapshot.store
+        ):
+            raise Problem(Reason.CHANGED, "Profile revision changed. Return and refresh profiles.")
+        try:
+            review = _preview(commands, snapshot, row)
+        except Problem as error:
+            pin = profile.draft.installation
+            target = f"127.0.0.1:{profile.draft.port} · {profile.draft.served_id}"
+            if pin:
+                target += f"\nSaved installation: {pin}"
+            raise Problem(error.reason, f"{error.detail}\n{target}", remedy=error.remedy) from error
+        projection = profiles.inspect(profile.draft, profile, expected_hardware=profile.hardware)
+        capacity = projection.plan.assessment.estimate
+        if capacity.blockers or capacity.fit not in ("fits", "warning"):
+            raise Problem(Reason.BLOCKED, "Resolve profile capacity before launch")
+        return StartPreview(
+            review, row, capacity_notice(projection), estimate(projection), vram(projection)
+        )
+
     return ReviewScreen(
         reads,
         commands,
         Target(snapshot.store, row.key, row.revision),
         snapshot.offline,
-        lambda: commands.operations.preview(request, snapshot),
+        inspect,
         operation=START,
         subject=plain(f"{row.label} / saved revision {row.revision}"),
         guard=lambda review: _guard(snapshot, row, review),

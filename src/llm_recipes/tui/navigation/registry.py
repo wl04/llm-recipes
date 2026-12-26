@@ -825,6 +825,26 @@ ACTIONS = (
     _review("expand", "Details", "s"),
     _review("changes", "View changes", "v"),
     Action(
+        "review.review_start",
+        "review",
+        "Review start",
+        "g",
+        Placement.PRIMARY,
+        "review state",
+        destination="review",
+        returns="origin",
+    ),
+    Action(
+        "review.instance",
+        "review",
+        "View instance",
+        "v",
+        Placement.PRIMARY,
+        "review state",
+        destination="instance",
+        returns="origin",
+    ),
+    Action(
         "review.installation",
         "review",
         "View installation",
@@ -984,6 +1004,8 @@ def _destination(item: Action) -> Action:
         "endpoints.rebind",
         "endpoints.release",
         "endpoints.reconcile",
+        "review.review_start",
+        "review.instance",
         "review.installation",
     ):
         return lookup(item.id)
@@ -1088,8 +1110,13 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
             key_name = {"?": "question_mark", "/": "slash"}.get(key, key)
             previous = shortcuts.get((item.owner, key_name))
             if previous and not (
-                key_name == "enter"
-                and {previous, item.id} <= {"shell.details", "shell.job", "shell.logs"}
+                (
+                    key_name == "enter"
+                    and {previous, item.id} <= {"shell.details", "shell.job", "shell.logs"}
+                )
+                or (
+                    key_name == "v" and {previous, item.id} == {"review.changes", "review.instance"}
+                )
             ):
                 raise ValueError(f"Duplicate binding: {key}")
             shortcuts[item.owner, key_name] = item.id

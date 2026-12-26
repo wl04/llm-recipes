@@ -663,7 +663,9 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             await activate(pilot, pointer, "#shell-start", "g")
             start = reviewed(app, "instances.start")
             assert start == preview(backend, Request("instances.start", profile.id))
-            assert IMAGE in str(app.screen.query_one("#review-summary", Static).content)
+            await activate(pilot, pointer, "#review-expand", "s")
+            assert IMAGE in str(app.screen.query_one("#review-details", Static).content)
+            await activate(pilot, pointer, "#review-back", "escape")
             assert "127.0.0.1:5190" in rendered(app)
             assert run.effects == effects
             job = await approve_and_finish(backend, pilot, pointer, "start", start)
