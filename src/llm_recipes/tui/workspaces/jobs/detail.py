@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.widget import Widget
@@ -141,7 +142,10 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         framed = (
             job is not None
             and not self.expanded
-            and not (self.outcome and self.outcome[0] == job)
+            and (
+                not (self.outcome and self.outcome[0] == job)
+                or (self.start_progress is not None and job.state == JobState.SUCCEEDED)
+            )
             and "steps" in self.context.actions
             and (
                 (
@@ -168,7 +172,8 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         local = self.commands.running_here == self.identity
         if self.start_progress:
             self.progress_panel.show_start(self.start_progress, local=local)
-            self.bar.present(self.context, self.start_progress.hint, self.tone)
+            hint = self.message if self.tone == "failed" else self.start_progress.hint
+            self.bar.present(self.context, hint, self.tone)
             if self.focused is None or (
                 entering_progress and not isinstance(self.focused, ActionButton)
             ):
@@ -317,6 +322,9 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
             and not job.cancel_requested
         ):
             body_note += f"\n{_CANCELLATION_FINISHED}"
+        if self.start_progress:
+            self.progress_panel.notice.update(Text(body_note))
+            self.progress_panel.notice.display = bool(body_note)
         if body_note:
             guidance = f"{body_note}\n{guidance}" if guidance else body_note
         if failure:

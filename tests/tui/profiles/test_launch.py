@@ -538,7 +538,10 @@ def test_start_blocks_when_host_memory_evidence_is_unavailable(
     asyncio.run(exercise())
 
 
-def test_cancel_observes_successful_launch_when_worker_finishes_inside_more(tmp_path: Path) -> None:
+@pytest.mark.parametrize("origin", ["review", "job"])
+def test_cancel_observes_successful_launch_when_worker_finishes_inside_more(
+    tmp_path: Path, origin: str
+) -> None:
     backend, _ = prepared(tmp_path, External())
     app = ui(backend)
 
@@ -550,9 +553,12 @@ def test_cancel_observes_successful_launch_when_worker_finishes_inside_more(tmp_
             assert await pilot.click("#review-start")
             await settle(pilot)
             (job,) = [j for j in backend.jobs.recent() if j.review.operation == "instances.start"]
+            if origin == "job":
+                await pilot.press("j")
+                await settle(pilot)
             await pilot.press("ctrl+o")
             menu = app.screen.query_one(OptionList)
-            index = menu.get_option_index("review.cancel")
+            index = menu.get_option_index(f"{origin}.cancel")
             assert backend.run_worker(job.id, job.revision).state == JobState.SUCCEEDED
 
             assert await pilot.click(menu, offset=(2, index))
@@ -591,7 +597,9 @@ def test_retry_start_shows_progress_when_creation_failure_is_confirmed(tmp_path:
     asyncio.run(exercise())
 
 
-def test_start_offers_foreground_inspection_when_docker_access_expires(tmp_path: Path) -> None:
+def test_start_offers_foreground_inspection_when_docker_access_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     run = External()
     backend, _ = prepared(tmp_path, run)
     expired = False
@@ -622,6 +630,11 @@ def test_start_offers_foreground_inspection_when_docker_access_expires(tmp_path:
             await pilot.press("j")
             await settle(pilot)
             assert "Authenticate and inspect" in rendered(app)
+            assert "View instance" not in rendered(app)
+            monkeypatch.setattr(app.reads, "challenge", lambda: "Authentication cancelled")
+            await pilot.press("a")
+            await settle(pilot)
+            assert "Authentication cancelled" in rendered(app)
             assert "View instance" not in rendered(app)
 
     asyncio.run(exercise())
