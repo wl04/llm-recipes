@@ -15,7 +15,7 @@ from textual.widgets import Static
 from llm_recipes.application.contracts import Job, JobState, Receipt, Workspace
 from llm_recipes.application.jobs import can_run_docker_job_here
 from llm_recipes.application.models.importing import IMPORT
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.bar import ActionButton
 from llm_recipes.tui.components.inventory import Target, plain, runtime_family_label
 from llm_recipes.tui.navigation.controls import ControlsOrigin, ControlsOverlay
@@ -436,7 +436,17 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         elif item.command == "run_here":
             self.start_in_session(job)
         elif item.destination == "review":
-            from llm_recipes.tui.reviews.view import ReviewScreen
+            from llm_recipes.tui.reviews.view import ReviewScreen, StartPreview
+            from llm_recipes.tui.workspaces.profiles.launch import assess_start
+
+            def preview_retry() -> Review | StartPreview:
+                plan = self.commands.retry(self.target, job, self.offline)
+                if plan.operation != "instances.start":
+                    return plan
+                profiles = self.commands.profiles
+                if profiles is None:
+                    raise Problem(Reason.UNAVAILABLE, "Cannot check profile capacity for Start")
+                return assess_start(profiles, plan, profiles.profiles.get(plan.target))
 
             focus = self.focused
             self.reads.stop()
@@ -445,7 +455,7 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
                 self.commands,
                 self.target,
                 self.offline,
-                lambda: self.commands.retry(self.target, job, self.offline),
+                preview_retry,
                 retry=job,
             )
             self.app.push_screen(review, lambda _: return_to_inspection(self, focus))

@@ -4,6 +4,7 @@ from textual.widgets import Static
 
 from llm_recipes.application.contracts import Request, Row, Snapshot
 from llm_recipes.application.instances import START
+from llm_recipes.application.profiles import Profile
 from llm_recipes.application.profiles.inventory import preparation_revision
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.domain.contracts import Problem, Reason, Review
@@ -44,6 +45,24 @@ def _guard(snapshot: Snapshot, row: Row, review: Review) -> None:
         raise Problem(Reason.CHANGED, "Profile revision changed. Return and refresh profiles.")
 
 
+def assess_start(
+    profiles: ProfileWorkspace, review: Review, profile: Profile, row: Row | None = None
+) -> StartPreview:
+    if (
+        profiles.materials.models.store != review.store
+        or profile.id != review.target
+        or profile.revision != dict(review.facts).get("profile_revision")
+    ):
+        raise Problem(Reason.CHANGED, "Profile revision changed. Return and refresh profiles.")
+    projection = profiles.inspect(profile.draft, profile, expected_hardware=profile.hardware)
+    capacity = projection.plan.assessment.estimate
+    if capacity.blockers or capacity.fit not in ("fits", "warning"):
+        raise Problem(Reason.BLOCKED, "Resolve profile capacity before launch")
+    return StartPreview(
+        review, row, capacity_notice(projection), estimate(projection), vram(projection)
+    )
+
+
 def start(
     reads: Reads, commands: JobCommands, snapshot: Snapshot, row: Row, profiles: ProfileWorkspace
 ) -> ReviewScreen:
@@ -62,13 +81,7 @@ def start(
             if pin:
                 target += f"\nSaved installation: {pin}"
             raise Problem(error.reason, f"{error.detail}\n{target}", remedy=error.remedy) from error
-        projection = profiles.inspect(profile.draft, profile, expected_hardware=profile.hardware)
-        capacity = projection.plan.assessment.estimate
-        if capacity.blockers or capacity.fit not in ("fits", "warning"):
-            raise Problem(Reason.BLOCKED, "Resolve profile capacity before launch")
-        return StartPreview(
-            review, row, capacity_notice(projection), estimate(projection), vram(projection)
-        )
+        return assess_start(profiles, review, profile, row)
 
     return ReviewScreen(
         reads,

@@ -140,6 +140,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             JobCommands(
                 operations,
                 observations=observations,
+                profiles=profiles,
                 launches=(observations, instances) if instances else None,
                 performance=performance,
                 run_here=run_here,

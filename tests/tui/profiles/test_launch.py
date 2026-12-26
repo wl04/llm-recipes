@@ -10,6 +10,7 @@ from textual.widgets import Input, OptionList, Static
 from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.verification import Verifier
+from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.processes import Result
@@ -81,6 +82,7 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
 
             async def inspect_launch(origin: str, *, pointer: bool) -> None:
                 source = app.screen
+                assert "Inference unknown" in " ".join(rendered(app).split())
                 if pointer:
                     assert await pilot.click(f"#{origin}-instance")
                 else:
@@ -89,6 +91,7 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
                 assert isinstance(app.screen, InstanceDetails)
                 assert app.screen.current
                 assert app.screen.current[1].key == instance.key
+                assert "Inference: unknown" in rendered(app)
                 assert "127.0.0.1:5190" in rendered(app)
                 if pointer:
                     assert await pilot.click("#instance-logs")
@@ -569,7 +572,7 @@ def test_cancel_observes_successful_launch_when_worker_finishes_inside_more(
     asyncio.run(exercise())
 
 
-def test_retry_start_shows_progress_when_creation_failure_is_confirmed(tmp_path: Path) -> None:
+def failed_start(tmp_path: Path) -> Launcher:
     run = External()
     backend, profile = prepared(tmp_path, run)
     run.lost = "create"
@@ -577,15 +580,29 @@ def test_retry_start_shows_progress_when_creation_failure_is_confirmed(tmp_path:
     pending = backend.run_worker(key, 1)
     assert backend.operations().reconcile(key, pending.revision).state == JobState.FAILED
     run.lost = ""
+    return backend
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_retry_start_preserves_capacity_warning_when_creation_failure_is_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    gpu = replace(DEVICE, vram_bytes=1 << 30)
+    monkeypatch.setattr(Hardware, "gpus", lambda _: (gpu,))
+    backend = failed_start(tmp_path)
     app = ui(backend)
 
     async def exercise() -> None:
-        async with app.run_test(size=(120, 30)) as pilot:
+        async with app.run_test(size=size) as pilot:
             await select_workspace(pilot, app, Workspace.JOBS)
             await pilot.press("enter")
             await settle(pilot)
             await activate_action(pilot, app, "job.retry_failed")
             await settle(pilot)
+            decision = check_bar(app)
+            assert "Projected GPU use exceeds VRAM" in decision
+            assert "Estimated VRAM" in decision
+            assert app.focused is app.screen.query_one("#review-back")
             assert await pilot.click("#review-retry")
             await settle(pilot)
             assert "Waiting to start Local" in rendered(app)
@@ -593,6 +610,41 @@ def test_retry_start_shows_progress_when_creation_failure_is_confirmed(tmp_path:
             assert backend.run_worker(retry.id, retry.revision).state == JobState.SUCCEEDED
             await wait_until(pilot, lambda: "View instance" in rendered(app), "retry launch")
             assert "Ready" in rendered(app)
+
+    asyncio.run(exercise())
+
+
+def test_retry_start_withholds_stale_estimate_when_admission_replaces_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = failed_start(tmp_path)
+    jobs = backend.jobs.recent()
+    app = ui(backend)
+
+    def unavailable(_host: Hardware) -> int:
+        raise Problem(Reason.UNAVAILABLE, "Host capacity unknown")
+
+    def changed(_self: Controls, review: Review, submission_id: str) -> Review:
+        return replace(review, warnings=("Capacity changed",))
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter")
+            await settle(pilot)
+            await activate_action(pilot, app, "job.retry_failed")
+            await settle(pilot)
+            assert "Estimated VRAM" in rendered(app)
+
+            monkeypatch.setattr(Controls, "approve", changed)
+            monkeypatch.setattr(Hardware, "memory", unavailable)
+            assert await pilot.click("#review-retry")
+            await settle(pilot)
+
+            assert "Host capacity unknown" in rendered(app)
+            assert "Estimated VRAM" not in rendered(app)
+            assert not app.screen.query_one("#review-retry").display
+            assert backend.jobs.recent() == jobs
 
     asyncio.run(exercise())
 
