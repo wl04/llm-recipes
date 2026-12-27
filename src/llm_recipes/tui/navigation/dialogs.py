@@ -155,7 +155,15 @@ class Decision(Dialog):
     """
 
     def __init__(
-        self, view: str, *, target: str, state: str, question: str, effects: str, hint: str
+        self,
+        view: str,
+        *,
+        target: str,
+        state: str,
+        question: str,
+        effects: str,
+        hint: str,
+        actions: tuple[str, ...] = (),
     ) -> None:
         super().__init__(view)
         self.target = target
@@ -163,6 +171,7 @@ class Decision(Dialog):
         self.question = question
         self.effects = effects
         self.hint = hint
+        self.actions = actions
         self.heading = ScreenHeading()
         self.content = VerticalScroll(classes="decision-content")
         self.body.add_class("decision-effects")
@@ -200,7 +209,9 @@ class Decision(Dialog):
         self.content.styles.margin = (0, frame_margin(width))
         fits = self.effects_fit()
         hint = self.hint if fits else "Resize to see all consequences before confirming."
-        self.bar.present(Context(self.view, blocked=not fits), hint, "warning")
+        self.bar.present(
+            Context(self.view, actions=self.actions, blocked=not fits), hint, "warning"
+        )
         if not fits and self.active:
             self.set_focus(self.bar.buttons[0], scroll_visible=False)
 

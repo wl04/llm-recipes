@@ -149,6 +149,7 @@ ReviewScreen #build-panels, BuildProgress .panels { height: auto; }
 ReviewScreen .build-panel, BuildProgress .panel {
     height: auto; min-height: 7; padding: 1 2 0 2; background: $panel;
 }
+BuildProgress.-uncertain .caption { color: $warning; }
 ReviewScreen .build-caption, BuildProgress .caption {
     color: $secondary; text-style: bold; margin-bottom: 1;
 }

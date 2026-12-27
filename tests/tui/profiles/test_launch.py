@@ -3,12 +3,14 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
+from textual.pilot import Pilot
 from textual.widgets import Input, OptionList, Static
 
-from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
+from llm_recipes.application.contracts import Job, JobState, Receipt, Request, Workspace
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher
@@ -17,7 +19,7 @@ from llm_recipes.domain.json_input import document
 from llm_recipes.infrastructure.processes import Result
 from llm_recipes.tui.workspaces.instances.details import InstanceDetails
 from scripts.ui_preview import SIZES
-from tests.instances.external import DEVICE, IMAGE, External, Hardware
+from tests.instances.external import DEVICE, IMAGE, External, Hardware, Process
 from tests.instances.test_lifecycle import prepared, ready
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import approve, preview
@@ -26,6 +28,7 @@ from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action, select_workspace
 from tests.tui.profiles.test_editor import ui
 from tests.tui.profiles.test_editor_frames import capture_frame, mounted_editor
+from tests.tui.reviews.test_proposal_c import caption_cell, reference_palette
 from tests.tui.reviews.visual_report import MODES
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, rendered
 from tests.tui.waits import wait_for_profile, wait_until
@@ -427,8 +430,247 @@ def test_start_rechecks_saved_installation_without_substituting_when_image_is_mi
     assert backend.profiles().get(profile.id).draft.installation == installation
 
 
-def test_start_preserves_submission_when_admission_reply_is_lost(
+async def lose_start_reply(pilot: Pilot[None], backend: Launcher, run: External) -> tuple[Job, Job]:
+    await settle(pilot)
+    await pilot.press("g")
+    await settle(pilot)
+    assert await pilot.click("#review-start")
+    await settle(pilot)
+    (job,) = [j for j in backend.jobs.recent() if j.review.operation == "instances.start"]
+    run.lost = "start"
+    pending = backend.run_worker(job.id, job.revision)
+    assert pending.state == JobState.UNCERTAIN
+    await pilot.press("r")
+    await wait_until(pilot, lambda: "Needs a check" in rendered(pilot.app), "uncertain Start")
+    return job, pending
+
+
+def test_check_outcome_clears_inconclusive_notice_when_job_recovers_in_another_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External()
+    backend, _ = prepared(tmp_path, run)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await lose_start_reply(pilot, backend, run)
+            with monkeypatch.context() as patch:
+                patch.setattr(Process, "inspect", lambda _: Result(0, "not-json"))
+                await pilot.press("e")
+                await settle(pilot)
+                assert await pilot.click("#reconcile-confirm")
+                await settle(pilot)
+                assert "Outcome still unknown" in rendered(app)
+
+            await pilot.press("j")
+            await settle(pilot)
+            await pilot.press("e")
+            await settle(pilot)
+            assert await pilot.click("#reconcile-confirm")
+            await wait_until(pilot, lambda: "Ready" in rendered(app), "reconciled Job")
+            await pilot.press("escape")
+            await settle(pilot)
+
+            assert "Ready" in check_bar(app)
+            assert "Outcome still unknown" not in rendered(app)
+
+    asyncio.run(exercise())
+
+
+def test_check_outcome_discards_late_decision_when_operator_opens_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External()
+    backend, _ = prepared(tmp_path, run)
+    app = ui(backend)
+    entered, release = Event(), Event()
+    inspect = Controls.inspect_job
+
+    def delayed(self: Controls, job_id: str) -> Job:
+        entered.set()
+        assert release.wait(10)
+        return inspect(self, job_id)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            job, pending = await lose_start_reply(pilot, backend, run)
+            source = app.screen
+            monkeypatch.setattr(Controls, "inspect_job", delayed)
+
+            try:
+                await pilot.press("e")
+                await wait_until(pilot, entered.is_set, "decision inspection")
+                await pilot.press("s")
+            finally:
+                release.set()
+            await settle(pilot)
+
+            assert app.screen is source
+            assert "Hide details" in rendered(app)
+            assert backend.operations().inspect_job(job.id) == pending
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+@pytest.mark.parametrize("origin", ["review", "receipt", "jobs"])
+def test_check_outcome_preserves_original_start_when_profile_changes(
+    tmp_path: Path, size: tuple[int, int], origin: str
+) -> None:
+    run = External()
+    backend, profile = prepared(tmp_path, run)
+    app = ui(backend)
+    effects = list(run.effects)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            job, pending = await lose_start_reply(pilot, backend, run)
+            backend.profiles().edit(profile.id, 1, replace(profile.draft, name="New name"))
+            await pilot.press("r")
+            await wait_until(pilot, lambda: "Needs a check" in rendered(app), "uncertain Start")
+            if origin == "receipt":
+                await pilot.press("j")
+            elif origin == "jobs":
+                await pilot.press("escape")
+                await settle(pilot)
+                await select_workspace(pilot, app, Workspace.JOBS)
+                assert app.table.target
+                assert app.table.target.key == job.id
+                await pilot.press("enter")
+            await settle(pilot)
+            source = app.screen
+            screen = check_bar(app)
+            assert "Check outcome…" in screen
+            assert "New name" not in screen
+            assert ("View job" in screen) == (origin == "review")
+            assert "5190" in screen
+            assert job.id in screen
+            assert app.focused is source.query_one(f"#{source.id}-back")
+            selector = "#review-outcome" if origin == "review" else "#job-reconcile"
+            assert source.query_one(selector).has_class("-recommended")
+            await pilot.press("e")
+            await settle(pilot)
+            decision = check_bar(app)
+            assert "Check the Start outcome?" in decision
+            assert "does not create or start another container" in " ".join(decision.split())
+            assert job.id in decision
+            assert job.review.store in decision
+            assert f"Revision: {pending.revision}" in decision
+            assert app.focused is app.screen.query_one("#reconcile-back")
+            await pilot.press("enter")
+            await settle(pilot)
+            assert app.screen is source
+            assert backend.operations().inspect_job(job.id) == pending
+
+            assert await pilot.click(selector)
+            await settle(pilot)
+            if size[0] == 80:
+                assert await pilot.click("#reconcile-confirm")
+            else:
+                await pilot.press("tab", "enter")
+            await wait_until(pilot, lambda: "Ready" in rendered(app), "reconciled launch")
+            assert app.screen is source
+            assert "Inference verification Unknown" in " ".join(check_bar(app).split())
+            assert "Check outcome" not in rendered(app)
+            assert source.query_one(f"#{source.id}-instance").has_class("-recommended")
+            if origin == "review":
+                assert app.focused is source.query_one("#review-job")
+            await pilot.press("escape")
+            await settle(pilot)
+            if origin == "jobs":
+                assert app.table.target
+                assert app.table.target.key == job.id
+            elif origin == "receipt":
+                assert "Ready" in rendered(app)
+            (finished,) = [
+                j for j in backend.jobs.recent() if j.review.operation == "instances.start"
+            ]
+            assert finished.id == job.id
+            assert finished.attempt == job.attempt
+            assert finished.review == job.review
+            assert finished.state == JobState.SUCCEEDED
+            assert run.effects[len(effects) :] == ["create", "start"]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("size", SIZES.items())
+@pytest.mark.parametrize("mode", MODES)
+def test_start_recommends_check_outcome_when_dispatch_reply_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], mode: str
+) -> None:
+    run = External()
+    backend, _ = prepared(tmp_path, run)
+    app = mounted_editor(backend, monkeypatch, mode)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            job, uncertain = await lose_start_reply(pilot, backend, run)
+            capture_frame(
+                app,
+                tmp_path,
+                mode,
+                "L11",
+                "Back",
+                "Check outcome…",
+                "View job",
+                "Details",
+                "daemon-a",
+                "5190",
+                job.id,
+                "Do not repeat Start",
+            )
+            roles = json.loads((tmp_path / "L11.json").read_text())["observed"]["roles"]
+            assert any("Check outcome" in label for *_, label in roles["primary"])
+            if mode != "mono":
+                caption = "The container may already exist"
+                cell = caption_cell(app.export_screenshot(), caption, app.screen.region)
+                ink = app.screen.get_style_at(*cell).color
+                assert ink
+                expected = tuple(bytes.fromhex(reference_palette(mode)["warn"][1:]))
+                assert tuple(ink.get_truecolor()) == pytest.approx(expected, abs=1)
+            await pilot.press("j")
+            await settle(pilot)
+            jobs = tmp_path / "jobs"
+            jobs.mkdir()
+            capture_frame(app, jobs, mode, "L11", "Back", "Check outcome…", "Steps", job.id)
+            await pilot.press("escape")
+            await settle(pilot)
+            for key, width, height in (("", 79, 24), ("e", 80, 23)):
+                if key:
+                    await pilot.press(key)
+                    await settle(pilot)
+                    assert app.focused is app.screen.query_one("#reconcile-back")
+                    capture_frame(
+                        app,
+                        tmp_path,
+                        mode,
+                        "X08",
+                        "Back",
+                        "Check outcome",
+                        job.id,
+                        job.review.store,
+                    )
+                screen = app.screen
+                await pilot.resize_terminal(width, height)
+                await pilot.press("e", "tab", "enter")
+                await pilot.click(offset=(19, height - 1))
+                await pilot.resize_terminal(*size)
+                await settle(pilot)
+                assert app.screen is screen
+                assert backend.operations().inspect_job(job.id) == uncertain
+            assert await pilot.click("#reconcile-confirm")
+            await wait_until(pilot, lambda: "Ready" in rendered(app), "reconciled launch")
+            capture_frame(app, tmp_path, mode, "L04", "View job", "View instance", "Ready")
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("lost_start", [False, True])
+def test_start_preserves_submission_when_admission_reply_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost_start: bool
 ) -> None:
     run = External()
     backend, profile = prepared(tmp_path, run)
@@ -459,9 +701,13 @@ def test_start_preserves_submission_when_admission_reply_is_lost(
             await pilot.resize_terminal(80, 24)
             await settle(pilot)
             assert "Check submission" in rendered(app)
+            assert "Check outcome" not in rendered(app)
             await pilot.press("escape")
             await settle(pilot)
-            assert backend.run_worker(receipt.job_id, 1).state == JobState.SUCCEEDED
+            if lost_start:
+                run.lost = "start"
+            admitted = backend.run_worker(receipt.job_id, 1)
+            assert admitted.state == (JobState.UNCERTAIN if lost_start else JobState.SUCCEEDED)
             backend.profiles().edit(profile.id, 1, replace(profile.draft, name="New name"))
             await pilot.press("r")
             await wait_for_profile(pilot, app, profile.id, 2)
@@ -470,6 +716,14 @@ def test_start_preserves_submission_when_admission_reply_is_lost(
             assert receipt.submission_id in rendered(app)
             await pilot.press("k")
             await settle(pilot)
+            if lost_start:
+                assert "Check outcome…" in check_bar(app)
+                assert "Check submission" not in rendered(app)
+                assert receipt.job_id in rendered(app)
+                assert backend.operations().inspect_job(receipt.job_id) == admitted
+                await pilot.press("e")
+                await settle(pilot)
+                assert await pilot.click("#reconcile-confirm")
             await wait_until(pilot, lambda: "Ready" in rendered(app), "original launch")
             await pilot.press("s")
             await settle(pilot)
@@ -548,6 +802,7 @@ def test_start_withholds_ready_when_expected_service_is_unconfirmed(
                 assert "View instance" not in rendered(app)
             else:
                 assert not app.screen.query_one("#review-instance").has_class("-recommended")
+                assert "Check outcome" not in rendered(app)
                 assert "Inference verification Unknown" in " ".join(rendered(app).split())
                 app.save_screenshot(f"{state}.svg", path=str(tmp_path))
             await pilot.press("j")
@@ -555,6 +810,18 @@ def test_start_withholds_ready_when_expected_service_is_unconfirmed(
             assert state in rendered(app)
             assert "Ready" not in rendered(app)
             assert run.effects == effects
+            if state == "Needs a check":
+                assert await pilot.click("#job-reconcile")
+                await settle(pilot)
+                assert await pilot.click("#reconcile-confirm")
+                await settle(pilot)
+                failure = check_bar(app)
+                assert "Failed" in failure
+                assert "Check outcome" not in failure
+                assert "Review failed" in failure
+                assert backend.operations().inspect_job(job.id).state == JobState.FAILED
+                assert run.effects == effects
+                app.save_screenshot("failed.svg", path=str(tmp_path))
 
     asyncio.run(exercise())
 

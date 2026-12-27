@@ -43,6 +43,7 @@ def button_width(item: Action, context: Context | None = None) -> int:
         if item.id in (
             "review.review_start",
             "review.instance",
+            "review.outcome",
             "review.installation",
             "review.job",
         ):
@@ -66,7 +67,8 @@ def arrange(
     visible = [
         item
         for item in actions
-        if item.placement != Placement.OVERFLOW and (not has_more or item.id not in unavailable)
+        if item.placement_for(context) != Placement.OVERFLOW
+        and (not has_more or item.id not in unavailable)
     ]
     cells = sum(button_width(item, context) for item in visible)
     if has_more:
@@ -195,7 +197,7 @@ class ActionBar(Vertical):
             for placement in (*BAR_ORDER, Placement.OVERFLOW)
             for view in (owner, *alternate_owners)
             for item in owned(view)
-            if item.placement == placement
+            if item.bar_slot == placement
         )
         self.layout_result = Layout((), ())
         self.status = Static("", classes="status")
@@ -272,7 +274,7 @@ class ActionBar(Vertical):
                     item
                     for item in self.layout_result.visible
                     if (
-                        item.placement == Placement.PRIMARY
+                        item.placement_for(self.context) == Placement.PRIMARY
                         or (self.context.empty_instances and item.id == "shell.endpoints")
                     )
                     and item.availability(self.context) is True

@@ -86,8 +86,10 @@ def observe_start(job: Job, commands: JobCommands) -> StartProgress:
             "The port stays reserved until the result is known.",
             "The container may already exist",
             (
-                ("Docker did not confirm the result. Do not repeat Start.", ""),
-                ("Check the original job on", plain(facts.get("daemon", "the reviewed host"))),
+                ("Docker did not confirm the Start result. Do not repeat Start.", ""),
+                ("Host", plain(facts.get("daemon", "unknown"))),
+                ("Local port", plain(facts.get("port", "unknown"))),
+                ("Original Job", plain(job.id)),
             ),
         )
     if job.state != JobState.SUCCEEDED:

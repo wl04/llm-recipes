@@ -6,23 +6,179 @@ from threading import Event
 import pytest
 from textual.widgets import Static
 
-from llm_recipes.application.contracts import JobState, Request
+from llm_recipes.application.contracts import Job, JobState, Request, Workspace
+from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.verification import Verifier
+from llm_recipes.bootstrap import Launcher
 from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.infrastructure.processes import Result
 from llm_recipes.tui.components.inventory import Target
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.jobs.launch import observe_start
-from tests.instances.external import External
+from tests.instances.external import External, Process
 from tests.instances.test_lifecycle import prepared, ready
 from tests.instances.test_runtime import approve, preview
 from tests.instances.test_verification import API
 from tests.tui.instances.test_managed import settle
-from tests.tui.navigation import activate_action
+from tests.tui.navigation import activate_action, select_workspace
 from tests.tui.profiles.test_editor import ui
 from tests.tui.profiles.test_editor_frames import capture_frame
 from tests.tui.shell.test_shell import check_bar, rendered
 from tests.tui.waits import wait_until
+
+
+def uncertain_start(tmp_path: Path, run: External) -> tuple[Launcher, Job]:
+    backend, profile = prepared(tmp_path, run)
+    plan = preview(backend, Request("instances.start", profile.id))
+    run.lost = "start"
+    job = backend.run_worker(approve(backend, plan, "start"), 1)
+    assert job.state == JobState.UNCERTAIN
+    return backend, job
+
+
+@pytest.mark.parametrize("stage", ["before", "during"])
+def test_check_outcome_reports_refusal_when_revision_changes_around_confirmation(
+    tmp_path: Path, stage: str
+) -> None:
+    run = External()
+    backend, job = uncertain_start(tmp_path, run)
+    effects = list(run.effects)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter")
+            await settle(pilot)
+            if stage == "during":
+                await pilot.press("e")
+                await settle(pilot)
+            changed = backend.operations().reconcile(job.id, job.revision)
+
+            if stage == "before":
+                await pilot.press("e")
+            else:
+                assert await pilot.click("#reconcile-confirm")
+            await settle(pilot)
+
+            assert app.screen.id == "job"
+            assert "Job changed" in check_bar(app)
+            assert "Check outcome…" not in rendered(app)
+            assert backend.operations().inspect_job(job.id) == changed
+            assert run.effects == effects
+
+    asyncio.run(exercise())
+
+
+def test_check_outcome_retains_claims_when_worker_or_bad_evidence_prevents_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External()
+    backend, job = uncertain_start(tmp_path, run)
+    effects = list(run.effects)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter")
+            await settle(pilot)
+            with backend.store.worker_lock(job.id) as acquired:
+                assert acquired
+                await pilot.press("e")
+                await settle(pilot)
+                assert await pilot.click("#reconcile-confirm")
+                await settle(pilot)
+                assert "Worker still owns" in check_bar(app)
+                assert backend.operations().inspect_job(job.id) == job
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Process, "inspect", lambda _: Result(0, "not-json"))
+                await pilot.press("e")
+                await settle(pilot)
+                assert await pilot.click("#reconcile-confirm")
+                await settle(pilot)
+                assert "Outcome still unknown" in check_bar(app)
+                assert "Check outcome…" in rendered(app)
+                assert backend.operations().inspect_job(job.id).state == JobState.UNCERTAIN
+            with pytest.raises(Problem) as refused:
+                approve(backend, job.review, "another")
+            assert refused.value.reason == Reason.CONFLICT
+            assert run.effects == effects
+
+    asyncio.run(exercise())
+
+
+def test_check_outcome_queues_only_one_command_when_activated_again_during_resize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = External()
+    backend, job = uncertain_start(tmp_path, run)
+    effects = list(run.effects)
+    app = ui(backend)
+    calls: list[tuple[str, int]] = []
+    release = Event()
+    reconcile = Controls.reconcile
+
+    def delayed(self: Controls, job_id: str, revision: int) -> Job:
+        calls.append((job_id, revision))
+        assert release.wait(10)
+        return reconcile(self, job_id, revision)
+
+    monkeypatch.setattr(Controls, "reconcile", delayed)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await select_workspace(pilot, app, Workspace.JOBS)
+            await pilot.press("enter")
+            await settle(pilot)
+            await pilot.press("e", "e")
+            await settle(pilot)
+            try:
+                await pilot.click("#reconcile-confirm", times=2)
+                await wait_until(pilot, lambda: bool(calls), "pending check")
+                await pilot.press("e", "r")
+                await pilot.resize_terminal(60, 20)
+                await pilot.press("e", "enter")
+            finally:
+                release.set()
+            await wait_until(
+                pilot,
+                lambda: backend.operations().inspect_job(job.id).state == JobState.SUCCEEDED,
+                "saved outcome",
+            )
+            await pilot.resize_terminal(120, 30)
+            await wait_until(pilot, lambda: "Ready" in rendered(app), "restored launch")
+            assert calls == [(job.id, job.revision)]
+            assert run.effects == effects
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("change", ["revision", "attempt", "digest", "eligibility"])
+def test_check_outcome_refuses_stale_approval_when_original_job_changes(
+    tmp_path: Path, change: str
+) -> None:
+    run = External()
+    backend, profile = prepared(tmp_path, run)
+    plan = preview(backend, Request("instances.start", profile.id))
+    run.lost = "start"
+    job = backend.run_worker(approve(backend, plan, "start"), 1)
+    target = Target(plan.store, job.id, "")
+    commands = JobCommands(backend.operations())
+    expected = {
+        "revision": replace(job, revision=job.revision - 1),
+        "attempt": replace(job, attempt=job.attempt + 1),
+        "digest": replace(job, review=replace(plan, target="different")),
+        "eligibility": replace(job, actions=()),
+    }[change]
+
+    with pytest.raises(Problem) as refused:
+        commands.execute("reconcile", target, expected, False)
+
+    assert refused.value.reason == Reason.CHANGED
+    assert commands.inspect(target) == job
 
 
 @pytest.mark.parametrize("mode", ["dark", "light", "mono"])
