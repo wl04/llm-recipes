@@ -7,6 +7,7 @@ from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.observations.inspection import Inspection
 from llm_recipes.tui.observations.reads import explain
+from llm_recipes.tui.workspaces.instances.evidence import container_state, inference_verification
 from llm_recipes.tui.workspaces.instances.identity import Launch
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, launched
@@ -21,6 +22,12 @@ class StartProgress:
     rows: tuple[tuple[str, str], ...]
     launch: Launch | None = None
     interactive: bool = False
+
+    @property
+    def instance_actions(self) -> tuple[str, ...]:
+        if not self.launch:
+            return ()
+        return ("instance", "instance_ready") if self.state == "Ready" else ("instance",)
 
     @property
     def target(self) -> str:
@@ -100,20 +107,17 @@ def observe_start(job: Job, commands: JobCommands) -> StartProgress:
     if not _matches_review(job, row):
         return _unconfirmed(job, "Instance settings do not match the Start review.")
     model = plain(facts["served_id"])
+    execution = (("Start job", "Succeeded"), ("Container", container_state(row)))
+    verification = ("Inference verification", inference_verification(row))
     if row.state == "Ready":
         if "connect" not in row.actions:
             return _unconfirmed(job, "Expected model advertisement not confirmed.")
-        inference = dict(row.details).get("inference", "unknown")
         return StartProgress(
             job,
             "Ready",
-            "The service stays running when you leave the launcher.",
-            f"{name} is serving {model}",
-            (
-                (plain(row.summary), ""),
-                ("Model advertised", "Confirmed"),
-                ("Inference", plain(inference)),
-            ),
+            "Recommended: View instance. The service stays running when you leave.",
+            f"Expected model advertised: {model}",
+            ((plain(row.summary), ""), *execution, verification),
             launch,
         )
     if row.state == "Starting":
@@ -123,10 +127,10 @@ def observe_start(job: Job, commands: JobCommands) -> StartProgress:
             "Back does not stop the service.",
             f"Waiting for {model}",
             (
-                ("Container created", "Done"),
-                ("Container running", "Confirmed"),
+                *execution,
                 ("Local API", "Waiting…"),
                 ("Expected model advertised", "Not yet"),
+                verification,
             ),
             launch,
         )
@@ -135,7 +139,7 @@ def observe_start(job: Job, commands: JobCommands) -> StartProgress:
         plain(row.state),
         "Inspect the instance and its logs. Do not repeat Start.",
         f"Expected model not confirmed: {model}",
-        (("Service", plain(row.state)), ("Expected model advertised", "Not confirmed")),
+        (*execution, ("Expected model advertised", "Not confirmed"), verification),
         launch,
     )
 

@@ -16,9 +16,11 @@ from llm_recipes.tui.workspaces.jobs.launch import observe_start
 from tests.instances.external import External
 from tests.instances.test_lifecycle import prepared, ready
 from tests.instances.test_runtime import approve, preview
+from tests.instances.test_verification import API
 from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import ui
+from tests.tui.profiles.test_editor_frames import capture_frame
 from tests.tui.shell.test_shell import check_bar, rendered
 from tests.tui.waits import wait_until
 
@@ -63,19 +65,24 @@ def test_reopen_start_polls_for_expected_model_after_job_succeeds(
             assert "Expected model advertised" in screen
             assert "Not yet" in screen
             assert "View instance" in screen
+            assert not app.screen.query_one("#job-instance").has_class("-recommended")
+            assert "Inference verification Unknown" in " ".join(screen.split())
             advertised.set()
             await wait_until(pilot, lambda: "Ready" in rendered(app), "expected model")
             screen = check_bar(app)
-            assert "Local is serving local-api" in screen
+            assert "Expected model advertised: local-api" in screen
             assert "http://127.0.0.1:5190/v1" in screen
-            assert "Inference unknown" in " ".join(screen.split())
+            assert "Inference verification Unknown" in " ".join(screen.split())
             assert container in str(app.screen.query_one("VerticalScroll Static", Static).content)
             for width, height in [(120, 30), (160, 45), (80, 24)]:
                 await pilot.resize_terminal(width, height)
                 screen = check_bar(app)
-                assert "Model advertised" in screen
-                assert "Confirmed" in screen
+                assert "Recommended: View instance" in screen
+                assert "Expected model advertised: local-api" in screen
                 assert "View instance" in screen
+                frames = tmp_path / f"{width}x{height}"
+                frames.mkdir()
+                capture_frame(app, frames, mode, "L04", "Back", "View instance", "Ready")
                 assert app.focused is app.screen.query_one("#job-back")
             assert run.effects == effects
 
@@ -147,6 +154,8 @@ def test_return_to_job_refuses_replaced_instance_after_viewing_model_mismatch(
             assert "Model mismatch" in mismatch
             assert "Expected model not confirmed: local-api" in mismatch
             assert "Ready" not in mismatch
+            assert not app.screen.query_one("#job-instance").has_class("-recommended")
+            assert "Container Running" in " ".join(mismatch.split())
             if size[0] == 80:
                 await pilot.press("v")
             else:
@@ -170,7 +179,9 @@ def test_return_to_job_refuses_replaced_instance_after_viewing_model_mismatch(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("changed", ["step", "model", "duplicate"])
+@pytest.mark.parametrize(
+    "changed", ["step", "served_id", "daemon", "service", "store", "duplicate"]
+)
 def test_observe_start_withholds_launch_when_journal_identity_is_inconsistent(
     tmp_path: Path, changed: str
 ) -> None:
@@ -181,9 +192,11 @@ def test_observe_start_withholds_launch_when_journal_identity_is_inconsistent(
     if changed == "step":
         review = replace(plan, steps=(replace(plan.steps[0], target="another-profile"),))
         job = replace(job, review=review)
-    elif changed == "model":
+    elif changed == "store":
+        job = replace(job, review=replace(plan, store="another-store"))
+    elif changed in {"served_id", "daemon", "service"}:
         facts = dict(plan.facts)
-        facts["served_id"] = "another-model"
+        facts[changed] = "another-value"
         job = replace(job, review=replace(plan, facts=tuple(facts.items())))
     else:
         (progress,) = job.progress
@@ -195,3 +208,31 @@ def test_observe_start_withholds_launch_when_journal_identity_is_inconsistent(
     assert observed.state == "Unconfirmed"
     assert observed.launch is None
     assert not observed.poll
+
+
+def test_observe_start_preserves_mixed_inference_when_verification_receipts_disagree(
+    tmp_path: Path,
+) -> None:
+    backend, profile = prepared(tmp_path, External())
+    plan = preview(backend, Request("instances.start", profile.id))
+    job = backend.run_worker(approve(backend, plan, "start"), 1)
+    api = API(listing=ready(5190, "/v1/models", b""), model="local-api", content="")
+    backend = replace(backend, verifier=Verifier(api))
+    commands = JobCommands(backend.operations(), launches=(backend, backend.instances()))
+    launch = observe_start(job, commands).launch
+    assert launch is not None
+    _, row = launch.inspect(backend)
+    verify = Request("instances.verify", row.key)
+
+    backend.run_worker(approve(backend, preview(backend, verify), "failed"), 1)
+    failed = observe_start(job, commands)
+    api.content = "ready"
+    backend.run_worker(approve(backend, preview(backend, verify), "passed"), 1)
+    mixed = observe_start(job, commands)
+    api.listing = b'{"data":[]}'
+    historical = observe_start(job, commands)
+
+    assert ("Inference verification", "Failed") in failed.rows
+    assert ("Inference verification", "Mixed") in mixed.rows
+    assert ("Inference verification", "Unknown (previous: Mixed)") in historical.rows
+    assert sum(bool(body) for _, _, body in api.requests) == 2

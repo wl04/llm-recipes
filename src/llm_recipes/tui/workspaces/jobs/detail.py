@@ -268,8 +268,8 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         if self.access and self.access[0] != job:
             self.access = None
         actions = eligible(job, self.offline) if self.identity not in self.commands.pending else ()
-        if self.start_progress and self.start_progress.launch:
-            actions += ("instance",)
+        if self.start_progress:
+            actions += self.start_progress.instance_actions
         if self.commands.performance and report_target(job):
             actions += ("results",)
         status = STATUS[job.state]

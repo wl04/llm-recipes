@@ -277,6 +277,10 @@ class ActionBar(Vertical):
                     )
                     and item.availability(self.context) is True
                     and not (self.context.prefer_prepare and item.id == "shell.start")
+                    and (
+                        item.id not in {"review.instance", "job.instance"}
+                        or "instance_ready" in self.context.actions
+                    )
                     and item.id
                     not in {"review.cleanup", "review.stop", "review.release", "review.rebind"}
                 ),
