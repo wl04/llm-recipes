@@ -1161,9 +1161,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         self.viewport.display = False
         local = self.commands.running_here == (receipt.store, receipt.job_id)
         self.progress_panel.show_start(progress, local=local)
-        actions = ["job", "expand"]
-        if progress.launch:
-            actions.append("instance")
+        actions = ("job", "expand", *progress.instance_actions)
         self.present(
             "",
             progress.hint,

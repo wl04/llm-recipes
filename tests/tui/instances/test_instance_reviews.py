@@ -147,9 +147,9 @@ def test_instance_details_labels_verification_historical_when_served_model_chang
             await settle(pilot)
             await activate(pilot, False, "", "i")
             await wait_until(
-                pilot, lambda: "Inference: passed" in rendered(ui), "verified instance"
+                pilot, lambda: "Inference verification: Passed" in rendered(ui), "verified instance"
             )
-            assert "API model ID: local-api" in rendered(ui)
+            assert "Advertised API model ID: local-api" in rendered(ui)
 
             api.listing = b'{"data":[{"id":"unexpected-model"}]}'
             await activate(pilot, False, "", "r")
@@ -157,8 +157,8 @@ def test_instance_details_labels_verification_historical_when_served_model_chang
 
             mismatch = check_bar(ui)
             assert "Configured model ID: local-api (not advertised)" in mismatch
-            assert "Inference: historical passed; not current" in mismatch
-            assert "Inference: passed" not in mismatch
+            assert "Inference verification: Unknown (previous: Passed)" in mismatch
+            assert "Inference verification: Passed" not in mismatch
             assert "unexpected-model" not in mismatch
 
     asyncio.run(exercise())

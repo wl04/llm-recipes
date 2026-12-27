@@ -17,6 +17,7 @@ from llm_recipes.tui.navigation.controls import ControlsOrigin
 from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action
 from llm_recipes.tui.observations.inspection import Inspection, bindings
+from llm_recipes.tui.workspaces.instances.evidence import container_state, inference_verification
 from llm_recipes.tui.workspaces.instances.identity import Launch, busy, guidance
 
 if TYPE_CHECKING:
@@ -107,16 +108,14 @@ class InstanceDetails(Inspection[tuple[Snapshot, Row]]):
         caption = f"bold {self.app.current_theme.secondary}"
         muted = self.app.get_theme_variable_defaults()["launcher-muted"]
         connection = Text().append("Connection\n\n", caption).append(plain(row.summary))
+        connection.append("  ·  Container: ", muted).append(container_state(row))
         model = plain(facts.get("served_id", "unknown"))
         if ready:
-            connection.append("\nAPI model ID: ", muted).append(model)
+            connection.append("\nAdvertised API model ID: ", muted).append(model)
         else:
             identity = "not advertised" if row.state == "Model mismatch" else "unconfirmed"
             connection.append("\nConfigured model ID: ", muted).append(f"{model} ({identity})")
-        inference = plain(facts.get("inference", "unknown"))
-        if (historical := facts.get("historical_inference")) is not None:
-            inference = f"historical {plain(historical)}; not current"
-        connection.append("\nInference: ", muted).append(inference)
+        connection.append("\nInference verification: ", muted).append(inference_verification(row))
         connection.append("\nProfile: ", muted).append(
             f"{plain(facts.get('profile', '?'))} r{plain(facts.get('profile_revision', '?'))}"
         )

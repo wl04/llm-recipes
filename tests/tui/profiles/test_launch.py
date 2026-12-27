@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -20,6 +21,7 @@ from tests.instances.external import DEVICE, IMAGE, External, Hardware
 from tests.instances.test_lifecycle import prepared, ready
 from tests.instances.test_prepare import selected
 from tests.instances.test_runtime import approve, preview
+from tests.instances.test_verification import API
 from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action, select_workspace
 from tests.tui.profiles.test_editor import ui
@@ -36,7 +38,11 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
 ) -> None:
     run = External()
     backend, profile = prepared(tmp_path, run)
+    api = API(listing=ready(5190, "/v1/models", b""), model="local-api")
+    backend = replace(backend, verifier=Verifier(api))
     app = ui(backend)
+    assert app.commands is not None
+    app.commands.performance = backend.performance()
     expected = preview(backend, Request("instances.start", profile.id))
     effects = list(run.effects)
 
@@ -78,11 +84,13 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
             container = str(dict(instance.details)["container"])
             await wait_until(pilot, lambda: "View instance" in rendered(app), "launch observed")
             progress = app.screen
+            jobs = backend.jobs.recent()
             assert app.focused is progress.query_one("#review-job")
 
             async def inspect_launch(origin: str, *, pointer: bool) -> None:
                 source = app.screen
-                assert "Inference unknown" in " ".join(rendered(app).split())
+                assert "Inference verification Unknown" in " ".join(rendered(app).split())
+                assert source.query_one(f"#{origin}-instance").has_class("-recommended")
                 if pointer:
                     assert await pilot.click(f"#{origin}-instance")
                 else:
@@ -91,7 +99,8 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
                 assert isinstance(app.screen, InstanceDetails)
                 assert app.screen.current
                 assert app.screen.current[1].key == instance.key
-                assert "Inference: unknown" in rendered(app)
+                assert "Inference verification: Unknown" in rendered(app)
+                assert "Verify inference" in rendered(app)
                 assert "127.0.0.1:5190" in rendered(app)
                 if pointer:
                     assert await pilot.click("#instance-logs")
@@ -105,8 +114,31 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
                 await pilot.press("escape")
                 await settle(pilot)
                 assert app.screen is source
+                assert app.focused is not None
+                assert app.focused.display
+                assert not app.focused.disabled
 
             await inspect_launch("review", pointer=size[0] == 80)
+            for width, height in ((79, 24), (80, 23), (60, 20)):
+                await pilot.resize_terminal(width, height)
+                await pilot.press("v", "j")
+                await pilot.click(offset=(19, height - 1))
+                await pilot.resize_terminal(*size)
+                await settle(pilot)
+                assert app.screen is progress
+                check_bar(app)
+            assert await pilot.click("#review-job")
+            await settle(pilot)
+            assert app.screen.id == "job"
+            await pilot.press("escape")
+            await settle(pilot)
+            assert app.screen is progress
+            assert await pilot.click("#review-instance")
+            await settle(pilot)
+            assert isinstance(app.screen, InstanceDetails)
+            await pilot.press("escape")
+            await settle(pilot)
+            assert app.screen is progress
             await pilot.press("j")
             await settle(pilot)
             assert app.screen.id == "job"
@@ -128,6 +160,8 @@ def test_start_rechecks_profile_and_links_exact_instance_from_successful_job(
             assert app.table.target
             assert app.table.target.key == queued.id
             assert run.effects[len(effects) :] == ["create", "start"]
+            assert not any(body for _, _, body in api.requests)
+            assert backend.jobs.recent() == jobs
 
     asyncio.run(exercise())
 
@@ -234,6 +268,8 @@ def test_start_frames_show_observed_readiness_after_delayed_api(
     backend, profile = prepared(tmp_path, External())
     backend = replace(backend, verifier=Verifier(listing))
     app = mounted_editor(backend, monkeypatch, mode)
+    assert app.commands is not None
+    app.commands.performance = backend.performance()
 
     async def exercise() -> None:
         nonlocal available
@@ -261,9 +297,45 @@ def test_start_frames_show_observed_readiness_after_delayed_api(
             await wait_until(pilot, lambda: "Starting" in rendered(app), "API pending")
             capture_frame(app, tmp_path, mode, "L03", "View job", "Starting", "local-api")
             assert "Ready" not in rendered(app)
+            assert not app.screen.query_one("#review-instance").has_class("-recommended")
+            assert "Recommended: View instance" not in rendered(app)
             available = True
             await wait_until(pilot, lambda: "Ready" in rendered(app), "API advertised")
-            capture_frame(app, tmp_path, mode, "L04", "View job", "Ready", "View instance")
+            capture_frame(
+                app,
+                tmp_path,
+                mode,
+                "L04",
+                "View job",
+                "Ready",
+                "Recommended: View instance",
+                "Expected model advertised",
+                "Start job Succeeded",
+                "Container Running",
+                "Inference verification Unknown",
+            )
+            roles = json.loads((tmp_path / "L04.json").read_text())["observed"]["roles"]
+            assert any("View instance" in label for *_, label in roles["primary"])
+            assert app.focused is app.screen.query_one("#review-job")
+            await pilot.press("shift+tab")
+            instance = app.screen.query_one("#review-instance")
+            assert app.focused is instance
+            await pilot.press("r")
+            await settle(pilot)
+            assert app.focused is instance
+            await pilot.press("v")
+            await settle(pilot)
+            capture_frame(
+                app,
+                tmp_path,
+                mode,
+                "L05",
+                "Logs",
+                "Inference verification: Unknown",
+                "Verify inference",
+                "Container: Running",
+                "Daemon: daemon-a",
+            )
 
     asyncio.run(exercise())
 
@@ -475,6 +547,8 @@ def test_start_withholds_ready_when_expected_service_is_unconfirmed(
                 capture_frame(app, tmp_path, "dark", "L11", "Back", state, "View job")
                 assert "View instance" not in rendered(app)
             else:
+                assert not app.screen.query_one("#review-instance").has_class("-recommended")
+                assert "Inference verification Unknown" in " ".join(rendered(app).split())
                 app.save_screenshot(f"{state}.svg", path=str(tmp_path))
             await pilot.press("j")
             await settle(pilot)
