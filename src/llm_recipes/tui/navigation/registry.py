@@ -110,8 +110,23 @@ class Action:
     def caption(self) -> str:
         return self.caption_for()
 
+    @property
+    def bar_slot(self) -> Placement:
+        """Reserve the direct button's reading order even when it lives in More."""
+        return Placement.PRIMARY if self.id == "job.reconcile" else self.placement
+
+    def placement_for(self, context: Context | None) -> Placement:
+        if context and "outcome" in context.actions:
+            return self.bar_slot
+        return self.placement
+
     def label_for(self, context: Context | None = None) -> str:
         if context:
+            if "outcome" in context.actions:
+                if self.id == "job.reconcile":
+                    return "Check outcome…"
+                if self.id == "reconcile.confirm":
+                    return "Check outcome"
             if self.id in context.inline_actions and (choice := FIRST_USE_CHOICES.get(self.id)):
                 return choice[0]
             if self.id == "shell.details" and context.inline_actions:
@@ -849,6 +864,16 @@ ACTIONS = (
         destination="details",
         returns="origin",
     ),
+    Action(
+        "review.outcome",
+        "review",
+        "Check outcome…",
+        "e",
+        Placement.PRIMARY,
+        "eligible job",
+        destination="reconcile",
+        returns="origin",
+    ),
     _open("job", "View job", "j", Placement.PRIMARY, "review"),
     _open("cancel", "Cancel job…", "c", Placement.OVERFLOW, "review"),
     *(_open("more", "More", "ctrl+o", Placement.MORE, owner) for owner in INSPECTIONS),
@@ -1001,6 +1026,7 @@ def _destination(item: Action) -> Action:
         "endpoints.reconcile",
         "review.review_start",
         "review.instance",
+        "review.outcome",
         "review.installation",
     ):
         return lookup(item.id)

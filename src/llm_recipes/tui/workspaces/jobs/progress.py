@@ -66,6 +66,7 @@ class BuildProgress(Vertical):
     def show_start(self, progress: StartProgress, *, local: bool) -> None:
         job = progress.job
         self.set_class(True, "-start")
+        self.set_class(job.state == JobState.UNCERTAIN, "-uncertain")
         self.set_class(progress.state == "Starting", "-starting")
         self.set_class(progress.state == "Ready", "-success")
         self.set_class(progress.state not in {"Ready", "Queued", "Running", "Starting"}, "-warning")

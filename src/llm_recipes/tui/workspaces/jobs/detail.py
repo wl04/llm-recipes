@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
+from typing import TYPE_CHECKING
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -33,6 +34,9 @@ from llm_recipes.tui.workspaces.jobs.presentation import (
     report_target,
 )
 from llm_recipes.tui.workspaces.jobs.progress import BuildProgress
+
+if TYPE_CHECKING:
+    from llm_recipes.tui.reviews.view import ReviewScreen
 
 _DECISION_CHANGED = "Job changed before confirmation. Check its current state."
 _CANCELLATION_FINISHED = "Already finished. No cancellation requested."
@@ -79,6 +83,21 @@ def job_decision(item: Action, expected: Job, *, local: bool, label: str = "") -
             effects += "\nCancellation leaves unstarted build steps unstarted."
     if cancel and local:
         effects += "\nA running Docker command may continue until it returns or times out."
+    outcome = (
+        item.destination == "reconcile"
+        and expected.review.operation == "instances.start"
+        and expected.state == JobState.UNCERTAIN
+    )
+    if outcome:
+        facts = dict(expected.review.facts)
+        name = facts.get("profile_name", expected.review.target)
+        label = plain(f"{name}  ·  r{facts.get('profile_revision', '?')}")
+        question = "Check the Start outcome?"
+        effects = (
+            "Inspect the recorded creation and save confirmed effects. "
+            "This does not create or start another container.\n\n"
+            + plain(f"Host: {facts.get('daemon', '?')} / Local port: {facts.get('port', '?')}")
+        )
     target = plain(f"{expected.review.operation}: {expected.review.target}")
     return Decision(
         item.destination,
@@ -95,7 +114,84 @@ def job_decision(item: Action, expected: Job, *, local: bool, label: str = "") -
             )
         ),
         hint="Back leaves the Job unchanged.",
+        actions=("outcome",) if outcome else (),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class StartNotice:
+    message: str = ""
+    job: Job | None = None
+
+    def for_job(self, observed: Job | Receipt | Problem) -> str:
+        return self.message if self.job is None or self.job == observed else ""
+
+
+def review_start_outcome(screen: JobDetail | ReviewScreen, item: Action, expected: Job) -> None:
+    """Bind both Start recovery entry points to the same decision and pending command."""
+    commands, receipt = screen.commands, screen.receipt
+    target = Target(expected.review.store, expected.id, "")
+    identity = target.store, target.key
+
+    def current() -> bool:
+        job = screen.job if isinstance(screen, JobDetail) else screen.progress
+        return (
+            screen.active and not screen.pending and screen.receipt == receipt and job == expected
+        )
+
+    def inspect() -> Job | Receipt:
+        return commands.receipt_job(receipt) if receipt else commands.inspect(target)
+
+    def decide(latest: Job | Receipt | Problem) -> None:
+        if not current() or item.availability(screen.context) is not True:
+            return
+        if latest != expected or not commands.can_check_outcome(expected, screen.offline):
+            screen.start_notice = StartNotice(
+                explain(latest) if isinstance(latest, Problem) else _DECISION_CHANGED,
+                latest if isinstance(latest, Job) else expected,
+            )
+            screen.reload(manual=True)
+            return
+        screen.app.push_screen(job_decision(item, expected, local=False), confirm)
+
+    def confirm(result: Result | None) -> None:
+        if not current():
+            return
+        if not result or result.action.id != "reconcile.confirm":
+            screen.reload(manual=True)
+            return
+        if not commands.can_check_outcome(expected, screen.offline):
+            screen.start_notice = StartNotice("Job already in progress. Check its state.", expected)
+            screen.reload(manual=True)
+            return
+        screen.reads.stop()
+        screen.pending = True
+        commands.pending.add(identity)
+        screen.start_notice = StartNotice()
+        screen.present("Checking the original Start…", "Outcome check in progress…")
+        screen.app.run_worker(execute(), group="job-commands")
+
+    async def execute() -> None:
+        try:
+            result = await asyncio.to_thread(
+                commands.execute, "reconcile", target, expected, screen.offline
+            )
+            if result.state == JobState.UNCERTAIN:
+                screen.start_notice = StartNotice(
+                    "Outcome still unknown. The port stays reserved.", result
+                )
+        except Problem as error:
+            screen.start_notice = StartNotice(
+                explain(error), None if error.reason == Reason.CHANGED else expected
+            )
+        finally:
+            screen.pending = False
+            commands.pending.discard(identity)
+        if screen.is_mounted and current():
+            screen.reload(manual=True)
+
+    if current() and commands.can_check_outcome(expected, screen.offline):
+        screen.reads.start(inspect, decide, manual=True)
 
 
 class JobDetail(Inspection[Job | Receipt | StartProgress]):
@@ -122,6 +218,7 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         self.receipt = receipt
         self.job: Job | None = None
         self.start_progress: StartProgress | None = None
+        self.start_notice = StartNotice()
         self.expanded = False
         self.outcome: tuple[Job, str | Problem | _DecisionChange] | None = None
         self.access: tuple[Job, Problem | None] | None = None
@@ -268,6 +365,8 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         if self.access and self.access[0] != job:
             self.access = None
         actions = eligible(job, self.offline) if self.identity not in self.commands.pending else ()
+        if self.commands.can_check_outcome(job, self.offline):
+            actions += ("outcome",)
         if self.start_progress:
             actions += self.start_progress.instance_actions
         if self.commands.performance and report_target(job):
@@ -315,6 +414,8 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
             failure = last
         outcome = last if isinstance(last, str) else explain(failure) if failure else ""
         body_note = _DECISION_CHANGED if isinstance(last, _DecisionChange) else outcome
+        if notice := self.start_notice.for_job(job):
+            body_note = "\n".join(filter(None, (notice, body_note)))
         if (
             isinstance(last, _DecisionChange)
             and last.cancellation
@@ -410,6 +511,9 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         if not self.active or not item.availability(self.context):
             return
         job = self.job
+        if item.id == "job.reconcile" and job and "outcome" in self.context.actions:
+            review_start_outcome(self, item, job)
+            return
         if item.id == "job.results" and job and self.commands.performance:
             from llm_recipes.tui.workspaces.results import Results
 
@@ -424,6 +528,7 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         if item.context != "eligible job" or job is None:
             if item.command == "refresh":
                 self.outcome = None
+                self.start_notice = StartNotice()
                 self.access = None
                 if job is not None and self.session_problem(job):
                     self.commands.session_failure = None

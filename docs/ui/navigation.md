@@ -140,6 +140,7 @@ flowchart LR
     v_review -->|"View instance"| v_instance
     v_review -->|"View job"| v_job
     v_review -->|"More"| v_more
+    v_review -->|"Check outcome…"| v_reconcile
     v_review -->|"Review start"| v_review
     v_models -->|"Download…"| v_discover
     v_shell -->|"Benchmark…"| v_benchmark
@@ -567,7 +568,9 @@ flowchart LR
 | receipt_models | receipt_models.inspect | artifacts |
 | receipt_models | resize | guard |
 | reconcile | reconcile.back | job |
+| reconcile | reconcile.back | review |
 | reconcile | reconcile.confirm | job |
+| reconcile | reconcile.confirm | review |
 | reconcile | resize | guard |
 | remove | remove.back | profiles |
 | remove | remove.help | help |
@@ -603,6 +606,7 @@ flowchart LR
 | review | review.instance | instance |
 | review | review.job | job |
 | review | review.more | more |
+| review | review.outcome | reconcile |
 | review | review.review_start | review |
 | runtimes | resize | guard |
 | runtimes | shell.build | picker |

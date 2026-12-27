@@ -58,8 +58,10 @@ from llm_recipes.tui.reviews.submission import (
 )
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
 from llm_recipes.tui.workspaces.jobs.detail import (
+    StartNotice,
     job_decision,
     open_receipted_job,
+    review_start_outcome,
     unrecorded_cancellation,
 )
 from llm_recipes.tui.workspaces.jobs.launch import StartProgress, observe_start, open_instance
@@ -239,6 +241,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         self.review_start = review_start
         self.start_preview: StartPreview | None = None
         self.start_progress: StartProgress | None = None
+        self.start_notice = StartNotice()
         self.ready_focused = False
         self.installation = installation
         self.subject = subject
@@ -754,6 +757,11 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         if item.command == "back" and self.details_return is not None:
             self.toggle_decision_details()
             return
+        if item.command == "refresh":
+            self.start_notice = StartNotice()
+        if item.id == "review.outcome" and self.progress:
+            review_start_outcome(self, item, self.progress)
+            return
         if item.destination == "cancel":
             self.review_cancellation(item)
             return
@@ -1162,6 +1170,8 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         local = self.commands.running_here == (receipt.store, receipt.job_id)
         self.progress_panel.show_start(progress, local=local)
         actions = ("job", "expand", *progress.instance_actions)
+        if self.commands.can_check_outcome(job, self.offline):
+            actions += ("outcome",)
         self.present(
             "",
             progress.hint,
@@ -1202,6 +1212,8 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         if self.cancel_notice and self.cancel_notice[0] != result:
             self.cancel_notice = None
         notice = self.cancel_notice[1] + "\n" if self.cancel_notice else ""
+        if outcome := self.start_notice.for_job(result):
+            notice += outcome + "\n"
         self.progress_panel.notice.update(Text(notice.rstrip()))
         self.progress_panel.notice.display = bool(notice)
         self.progress_panel.display = False

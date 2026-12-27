@@ -220,6 +220,7 @@
 | review.instance | View instance | review | review state | v | primary | instance | origin | Back |
 | review.job | View job | review | review state | j | primary | job | origin | Back |
 | review.more | More | review | dialog | ctrl+o | more | more | origin | Back |
+| review.outcome | Check outcome… | review | eligible job | e | primary | reconcile | origin | Back |
 | review.pi | Configure Pi | review | review state | — | primary | pi | stay | Check submission |
 | review.prepare | Approve preparation | review | review state | — | primary | prepare | stay | Check submission |
 | review.rebind | Rebind endpoint | review | review state | — | primary | rebind | stay | Check submission |

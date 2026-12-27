@@ -122,6 +122,16 @@ class JobCommands:
             raise Problem(Reason.CHANGED, "Job no longer matches the submission receipt")
         return job
 
+    def can_check_outcome(self, job: Job, offline: bool) -> bool:
+        identity = job.review.store, job.id
+        return (
+            job.review.operation == "instances.start"
+            and job.state == JobState.UNCERTAIN
+            and identity not in self.pending
+            and identity != self.running_here
+            and "reconcile" in eligible(job, offline)
+        )
+
     def inspect(self, target: Target) -> Job:
         return checked(self.operations.inspect_job(target.key), target)
 
@@ -137,6 +147,13 @@ class JobCommands:
 
     def execute(self, action: str, target: Target, expected: Job, offline: bool) -> Job:
         latest = self.inspect(target)
+        if (
+            action == "reconcile"
+            and expected.review.operation == "instances.start"
+            and expected.state == JobState.UNCERTAIN
+            and latest != expected
+        ):
+            raise Problem(Reason.CHANGED, "Start Job changed. No outcome check was requested.")
         if latest.revision != expected.revision:
             return latest
         if latest.review.digest != expected.review.digest or action not in eligible(
