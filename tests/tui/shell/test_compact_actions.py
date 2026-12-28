@@ -31,6 +31,8 @@ async def check_compact_help(app: LauncherApp, pilot: Pilot[None], owner: str) -
     assert app.screen.id == "more"
     choices = rendered(app)
     assert "Help" in choices
+    if owner == "review":
+        assert "View installation" in choices
     menu = app.screen.query_one(OptionList)
     index = menu.get_option_index(f"{owner}.help")
     assert await pilot.click(menu, offset=(2, index - int(menu.scroll_y)))
@@ -75,17 +77,17 @@ def test_build_keeps_commands_and_offers_help_in_more_when_completed_at_minimum_
 ) -> None:
     async def exercise() -> None:
         async with running_build(tmp_path, (80, 24)) as (app, pilot, finish, task):
-            back = app.screen.query_one("#review-back")
-            assert app.focused is back
+            assert app.focused is app.screen.query_one("#build-content")
 
             finish.set()
             await task
-            await wait_until(pilot, lambda: "Succeeded" in rendered(app), "build receipt")
+            await wait_until(pilot, lambda: "Enter Done" in rendered(app), "build receipt")
 
             screen = check_bar(app)
-            assert app.focused is back
+            assert app.focused is app.screen.query_one("#review-done")
+            assert "Succeeded" in screen
             assert "Esc Back" in screen
-            assert "i View installation" in screen
+            assert "Enter Done" in screen
             assert "j View job" in screen
             assert "s Details" in screen
             assert "Ctrl+O More" in screen
