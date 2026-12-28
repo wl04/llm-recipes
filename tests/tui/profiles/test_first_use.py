@@ -788,11 +788,14 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             await wait_until(pilot, lambda: "View job" in rendered(app), "View job action")
             assert "View job" in check_bar(app)
             await activate(pilot, pointer, "#review-job", "j")
-            assert app.screen.id == "job"
+            await wait_until(
+                pilot,
+                lambda: app.screen.id == "job" and "View instance" in rendered(app),
+                "start job with instance action",
+            )
             detail = str(app.screen.query_one("VerticalScroll Static", Static).content)
             assert job.id in detail
             assert container in detail
-            assert "View instance" in rendered(app)
             await activate(pilot, pointer, "#job-instance", "v")
             assert app.screen.id == "instance"
             assert "127.0.0.1:5190" in rendered(app)
