@@ -371,15 +371,15 @@ async def register_runtime(
 
 
 def check_resource_menu(app: LauncherApp) -> None:
-    screen = check_bar(app)
+    screen, _, footer = check_bar(app).rstrip().rpartition("\n")
+    assert "Enter Create a profile" in footer
     assert "Get started" in screen
     assert "Empty library" not in screen
     assert screen.count("No saved profiles") == 1
     assert "Next step" in screen
     assert "Choose a model and runtime to create your first profile." in screen
     for label in ("Build a runtime", "Import a model", "Create a profile", "Import a profile"):
-        assert screen.count(label) == (2 if label == "Create a profile" else 1)
-    assert "Enter Create a profile" in screen.splitlines()[-1]
+        assert screen.count(label) == 1
     assert app.focused is app.first_use
     assert app.first_use.highlighted_option is not None
     assert app.first_use.highlighted_option.id == "shell.new"
