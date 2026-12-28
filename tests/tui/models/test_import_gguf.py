@@ -140,9 +140,8 @@ def test_import_preview_preserves_arrow_selection_through_help_and_resize(
             await pilot.press("end")
 
             await wait_for_text(pilot, "Hard link model")
-            assert "Transfer: Hard link" in rendered(ui)
-            action = "hard_link" if pointer else "approve_hard_link"
-            focused = ui.screen.query_one(f"#import_gguf-{action}")
+            assert "Enter Hard link model" in rendered(ui)
+            focused = ui.screen.query_one("#import_gguf-hard_link")
             assert ui.focused is focused
             svg = ui.export_screenshot()
             cell = caption_cell(svg, "Hard link", focused.content_region)
@@ -164,11 +163,15 @@ def test_import_preview_preserves_arrow_selection_through_help_and_resize(
                     assert ui.screen.id == "guard"
                     await pilot.resize_terminal(*size)
                 await wait_for_text(pilot, "Hard link model")
-                assert "Transfer: Hard link" in rendered(ui)
+                assert "Enter Hard link model" in rendered(ui)
                 assert ui.screen.focused is ui.screen.query_one("#import_gguf-hard_link")
             assert "Copy model" not in rendered(ui)
             assert source.is_file()
             assert not backend.jobs.recent()
+            await pilot.press("enter")
+            await wait_for_text(pilot, "Queued")
+            (job,) = backend.jobs.recent()
+            assert dict(job.review.facts)["mode"] == "hard-link"
 
     asyncio.run(exercise())
 
@@ -339,7 +342,7 @@ def test_import_model_displays_snapshot_modes_without_admitting_a_job(tmp_path: 
             assert screen.query_one("#import_gguf-hard_link", ActionButton).disabled
             text = rendered(ui).replace("\n", "")
             assert "Pinned snapshot imports require Copy or Symlink" in text
-            assert "Transfer: Copy" in text
+            assert "▸ Copy" in text
             await pilot.press("ctrl+s")
             assert not backend.jobs.recent()
             assert "Pinned cache blob:" not in rendered(ui)
@@ -418,14 +421,14 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
                 )
                 if mode != "copy":
                     await pilot.press({"move": "up", "symlink": "down", "hard-link": "end"}[mode])
-            await wait_for_text(pilot, f"Transfer: {button}")
+            await wait_for_text(pilot, f"{button} model")
             effect = {
-                "move": "Move removes",
+                "move": "Relocate the original files",
                 "copy": "Keeps the originals",
-                "symlink": "keep the original targets available",
-                "hard-link": "file contents are shared",
+                "symlink": "Keep the original targets available",
+                "hard-link": "File contents are shared",
             }[mode]
-            preview_region = screen.query_one(".method-preview").region
+            preview_region = screen.query_one(f"#import_gguf-{method}").region
             painted = visible_evidence(ui.export_screenshot(), preview_region)
             assert "".join(effect.split()) in "".join(painted.split())
             text = check_bar(ui)
@@ -439,9 +442,11 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
             else:
                 if mode == "move":
                     assert ui.focused is screen.query_one("#import_gguf-move")
-                    await pilot.press("right")
+                    await pilot.press("enter")
+                    await wait_for_text(pilot, "Enter Move model")
                     assert not backend.jobs.recent()
-                assert ui.focused is screen.query_one(f"#import_gguf-approve_{method}")
+                    assert ui.focused is screen.query_one("#import_gguf-approve_move")
+                assert f"Enter {button} model" in check_bar(ui)
                 await pilot.press("enter")
             await wait_for_text(pilot, "Queued")
             assert ui.screen is screen
@@ -487,9 +492,11 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
                 finished = await asyncio.to_thread(operations.run, job.id, job.revision)
             assert finished.state == JobState.SUCCEEDED
             await wait_for_text(pilot, "Imported Tiny Import Model")
+            await wait_for_text(pilot, "Done" if pointer else "Enter Done")
+            assert "Destination: Models" in rendered(ui)
             assert ui.screen is screen
             assert job.id not in rendered(ui)
-            assert not screen.query_one(".import-inputs").display
+            assert not screen.query_one(".import-inputs").visible
             assert len(backend.jobs.recent()) == 1
             assert path.exists() is (mode != "move")
             transfer = next(step for step in job.review.steps if step.kind == TRANSFER)
@@ -516,7 +523,12 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
                 await pilot.press("escape")
                 assert ui.screen is screen
                 assert field.value == shlex.quote(str(path))
-            await pilot.press("escape")
+            if mode == "copy":
+                await pilot.press("escape")
+            elif pointer:
+                await use_action(pilot, "done")
+            else:
+                await pilot.press("enter")
             await wait_for_text(pilot, "Tiny Import Model")
             assert ui.table.selected
             assert ui.table.selected.key == item.id
@@ -569,9 +581,9 @@ def test_import_preserves_structured_paths_and_edited_name_when_mode_changes(
             await wait_for_text(pilot, "My model [é]")
             await wait_for_text(pilot, "Move model")
             assert await pilot.click("#import_gguf-copy")
-            await wait_for_text(pilot, "Transfer: Copy")
+            await wait_for_text(pilot, "▸ Copy")
             await pilot.press("ctrl+p", "escape")
-            await wait_for_text(pilot, "Transfer: Copy")
+            await wait_for_text(pilot, "▸ Copy")
             assert name.value == "My model [é]"
             assert not backend.jobs.recent()
             assert first.exists()
@@ -1238,7 +1250,7 @@ def test_first_use_import_recovers_the_exact_model_after_a_lost_reply(
             assert finished.state == JobState.SUCCEEDED
             await wait_for_text(pilot, "View model")
             assert ui.screen is screen
-            assert not screen.query_one(".import-inputs").display
+            assert not screen.query_one(".import-inputs").visible
             assert "complete model variants" not in rendered(ui)
             assert "Use this model" not in rendered(ui)
             for original, step in zip(chosen, transfers, strict=True):
@@ -1377,7 +1389,7 @@ def test_recovery_preserves_the_open_import_draft_after_another_client_abandons(
                 assert await pilot.click("#import_gguf-check")
                 await wait_for_text(pilot, "Move model")
                 assert await pilot.click("#import_gguf-copy")
-                await wait_for_text(pilot, "Transfer: Copy")
+                await wait_for_text(pilot, "▸ Copy")
                 assert "Copy model" not in rendered(ui)
 
             backend.job_recovery().abandon_absent(attempt)
@@ -1720,7 +1732,8 @@ def test_import_keeps_move_unapproved_when_home_selects_it(
             assert source.is_file()
             await pilot.press("enter")
             assert ui.screen is screen
-            assert ui.focused is screen.query_one("#import_gguf-move", ActionButton)
+            assert ui.focused is screen.query_one("#import_gguf-approve_move", ActionButton)
+            assert "Enter Move model" in rendered(ui)
             assert not backend.jobs.recent()
             assert source.is_file()
 
@@ -1859,7 +1872,8 @@ def test_import_returns_the_registered_variant_to_the_unsaved_originating_profil
             assert not editor.selected
             assert "Imported Shared display name" in check_bar(ui)
             if lost_reply:
-                await pilot.press("u")
+                await wait_for_text(pilot, "Enter Use this model")
+                await pilot.press("enter")
             else:
                 await use_action(pilot, "use_model")
             await wait_until(pilot, lambda: ui.screen is editor, "return to profile draft")
@@ -1975,7 +1989,10 @@ def test_import_does_not_offer_profile_handoff_for_another_drafts_recovered_subm
             await wait_for_text(pilot, "Submission unanswered")
             await use_action(pilot, "check")
             importer = ui.screen
-            importer.query_one("#import-gguf-paths", Input).value = str(path)
+            field = importer.query_one("#import-gguf-paths", Input)
+            await wait_until(pilot, lambda: field.has_focus and field.visible, "editable path")
+            await pilot.press(*str(path))
+            assert field.value == str(path)
             await wait_for_text(pilot, "Copy model")
 
             receipt = recovery.send(attempt, review, operations.approve, repeat=True)
@@ -2025,7 +2042,7 @@ def test_import_resets_move_to_copy_when_the_same_variant_is_reselected(tmp_path
             await wait_for_text(pilot, "Copy model")
 
             assert "Move model" not in rendered(ui)
-            assert "Transfer: Copy" in rendered(ui)
+            assert "▸ Copy" in rendered(ui)
             assert not backend.jobs.recent()
 
     asyncio.run(exercise())

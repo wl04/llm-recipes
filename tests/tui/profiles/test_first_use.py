@@ -309,7 +309,7 @@ async def register_model(
         assert await click_action(pilot, "#import_gguf-symlink")
     else:
         await pilot.press("down")
-    await wait_until(pilot, lambda: "Transfer: Symlink" in rendered(app), "symlink preview")
+    await wait_until(pilot, lambda: "Enter Symlink model" in rendered(app), "symlink preview")
     assert not backend.jobs.recent()
     await activate(pilot, pointer, "#import_gguf-approve_symlink", "enter")
     await wait_until(pilot, lambda: "Queued" in rendered(app), "queued import")
@@ -378,7 +378,8 @@ def check_resource_menu(app: LauncherApp) -> None:
     assert "Next step" in screen
     assert "Choose a model and runtime to create your first profile." in screen
     for label in ("Build a runtime", "Import a model", "Create a profile", "Import a profile"):
-        assert screen.count(label) == 1
+        assert screen.count(label) == (2 if label == "Create a profile" else 1)
+    assert "Enter Create a profile" in screen.splitlines()[-1]
     assert app.focused is app.first_use
     assert app.first_use.highlighted_option is not None
     assert app.first_use.highlighted_option.id == "shell.new"

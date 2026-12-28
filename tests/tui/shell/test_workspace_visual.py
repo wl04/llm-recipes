@@ -183,7 +183,7 @@ def test_first_use_names_the_runtime_task_in_the_fixed_menu(
             assert (device.x, device.width) == (choices.x, choices.width)
             assert device.bottom < app.bar.region.y
             caption_cell(svg, "This device", device)
-            assert "Enter Choose" in check_bar(app, snapshot=svg)
+            assert "Enter Build a runtime" in check_bar(app, snapshot=svg)
 
             assert await pilot.click(app.first_use, offset=(3, 0))
             await wait_until(pilot, lambda: "Review build" in rendered(app), "release picker")
@@ -352,7 +352,7 @@ def test_runtime_families_show_inventory_hierarchy_after_the_tab_is_clicked(
             await click_runtimes_tab(pilot, app)
             tab = app.tabs.get_tab(Workspace.RUNTIMES)
             svg = app.export_screenshot()
-            for action in ("Details", "Versions", "More"):
+            for action in ("View runtime", "Versions", "More"):
                 caption_cell(svg, action, app.bar.region)
             if size[0] >= 120:
                 caption_cell(svg, "Filter", app.bar.region)

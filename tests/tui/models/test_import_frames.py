@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import shlex
 from hashlib import sha256
 from pathlib import Path
@@ -24,7 +25,12 @@ from scripts.ui_preview.review import DESIGN, TEMPLATES
 from tests.models.fixtures import split_gguf
 from tests.tui.models.test_import_gguf import setup_import, use_action, wait_for_text
 from tests.tui.navigation import focus_control, select_workspace
-from tests.tui.reviews.test_proposal_c import caption_cell, painted_runs, reference_palette
+from tests.tui.reviews.test_proposal_c import (
+    caption_cell,
+    painted_runs,
+    reference_palette,
+    visible_evidence,
+)
 from tests.tui.reviews.visual import compare, measure
 from tests.tui.reviews.visual_report import MODES, REVISION, image
 from tests.tui.shell.test_shell import check_bar, screen_text
@@ -34,6 +40,19 @@ FRAME_IDS = ("I05", "I05M", "I07", "I09")
 REFERENCE_SHA256 = "5569dd2331df025304cd57f3a65fcd18fb43e5c0bfa1ac9c1bf956adf70c32f5"
 MODEL_NAME = "Atlas Desk Q6"
 COPY_CHUNK_BYTES = 64
+WIDE = (216, 56)
+AUDIT_SIZES = (*SIZES.items(), WIDE)
+SUMMARY = (
+    "Import a model",
+    f"Model: {MODEL_NAME}",
+    "GGUF · 2 shards · Size: 400 B · Destination: Models",
+)
+METHOD_EFFECTS = {
+    "Move": "Relocate the original files",
+    "Copy": "Keeps the originals",
+    "Symlink": "Keep the original targets available",
+    "Hard link": "File contents are shared",
+}
 
 
 @pytest.fixture(scope="module")
@@ -95,38 +114,85 @@ def sample_palette(
     return samples, reverse_focus
 
 
+def check_method_rows(importer: ImportModel, svg: str, selected: str) -> None:
+    label_columns = set()
+    effect_columns = set()
+    assert [button.item.label for button in importer.method_buttons] == list(METHOD_EFFECTS)
+    for button in importer.method_buttons:
+        region = button.content_region
+        label = button.item.label
+        x, y = caption_cell(svg, label, region)
+        effect_x, effect_y = caption_cell(svg, METHOD_EFFECTS[label], region)
+        assert effect_y == y
+        assert effect_x > x + len(label)
+        assert visible_evidence(svg, region).count("▸") == int(label == selected)
+        label_columns.add(x)
+        effect_columns.add(effect_x)
+    assert len(label_columns) == len(effect_columns) == 1
+
+
+def check_import_surface(
+    importer: ImportModel, svg: str, palette: dict[str, str]
+) -> tuple[tuple[int, int], ...]:
+    heading, model, summary = (
+        caption_cell(svg, label, importer.region)
+        for label in ("Import a model", "Model:", "GGUF · 2 shards")
+    )
+    assert heading[1] < model[1] < summary[1]
+    assert model[0] == summary[0]
+    assert abs(heading[0] - model[0]) <= 1
+    if not importer.app.no_color:
+        # Highlighted rows can cover the entire panel. Only canvas paint splits the surface.
+        panel = importer.viewport.region
+        for y in range(model[1], panel.bottom):
+            for x in range(panel.x, panel.right):
+                fill = importer.get_style_at(x, y).bgcolor
+                assert fill is not None
+                assert fill.get_truecolor().hex != palette["bg"], (x, y)
+    return heading, model, summary
+
+
 def capture_frame(
     output: Path,
     importer: ImportModel,
-    proposal: Run,
+    proposal: Run | None,
     css: str,
     mode: str,
     focused_action: str,
     facts: tuple[str, ...],
     forbidden: tuple[str, ...],
-) -> None:
+) -> tuple[tuple[int, int], ...]:
     """Save the raw comparison before enforcing the launcher's interaction contract."""
     app = importer.app
     svg = app.export_screenshot()
     output.with_suffix(".svg").write_text(svg, encoding="utf-8")
-    output.with_suffix(".proposal.txt").write_text(proposal.plain + "\n", encoding="utf-8")
-    output.with_suffix(".html").write_text(
-        '<!doctype html><html lang="en"><meta charset="utf-8">'
-        f"<title>{output.name} · Import comparison</title><style>{css}"
-        "main {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1em}"
-        "section {container-type:inline-size} pre {line-height:1.204; padding:0; border-radius:0}"
-        "img {width:100%; height:auto}</style>"
-        f"<main><section><h2>Proposal C · {REVISION[:8]}</h2>"
-        f'<pre class="{mode}" style="font-size:{100 / (app.size.width * 0.6021)}cqw">'
-        f"{proposal.html}</pre></section>"
-        f'<section><h2>Mounted Textual</h2><img alt="{output.name} mounted frame" '
-        f'src="data:image/svg+xml;base64,{image(svg)}"></section></main>',
-        encoding="utf-8",
-    )
-    expected = contract(proposal)
     palette = reference_palette("light" if mode == "light" else "dark")
     mono = mode == "mono"
     observed = measure(app.screen, painted_runs(svg), palette, mono=mono)
+    comparison = {}
+    if proposal is not None:
+        output.with_suffix(".proposal.txt").write_text(proposal.plain + "\n", encoding="utf-8")
+        output.with_suffix(".html").write_text(
+            '<!doctype html><html lang="en"><meta charset="utf-8">'
+            f"<title>{output.name} · Import comparison</title><style>{css}"
+            "main {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1em}"
+            "section {container-type:inline-size} "
+            "pre {line-height:1.204; padding:0; border-radius:0}"
+            "img {width:100%; height:auto}</style>"
+            f"<main><section><h2>Proposal C · {REVISION[:8]}</h2>"
+            f'<pre class="{mode}" style="font-size:{100 / (app.size.width * 0.6021)}cqw">'
+            f"{proposal.html}</pre></section>"
+            f'<section><h2>Mounted Textual</h2><img alt="{output.name} mounted frame" '
+            f'src="data:image/svg+xml;base64,{image(svg)}"></section></main>',
+            encoding="utf-8",
+        )
+        expected = contract(proposal)
+        comparison = {
+            "revision": REVISION,
+            "reference_set_sha256": REFERENCE_SHA256,
+            "expected": expected,
+            "deviations": compare(expected, observed, mono=mono),
+        }
     bar = importer.query_one(ActionBar)
     targets = {}
     buttons = bar.buttons
@@ -153,14 +219,11 @@ def capture_frame(
         json.dumps(
             {
                 "frame": output.name,
-                "revision": REVISION,
-                "reference_set_sha256": REFERENCE_SHA256,
+                **comparison,
                 "size": tuple(app.size),
                 "mode": mode,
                 "fixture": "Two synthetic local GGUF shards in north/shards and south/shards",
-                "expected": expected,
                 "observed": observed,
-                "deviations": compare(expected, observed, mono=mono),
                 "focus": {
                     "expected_control": focus.id,
                     "actual_control": importer.focused.id if importer.focused else None,
@@ -206,6 +269,14 @@ def capture_frame(
         assert not app.no_color
         assert all(sample["matches"] for sample in samples.values()), samples
 
+    if output.name in ("I05M", "I05"):
+        check_method_rows(importer, svg, "Move" if output.name == "I05M" else "Copy")
+    elif output.name in ("I07", "I09"):
+        bar_match = re.search(r"(█+)(░+)", text)
+        assert bar_match is not None
+        assert abs(len(bar_match[1]) - 0.74 * len(bar_match[0])) < 1
+    return check_import_surface(importer, svg, palette)
+
 
 async def dismiss_cancellation(pilot: Pilot[None], importer: ImportModel, job_id: str) -> None:
     await wait_for_text(pilot, "Cancel this Job?")
@@ -219,7 +290,7 @@ async def dismiss_cancellation(pilot: Pilot[None], importer: ImportModel, job_id
 
 
 @pytest.mark.layout
-@pytest.mark.parametrize("size", SIZES.items(), ids=[f"{w}x{h}" for w, h in SIZES.items()])
+@pytest.mark.parametrize("size", AUDIT_SIZES, ids=[f"{w}x{h}" for w, h in AUDIT_SIZES])
 @pytest.mark.parametrize("mode", MODES)
 def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
     tmp_path: Path,
@@ -242,7 +313,6 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
         source.parent.mkdir(parents=True)
         source.write_bytes(payload)
     paths = shlex.join((str(first), str(second)))
-    total = len(first_bytes) + len(second_bytes)
     paused, release = Event(), Event()
     report = Jobs.report_import
 
@@ -259,6 +329,7 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await select_workspace(pilot, app, Workspace.MODELS)
+            inventory = app.screen
             await pilot.press("alt+i")
             importer = app.screen
             assert isinstance(importer, ImportModel)
@@ -291,46 +362,49 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
 
             async def capture(
                 key: str, focus: str, *facts: str, forbidden: tuple[str, ...] = ()
-            ) -> None:
+            ) -> tuple[tuple[int, int], ...]:
                 async with asyncio.timeout(5):
                     await pilot.wait_for_scheduled_animations()
-                frame = frames[key, size[0]]
-                capture_frame(tmp_path / key, importer, frame, css, mode, focus, facts, forbidden)
+                frame = frames[key, size[0]] if size != WIDE else None
+                return capture_frame(
+                    tmp_path / key, importer, frame, css, mode, focus, (*SUMMARY, *facts), forbidden
+                )
 
-            selection = (MODEL_NAME, f"Size: {total} B", "Destination: Models")
+            obsolete = ("Selected", "Transfer: Move", "Transfer: Copy", "Right focuses")
             await use_action(pilot, "move")
             await wait_for_text(pilot, "Move model")
-            await capture(
+            anchors = await capture(
                 "I05M",
                 "move",
-                *selection,
-                "Move · Selected",
                 "Source directories: 2",
                 f"north/shards/{first.name}",
                 f"south/shards/{second.name}",
-                "Move removes 2 original paths",
+                "Move removes 2 original paths.",
                 "Move model",
-                forbidden=("Review move", "Copy model"),
+                forbidden=(*obsolete, "Review move", "Copy model"),
             )
+            await pilot.press("enter")
+            move = importer.query_one("#import_gguf-approve_move", ActionButton)
+            await wait_until(pilot, lambda: importer.focused is move, "Move model focus")
+            await wait_for_text(pilot, "Enter Move model")
             assert first.read_bytes() == first_bytes
             assert second.read_bytes() == second_bytes
             assert not backend.jobs.recent()
 
             await use_action(pilot, "copy")
-            await wait_for_text(pilot, "Keeps the originals")
+            await wait_for_text(pilot, "Copy model")
             assert app.focused is not approve
             await focus_control(pilot, name)
             await pilot.press("enter")
             await wait_until(pilot, lambda: importer.focused is approve, "Copy model focus")
-            await capture(
+            copy_anchors = await capture(
                 "I05",
                 "approve_copy",
-                *selection,
-                "Copy · Selected",
                 "Keeps the originals",
                 "Enter Copy model",
-                forbidden=("Review copy", "Move model"),
+                forbidden=(*obsolete, "Review copy", "Move model", "Move removes"),
             )
+            assert copy_anchors == anchors
             assert not backend.jobs.recent()
             await pilot.press("enter")
             await wait_for_text(pilot, "Queued")
@@ -351,14 +425,15 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
                 progress = (
                     "Running",
                     "Shard 2 of 2",
-                    f"Transfer: {COPY_CHUNK_BYTES} / {len(second_bytes)} B",
-                    f"Overall: {len(first_bytes) + COPY_CHUNK_BYTES} / {total} B",
+                    "Transfer: 64 / 168 B",
+                    "Overall: 296 / 400 B",
+                    "74%",
                     "Back does not cancel the import.",
                     "View job",
                     "More",
                 )
                 hidden = (job.id, "Steps:", "Import steps", "Copy to:", "Copy model")
-                await capture("I07", "back", *progress, forbidden=hidden)
+                assert await capture("I07", "back", *progress, forbidden=hidden) == anchors
                 scroll = importer.viewport.scroll_offset
 
                 view_job = importer.query_one("#import_gguf-job", ActionButton)
@@ -372,27 +447,45 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
                 assert importer.viewport.scroll_offset == scroll
                 assert path.value == paths
                 assert name.value == MODEL_NAME
-                await capture("I09", "job", *progress, forbidden=hidden)
+                assert await capture("I09", "job", *progress, forbidden=hidden) == anchors
 
-                cancel = importer.query_one("#import_gguf-cancel", ActionButton)
-                assert not cancel.display
-                await use_action(pilot, "more")
-                await wait_for_text(pilot, "Cancel job…")
-                menu = app.screen.query_one(OptionList)
-                index = menu.get_option_index(cancel.item.id)
-                await pilot.press("home", *(["down"] * index), "enter")
-                await dismiss_cancellation(pilot, importer, job.id)
-                await pilot.press("c")
-                await dismiss_cancellation(pilot, importer, job.id)
-                await use_action(pilot, "back")
-                assert app.screen is not importer
-                continued = backend.jobs.inspect_job(job.id)
-                assert continued.state == JobState.RUNNING
-                assert not continued.cancel_requested
+                if size == WIDE:
+                    back = importer.query_one("#import_gguf-back", ActionButton)
+                    await focus_control(pilot, back)
+                else:
+                    cancel = importer.query_one("#import_gguf-cancel", ActionButton)
+                    assert not cancel.display
+                    await use_action(pilot, "more")
+                    await wait_for_text(pilot, "Cancel job…")
+                    menu = app.screen.query_one(OptionList)
+                    index = menu.get_option_index(cancel.item.id)
+                    await pilot.press("home", *(["down"] * index), "enter")
+                    await dismiss_cancellation(pilot, importer, job.id)
+                    await pilot.press("c")
+                    await dismiss_cancellation(pilot, importer, job.id)
+                    await use_action(pilot, "back")
+                    assert app.screen is not importer
+                    continued = backend.jobs.inspect_job(job.id)
+                    assert continued.state == JobState.RUNNING
+                    assert not continued.cancel_requested
             finally:
                 release.set()
                 finished = await worker
             assert finished.state == JobState.SUCCEEDED
+            if size == WIDE:
+                await wait_for_text(pilot, f"Imported {MODEL_NAME}")
+                await wait_for_text(pilot, "Enter Done")
+                done_anchors = await capture(
+                    "Done",
+                    "done",
+                    f"Imported {MODEL_NAME}",
+                    "Enter Done",
+                    forbidden=(job.id, "74%", "Copy model", "Overall:"),
+                )
+                assert done_anchors == anchors
+                await pilot.press("enter")
+                await wait_until(pilot, lambda: app.screen is inventory, "Models inventory")
+                await wait_for_text(pilot, MODEL_NAME)
             assert first.read_bytes() == first_bytes
             assert second.read_bytes() == second_bytes
             assert len(backend.jobs.recent()) == 1

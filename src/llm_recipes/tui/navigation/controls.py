@@ -56,7 +56,8 @@ def help_groups(
 ) -> tuple[tuple[str, tuple[Action, ...]], ...]:
     tasks: list[Action] = []
     navigation: list[Action] = []
-    for item in owned(context.owner):
+    for declaration in owned(context.owner):
+        item = declaration.for_inventory(context)
         if item.placement == Placement.TAB or item.destination == "help":
             continue
         if item.placement == Placement.MORE and not has_overflow:

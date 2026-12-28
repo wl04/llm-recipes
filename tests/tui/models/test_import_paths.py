@@ -45,7 +45,7 @@ def check_path_focus(screen: ImportModel, mode: str) -> None:
 
 def check_path_panel(screen: ImportModel) -> None:
     columns = screen.app.size.width
-    expected_width = 76 if columns == 80 else 94
+    expected_width = columns - 2 * screen.path_heading.region.x
     panel = screen.inputs.region
     assert panel.width == expected_width
     assert panel.x == (columns - expected_width) // 2

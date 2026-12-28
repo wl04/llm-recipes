@@ -134,7 +134,7 @@ def test_prepare_reviews_only_missing_projector_conversion_when_other_inputs_are
         async with app.run_test(size=size) as pilot:
             await wait_for_profile(pilot, app, saved.id, saved.revision)
             capture_frame(app, captures, mode, "P05", saved.draft.name, "Review preparation")
-            assert app.query_one("#shell-prepare").has_class("-recommended")
+            assert app.query_one("#shell-details").has_class("-recommended")
             assert not app.query_one("#shell-start").has_class("-recommended")
             await pilot.press("p")
             await wait_until(
@@ -221,7 +221,7 @@ def test_prepare_reviews_only_missing_projector_conversion_when_other_inputs_are
                 "prepared profile",
             )
             assert "Review start" in rendered(app)
-            assert app.query_one("#shell-start").has_class("-recommended")
+            assert app.query_one("#shell-details").has_class("-recommended")
             app.save_screenshot("P07-profile.svg", path=str(captures))
 
     asyncio.run(exercise())

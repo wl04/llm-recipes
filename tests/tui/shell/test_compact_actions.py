@@ -61,7 +61,7 @@ def test_profiles_keep_commands_and_offer_help_in_more_when_prepared_at_minimum_
             )
             assert "g Review start" in screen
             assert "p Prepare…" in screen
-            assert "Enter Details" in screen
+            assert "Enter View profile" in screen
             assert "u Edit" in screen
             assert "Ctrl+O More" in screen
             await check_compact_help(app, pilot, "shell")

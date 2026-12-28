@@ -37,6 +37,11 @@ BAR_ORDER = (Placement.BACK, Placement.PRIMARY, Placement.SECONDARY, Placement.M
 def button_width(item: Action, context: Context | None = None) -> int:
     if item.enter_when_focused:
         return cell_len(f"Enter {item.label}") + 2
+    if context and item.id == "shell.details":
+        # Reserve the initial profile caption before the first inventory read completes.
+        return max(cell_len("Enter View profile"), cell_len(item.caption_for(context))) + 2
+    if item.id == "shell.start":
+        return cell_len(item.caption_for(context)) + 2
     if context and context.owner == "review" and {"job", "expand"} <= set(context.actions):
         if item.id == "review.expand":
             return cell_len("s Hide details") + 2
@@ -164,7 +169,7 @@ class ActionButton(PointerButton):
         super().__init__(id=item.id.replace(".", "-"), flat=True)
         self.item = item
         self.label = Text(item.caption)
-        self.styles.width = button_width(item)
+        self.styles.width = button_width(item, Context(item.owner))
 
     def present(self, context: Context, focused: Widget | None) -> None:
         key = self.item.keys[0] if self.item.keys else ""
@@ -172,7 +177,15 @@ class ActionButton(PointerButton):
             target = Input if context.owner == "filter" else (DataTable, OptionList)
             if self.disabled or not isinstance(focused, target):
                 key = ""
-        if self.item.enter_when_focused and focused is self:
+        if self.item.enter_when_focused and (
+            focused is self
+            or (
+                isinstance(focused, ActionButton)
+                and focused.item.context == "import mode"
+                and focused.item.command != "move"
+                and self.item.id == f"import_gguf.approve_{focused.item.command.replace('-', '_')}"
+            )
+        ):
             key = "enter"
         if isinstance(focused, Input) and "ctrl+p" in self.item.keys:
             key = "ctrl+p"
@@ -239,11 +252,17 @@ class ActionBar(Vertical):
                 button.present(self.context, self.screen.focused)
 
     def update_layout(self) -> None:
+        if self.context.owner == "shell":
+            for button, declaration in zip(self.buttons, self.actions, strict=True):
+                button.item = declaration.for_inventory(self.context)
         applicable = tuple(
-            item
-            for item in self.actions
-            if item.id not in self.context.inline_actions
-            and item.availability(self.context) is not False
+            button.item
+            for button in self.buttons
+            if (
+                button.item.id not in self.context.inline_actions
+                or button.item.id == self.context.inventory_enter
+            )
+            and button.item.availability(self.context) is not False
         )
         margin = frame_margin(self.size.width) if self.has_class("-frame") else 0
         self.row.styles.padding = (0, margin)
@@ -278,7 +297,6 @@ class ActionBar(Vertical):
                         or (self.context.empty_instances and item.id == "shell.endpoints")
                     )
                     and item.availability(self.context) is True
-                    and not (self.context.prefer_prepare and item.id == "shell.start")
                     and (
                         item.id not in {"review.instance", "job.instance"}
                         or "instance_ready" in self.context.actions

@@ -71,7 +71,32 @@ class Context:
     recovery_view: bool = False
     disabled_reasons: tuple[tuple[str, str], ...] = ()
     empty_instances: bool = False
-    prefer_prepare: bool = False
+    workspace: Workspace | None = None
+    starter: str = ""
+    empty_models: bool = False
+
+    @property
+    def inventory_enter(self) -> str:
+        """Resolve the safe choice independently of footer width and declaration order."""
+        if self.owner != "shell":
+            return ""
+        if self.inline_actions:
+            return self.starter if self.starter in self.inline_actions else ""
+        if self.empty_models and "import_gguf" in self.actions:
+            return "shell.import_gguf"
+        if self.empty_instances and "endpoints" in self.actions:
+            return "shell.endpoints"
+        if self.recovery_view and not self.job_rows:
+            return "shell.job_check" if "job_check" in self.actions else ""
+        if self.row_reason:
+            return ""
+        if self.job_rows:
+            return "shell.job"
+        if self.instance_rows:
+            if "logs" in self.actions:
+                return "shell.logs"
+            return "shell.instance_details" if "instance_details" in self.actions else ""
+        return "shell.details"
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +133,11 @@ class Action:
 
     @property
     def enter_when_focused(self) -> bool:
-        return self.id == "review.build" or self.id.startswith("import_gguf.approve_")
+        return self.id in {
+            "review.build",
+            "import_gguf.done",
+            "import_gguf.use_model",
+        } or self.id.startswith("import_gguf.approve_")
 
     @property
     def caption(self) -> str:
@@ -118,6 +147,18 @@ class Action:
     def bar_slot(self) -> Placement:
         """Reserve the direct button's reading order even when it lives in More."""
         return Placement.PRIMARY if self.id == "job.reconcile" else self.placement
+
+    def for_inventory(self, context: Context) -> Action:
+        if self.owner != "shell" or not (primary := context.inventory_enter):
+            return self
+        if self.id == primary:
+            if "enter" in self.keys:
+                return self
+            binding = ",".join(("enter", *self.keys))
+            return replace(self, binding=binding, placement=Placement.PRIMARY)
+        if self.placement == Placement.PRIMARY:
+            return replace(self, placement=Placement.SECONDARY)
+        return self
 
     def placement_for(self, context: Context | None) -> Placement:
         if context and "outcome" in context.actions:
@@ -133,8 +174,16 @@ class Action:
                     return "Check outcome"
             if self.id in context.inline_actions and (choice := FIRST_USE_CHOICES.get(self.id)):
                 return choice[0]
-            if self.id == "shell.details" and context.inline_actions:
-                return "Choose"
+            if self.id == "shell.details" and context.workspace:
+                return {
+                    Workspace.PROFILES: "View profile",
+                    Workspace.MODELS: "View model",
+                    Workspace.RUNTIMES: "View runtime",
+                    Workspace.INSTANCES: "View instance",
+                    Workspace.JOBS: "View job",
+                }[context.workspace]
+            if self.id == "shell.instance_details" and context.inventory_enter == self.id:
+                return "View instance"
             if self.id == "instance.identity" and "showing_identity" in context.actions:
                 return "Show settings"
             if self.id == "connect.examples" and "showing_examples" in context.actions:
@@ -162,6 +211,8 @@ class Action:
         if self.disabled_reason(current):
             return None
         if self.command == "exit" and current.quit_blocked:
+            return False
+        if self.id == "shell.details" and (current.inline_actions or current.empty_models):
             return False
         if current.recovery_view and self.id in ("shell.details", "shell.filter"):
             return False
@@ -212,8 +263,6 @@ class Action:
             return reason
         if self.context == "import mode" and self.command not in current.actions:
             return "No current transfer preview"
-        if self.id == "shell.details" and current.inline_actions:
-            return ""
         if self.requires_row and current.row_reason:
             return current.row_reason
         if self.id == "storage.initialize":
@@ -502,6 +551,7 @@ WORKSPACE_ACTIONS = (
         for key, label in IMPORT_MODES
     ),
     _form("import_gguf", "details", "Details", "s", "details"),
+    _form("import_gguf", "done", "Done", "", primary=True),
     _form("import_gguf", "model", "View model", "v", "artifacts"),
     _form(
         "import_gguf", "inspect_models", "Inspect Models", "alt+v", "receipt_models", primary=True
@@ -683,6 +733,9 @@ ACTIONS = (
     *STORAGE_ACTIONS,
     *(_tab(scope) for scope in Workspace),
     *(_back(dialog) for dialog in DIALOGS),
+    _open("details", "Details", "enter", Placement.PRIMARY),
+    _open("job", "Open job", "enter", Placement.PRIMARY),
+    _instance("logs", "Logs", "enter", "logs"),
     *WORKSPACE_ACTIONS,
     Action(
         "shell.prepare",
@@ -717,9 +770,6 @@ ACTIONS = (
         returns="origin",
         recovery="Refresh resources",
     ),
-    _open("details", "Details", "enter", Placement.PRIMARY),
-    _open("job", "Open job", "enter", Placement.PRIMARY),
-    _instance("logs", "Logs", "enter", "logs"),
     _authenticate("shell"),
     _instance("instance_details", "Details", "i", "instance"),
     _instance("stop", "Stop…", "s", "review"),

@@ -148,7 +148,7 @@ def test_prepare_skips_submission_when_cached_outputs_leave_no_steps(
             assert app.table.selected.key == saved.id
             assert app.table.selected.revision == str(saved.revision)
             if not blocked:
-                assert app.query_one("#shell-start").has_class("-recommended")
+                assert app.query_one("#shell-details").has_class("-recommended")
                 assert "No preparation needed" in rendered(app)
                 changed = backend.profiles().edit(
                     saved.id, saved.revision, replace(saved.draft, port=5191)
@@ -156,7 +156,7 @@ def test_prepare_skips_submission_when_cached_outputs_leave_no_steps(
                 app.refresh_inventory(manual=True)
                 await settle(pilot)
                 assert app.table.selected.revision == str(changed.revision)
-                assert app.query_one("#shell-prepare").has_class("-recommended")
+                assert app.query_one("#shell-details").has_class("-recommended")
                 assert "No preparation needed" not in rendered(app)
 
     asyncio.run(exercise())

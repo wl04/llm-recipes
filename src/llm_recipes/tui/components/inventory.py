@@ -44,7 +44,7 @@ class Target:
 
 class InventoryTable(DataTable[Text]):
     class Activated(Message):
-        def __init__(self, table: InventoryTable, target: Target) -> None:
+        def __init__(self, table: InventoryTable, target: Target | None) -> None:
             super().__init__()
             self.table = table
             self.target = target
@@ -135,9 +135,28 @@ class InventoryTable(DataTable[Text]):
         visible = (None, *rows) if self.missing and rows else rows
         self.populate(visible, index)
 
+    @property
+    def empty_models(self) -> bool:
+        snapshot = self.snapshot
+        return bool(
+            self.scope == Workspace.MODELS
+            and not self.loading
+            and not self.filter_text
+            and self.missing is None
+            and snapshot
+            and snapshot.scope == self.scope
+            and snapshot.store
+            and snapshot.fresh
+            and not snapshot.problem
+            and not snapshot.blockers
+            and not snapshot.rows
+        )
+
     def action_select_cursor(self) -> None:
         if self.show_cursor and self.selected and (target := self.target):
             self.post_message(self.Activated(self, target))
+        elif self.empty_models:
+            self.post_message(self.Activated(self, None))
 
     def render_line(self, y: int) -> Strip:
         if self._row_height == 2 and y % 2:
