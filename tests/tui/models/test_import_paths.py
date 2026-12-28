@@ -53,7 +53,9 @@ def check_path_panel(screen: ImportModel) -> None:
     assert screen.bar.buttons[0].region.x == panel.x
     if not screen.app.no_color:
         canvas = screen.get_style_at(0, 1).bgcolor
-        assert screen.get_style_at(panel.x + 1, panel.bottom + 2).bgcolor == canvas
+        assert screen.get_style_at(panel.x + 1, screen.sheet.region.y).bgcolor != canvas
+        assert screen.get_style_at(panel.x + 1, panel.bottom).bgcolor != canvas
+        assert screen.get_style_at(panel.x + 1, panel.bottom + 1).bgcolor == canvas
     assert screen.viewport.region.x == panel.x
     assert screen.viewport.region.width == panel.width
 
@@ -104,6 +106,7 @@ def test_import_paths_preserves_the_editable_entry_without_echo_during_inspectio
             initial = app.export_screenshot()
             _, heading_y = caption_cell(initial, "Local paths", screen.inputs.region)
             assert heading_y < screen.path.region.y
+            assert heading_y == screen.sheet.region.y + 1
             assert "Enter absolute paths. Quote paths with spaces." in rendered(app)
             assert "Esc Back" in check_bar(app)
             assert "press Enter to inspect. This does not import." in rendered(app)
@@ -126,6 +129,7 @@ def test_import_paths_preserves_the_editable_entry_without_echo_during_inspectio
                 assert screen.path.value == lexeme
                 assert "atlas-" not in path_evidence(screen)
                 check_path_focus(screen, mode)
+                check_path_panel(screen)
                 assert "Esc Back" in check_bar(app)
                 assert not backend.jobs.recent()
                 assert first.is_file()

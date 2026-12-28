@@ -139,6 +139,7 @@ def check_import_surface(
         for label in ("Import a model", "Model:", "GGUF · 2 shards")
     )
     assert heading[1] < model[1] < summary[1]
+    assert model[1] == importer.sheet.region.y + 1
     assert model[0] == summary[0]
     assert abs(heading[0] - model[0]) <= 1
     panel = importer.viewport.region
@@ -148,8 +149,12 @@ def check_import_surface(
     if not importer.app.no_color:
         # Highlighted rows can cover the entire panel. Only canvas paint splits the surface.
         bottom = max(importer.body.region.bottom, importer.comparison.region.bottom)
-        if panel.bottom > bottom + 2:
-            fill = importer.get_style_at(panel.x + 1, bottom + 2).bgcolor
+        for y in (model[1] - 1, bottom):
+            fill = importer.get_style_at(panel.x + 1, y).bgcolor
+            assert fill is not None
+            assert fill.get_truecolor().hex == palette["panel"], (panel.x + 1, y)
+        if panel.bottom > bottom + 1:
+            fill = importer.get_style_at(panel.x + 1, bottom + 1).bgcolor
             assert fill is not None
             assert fill.get_truecolor().hex == palette["bg"]
         for y in range(model[1], bottom):
@@ -351,6 +356,7 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
             assert name.placeholder
             preview = app.export_screenshot()
             caption_cell(preview, name.placeholder, name.content_region)
+            assert path.region.y == importer.sheet.region.y + 1
             approve = importer.query_one("#import_gguf-approve_copy", ActionButton)
             cell = caption_cell(preview, "Copy model", approve.content_region)
             primary = importer.get_style_at(*cell)
