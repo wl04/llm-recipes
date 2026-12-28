@@ -222,7 +222,7 @@ def test_dirty_back_preserves_the_exact_draft_until_explicit_discard(
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize(
     ("index", "destination"),
-    [(0, "picker"), (1, "import_gguf"), (2, "editor"), (3, "portable")],
+    [(0, "review"), (1, "import_gguf"), (2, "editor"), (3, "portable")],
 )
 def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
     tmp_path: Path, pointer: bool, size: tuple[int, int], index: int, destination: str
@@ -254,6 +254,9 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
             await settle(pilot)
 
             assert app.screen.id == destination
+            if destination == "review":
+                assert app.focused is app.screen.query_one("#build-releases")
+                assert not backend.jobs.recent()
             await pilot.press("escape")
             await settle(pilot)
             assert app.tabs.active == Workspace.PROFILES
