@@ -215,17 +215,14 @@ class ImportModel(Inspection[Discovery]):
     ImportModel .import-column { width: 100%; max-width: 98; height: 1fr; }
     ImportModel ScreenHeading, ImportModel .import-sheet { margin: 1 2 0 2; }
     ImportModel .import-sheet { height: 1fr; }
-    ImportModel .import-inputs, ImportModel .import-content {
-        height: auto; background: $panel;
-    }
-    ImportModel .model-facts, ImportModel .transfer-name {
-        height: auto; padding: 0 2; background: $panel;
-    }
+    ImportModel .import-summary { height: auto; padding-top: 1; background: $panel; }
+    ImportModel .import-inputs { height: auto; }
+    ImportModel .import-content { height: auto; padding-bottom: 1; background: $panel; }
+    ImportModel .model-facts, ImportModel .transfer-name { height: auto; padding: 0 2; }
     ImportModel .transfer-name { height: 1; text-overflow: ellipsis; }
     ImportModel VerticalScroll { height: 1fr; }
     ImportModel .path-entry-only { display: none; }
     ImportModel.-path-entry .path-entry-only { display: block; }
-    ImportModel.-path-entry .import-inputs { padding-top: 1; }
     ImportModel.-path-entry .path-caption { padding: 0 2; text-style: bold; color: $secondary; }
     ImportModel.-path-entry .path-guidance { height: auto; padding: 0 2; margin: 0 0 1 0; }
     ImportModel .import-feedback { height: auto; padding: 0 2; }
@@ -244,7 +241,7 @@ class ImportModel(Inspection[Discovery]):
     }
     ImportModel.-path-entry #import-gguf-paths:nocolor:focus { text-style: reverse bold; }
     ImportModel.-selection .path-entry-only { display: block; }
-    ImportModel.-selection #import-gguf-paths, ImportModel.-operation #import-gguf-paths {
+    ImportModel.-selection #import-gguf-paths {
         height: 1; border: none; padding: 0 2; background: $launcher-bar;
     }
     ImportModel.-selection #import-gguf-paths:focus {
@@ -261,6 +258,7 @@ class ImportModel(Inspection[Discovery]):
     ImportModel.-operation-active ScreenHeading .badge { color: $launcher-key; }
     ImportModel.-operation-good ScreenHeading .badge { color: $success; }
     ImportModel .method-comparison { height: auto; margin-top: 1; }
+    ImportModel.-short .method-comparison { margin-top: 0; }
     ImportModel .method-list { width: 100%; height: auto; background: $panel; }
     ImportModel .method-list > Static {
         height: 1; padding: 0 2; color: $secondary; text-style: bold;
@@ -270,7 +268,7 @@ class ImportModel(Inspection[Discovery]):
     }
     ImportModel .method-list > Static.warning { color: $warning; }
     ImportModel.-operation-active .import-feedback { color: $secondary; }
-    ImportModel .model-name { height: 1; padding: 0 2; background: $panel; }
+    ImportModel .model-name { height: 1; padding: 0 2; }
     ImportModel .model-name Static { width: 7; color: $secondary; text-style: bold; }
     """
     CSS = """
@@ -369,14 +367,14 @@ class ImportModel(Inspection[Discovery]):
         self.comparison.display = False
         content = Vertical(self.body, self.comparison, classes="import-content")
         self.viewport = VerticalScroll(content)
-        self.sheet = Vertical(
+        summary = Vertical(
             self.inputs,
             self.name_row,
             self.transfer_name,
             self.model_facts,
-            self.viewport,
-            classes="import-sheet",
+            classes="import-summary",
         )
+        self.sheet = Vertical(summary, self.viewport, classes="import-sheet")
         self.debounce: Timer | None = None
         self.job_poll: Timer | None = None
         # Do not allow a new draft to bypass an unanswered submission on this store.
@@ -425,11 +423,11 @@ class ImportModel(Inspection[Discovery]):
         operation = not path_entry and bool(
             self.receipt or self.saved_attempt or self.intent in self.commands.unanswered
         )
-        self.inputs.visible = not operation
+        self.inputs.display = not operation
         if operation:
-            self.path.visible = False
+            self.path.display = False
         elif self.variant_lost or (self.choice.display and not self.selected):
-            self.path.visible = True
+            self.path.display = True
         comparing = "choose_mode" in self.context.actions
         selecting = (
             not operation
@@ -437,6 +435,7 @@ class ImportModel(Inspection[Discovery]):
             and (self.variant_lost or self.choice.display or self.result is not None)
         )
         self.name_row.display = not operation and self.display_name.display
+        self.body.display = bool(self.body.content)
         self.transfer_name.display = operation and bool(self.transfer_name.content)
         self.model_facts.display = comparing or (operation and self.result is not None)
         self.set_class(selecting, "-selection")
@@ -500,7 +499,7 @@ class ImportModel(Inspection[Discovery]):
             approval = self.query_one(f"#import_gguf-approve_{method}", ActionButton)
             if approval.display and not approval.disabled:
                 self.set_focus(approval, scroll_visible=False)
-                self.path.visible = False
+                self.path.display = False
                 return
         first = next((button for button in self.method_buttons if not button.disabled), None)
         if first:
@@ -783,7 +782,7 @@ class ImportModel(Inspection[Discovery]):
         else:
             self.journal_checked = True
             self.path.disabled = self.choice.disabled = self.display_name.disabled = False
-            self.path.visible = True
+            self.path.display = True
             self.set_focus(self.path)
             self.reload()
 
@@ -839,7 +838,7 @@ class ImportModel(Inspection[Discovery]):
         self.result = None
         self.transfer_name.update("")
         if reset_source:
-            self.path.visible = True
+            self.path.display = True
             self.mode = ""
             self.decision = None
             self.keys = ()
@@ -1245,7 +1244,7 @@ class ImportModel(Inspection[Discovery]):
             method = self.mode.replace("-", "_")
             if item.context == "import mode":
                 self.advance = False
-                self.path.visible = False
+                self.path.display = False
                 self.mode = item.command
                 self.decision = None
                 self.viewport.scroll_to(y=0, animate=False)
@@ -1342,7 +1341,7 @@ class ImportModel(Inspection[Discovery]):
                 detail = plain(result.blockers[0])
             else:
                 detail = "The import preview changed."
-            self.path.visible = True
+            self.path.display = True
             self.present(
                 f"{detail}\nRefresh or edit the paths to inspect again.", "Not admitted", "warning"
             )

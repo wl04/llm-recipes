@@ -496,7 +496,7 @@ def test_import_gguf_admits_only_the_explicit_mode_and_shows_inline_progress(
             assert "Destination: Models" in rendered(ui)
             assert ui.screen is screen
             assert job.id not in rendered(ui)
-            assert not screen.query_one(".import-inputs").visible
+            assert not screen.query_one(".import-inputs").display
             assert len(backend.jobs.recent()) == 1
             assert path.exists() is (mode != "move")
             transfer = next(step for step in job.review.steps if step.kind == TRANSFER)
@@ -763,6 +763,7 @@ def test_import_requires_explicit_replacement_when_selected_variant_changes(
             assert "Selected variant is no longer available" in rendered(ui)
             assert "Unavailable: Beta.gguf" in rendered(ui)
             assert field.visible
+            assert field.display
             assert field.value == str(source)
             assert "Source paths:" not in rendered(ui)
             assert ui.screen.focused is screen.query_one("#import-recheck-source")
@@ -1237,6 +1238,7 @@ def test_first_use_import_recovers_the_exact_model_after_a_lost_reply(
             overall = f"Overall: {chosen[0].stat().st_size + 7} / {total} B"
             try:
                 await wait_for_text(pilot, overall)
+                assert screen.transfer_name.region.y == screen.sheet.region.y + 1
                 assert str(source) not in rendered(ui).replace("\n", "")
                 assert job.id not in rendered(ui)
                 assert "Shard 2 of 2" in rendered(ui)
@@ -1253,7 +1255,8 @@ def test_first_use_import_recovers_the_exact_model_after_a_lost_reply(
             assert finished.state == JobState.SUCCEEDED
             await wait_for_text(pilot, "View model")
             assert ui.screen is screen
-            assert not screen.query_one(".import-inputs").visible
+            assert not screen.query_one(".import-inputs").display
+            assert screen.transfer_name.region.y == screen.sheet.region.y + 1
             assert "complete model variants" not in rendered(ui)
             assert "Use this model" not in rendered(ui)
             for original, step in zip(chosen, transfers, strict=True):
@@ -2090,6 +2093,7 @@ def test_import_rechecks_copy_capacity_without_binding_the_free_space_sample(
                 assert not backend.jobs.recent()
                 assert field.value == str(path)
                 assert field.visible
+                assert field.display
                 assert field.has_focus
                 other = tmp_path / "another.gguf"
                 other.write_bytes(gguf("another"))
@@ -2144,6 +2148,7 @@ def test_import_refuses_a_destination_conflict_after_inspecting_typed_shards(
             assert not backend.jobs.recent()
             assert field.value == paths
             assert field.visible
+            assert field.display
             assert occupied.read_bytes() == b"occupied"
             assert tuple(path.read_bytes() for path in (first, second)) == (
                 split_gguf(0),
