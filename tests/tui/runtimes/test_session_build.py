@@ -173,16 +173,25 @@ def test_refresh_reviews_new_inputs_when_previous_job_history_was_cleared(
     app = LauncherApp(
         backend, operations=backend.operations(spawn=lambda *_: None), runtimes=backend.runtimes()
     )
-    monkeypatch.setattr(
-        JobCommands, "receipt_job", lambda _, receipt: replace(receipt, history_cleared=True)
-    )
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
             await wait_until(pilot, lambda: "Enter Build" in rendered(app), "initial plan")
             await pilot.press("enter")
+            await wait_until(
+                pilot,
+                lambda: "Radiance v2.10.1 Queued" in " ".join(rendered(app).split()),
+                "queued row",
+            )
+            monkeypatch.setattr(
+                JobCommands,
+                "receipt_job",
+                lambda _, receipt: replace(receipt, history_cleared=True),
+            )
+            await pilot.press("r")
             await wait_until(pilot, lambda: "History cleared" in rendered(app), "cleared receipt")
+            assert "Radiance v2.10.1 Available" in " ".join(rendered(app).split())
             await pilot.press("right", "left", "r")
             await wait_until(pilot, lambda: "History cleared" in rendered(app), "same digest")
             assert "Enter Build" not in rendered(app)

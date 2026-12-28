@@ -99,6 +99,10 @@ def test_check_unlocks_release_navigation_when_saved_submission_was_admitted(
             await wait_until(pilot, lambda: "Queued" in rendered(app), "recovered receipt")
 
             assert not app.screen.query_one(OptionList).disabled
+            await pilot.press("/", "z")
+            await wait_until(pilot, lambda: "No matching releases" in rendered(app), "empty filter")
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "restored release")
             await pilot.press("down")
             await wait_until(pilot, lambda: "Enter Build v0.2.33" in rendered(app), "Strata")
             (job,) = backend.jobs.recent()

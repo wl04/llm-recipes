@@ -287,6 +287,7 @@ class RuntimeBuild(ReviewScreen):
         self.needs_access = False
         if self.receipt:
             self.finish_receipt()
+            self.saved_attempt = None
         self.receipt = self.progress = None
         self.progress_details = False
         self.reset_decision_view()
