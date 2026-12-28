@@ -9,7 +9,7 @@ from llm_recipes.application.contracts import JobState, Receipt, Workspace
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.tui.workspaces.models.import_model import ImportModel
 from tests.models.fixtures import gguf
-from tests.tui.models.test_import_gguf import open_review, setup_import, use_action, wait_for_text
+from tests.tui.models.test_import_gguf import setup_import, use_action, wait_for_text
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, rendered
 from tests.tui.waits import wait_until
@@ -32,8 +32,7 @@ def test_inspect_models_restores_the_original_importer_after_cleared_history(
             assert isinstance(importer, ImportModel)
             path = importer.query_one("#import-gguf-paths", Input)
             path.value = str(source)
-            await wait_for_text(pilot, "Choose a transfer mode")
-            await open_review(pilot, "copy")
+            await wait_for_text(pilot, "Copy model")
             await use_action(pilot, "approve_copy")
             await wait_for_text(pilot, "Queued")
             (job,) = backend.jobs.recent()
@@ -41,7 +40,7 @@ def test_inspect_models_restores_the_original_importer_after_cleared_history(
                 backend.operations(job_id=job.id).run, job.id, job.revision
             )
             assert finished.state == JobState.SUCCEEDED
-            await wait_for_text(pilot, "Succeeded")
+            await wait_for_text(pilot, "Imported original")
             backend.jobs.clear(finished.id, finished.revision)
             await pilot.press("r")
             await wait_for_text(pilot, "History cleared")

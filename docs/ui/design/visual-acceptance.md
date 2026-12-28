@@ -55,7 +55,7 @@ Run `.venv-launcher/bin/python -m pytest -q tests/tui/shell/test_quit_guards.py`
 
 Run `.venv-launcher/bin/python -m pytest -q tests/tui/instances/test_frames.py` for W04, W04E, L05, L05C, L06–L09A and N00. Each size and theme case exports the mounted SVGs by screen ID in its pytest temporary directory. The fixture uses a simulated launch, inference response, Pi binding and confirmed Stop. Compare the N00 focus marker and the Stop reservation warning to their paired references. Use the same directory to inspect the initial Back focus in Connect and in the approval screens.
 
-### Import reviews and running receipt (I05, I05M, I07, I09)
+### Inline import choices and progress (I05, I05M, I07, I09)
 
 Run the [import audit](../../../tests/tui/models/test_import_frames.py) in the locked development environment. Record the production revision and any local patch with the evidence:
 
@@ -68,7 +68,7 @@ evidence=$(mktemp -d)
 printf 'Import evidence: %s\n' "$evidence/pytest"
 ```
 
-The audit covers 80×24, 120×30 and 160×45 in dark, light and simulated `NO_COLOR`. It reviews a Copy and a Move of two synthetic GGUF shards in separate source directories. It leaves Move without approval. It approves one Copy and holds the real CPU worker after the first 64 bytes of shard 2 are reported. I07 shows the running receipt after Tab to **View job**. I09 shows the same paused receipt after Enter opens the exact Job and Esc returns. The audit also opens **Cancel job…** through **More** and `c`, dismisses both confirmations with **Keep running**, and verifies that Back leaves the worker running.
+The audit covers 80×24, 120×30 and 160×45 in dark, light and simulated `NO_COLOR`. It selects Move for two synthetic GGUF shards from separate source directories, checks the listed originals and switches to Copy without moving files. Enter from the name field focuses **Copy model**. A second Enter submits once. The CPU worker pauses after reporting the first 64 bytes of shard 2. I07 shows inline progress. I09 shows the same operation after opening **View job** and returning with Esc. The audit also dismisses **Cancel job…** through **More** and `c` with **Keep running**, then verifies that Back leaves the worker running.
 
 In each pytest case directory, open `I05.html`, `I05M.html`, `I07.html` and `I09.html` offline for the paired views. The matching `.svg` is the raw mounted capture, `.proposal.txt` is the reference grid and `.json` contains the comparison. Use `focus` for the actual control and painted cue, `hit_targets` for zero-based regions and center hits, and `clipping` for missing facts and viewport scroll. `overflow` lists commands reachable through **More**. `palette_ink_fill` records expected and painted foreground/background at selected cells in dark and light; it is empty in `NO_COLOR`. Check the paired captures for wrapping and emphasis that these probes do not measure.
 
@@ -76,16 +76,9 @@ The import audit pins the four reference frames at `901394a000f61095bce5141046cb
 
 Read `deviations` alongside the paired views. The reference’s Atlas paths, free space, byte counts and IDs are illustrative; the audit uses isolated paths and observed values. Job IDs, elapsed time and available space vary between runs.
 
-- **I05:** Back has initial focus instead of approval. `Ctrl+S` does not submit. `␠` marks a space in the exact registration name or Move source so line wrapping cannot hide it. Compare the fact and effect panels to the reference's copy and snapshot panels; the measured panel heights and caption roles differ.
-- **I05M:** Separate in-place facts and transfer effects replace the reference's single overlay. The source components and Move consequence are visible before approval.
-- **I07 and I09:** Cancellation is in **More** with `c`. The launcher reports observed shard and byte counts as text, not the reference's illustrated progress bar. At 80×24 the required receipt facts and controls fit, but the registration step is below the initial viewport. The reference shows it without scrolling. The 120×30 and 160×45 fixture captures show all steps.
-
-Focus and Copy approval samples match their reference palette roles. The following text samples use neutral ink instead of the reference’s emphasis; their panel fills match. These differences and the panel geometry require visual review, not snapshot approval:
-
-| Sample | Dark expected → observed | Light expected → observed |
-| --- | --- | --- |
-| I05M Move effect | `#ffcd78` → `#e4edf7` | `#884700` → `#192f44` |
-| I07 and I09 Overall bytes | `#99c9ff` → `#e4edf7` | `#154f91` → `#192f44` |
+- **I05:** Keep the editable name, source, size, destination, methods and effects in one pane. Show the path while editing it. Esc restores the path field, as does a refused submission. The suggested Copy and the focused **Enter Copy model** action have distinct cues. Exact paths and free space belong in **Details**.
+- **I05M:** Selecting Move does not focus or activate **Move model**. Show the original directories and filenames in full. `␠` marks a space in a Move source so line wrapping cannot hide it. Withhold confirmation if the effects do not fit.
+- **I07 and I09:** Keep progress in the import pane. Show observed shard and byte counts rather than an estimated percentage. The receipt ID, destination path and step history belong in the optional Job view. Back does not cancel. Keep the return focus on **View job**.
 
 Do not commit captures.
 

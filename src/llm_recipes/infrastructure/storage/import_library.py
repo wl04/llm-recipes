@@ -12,6 +12,7 @@ from llm_recipes.application.contracts import Job
 from llm_recipes.application.models.importing import (
     MODES,
     TRANSFER,
+    DestinationOccupied,
     ImportSource,
     Members,
     Stamp,
@@ -135,7 +136,7 @@ class ImportLibrary:
         base = self.root if _present(self.root) else data
         device = _directory(base).st_dev
         if _present(directory):
-            raise Problem(Reason.CONFLICT, "Import destination already exists")
+            raise DestinationOccupied()
         if any(path.is_relative_to(data) for path in sources):
             raise Problem(Reason.INVALID, "Import from outside the launcher data directory")
         if mode in {"move", "hard-link"}:

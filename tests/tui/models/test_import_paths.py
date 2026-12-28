@@ -16,6 +16,7 @@ from llm_recipes.tui.workspaces.models import import_model
 from llm_recipes.tui.workspaces.models.import_model import ImportModel
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from tests.models.fixtures import gguf, split_gguf
+from tests.tui.instances.test_managed import activate
 from tests.tui.models.test_import_gguf import setup_import, wait_for_text
 from tests.tui.navigation import focus_control, select_workspace
 from tests.tui.reviews.test_proposal_c import caption_cell, reference_palette, visible_evidence
@@ -216,16 +217,21 @@ def test_import_paths_refuses_incomplete_input_and_restores_the_originating_draf
             await pilot.press("ctrl+shift+a")
             assert app.post_message(events.Paste(paths))
             await pilot.press("enter")
-            await wait_for_text(pilot, "Choose a transfer mode")
+            await wait_for_text(pilot, "Copy model")
+            assert app.focused is screen.query_one("#import_gguf-approve_copy")
 
             assert not backend.jobs.recent()
             assert not backend.editor().materials.models.catalog.list(Kind.MODEL)
             assert first.read_bytes() == split_gguf(0)
             assert second.read_bytes() == split_gguf(1)
+            await activate(pilot, pointer, "#import_gguf-back", "escape")
+            assert app.focused is screen.path
+            assert screen.path.value == paths
+            assert app.screen is screen
             if pointer:
-                assert await click_action(pilot, "#import_gguf-back")
-            else:
-                await pilot.press("escape")
+                back = screen.query_one("#import_gguf-back")
+                await wait_until(pilot, lambda: not back.has_class("-active"), "Back to release")
+            await activate(pilot, pointer, "#import_gguf-back", "escape")
 
             await wait_until(pilot, lambda: app.screen is editor, "originating editor")
             assert app.focused is origin
@@ -271,7 +277,7 @@ def test_import_paths_ignores_an_older_inspection_after_the_source_changes(
                 await pilot.press("ctrl+shift+a")
                 assert app.post_message(events.Paste(shlex.quote(str(new))))
                 await wait_for_text(pilot, "Model: new")
-                await wait_for_text(pilot, "Choose a transfer mode")
+                await wait_for_text(pilot, "Copy model")
             finally:
                 release.set()
             await wait_until(pilot, finished.is_set, "old inspection completed")
@@ -279,6 +285,7 @@ def test_import_paths_ignores_an_older_inspection_after_the_source_changes(
             text = rendered(app)
             assert "Model: new" in text
             assert "Model: old" not in text
+            assert app.focused is screen.path
             assert not backend.jobs.recent()
 
     asyncio.run(exercise())

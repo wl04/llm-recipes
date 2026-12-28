@@ -1,4 +1,4 @@
-"""Pair mounted import reviews and a running receipt with pinned Proposal C frames."""
+"""Pair inline import choices and progress with pinned Proposal C frames."""
 
 import asyncio
 import json
@@ -56,20 +56,15 @@ def sample_palette(
     importer: ImportModel,
     svg: str,
     key: str,
-    focused_action: str,
+    focus: ActionButton,
     palette: dict[str, str],
     *,
     mono: bool,
 ) -> tuple[dict[str, dict[str, object]], bool]:
-    label = "Back" if focused_action == "back" else "View job"
-    focus = importer.query_one(f"#import_gguf-{focused_action}", ActionButton)
-    roles = [("focus", label, focus.content_region, "on-focus", "focus")]
-    if key == "I05":
-        approve = importer.query_one("#import_gguf-approve_copy", ActionButton)
-        roles.append(("primary", "Approve copy", approve.content_region, "ink", "accent"))
-    elif key == "I05M":
+    roles = [("focus", focus.item.label, focus.content_region, "on-focus", "focus")]
+    if key == "I05M":
         roles.append(("move_warning", "Move removes", importer.viewport.region, "warn", "panel"))
-    else:
+    elif key in ("I07", "I09"):
         roles.append(("active_progress", "Overall:", importer.viewport.region, "blue", "panel"))
     samples: dict[str, dict[str, object]] = {}
     reverse_focus = False
@@ -88,7 +83,14 @@ def sample_palette(
                 "cell": cell,
                 "expected": (palette[ink], palette[fill]),
                 "observed": (foreground, background),
-                "matches": (foreground, background) == (palette[ink], palette[fill]),
+                "matches": background == palette[fill]
+                and foreground is not None
+                and all(
+                    abs(actual - expected) <= (0 if role == "focus" else 1)
+                    for actual, expected in zip(
+                        bytes.fromhex(foreground[1:]), bytes.fromhex(palette[ink][1:]), strict=True
+                    )
+                ),
             }
     return samples, reverse_focus
 
@@ -101,6 +103,7 @@ def capture_frame(
     mode: str,
     focused_action: str,
     facts: tuple[str, ...],
+    forbidden: tuple[str, ...],
 ) -> None:
     """Save the raw comparison before enforcing the launcher's interaction contract."""
     app = importer.app
@@ -126,7 +129,10 @@ def capture_frame(
     observed = measure(app.screen, painted_runs(svg), palette, mono=mono)
     bar = importer.query_one(ActionBar)
     targets = {}
-    for button in bar.buttons:
+    buttons = bar.buttons
+    if output.name in ("I05", "I05M"):
+        buttons = (*buttons, *importer.method_buttons)
+    for button in buttons:
         if button.display:
             x, y = map(int, button.region.center)
             hit, _ = importer.get_widget_at(x, y)
@@ -139,11 +145,10 @@ def capture_frame(
             }
     text = " ".join(screen_text(svg).split())
     missing = [fact for fact in facts if fact not in text]
+    unexpected = [fact for fact in forbidden if fact in text]
     focus = importer.query_one(f"#import_gguf-{focused_action}", ActionButton)
     markers = observed["roles"].get("focus", [])
-    samples, reverse_focus = sample_palette(
-        importer, svg, output.name, focused_action, palette, mono=mono
-    )
+    samples, reverse_focus = sample_palette(importer, svg, output.name, focus, palette, mono=mono)
     output.with_suffix(".json").write_text(
         json.dumps(
             {
@@ -167,6 +172,7 @@ def capture_frame(
                 "clipping": {
                     "required_facts": facts,
                     "missing_facts": missing,
+                    "unexpected_facts": unexpected,
                     "viewport_scroll": tuple(importer.viewport.scroll_offset),
                     "viewport_max_scroll": (
                         importer.viewport.max_scroll_x,
@@ -182,11 +188,14 @@ def capture_frame(
         encoding="utf-8",
     )
     check_bar(app, snapshot=svg)
+    assert app.screen is importer
     assert importer.focused is focus
     assert markers
     assert not missing, (output.name, missing)
+    assert not unexpected, (output.name, unexpected)
     assert not importer.viewport.scroll_offset.x
     assert importer.viewport.max_scroll_x == 0
+    assert importer.viewport.max_scroll_y == 0
     for action, target in targets.items():
         assert target["region"] == target["visible_region"], (action, target)
         assert target["hit"] == action.replace(".", "-"), (action, target)
@@ -195,9 +204,7 @@ def capture_frame(
         assert reverse_focus
     else:
         assert not app.no_color
-        assert samples["focus"]["matches"]
-        if output.name == "I05":
-            assert samples["primary"]["matches"]
+        assert all(sample["matches"] for sample in samples.values()), samples
 
 
 async def dismiss_cancellation(pilot: Pilot[None], importer: ImportModel, job_id: str) -> None:
@@ -214,7 +221,7 @@ async def dismiss_cancellation(pilot: Pilot[None], importer: ImportModel, job_id
 @pytest.mark.layout
 @pytest.mark.parametrize("size", SIZES.items(), ids=[f"{w}x{h}" for w, h in SIZES.items()])
 @pytest.mark.parametrize("mode", MODES)
-def test_import_frames_keep_review_facts_and_same_running_receipt_visible(
+def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     proposal_c: tuple[dict[tuple[str, int], Run], str],
@@ -255,66 +262,77 @@ def test_import_frames_keep_review_facts_and_same_running_receipt_visible(
             await pilot.press("alt+i")
             importer = app.screen
             assert isinstance(importer, ImportModel)
-            importer.query_one(Input).value = paths
-            await wait_for_text(pilot, "Choose a transfer mode")
-            importer.query_one("#import-model-name", Input).value = MODEL_NAME
+            path = importer.query_one("#import-gguf-paths", Input)
+            name = importer.query_one("#import-model-name", Input)
+            assert importer.focused is path
+            path.value = paths
+            await wait_for_text(pilot, "Keeps the originals")
+            await wait_for_text(pilot, "Copy model")
+            assert importer.focused is path
+            assert name.placeholder
+            preview = app.export_screenshot()
+            caption_cell(preview, name.placeholder, name.content_region)
+            approve = importer.query_one("#import_gguf-approve_copy", ActionButton)
+            cell = caption_cell(preview, "Copy model", approve.content_region)
+            primary = importer.get_style_at(*cell)
+            assert not primary.reverse
+            if mode == "mono":
+                assert primary.bold
+            else:
+                palette = reference_palette(mode)
+                assert primary.color is not None
+                assert primary.color.get_truecolor().hex == palette["ink"]
+                assert primary.bgcolor is not None
+                assert primary.bgcolor.get_truecolor().hex == palette["accent"]
+            name.value = MODEL_NAME
+            await pilot.pause()
             await wait_for_text(pilot, f"Model: {MODEL_NAME}")
-            await wait_for_text(pilot, "Choose a transfer mode")
+            await wait_for_text(pilot, "Keeps the originals")
 
-            async def capture(key: str, focus: str, *facts: str) -> None:
+            async def capture(
+                key: str, focus: str, *facts: str, forbidden: tuple[str, ...] = ()
+            ) -> None:
                 async with asyncio.timeout(5):
                     await pilot.wait_for_scheduled_animations()
-                capture_frame(
-                    tmp_path / key, importer, frames[key, size[0]], css, mode, focus, facts
-                )
+                frame = frames[key, size[0]]
+                capture_frame(tmp_path / key, importer, frame, css, mode, focus, facts, forbidden)
 
-            async def review_copy() -> None:
-                await use_action(pilot, "copy")
-                await wait_for_text(pilot, "Review copy")
-                await use_action(pilot, "review_copy", pointer=False)
-                await wait_for_text(pilot, "Approve copy")
-
-            await review_copy()
-            await capture(
-                "I05",
-                "back",
-                "Register as: Atlas␠Desk␠Q6",
-                "Destination:",
-                f"Copy: {total} B",
-                "originals stay",
-                "Register one model. No overwrite.",
-                "Approve copy",
-                "Details",
-            )
-            await pilot.press("enter")
-            await wait_for_text(pilot, "Transfer methods")
-            assert not backend.jobs.recent()
-
-            await use_action(pilot, "move", pointer=False)
-            await wait_for_text(pilot, "Review move")
-            await use_action(pilot, "review_move", pointer=False)
-            await wait_for_text(pilot, "Approve move")
+            selection = (MODEL_NAME, f"Size: {total} B", "Destination: Models")
+            await use_action(pilot, "move")
+            await wait_for_text(pilot, "Move model")
             await capture(
                 "I05M",
-                "back",
-                "Register as: Atlas␠Desk␠Q6",
+                "move",
+                *selection,
+                "Move · Selected",
                 "Source directories: 2",
                 f"north/shards/{first.name}",
                 f"south/shards/{second.name}",
-                "Destination:",
                 "Move removes 2 original paths",
-                "Register one model. No overwrite.",
-                "Approve move",
-                "Details",
+                "Move model",
+                forbidden=("Review move", "Copy model"),
             )
-            await use_action(pilot, "back")
-            await wait_for_text(pilot, "Transfer methods")
-            assert first.is_file()
-            assert second.is_file()
+            assert first.read_bytes() == first_bytes
+            assert second.read_bytes() == second_bytes
             assert not backend.jobs.recent()
 
-            await review_copy()
-            await use_action(pilot, "approve_copy")
+            await use_action(pilot, "copy")
+            await wait_for_text(pilot, "Keeps the originals")
+            assert app.focused is not approve
+            await focus_control(pilot, name)
+            await pilot.press("enter")
+            await wait_until(pilot, lambda: importer.focused is approve, "Copy model focus")
+            await capture(
+                "I05",
+                "approve_copy",
+                *selection,
+                "Copy · Selected",
+                "Keeps the originals",
+                "Enter Copy model",
+                forbidden=("Review copy", "Move model"),
+            )
+            assert not backend.jobs.recent()
+            await pilot.press("enter")
             await wait_for_text(pilot, "Queued")
             (job,) = backend.jobs.recent()
             operations = backend.operations(job_id=job.id)
@@ -329,38 +347,32 @@ def test_import_frames_keep_review_facts_and_same_running_receipt_visible(
                     "unstarted",
                 ]
                 assert running.progress[1].completed == COPY_CHUNK_BYTES
-                await wait_for_text(pilot, "Running")
-                assert app.focused is importer.query_one("#import_gguf-back")
-                receipt = importer.receipt
-                assert receipt is not None
-                assert receipt.job_id == job.id
-                view_job = importer.query_one("#import_gguf-job", ActionButton)
-                await focus_control(pilot, view_job, key="tab")
+                await wait_for_text(pilot, "Overall:")
                 progress = (
                     "Running",
                     "Shard 2 of 2",
+                    f"Transfer: {COPY_CHUNK_BYTES} / {len(second_bytes)} B",
                     f"Overall: {len(first_bytes) + COPY_CHUNK_BYTES} / {total} B",
-                    "Steps: 1 / 3 succeeded",
                     "Back does not cancel the import.",
                     "View job",
-                    job.id,
                     "More",
                 )
-                await capture("I07", "job", *progress)
+                hidden = (job.id, "Steps:", "Import steps", "Copy to:", "Copy model")
+                await capture("I07", "back", *progress, forbidden=hidden)
                 scroll = importer.viewport.scroll_offset
 
+                view_job = importer.query_one("#import_gguf-job", ActionButton)
+                await focus_control(pilot, view_job, key="tab")
                 await pilot.press("enter")
                 await wait_for_text(pilot, job.id)
                 assert app.screen.id == "job"
                 await pilot.press("escape")
                 await wait_for_text(pilot, "View job")
                 assert importer.active
-                assert importer.receipt == receipt
                 assert importer.viewport.scroll_offset == scroll
-                assert importer.query_one(Input).value == paths
-                assert importer.query_one("#import-model-name", Input).value == MODEL_NAME
-                assert "Approve copy" not in check_bar(app)
-                await capture("I09", "job", *progress)
+                assert path.value == paths
+                assert name.value == MODEL_NAME
+                await capture("I09", "job", *progress, forbidden=hidden)
 
                 cancel = importer.query_one("#import_gguf-cancel", ActionButton)
                 assert not cancel.display

@@ -235,6 +235,29 @@ def test_import_snapshot_preserves_logical_name_without_touching_cache(
     assert [file.name for file in models.variant(saved.id).files] == [entry.name]
 
 
+def test_preview_refuses_repeat_when_snapshot_link_was_replaced_to_same_blob(
+    tmp_path: Path, snapshot_entry: tuple[Path, Path]
+) -> None:
+    backend = launcher(None, True, authority=tmp_path / "authority")
+    backend.store.initialize()
+    entry, _ = snapshot_entry
+    receipt = queue_import(backend, entry, "import-snapshot", name="Summit")
+    assert backend.run_worker(receipt.job_id, 1).state == JobState.SUCCEEDED
+    request = import_request((entry.parent,), "copy")
+    operations = backend.operations()
+    repeat = operations.preview(request, backend.observe(Workspace.MODELS))
+    assert dict(repeat.facts)["duplicate_model"] == "Summit"
+    replacement = entry.with_suffix(".link")
+    replacement.symlink_to(entry.readlink())
+    replacement.replace(entry)
+
+    review = operations.preview(request, backend.observe(Workspace.MODELS))
+
+    assert "duplicate_model" not in dict(review.facts)
+    assert not review.steps
+    assert "source changed" in review.blockers[0].lower()
+
+
 @pytest.mark.parametrize(("mode", "linked"), [("move", True), ("hard-link", True), ("move", False)])
 def test_import_snapshot_refuses_modes_that_modify_cache(
     tmp_path: Path, snapshot_entry: tuple[Path, Path], mode: str, linked: bool
