@@ -378,8 +378,8 @@ def check_resource_menu(app: LauncherApp) -> None:
     assert screen.count("No saved profiles") == 1
     for fact in ("This device", "gfx1201", "16.00 GiB", "Memory", "64.00 GiB", "Storage", " free"):
         assert fact in screen
-    assert "Next step" in screen
-    assert "Choose a model and runtime to create your first profile." in screen
+    assert "Next step" not in screen
+    assert screen.count("Choose a model and runtime") == 1
     for label in ("Build a runtime", "Import a model", "Create a profile", "Import a profile"):
         assert screen.count(label) == 1
     assert app.focused is app.first_use
@@ -470,7 +470,7 @@ def test_profiles_keep_creation_visible_when_runtime_only_library_reflows(
                 if (width, height) in (*PRINCIPAL, (160, 45)):
                     directory = tmp_path / f"{width}x{height}-{mode}"
                     directory.mkdir(exist_ok=True)
-                    capture_frame(app, directory, mode, "B00", "Create a profile", "Next step")
+                    capture_frame(app, directory, mode, "B00", "Create a profile", "This device")
                     assert await pilot.click(app.first_use, offset=(3, 4))
                     await settle(pilot)
                     assert app.screen.id == "editor"

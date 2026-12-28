@@ -634,13 +634,12 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         count = len(welcome.devices)
         wide = self.size.width >= 120
         roomy = roomy_rows(self.size)
-        has_inputs = self.first_use_library == (welcome.store, True)
-        facts = introductory(welcome, wide=wide, roomy=roomy, has_inputs=has_inputs)
+        facts = introductory(welcome, wide=wide, roomy=roomy)
         # The tab, heading, choices and gap, pane padding, and action bar occupy 20 rows.
         available_rows = self.size.height - 20 - int(self.size.height >= 45)
         if count > 1 and roomy and len(facts.splitlines()) + 4 > available_rows:
             roomy = False
-            facts = introductory(welcome, wide=wide, roomy=False, has_inputs=has_inputs)
+            facts = introductory(welcome, wide=wide, roomy=False)
         padded = roomy or (count > 1 and wide and len(facts.splitlines()) + 3 <= available_rows)
         frame.show_selection(f"This device · {count} GPUs" if count > 1 else "This device")
         pane = frame.summary
