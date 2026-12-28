@@ -226,34 +226,10 @@ class ImportModel(Inspection[Discovery]):
     ImportModel.-path-entry .path-caption { padding: 0 2; text-style: bold; color: $secondary; }
     ImportModel.-path-entry .path-guidance { height: auto; padding: 0 2; margin: 0 0 1 0; }
     ImportModel .import-feedback { height: auto; padding: 0 2; }
-    ImportModel.-path-entry #import-gguf-paths {
-        height: 1; border: none; padding: 0 2; background: $launcher-bar;
-    }
-    ImportModel.-path-entry #import-gguf-paths:focus {
-        background: $primary; background-tint: transparent;
-        color: $launcher-on-focus; text-style: bold;
-    }
-    ImportModel.-path-entry #import-gguf-paths:focus > .input--placeholder {
-        color: $launcher-on-focus;
-    }
-    ImportModel.-path-entry #import-gguf-paths:focus > .input--selection {
-        background: $launcher-on-focus; color: $primary;
-    }
-    ImportModel.-path-entry #import-gguf-paths:nocolor:focus { text-style: reverse bold; }
-    ImportModel.-selection .path-entry-only { display: block; }
-    ImportModel.-selection #import-gguf-paths {
-        height: 1; border: none; padding: 0 2; background: $launcher-bar;
-    }
-    ImportModel.-selection #import-gguf-paths:focus {
-        background: $primary; color: $launcher-on-focus; background-tint: transparent;
-    }
+    ImportModel #import-gguf-paths { height: 1; border: none; padding: 0 2; }
     ImportModel.-selection .path-caption, ImportModel.-selection .path-guidance { display: none; }
     ImportModel.-operation .import-feedback { margin-top: 1; }
-    ImportModel.-selection #import-model-name > .input--placeholder { color: $foreground; }
     ImportModel.-selection #import-model-name { height: 1; width: 1fr; border: none; padding: 0; }
-    ImportModel.-selection #import-model-name:focus {
-        background: $primary; color: $launcher-on-focus; background-tint: transparent;
-    }
     ImportModel.-operation-warning ScreenHeading .badge { color: $warning; }
     ImportModel.-operation-active ScreenHeading .badge { color: $launcher-key; }
     ImportModel.-operation-good ScreenHeading .badge { color: $success; }

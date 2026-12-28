@@ -114,6 +114,27 @@ def sample_palette(
     return samples, reverse_focus
 
 
+def check_input_placeholder(field: Input, mode: str) -> None:
+    assert field.has_focus
+    assert not field.value
+    assert len(field.placeholder) > 1
+    region = field.content_region
+    cursor = field.screen.get_style_at(region.x, region.y)
+    hint = field.screen.get_style_at(region.x + 1, region.y)
+    assert hint.italic
+    assert cursor.underline
+    if mode == "mono":
+        assert hint.reverse
+        return
+
+    palette = reference_palette(mode)
+    for style, ink, fill in ((hint, "on-focus", "focus"), (cursor, "text", "bar")):
+        assert style.color is not None
+        assert style.bgcolor is not None
+        assert style.color.get_truecolor().hex == palette[ink]
+        assert style.bgcolor.get_truecolor().hex == palette[fill]
+
+
 def check_method_rows(importer: ImportModel, svg: str, selected: str) -> None:
     label_columns = set()
     effect_columns = set()
@@ -347,8 +368,11 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
             importer = app.screen
             assert isinstance(importer, ImportModel)
             path = importer.query_one("#import-gguf-paths", Input)
+            path.cursor_blink = False
             name = importer.query_one("#import-model-name", Input)
             assert importer.focused is path
+            await pilot.pause()
+            check_input_placeholder(path, mode)
             path.value = paths
             await wait_for_text(pilot, "Keeps the originals")
             await wait_for_text(pilot, "Copy model")
@@ -365,14 +389,29 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
                 assert primary.bold
             else:
                 palette = reference_palette(mode)
+                hint = importer.get_style_at(name.content_region.x + 1, name.content_region.y)
+                assert hint.color is not None
+                assert hint.color.get_truecolor().hex == palette["quiet"]
+                assert hint.bgcolor is not None
+                assert hint.bgcolor.get_truecolor().hex == palette["bar"]
                 assert primary.color is not None
                 assert primary.color.get_truecolor().hex == palette["ink"]
                 assert primary.bgcolor is not None
                 assert primary.bgcolor.get_truecolor().hex == palette["accent"]
+            name.cursor_blink = False
+            await pilot.press("tab")
+            check_input_placeholder(name, mode)
             name.value = MODEL_NAME
             await pilot.pause()
             await wait_for_text(pilot, f"Model: {MODEL_NAME}")
             await wait_for_text(pilot, "Keeps the originals")
+            typed = importer.get_style_at(name.content_region.x + 1, name.content_region.y)
+            assert not typed.italic
+            if mode == "mono":
+                assert typed.reverse
+            else:
+                assert typed.color is not None
+                assert typed.color.get_truecolor().hex == reference_palette(mode)["on-focus"]
 
             async def capture(
                 key: str, focus: str, *facts: str, forbidden: tuple[str, ...] = ()

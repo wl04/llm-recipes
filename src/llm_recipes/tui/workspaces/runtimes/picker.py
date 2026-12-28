@@ -89,8 +89,7 @@ class ReleasePicker(ResourcePicker):
     ReleasePicker #release-search Static, ReleasePicker #release-preview-title {
         height: 1; color: $secondary; text-style: bold;
     }
-    ReleasePicker #release-filter { width: 1fr; height: 1; border: none; background: $panel; }
-    ReleasePicker #release-filter:focus { background: $primary; color: $launcher-on-focus; }
+    ReleasePicker #release-filter { width: 1fr; height: 1; border: none; }
     ReleasePicker OptionList, ReleasePicker OptionList:focus {
         height: 1fr; border: none; padding: 0; background: $panel; background-tint: transparent;
     }
@@ -108,9 +107,7 @@ class ReleasePicker(ResourcePicker):
     ReleasePicker #picker-back {
         text-style: none; width: 10; offset-x: 22; background: $launcher-bar;
     }
-    ReleasePicker:nocolor #picker-back:focus, ReleasePicker:nocolor #release-filter:focus {
-        text-style: bold reverse;
-    }
+    ReleasePicker:nocolor #picker-back:focus { text-style: bold reverse; }
     ReleasePicker #picker-back:focus { background: $primary; color: $launcher-on-focus; }
     ReleasePicker #picker-choose {
         offset-x: -10;

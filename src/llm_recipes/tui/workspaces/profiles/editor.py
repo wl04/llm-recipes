@@ -64,13 +64,6 @@ class Editor(Inspection[Choices]):
     Editor.-roomy .caption { height: 2; }
     Editor .entry Static { width: 10; }
     Editor .entry Input { width: 1fr; }
-    Editor .entry Input:focus {
-        background: $primary; background-tint: transparent;
-        color: $launcher-on-focus; text-style: bold;
-    }
-    Editor .entry Input:focus > .input--selection {
-        background: $launcher-on-focus; color: $primary;
-    }
     Editor #native-dependency, Editor #context-limits {
         height: 1; text-wrap: nowrap; text-overflow: ellipsis;
     }

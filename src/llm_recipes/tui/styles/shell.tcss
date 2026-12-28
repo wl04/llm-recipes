@@ -87,11 +87,26 @@ ActionButton.-recommended {
 }
 ActionButton:focus { background: $primary; color: $launcher-on-focus; text-style: bold; }
 ActionBar.-frame .status { background: $background; }
+Input { background: $launcher-bar; color: $foreground; }
+Input > .input--placeholder, Input > .input--suggestion {
+    color: $launcher-muted; text-style: italic;
+}
+Input:focus {
+    background: $primary; background-tint: transparent;
+    color: $launcher-on-focus; text-style: bold;
+}
+Input:focus > .input--placeholder, Input:focus > .input--suggestion {
+    color: $launcher-on-focus;
+}
+Input:focus > .input--cursor {
+    background: $launcher-bar; color: $foreground; text-style: underline;
+}
+Input:focus > .input--selection { background: $launcher-on-focus; color: $primary; }
 Screen:nocolor Tab.-active, Screen:nocolor WorkspaceStrip .current,
 InventoryTable:nocolor:focus > .datatable--cursor,
 OptionList:nocolor:focus > .option-list--option-highlighted,
 Screen:nocolor ActionBar ActionButton:focus,
-ReleasePicker:nocolor #picker-choose:focus, Editor:nocolor .entry Input:focus {
+ReleasePicker:nocolor #picker-choose:focus, Input:nocolor:focus {
     text-style: bold reverse;
 }
 ReviewScreen.-decision ActionBar.-frame #review-build:focus {
@@ -124,7 +139,6 @@ QuitDialog #quit-panels.-wide #quit-work { margin: 0 0 0 3; }
 QuitDialog.-unsaved .badge { color: $warning; }
 #guard .dialog { align: center middle; }
 .workspace-filter { height: 1; border: none; padding: 0 1; }
-.workspace-filter:focus { border: none; background: $boost; text-style: bold; }
 SettingsEditor Field { height: auto; margin-bottom: 1; }
 SettingsEditor .setting-reset:focus { text-style: reverse; }
 .draft-actions { height: 1; }
