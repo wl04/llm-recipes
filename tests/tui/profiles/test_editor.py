@@ -235,7 +235,8 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
-            screen = check_bar(app)
+            screen, _, footer = check_bar(app).rstrip().rpartition("\n")
+            assert "Enter Build a runtime" in footer
             for choice in (
                 "Build a runtime",
                 "Import a model",

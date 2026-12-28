@@ -341,6 +341,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             and not snapshot.problem
         ):
             modes = ("job_attention", "job_history", "job_lookup")
+        starter = self.first_use.highlighted_option if starting else None
         return Context(
             "shell",
             "" if browser and browser.destination else table.reason,
@@ -351,6 +352,9 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             ),
             recovery_view=browser is not None,
             inline_actions=tuple(FIRST_USE_CHOICES) if starting else (),
+            workspace=table.scope,
+            starter=starter.id if starter and starter.id else "",
+            empty_models=table.empty_models,
             empty_instances=instances is not None and not table.display,
             instance_rows=instances is not None,
             actions=(
@@ -362,12 +366,6 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             )
             + tuple(action for action in modes if self.resources or action != "job_inspect_models"),
             prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
-            prefer_prepare=bool(
-                row
-                and "prepare" in actions
-                and row.state == "Check preparation"
-                and table.target != self.no_work_target
-            ),
             build=(
                 self.runtimes is not None
                 and table.scope == Workspace.RUNTIMES
@@ -742,6 +740,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             self.screen.body.update(Text(table.reason or (details(row) if row else "")))
         self.refresh_bindings()
 
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option_list is self.first_use and self.context.inline_actions:
+            self.present()
+
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list is not self.first_use:
             return
@@ -764,14 +766,11 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             and self.focused is self.table
             and event.target == self.table.target
         ):
-            if (browser := self.browsing_jobs) and browser.destination is None:
-                if browser.selected_attempt:
-                    self.action_invoke("shell.job_check")
+            context = self.context
+            if event.target is None and not context.empty_models:
                 return
-            for item in owned("shell"):
-                if item.binding == "enter" and item.availability(self.context):
-                    self.action_invoke(item.id)
-                    return
+            if identifier := context.inventory_enter:
+                self.action_invoke(identifier)
 
     def edit_filter(self) -> None:
         self.reads.stop()
@@ -832,9 +831,6 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         item = lookup(identifier)
         if item.destination == "help":
             self.open_dialog(item)
-        elif item.id == "shell.details" and self.context.inline_actions:
-            if (option := self.first_use.highlighted_option) and option.id:
-                self.choose_starter(option.id)
         elif item.owner == "filter":
             self.finish_filter(apply=item.command == "apply")
         elif item.destination == "quit":

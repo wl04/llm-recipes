@@ -56,7 +56,7 @@ def check_review_recommendation(app: LauncherApp, selector: str) -> None:
     assert label.bold
     assert not label.reverse
     if app.no_color:
-        back = app.focused.region
+        back = screen.query_one("#review-back").region
         assert screen.get_style_at(back.x + 2, back.y).reverse
 
 
@@ -87,8 +87,8 @@ def check_bar(app: App[None], *, snapshot: str | None = None) -> str:
                 in ("job_attention", "job_check", "job_previous", "job_next")
             ):
                 caption = button.item.label_for(bar.context)
-            if button.id == "review-build" and app.focused is button:
-                caption = "Enter Approve build"
+            if button.item.enter_when_focused and app.focused is button:
+                caption = f"Enter {button.item.label}"
             assert button.content_size.width >= cell_len(caption) + 2
             assert bar.content_region.contains_region(button.region)
             x, y = button.region.center
@@ -133,6 +133,67 @@ def test_inventory_keeps_state_and_actions_visible_with_a_long_wide_label(
             assert app.table.max_scroll_x == 0
             assert await pilot.click("#shell-details")
             assert "Key: wide" in rendered(app)
+
+    asyncio.run(run())
+
+
+@pytest.mark.layout
+@pytest.mark.parametrize("scope", list(Workspace))
+def test_workspace_fills_both_panes_and_keeps_the_last_row_selected_on_resize(
+    scope: Workspace,
+) -> None:
+    catalog = Catalog()
+    catalog.rows = tuple(Row(str(i), "1", f"Item {i:02}", "Ready") for i in range(80))
+    app = LauncherApp(catalog)
+
+    async def run() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, scope)
+            frame = app.frames[scope]
+            table = app.table
+            await pilot.press("ctrl+end")
+            visible = 0
+
+            for size in [(80, 24), (80, 45), (120, 30), (160, 45), (216, 56)]:
+                await pilot.resize_terminal(*size)
+                await pilot.pause()
+
+                inventory = frame.inventory.region
+                summary = frame.summary.region
+                assert inventory.y == frame.heading.region.bottom
+                assert summary.bottom == app.bar.region.y - 1
+                if size[0] < 120:
+                    assert inventory.bottom + 1 == summary.y
+                    if size[1] == 45:
+                        assert abs(summary.height - inventory.height) <= 1
+                else:
+                    assert inventory.right < summary.x
+                    assert inventory.y == summary.y
+                    assert inventory.bottom == summary.bottom
+                assert app.focused is table
+                assert table.selected == catalog.rows[-1]
+                assert table.scroll_y == table.max_scroll_y > 0
+                screen = check_bar(app)
+                count = sum(row.label in screen for row in catalog.rows)
+                assert count > visible
+                visible = count
+                if size in PRINCIPAL:
+                    area = table.scrollable_content_region
+                    assert await pilot.click(offset=(area.x + 2, area.bottom - 2))
+                    assert table.selected == catalog.rows[-2]
+                    await pilot.press("down")
+                    assert table.selected == catalog.rows[-1]
+
+            await pilot.press("slash", "i", "t", "left")
+            await pilot.resize_terminal(80, 24)
+            await pilot.pause()
+
+            assert app.focused is frame.field
+            assert frame.field.value == "it"
+            assert frame.field.cursor_position == 1
+            assert table.selected == catalog.rows[-1]
+            assert table.scroll_y == table.max_scroll_y > 0
+            assert "Item 78" in check_bar(app)
 
     asyncio.run(run())
 
@@ -334,16 +395,16 @@ def test_profiles_reflow_selected_facts_after_narrowing_the_workspace() -> None:
 
 
 @pytest.mark.layout
-def test_profiles_space_four_items_when_seven_lines_fit_exactly() -> None:
+def test_profiles_space_ten_items_when_nineteen_lines_fit_exactly() -> None:
     async def run() -> None:
         catalog = Catalog()
-        catalog.rows = tuple(Row(str(i), "1", f"Profile {i}", "ready") for i in range(4))
+        catalog.rows = tuple(Row(str(i), "1", f"Profile {i}", "ready") for i in range(10))
         app = LauncherApp(catalog)
-        async with app.run_test(size=(120, 30)) as pilot:
-            await wait_until(pilot, lambda: "Profile 3" in rendered(app), "profile inventory")
+        async with app.run_test(size=(120, 31)) as pilot:
+            await wait_until(pilot, lambda: "Profile 9" in rendered(app), "profile inventory")
 
-            assert await pilot.click(app.table, offset=(3, 7))
-            assert app.table.selected == catalog.rows[3]
+            assert await pilot.click(app.table, offset=(3, 19))
+            assert app.table.selected == catalog.rows[9]
             assert app.table.max_scroll_y == 0
 
     asyncio.run(run())
@@ -353,15 +414,15 @@ def test_profiles_space_four_items_when_seven_lines_fit_exactly() -> None:
 def test_profiles_show_all_rows_when_separators_would_force_scrolling() -> None:
     async def run() -> None:
         catalog = Catalog()
-        catalog.rows = tuple(Row(str(i), "1", f"Profile {i}", "ready") for i in range(6))
+        catalog.rows = tuple(Row(str(i), "1", f"Profile {i}", "ready") for i in range(10))
         app = LauncherApp(catalog)
         async with app.run_test(size=(120, 30)) as pilot:
-            await wait_until(pilot, lambda: app.table.row_count == 6, "profile inventory")
+            await wait_until(pilot, lambda: app.table.row_count == 10, "profile inventory")
 
-            assert "Profile 5" in rendered(app)
+            assert "Profile 9" in rendered(app)
             assert app.table.max_scroll_y == 0
-            assert await pilot.click(app.table, offset=(3, 6))
-            assert app.table.selected == catalog.rows[5]
+            assert await pilot.click(app.table, offset=(3, 10))
+            assert app.table.selected == catalog.rows[9]
 
     asyncio.run(run())
 

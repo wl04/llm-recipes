@@ -314,7 +314,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert app.first_use.region.bottom <= app.bar.region.y
             assert "What would you like to do?" in entry
             assert "Build a runtime" in entry
-            assert "Enter Choose" in entry
+            assert "Enter Build a runtime" in entry
             assert "Ctrl+O More" in entry
             device = app.query_one("#profiles .summary")
             choices = app.query_one("#profiles .inventory").region
@@ -338,14 +338,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert selected.bgcolor != app.screen.get_style_at(cell[0], cell[1] + 2).bgcolor
             for point in (
                 caption_cell(entry_svg, "Profiles", app.tabs.region),
-                caption_cell(entry_svg, "Enter Choose", app.bar.region),
+                caption_cell(entry_svg, "Enter Build a runtime", app.bar.region),
             ):
                 style = app.screen.get_style_at(*point)
                 assert not style.underline
                 assert style.bold
                 assert bool(style.reverse) == (mode == "mono" and point[1] == 0)
             if mode == "light":
-                assert await pilot.click("#shell-details")
+                assert await pilot.click("#shell-packaged")
             else:
                 await pilot.press("enter")
             await wait_until(
@@ -752,12 +752,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Runtime Strata v0.2.33" in facts
             assert "Inference No launch evidence" in facts
             assert "Port 8080" in facts
-            assert profiles.query_one("#shell-start").has_class("-recommended")
+            assert profiles.query_one("#shell-details").has_class("-recommended")
             assert "g Review start" in facts
-            assert "Enter Details" in facts
+            assert "Enter View profile" in facts
             start = profiles.query_one("#shell-start")
-            point = caption_cell(svg, "g Review start", start.region)
-            idle = profiles.screen.get_style_at(*point)
+            point = caption_cell(svg, "Review start", start.region)
+            default = profiles.query_one("#shell-details")
+            primary_cell = caption_cell(svg, "Enter View profile", default.region)
+            idle = profiles.screen.get_style_at(*primary_cell)
             assert idle.bold
             assert not idle.reverse
             assert "New profile" not in facts
@@ -777,7 +779,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 assert active.bgcolor
                 assert active.bgcolor.get_truecolor().hex == reference_palette(mode)["focus"]
             focused_bar = check_bar(profiles)
-            assert "Enter Details" not in focused_bar
+            assert "Enter View profile" not in focused_bar
             assert "> g Review start" not in focused_bar
             assert await click_action(pilot, "#shell-new")
             await wait_until(pilot, lambda: profiles.screen.id == "editor", "new profile from More")

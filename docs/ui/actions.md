@@ -108,6 +108,7 @@
 | import_gguf.check | Check submission | import_gguf | form | ctrl+k | primary | check | stay | Check selection |
 | import_gguf.copy | Copy | import_gguf | import mode | — | secondary | copy | stay | Inspect local model paths |
 | import_gguf.details | Details | import_gguf | form | s | secondary | details | origin | Check selection |
+| import_gguf.done | Done | import_gguf | form | — | primary | done | stay | Check selection |
 | import_gguf.hard_link | Hard link | import_gguf | import mode | — | secondary | hard-link | stay | Inspect local model paths |
 | import_gguf.help | Help | import_gguf | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | import_gguf.inspect_models | Inspect Models | import_gguf | form | alt+v | primary | receipt_models | origin | Check selection |

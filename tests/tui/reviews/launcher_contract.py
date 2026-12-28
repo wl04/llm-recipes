@@ -36,7 +36,13 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
     if key == "W01":
         label("title", "Library")
         label("hint", "Prepared. Review the saved profile before starting.")
-        actions = "g Review start p Prepare… Enter Details u Edit"
+        left = roles["primary"][0][0]
+        roles["primary"] = [(left, rows - 1, 20, "Enter View profile")]
+        if columns >= 120:
+            expected["panels"] = [
+                (x, y, width, rows - y - 3) for x, y, width, _ in expected["panels"]
+            ]
+        actions = "Enter View profile g Review start p Prepare… u Edit"
         if columns >= 120:
             actions += " t Install runtime…"
         if columns >= 160:
@@ -44,6 +50,9 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
         actions += " Ctrl+O More" + (" ? Help" if columns >= 120 else "")
         label("bar", actions, -1)
     elif key == "B00":
+        left = roles["primary"][0][0]
+        roles["primary"] = [(left, rows - 1, 23, "Enter Build a runtime")]
+        label("bar", "Enter Build a runtime Ctrl+O More ? Help", -1)
         x, y, width, height = expected["panels"][0]
         top = y + height + 1
         wide = columns >= 120
@@ -85,7 +94,7 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
 
     # Colored buttons include the outer padding; reverse video covers the inner label.
     if not mono:
-        if key in ("B00", "W01", "X04N"):
+        if key in ("B00", "X04N"):
             padding("primary", 1)
         if key in ("B03", "X12C", "X12", "X13"):
             padding("focus", 1)

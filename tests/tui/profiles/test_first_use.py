@@ -309,7 +309,7 @@ async def register_model(
         assert await click_action(pilot, "#import_gguf-symlink")
     else:
         await pilot.press("down")
-    await wait_until(pilot, lambda: "Transfer: Symlink" in rendered(app), "symlink preview")
+    await wait_until(pilot, lambda: "Enter Symlink model" in rendered(app), "symlink preview")
     assert not backend.jobs.recent()
     await activate(pilot, pointer, "#import_gguf-approve_symlink", "enter")
     await wait_until(pilot, lambda: "Queued" in rendered(app), "queued import")
@@ -371,7 +371,8 @@ async def register_runtime(
 
 
 def check_resource_menu(app: LauncherApp) -> None:
-    screen = check_bar(app)
+    screen, _, footer = check_bar(app).rstrip().rpartition("\n")
+    assert "Enter Create a profile" in footer
     assert "Get started" in screen
     assert "Empty library" not in screen
     assert screen.count("No saved profiles") == 1

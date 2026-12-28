@@ -55,7 +55,7 @@ def test_models_reports_registered_variants_without_claiming_file_verification(
             assert "0 profiles" in text
             assert "Variants" in text
             assert "Import model" in text
-            assert "Details" in text
+            assert "Enter View model" in text
             target = ui.table.target
             assert target is not None
             assert target.key == row.key

@@ -11,6 +11,7 @@ from llm_recipes.tui.navigation.registry import ACTIONS, Context, Placement
 from tests.contracts.test_interfaces import Inventory
 from tests.tui.navigation import select_workspace
 from tests.tui.shell.test_shell import PRINCIPAL, Catalog, check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
@@ -66,7 +67,7 @@ def test_help_leaves_commands_inert_and_restores_pointer_focus(size: tuple[int, 
             await pilot.click("#shell-help")
             assert app.screen.id == "help"
             assert "Esc Close help" in check_bar(app)
-            assert "Details" in rendered(app)
+            assert "View profile" in rendered(app)
             previous = len(catalog.calls)
             menu = app.screen.query_one(OptionList)
 
@@ -169,7 +170,8 @@ def test_more_requests_safe_quit_from_pointer_and_keyboard(size: tuple[int, int]
     async def run() -> None:
         app = LauncherApp(Catalog())
         async with app.run_test(size=size) as pilot:
-            await pilot.click("#shell-more")
+            await wait_until(pilot, lambda: app.table.selected is not None, "profile selection")
+            assert await pilot.click("#shell-more")
             assert app.screen.id == "more"
             check_bar(app)
             menu = app.screen.query_one(OptionList)
