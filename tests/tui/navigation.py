@@ -37,7 +37,8 @@ async def select_workspace(pilot: Pilot[None], app: LauncherApp, workspace: Work
     if app.first_read:
         # The first completed read claims focus for the inventory.
         await wait_until(pilot, lambda: not app.first_read, "initial inventory focus")
-    if app.tabs.active != workspace:
+    switching = app.tabs.active != workspace
+    if switching:
         await focus_control(pilot, app.tabs.query_one(Tabs), key="shift+tab")
         workspaces = tuple(Workspace)
         offset = workspaces.index(workspace) - workspaces.index(Workspace(app.tabs.active))
@@ -47,14 +48,15 @@ async def select_workspace(pilot: Pilot[None], app: LauncherApp, workspace: Work
         await pilot.press(*keys)
         assert app.tabs.active == workspace
     await wait_until(pilot, lambda: not app.table.loading, f"{workspace} inventory")
-    inventory = app.table
+    landing: Widget = app.table
     if workspace == Workspace.PROFILES and app.first_use.display:
-        await focus_control(pilot, app.first_use)
-        return
-    if workspace == Workspace.INSTANCES and not inventory.display:
-        await focus_control(pilot, app.bar.query_one("#shell-endpoints", Button))
-        return
-    await focus_control(pilot, inventory)
+        landing = app.first_use
+    elif workspace == Workspace.INSTANCES and not app.table.display:
+        landing = app.bar.query_one("#shell-endpoints", Button)
+    if switching:
+        await wait_until(pilot, lambda: app.focused is landing, f"{workspace} entry focus")
+    else:
+        await focus_control(pilot, landing)
 
 
 async def press_button(pilot: Pilot[None], button: Button) -> None:

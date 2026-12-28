@@ -283,7 +283,8 @@ def test_tabs_render_all_inventories_without_horizontal_scroll_at_supported_size
                 screen = check_bar(app)
                 assert "[red]" in screen
                 assert "Beta" in screen
-                await pilot.press("tab", "down")
+                assert app.focused is table
+                await pilot.press("down")
                 assert app.table.selected == catalog.rows[1]
                 await pilot.press("/", "b", "e", "t", "a", "enter")
                 assert app.table.filter_text == "beta"

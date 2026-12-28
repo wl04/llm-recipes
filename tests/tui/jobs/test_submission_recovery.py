@@ -106,6 +106,13 @@ def test_jobs_searches_retained_detail_beyond_the_default_list(
             await pilot.press(*"Older", "enter")
             await _settle(app)
             assert "Older model" in rendered(app)
+            await pilot.press("right")
+            assert app.tabs.active == Workspace.PROFILES
+            await pilot.press("left")
+            await _settle(app)
+            assert app.tabs.active == Workspace.JOBS
+            assert app.focused is app.table
+            assert "Older model" in rendered(app)
             assert await pilot.click("#shell-job")
             await _settle(app)
             assert oldest.job_id in rendered(app)

@@ -17,15 +17,23 @@ from tests.tui.waits import wait_until
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_dispatch_focuses_each_workspace_when_tabs_used_by_keyboard(size: tuple[int, int]) -> None:
     async def run() -> None:
-        app = LauncherApp(Catalog())
+        catalog = Catalog()
+        app = LauncherApp(catalog)
         async with app.run_test(size=size) as pilot:
-            for workspace in Workspace:
-                await select_workspace(pilot, app, workspace)
+            await wait_until(pilot, lambda: app.focused is app.table, "initial inventory")
+            await pilot.press("shift+tab")
+            for workspace in (*tuple(Workspace)[1:], Workspace.PROFILES):
+                await pilot.press("right")
+                await wait_until(pilot, lambda: not app.table.loading, "inventory ready")
                 assert app.tabs.active == workspace
                 assert app.focused is app.table
-            await pilot.press("shift+tab", "left", "tab")
-            assert app.tabs.active == "instances"
+                await pilot.press("down")
+                assert app.table.selected == catalog.rows[1]
+
+            await pilot.press("left", "left")
+            assert app.tabs.active == Workspace.INSTANCES
             assert app.focused is app.table
+            assert app.table.selected == catalog.rows[1]
 
     asyncio.run(run())
 

@@ -225,11 +225,9 @@ async def capture(root: Path) -> dict[str, bytes]:
         )
         await pilot.press("escape")
         assert await pilot.click(app.tabs.get_tab("instances"))
-        await pilot.press("tab")
         await settle(pilot, wait_for_idle=True)
         images["blocked"] = screenshot(app, "Inspection unavailable", "foreground authentication")
         assert await pilot.click(app.tabs.get_tab("jobs"))
-        await pilot.press("tab")
         await settle(pilot, wait_for_idle=True)
         app.reads.stop()
         report = reports.report
@@ -289,14 +287,18 @@ async def capture(root: Path) -> dict[str, bytes]:
     with patch.object(detail, "time", SimpleNamespace(time=lambda: 1_750_000_125)):
         async with app.run_test(size=(80, 24)) as pilot:
             assert await pilot.click(app.tabs.get_tab("jobs"))
-            await pilot.press("tab", "enter")
+            await settle(pilot, wait_for_idle=True)
+            assert app.focused is app.table
+            await pilot.press("enter")
             await settle(pilot, wait_for_idle=True)
             images["running-job"] = screenshot(app, "Elapsed: 02:05", "Building image", "More")
     app = LauncherApp(services, instances=services)
     app.theme = "textual-light"
     async with app.run_test(size=(80, 24)) as pilot:
         assert await pilot.click(app.tabs.get_tab("instances"))
-        await pilot.press("tab", "enter")
+        await settle(pilot, wait_for_idle=True)
+        assert app.focused is app.table
+        await pilot.press("enter")
         await settle(pilot, wait_for_idle=True)
         images["logs"] = screenshot(app, "Logs", "Ready for requests", "Following")
     return images

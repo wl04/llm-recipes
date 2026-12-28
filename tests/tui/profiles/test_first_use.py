@@ -376,6 +376,8 @@ def check_resource_menu(app: LauncherApp) -> None:
     assert "Get started" in screen
     assert "Empty library" not in screen
     assert screen.count("No saved profiles") == 1
+    for fact in ("This device", "gfx1201", "16.00 GiB", "Memory", "64.00 GiB", "Storage", " free"):
+        assert fact in screen
     assert "Next step" in screen
     assert "Choose a model and runtime to create your first profile." in screen
     for label in ("Build a runtime", "Import a model", "Create a profile", "Import a profile"):
@@ -406,8 +408,6 @@ def test_profiles_offer_creation_without_saving_after_local_import(
             jobs = backend.jobs.recent()
 
             assert await pilot.click(app.tabs.get_tab(Workspace.PROFILES))
-            await settle(pilot)
-            await pilot.press("tab")
             await settle(pilot)
             check_resource_menu(app)
             (tmp_path / f"after-import-{size[0]}x{size[1]}.svg").write_text(

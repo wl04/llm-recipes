@@ -23,6 +23,11 @@ from llm_recipes.infrastructure.hardware import LinuxHost
 def welcome(catalog: Catalog, host: LinuxHost) -> Welcome | None:
     if not catalog.empty():
         return None
+    facts = device_info(catalog, host)
+    return facts if catalog.empty() else None
+
+
+def device_info(catalog: Catalog, host: LinuxHost) -> Welcome:
     blockers = []
     try:
         devices = host.gpus()
@@ -44,8 +49,6 @@ def welcome(catalog: Catalog, host: LinuxHost) -> Welcome | None:
     except OSError:
         free = None
         blockers.append("Data directory space unavailable")
-    if not catalog.empty():
-        return None
     return Welcome(catalog.identity, devices, memory, free, tuple(blockers))
 
 

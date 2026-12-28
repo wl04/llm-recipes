@@ -316,14 +316,14 @@ def test_runtime_families_paint_the_reference_highlight_on_pointer_entry_in_dark
             point = caption_cell(app.export_screenshot(), "Radiance", app.table.region)
             style = app.screen.get_style_at(*point)
 
-            assert isinstance(app.focused, Tabs)
+            assert app.focused is app.table
             assert style.bgcolor is not None
             assert style.bgcolor.get_truecolor().hex == reference_palette("dark")["focus"]
 
     asyncio.run(exercise())
 
 
-def test_runtime_family_heading_shows_only_the_name_when_the_tab_has_focus(
+def test_runtime_family_heading_shows_only_the_name_on_pointer_entry(
     runtime_family_app: LauncherApp,
 ) -> None:
     app = runtime_family_app

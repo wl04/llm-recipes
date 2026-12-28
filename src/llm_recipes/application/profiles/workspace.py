@@ -130,6 +130,7 @@ class ProfileWorkspace:
     welcome: Callable[[], Welcome | None]
     read_file: Callable[[Path], bytes]
     write_file: Callable[[Path, bytes], None]
+    device_info: Callable[[], Welcome]
     inspect_file: Callable[[Path], str | None] | None = None
     replace_file: Callable[[Path, bytes, str], None] | None = None
 

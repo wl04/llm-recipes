@@ -10,7 +10,7 @@ from typing import ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.events import Resize
+from textual.events import Click, Resize
 from textual.keys import key_to_character
 from textual.widget import Widget
 from textual.widgets import (
@@ -18,6 +18,7 @@ from textual.widgets import (
     DataTable,
     Input,
     OptionList,
+    Tab,
     TabbedContent,
     Tabs,
 )
@@ -106,11 +107,15 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
     HORIZONTAL_BREAKPOINTS: list[tuple[int, str]] | None = WIDTHS
     VERTICAL_BREAKPOINTS: list[tuple[int, str]] | None = HEIGHTS
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding(key, f"invoke_key('{key}')", show=False)
-        for key in dict.fromkeys(
-            key for owner in ("shell", "filter") for item in owned(owner) for key in item.keys
-        )
-        if key != "enter"
+        *(
+            Binding(key, f"invoke_key('{key}')", show=False)
+            for key in dict.fromkeys(
+                key for owner in ("shell", "filter") for item in owned(owner) for key in item.keys
+            )
+            if key != "enter"
+        ),
+        Binding("left", "switch_workspace(-1)", show=False),
+        Binding("right", "switch_workspace(1)", show=False),
     ]
 
     def __init__(
@@ -135,7 +140,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.no_work_target: Target | None = None
         self.welcome: Welcome | None = None
         self.first_use_snapshot: Snapshot | None = None
-        self.first_use_default: tuple[str, str] | None = None
+        self.first_use_library: tuple[str, bool] | None = None
         self.reads = Reads(self, authenticate)
         self.commands = (
             JobCommands(
@@ -446,9 +451,43 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             elif self.context.owner == "shell" or self.screen.id == "details":
                 self.refresh_inventory()
 
+    def action_switch_workspace(self, direction: int) -> None:
+        if self.context.owner != "shell":
+            return
+        focus = self.focused
+        if not (
+            focus is self.table
+            or focus is self.first_use
+            or (focus is None and self.table.loading)
+            or (focus and focus.id == "shell-endpoints" and not self.table.display)
+        ):
+            return
+        tabs = self.tabs.query_one(Tabs)
+        if direction > 0:
+            tabs.action_next_tab()
+        else:
+            tabs.action_previous_tab()
+
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         if event.pane.id == self.tabs.active and self.context.owner == "shell":
+            # Loading tables cannot take focus. The read focuses the landing control
+            # only if the operator hasn't moved to another control in the meantime.
+            self.set_focus(None)
             self.refresh_inventory()
+            if self.browsing_jobs:
+                self.focus_inventory()
+
+    def on_click(self, event: Click) -> None:
+        # Clicking the active tab does not send TabActivated.
+        if (
+            isinstance(event.widget, Tab)
+            and self.context.owner == "shell"
+            and event.widget is self.tabs.get_tab(self.table.scope)
+        ):
+            if self.table.loading:
+                self.set_focus(None)
+            else:
+                self.focus_inventory()
 
     def show_first_use(self, table: InventoryTable) -> bool:
         return (
@@ -473,6 +512,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         table = self.table
         if self.show_first_use(table):
             self.set_focus(self.first_use)
+        elif (browser := self.browsing_jobs) and (browser.dirty or browser.mode == "lookup"):
+            self.set_focus(browser.field)
         elif table.scope == Workspace.INSTANCES and not table.display:
             # A background refresh can finish while the action bar is unmounting.
             button = self.bar.query_one_optional("#shell-endpoints", ActionButton)
@@ -517,15 +558,18 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 raise Problem(Reason.CHANGED, "Store changed")
             profiles = self.resources.profiles
             welcome = profiles.welcome()
-            if welcome:
-                if welcome.store != snapshot.store:
-                    raise Problem(Reason.CHANGED, "Store changed")
-                return snapshot, welcome, False
-            catalog = profiles.profiles.catalog
-            has_inputs = bool(catalog.list(Kind.VARIANT) or catalog.list(Kind.RELEASE))
-            if has_inputs and catalog.list(Kind.PROFILE):
-                return selection.read(self.observations), None, False
-            return snapshot, None, has_inputs
+            has_inputs = False
+            if welcome is None:
+                catalog = profiles.profiles.catalog
+                if not (catalog.list(Kind.VARIANT) or catalog.list(Kind.RELEASE)):
+                    return snapshot, None, False
+                has_inputs = True
+                welcome = profiles.device_info()
+                if catalog.list(Kind.PROFILE):
+                    return selection.read(self.observations), None, False
+            if welcome.store != snapshot.store:
+                raise Problem(Reason.CHANGED, "Store changed")
+            return snapshot, welcome, has_inputs
 
         def apply(result: tuple[Snapshot, Welcome | None, bool] | Problem) -> None:
             if screen is not self.screen or table is not self.table or undersized(self.size):
@@ -539,14 +583,13 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             )
             if table.scope == Workspace.PROFILES:
                 self.welcome = welcome
-                self.first_use_snapshot = snapshot if welcome or has_inputs else None
-                if self.first_use_snapshot:
+                self.first_use_snapshot = snapshot if welcome else None
+                if welcome and self.first_use_library != (snapshot.store, has_inputs):
                     choice = "shell.new" if has_inputs else "shell.packaged"
-                    if self.first_use_default != (snapshot.store, choice):
-                        self.first_use.highlighted = self.first_use.get_option_index(choice)
-                        self.first_use_default = (snapshot.store, choice)
+                    self.first_use.highlighted = self.first_use.get_option_index(choice)
+                    self.first_use_library = (snapshot.store, has_inputs)
                 elif snapshot.fresh and snapshot.rows:
-                    self.first_use_default = None
+                    self.first_use_library = None
             table.observe(snapshot)
             if self.locate and not snapshot.problem and snapshot.fresh:
                 target, self.locate = self.locate, None
@@ -591,12 +634,13 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         count = len(welcome.devices)
         wide = self.size.width >= 120
         roomy = roomy_rows(self.size)
-        facts = introductory(welcome, wide=wide, roomy=roomy)
+        has_inputs = self.first_use_library == (welcome.store, True)
+        facts = introductory(welcome, wide=wide, roomy=roomy, has_inputs=has_inputs)
         # The tab, heading, choices and gap, pane padding, and action bar occupy 20 rows.
         available_rows = self.size.height - 20 - int(self.size.height >= 45)
         if count > 1 and roomy and len(facts.splitlines()) + 4 > available_rows:
             roomy = False
-            facts = introductory(welcome, wide=wide, roomy=False)
+            facts = introductory(welcome, wide=wide, roomy=False, has_inputs=has_inputs)
         padded = roomy or (count > 1 and wide and len(facts.splitlines()) + 3 <= available_rows)
         frame.show_selection(f"This device · {count} GPUs" if count > 1 else "This device")
         pane = frame.summary
@@ -604,7 +648,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         pane.set_class(roomy, "-roomy-device")
         pane.set_class(padded, "-padded-device")
         frame_rows = 1 + int(roomy) + 2 * int(padded)  # Caption, caption gap, and vertical padding.
-        pane.styles.max_height = len(facts.splitlines()) + frame_rows if count > 1 else None
+        pane.styles.max_height = len(facts.splitlines()) + frame_rows
         return Text(facts)
 
     def present_profile_entry(
@@ -620,24 +664,20 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         if not starting or not self.welcome:
             pane.remove_class("-multi-gpu", "-padded-device", "-roomy-device")
             pane.styles.max_height = None
-        if starting and self.welcome:
-            frame.heading.show_target("Get started", "Empty library")
+            return body, message, tone
+
+        has_inputs = self.first_use_library == (self.welcome.store, True)
+        badge = "No saved profiles" if has_inputs else "Empty library"
+        frame.heading.show_target("Get started", badge)
+        if snapshot and not snapshot.blockers:
             if self.welcome.blockers:
                 message, tone = plain(self.welcome.blockers[0]), "warning"
             else:
-                message = "Storage verified. Use the arrow keys, then Enter to choose."
-            if snapshot and snapshot.offline:
+                prefix = "" if has_inputs else "Storage verified. "
+                message = f"{prefix}Use the arrow keys, then Enter to choose."
+            if snapshot.offline:
                 message = f"Offline / {message}"
-            return self.present_device_panel(frame, self.welcome), message, tone
-        if starting:
-            frame.heading.show_target("Get started", "No saved profiles")
-            frame.show_selection("Next step")
-            if snapshot and not snapshot.blockers:
-                message = "Use the arrow keys, then Enter to choose."
-                if snapshot.offline:
-                    message = f"Offline / {message}"
-            return Text("Choose a model and runtime to create your first profile."), message, tone
-        return body, message, tone
+        return self.present_device_panel(frame, self.welcome), message, tone
 
     def present_frame(self, table: InventoryTable) -> tuple[Text, str, str]:
         scope = table.scope

@@ -151,6 +151,31 @@ class Slow(Catalog):
         return result
 
 
+def test_workspace_focuses_inventory_when_active_tab_is_clicked_during_loading() -> None:
+    async def run() -> None:
+        catalog = Slow()
+        app = LauncherApp(catalog)
+        async with app.run_test() as pilot:
+            await wait_until(pilot, lambda: app.focused is app.table, "initial inventory focus")
+            tab = app.tabs.get_tab(Workspace.INSTANCES)
+            try:
+                assert await pilot.click(tab)
+                assert await asyncio.to_thread(catalog.started.wait, 2)
+                assert await pilot.click(tab)
+                assert app.table.loading
+            finally:
+                catalog.release.set()
+            await wait_until(pilot, lambda: not app.table.loading, "Instances inventory")
+
+            await pilot.press("down")
+            assert app.table.selected == catalog.rows[1]
+            await pilot.press("enter")
+            assert app.screen.id == "details"
+            assert "Beta" in rendered(app)
+
+    asyncio.run(run())
+
+
 def test_refresh_coalesces_manual_reads_and_discards_hidden_results_during_navigation() -> None:
     async def run() -> None:
         catalog = Slow()
@@ -165,6 +190,8 @@ def test_refresh_coalesces_manual_reads_and_discards_hidden_results_during_navig
                 assert catalog.calls.count(Workspace.INSTANCES) == 2
                 assert await pilot.click(app.tabs.get_tab(Workspace.PROFILES))
                 await pilot.pause()
+                assert app.table.loading
+                await pilot.press("tab")
                 assert app.focused is tab_strip
                 assert catalog.calls.count(Workspace.PROFILES) == 1
             finally:
