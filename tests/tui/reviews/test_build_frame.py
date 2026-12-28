@@ -8,22 +8,108 @@ from pathlib import Path
 import pytest
 from textual.geometry import Region
 from textual.pilot import Pilot
+from textual.widgets import Input, OptionList
 
+from llm_recipes.application.contracts import Workspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.reviews.view import ReviewScreen
 from tests.instances.external import External, Hardware
+from tests.tui.navigation import select_workspace
 from tests.tui.profiles.test_editor import ui
-from tests.tui.shell.test_shell import check_review_recommendation, rendered
+from tests.tui.shell.test_shell import (
+    check_bar,
+    check_review_recommendation,
+    click_action,
+    rendered,
+)
 from tests.tui.waits import wait_until
 
 
-async def open_build(app: LauncherApp, pilot: Pilot[None]) -> ReviewScreen:
-    await wait_until(pilot, lambda: app.focused is app.first_use, "first-use options")
-    await pilot.press("enter")
-    await wait_until(pilot, lambda: "Pinned base required" in rendered(app), "plan")
-    await pilot.press("enter")
-    await wait_until(pilot, lambda: "Approve build" in rendered(app), "build review")
+@pytest.mark.layout
+@pytest.mark.parametrize("mode", ["dark", "light", "mono"])
+def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    if mode == "mono":
+        monkeypatch.setenv("NO_COLOR", "1")
+    else:
+        monkeypatch.delenv("NO_COLOR", raising=False)
+    external = External(base=False)
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=external
+    )
+    backend.store.initialize()
+    release = next(row for row in backend.runtimes().releases() if row.runtime.family == "radiance")
+    app = ui(backend)
+    app.theme = "textual-light" if mode == "light" else "textual-dark"
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_until(pilot, lambda: app.focused is app.first_use, "first-use options")
+            await pilot.press("enter")
+            review = app.screen
+            assert isinstance(review, ReviewScreen)
+            releases = review.query_one("#build-releases", OptionList)
+            field = review.query_one("#build-filter", Input)
+            assert releases.has_focus
+            await pilot.press("/")
+            assert field.has_focus
+            await pilot.press(*"rad", "enter")
+
+            for width, height in ((80, 24), (120, 29), (120, 30), (160, 24), (160, 45), (216, 56)):
+                await pilot.resize_terminal(width, height)
+                await wait_until(
+                    pilot, lambda: "Enter Build v2.10.1" in rendered(app), "visible build decision"
+                )
+
+                assert releases.has_focus
+                assert field.value == "rad"
+                assert releases.option_count == 1
+                assert releases.highlighted == 0
+                assert review.submission is not None
+                assert review.submission.review.target == release.id
+                panel = review.query_one("#build-content").region
+                summary = review.query_one("#review-summary").region
+                assert panel.width == min(width - 4, 94)
+                assert panel.x == (width - panel.width) // 2
+                assert panel.contains_region(field.region)
+                assert panel.contains_region(releases.region)
+                assert panel.contains_region(summary)
+                assert field.region.bottom <= releases.region.y
+                assert releases.region.bottom <= summary.y
+                assert panel.bottom <= review.bar.region.y
+                assert review.bar.region.bottom == height
+                assert review.viewport.max_scroll_x == review.viewport.max_scroll_y == 0
+                assert review.query_one("#review-build").region.y == height - 1
+                text = " ".join(check_bar(app).split())
+                assert "Build a runtime" in text
+                assert "Radiance v2.10.1" in text
+                assert "Enter Build v2.10.1" in text
+                for label in ("Download", "Disk", "Docker", "daemon-a"):
+                    assert label in text
+                assert release.runtime.bundle not in text
+                assert "Approve" not in text
+                assert review.receipt is None
+            assert app.screen is review
+
+            await pilot.press("escape")
+            assert app.screen is app.screen_stack[0]
+            assert app.focused is app.first_use
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+    assert not external.effects
+
+
+async def open_advanced_build(app: LauncherApp, pilot: Pilot[None]) -> ReviewScreen:
+    await select_workspace(pilot, app, Workspace.RUNTIMES)
+    assert await click_action(pilot, "#shell-runtime_advanced")
+    await wait_until(pilot, lambda: "Choose version" in rendered(app), "advanced runtime actions")
+    await pilot.press("v", "enter")
+    await wait_until(pilot, lambda: "Build only" in rendered(app), "selected release")
+    await pilot.press("b")
+    await wait_until(pilot, lambda: "Approve build" in rendered(app), "advanced build review")
     review = app.screen
     assert isinstance(review, ReviewScreen)
     return review
@@ -42,7 +128,7 @@ def test_build_review_keeps_decision_panels_visible_when_resized(tmp_path: Path)
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            review = await open_build(app, pilot)
+            review = await open_advanced_build(app, pilot)
 
             for size, changes, costs in (
                 ((80, 24), Region(2, 5, 76, 7), Region(2, 13, 76, 7)),
@@ -103,7 +189,7 @@ def test_hide_details_prevents_approval_when_enter_repeats(
 
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
-            review = await open_build(app, pilot)
+            review = await open_advanced_build(app, pilot)
             await pilot.press("tab")
             assert app.focused is review.query_one("#review-build")
 
@@ -117,7 +203,7 @@ def test_hide_details_prevents_approval_when_enter_repeats(
                 assert app.focused is review.query_one("#review-back")
                 assert not review.evidence.display
             else:
-                assert "Packaged runtimes" in rendered(app)
+                assert app.screen.id == "versions"
             assert review.receipt is None
 
     asyncio.run(exercise())
@@ -144,7 +230,7 @@ def test_build_review_shows_first_blocker_when_revised_work_needs_comparison(
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            review = await open_build(app, pilot)
+            review = await open_advanced_build(app, pilot)
             assert review.submission
             blocked = replace(review.submission.review, blockers=("Disk limit exceeded",))
 
@@ -176,7 +262,7 @@ def test_build_review_keeps_safety_hint_visible_after_wrapped_daemon_change(tmp_
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
-            review = await open_build(app, pilot)
+            review = await open_advanced_build(app, pilot)
             assert review.submission
             original = review.submission.review
             facts = dict(original.facts)

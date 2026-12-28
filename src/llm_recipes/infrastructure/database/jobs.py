@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
+from llm_recipes.application.jobs import WORKER_ACCESS_REFUSAL, can_run_docker_job_here
 from llm_recipes.application.jobs.recovery import Cursor, JobPage, WrongStore, valid_submission_key
 from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER, Stamp, read_stamp
 from llm_recipes.application.removal import CLEANUP, INSTALLATION, STORAGE, dispatched
@@ -123,6 +124,12 @@ def _state(
         (state, pending, time.time() if state.terminal else None, job_id),
     )
     db.execute("UPDATE receipts SET disposition=? WHERE job=?", (state, job_id))
+    if state in (JobState.RUNNING, JobState.CANCELLED):
+        db.execute(
+            "UPDATE steps SET detail='' WHERE job=? AND position=0 "
+            "AND state='unstarted' AND detail=?",
+            (job_id, WORKER_ACCESS_REFUSAL),
+        )
     if state.terminal:
         db.execute("DELETE FROM claims WHERE job=?", (job_id,))
         expired = db.execute(
@@ -654,6 +661,24 @@ class Jobs:
                 db.execute("UPDATE jobs SET owner=NULL WHERE id=?", (job_id,))
                 _state(db, job_id, JobState.QUEUED)
                 return _load(db, job_id)
+
+    def record_worker_access_refusal(self, expected: Job) -> None:
+        """Record a preclaim observation only while the same approval is resumable."""
+        with self.store.transaction(journal=True) as db:
+            job = _load(db, expected.id)
+            if (
+                job.review.operation != "runtimes.build"
+                or job.review.store != expected.review.store
+                or job.review.digest != expected.review.digest
+                or job.revision != expected.revision
+                or not can_run_docker_job_here(job, offline=False)
+            ):
+                return
+            db.execute(
+                "UPDATE steps SET detail=? WHERE job=? AND position=0 "
+                "AND state='unstarted' AND detail=''",
+                (WORKER_ACCESS_REFUSAL, job.id),
+            )
 
     def claim(self, job_id: str, revision: int, owner: str, digest: str) -> bool:
         with self.store.transaction(journal=True) as db:

@@ -264,7 +264,13 @@ class Controls:
 
         return self.jobs.reconcile(job_id, revision, probe)
 
-    def run(self, job_id: str, revision: int) -> Job:
+    def run(
+        self,
+        job_id: str,
+        revision: int,
+        *,
+        record_access_refusal: Callable[[Job], None] | None = None,
+    ) -> Job:
         def revalidate(approved: Review) -> Review:
             job = self.inspect_job(job_id)
             if approved.operation == IMPORT:
@@ -301,4 +307,4 @@ class Controls:
                 return self._planner().perform(job, step, intent)
             return self.perform(step, intent)
 
-        return Worker(self.jobs, revalidate, perform).run(job_id, revision)
+        return Worker(self.jobs, revalidate, perform, record_access_refusal).run(job_id, revision)

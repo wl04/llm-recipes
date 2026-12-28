@@ -1,5 +1,6 @@
 """Job commands remain bound to the selected store, job and observed revision."""
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -65,6 +66,22 @@ class JobCommands:
     def running_here(self) -> tuple[str, str] | None:
         job = self.session_job
         return (job.review.store, job.id) if job else None
+
+    async def run_in_session(self, run: Callable[[Job], Job], job: Job) -> Job | None:
+        work = asyncio.create_task(asyncio.to_thread(run, job))
+        finished: Job | None = None
+        try:
+            try:
+                finished = await asyncio.shield(work)
+            except asyncio.CancelledError:
+                # Cancelling the UI task does not stop the journaled execution.
+                await work
+                raise
+        except Problem as error:
+            self.session_failure = (job, error)
+        finally:
+            self.session_job = None
+        return finished
 
     def submit(self, intent: Intent, attempt: Submission) -> Receipt | Review:
         approve = self.operations.approve

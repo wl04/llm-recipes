@@ -13,6 +13,8 @@ from llm_recipes.application.models.importing import IMPORT, TRANSFER
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 
+WORKER_ACCESS_REFUSAL = "Worker requires Docker authentication"
+
 
 def can_run_docker_job_here(job: Job, offline: bool) -> bool:
     return (
@@ -25,6 +27,15 @@ def can_run_docker_job_here(job: Job, offline: bool) -> bool:
             (offline or job.review.offline)
             and any("network" in step.access for step in job.review.steps)
         )
+    )
+
+
+def worker_access_refused(job: Job) -> bool:
+    """Report a worker observation, not permission to resume the job."""
+    return (
+        job.review.operation == "runtimes.build"
+        and can_run_docker_job_here(job, offline=False)
+        and job.progress[:1] == (Progress("unstarted", WORKER_ACCESS_REFUSAL),)
     )
 
 
@@ -132,6 +143,7 @@ class Worker:
     journal: Journal
     revalidate: Callable[[Review], Review]
     perform: Callable[[Step, str], Options]
+    record_access_refusal: Callable[[Job], None] | None = None
 
     def run(self, job_id: str, revision: int) -> Job:
         job = self.journal.inspect_job(job_id)
@@ -140,7 +152,14 @@ class Worker:
         approved = job.review
         try:
             self.revalidate(approved).require(approved.store, approved.digest)
-        except Problem:
+        except Problem as problem:
+            if (
+                self.record_access_refusal is not None
+                and problem.reason == Reason.INTERACTIVE
+                and problem.resource == "docker"
+                and approved.operation == "runtimes.build"
+            ):
+                self.record_access_refusal(job)
             if (latest := self.journal.inspect_job(job_id)).revision != revision:
                 return latest
             raise

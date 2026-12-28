@@ -662,19 +662,7 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         self.app.run_worker(self.run_in_session(run, job), group="job-session")
 
     async def run_in_session(self, run: Callable[[Job], Job], job: Job) -> None:
-        work = asyncio.create_task(asyncio.to_thread(run, job))
-        finished: Job | None = None
-        try:
-            try:
-                finished = await asyncio.shield(work)
-            except asyncio.CancelledError:
-                # Cancelling the UI task does not stop the journaled execution.
-                await work
-                raise
-        except Problem as error:
-            self.commands.session_failure = (job, error)
-        finally:
-            self.commands.session_job = None
+        finished = await self.commands.run_in_session(run, job)
         screen = self.app.screen
         if isinstance(screen, JobDetail):
             screen.reload()

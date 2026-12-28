@@ -21,7 +21,7 @@ from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import PRINCIPAL, rendered
-from tests.tui.waits import wait_until
+from tests.tui.waits import wait_for_profile, wait_until
 
 
 @pytest.mark.parametrize("family", ["strata", "tabbyapi", "radiance"])
@@ -61,7 +61,7 @@ def test_save_preserves_sparse_context_after_settings_round_trip(
                 assert app.screen.id == "editor"
                 assert backend.profiles().get(profile.id) == profile
             await pilot.press("ctrl+s")
-            await settle(pilot)
+            await wait_for_profile(pilot, app, profile.id, profile.revision + 1)
             saved = backend.profiles().get(profile.id)
             assert saved.draft == replace(profile.draft, settings=(("context", 2048),))
             assert dict(saved.effective)["context"] == 2048

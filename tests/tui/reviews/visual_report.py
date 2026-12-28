@@ -70,16 +70,17 @@ def report(source: Path, destination: Path, revision: str) -> int:
                 if len(paths) != 1 or not paths[0].with_suffix(".svg").is_file():
                     raise ValueError(f"Missing or duplicate capture: {name}")
                 path = paths[0]
-                initial = ""
+                alternate = ""
                 if key == "B02":
-                    first = image(path.with_suffix(".svg").read_text())
-                    initial = (
-                        "<details><summary>Initial safe Back focus</summary>"
-                        f'<img alt="Initial B02" src="data:image/svg+xml;base64,{first}"></details>'
-                    )
-                    path = path.with_name("B02-focused.json")
-                    if not path.is_file() or not path.with_suffix(".svg").is_file():
+                    focused = path.with_name("B02-focused.json")
+                    if not focused.is_file() or not focused.with_suffix(".svg").is_file():
                         raise ValueError(f"Missing post-navigation capture: {name}")
+                    action = image(focused.with_suffix(".svg").read_text())
+                    alternate = (
+                        "<details><summary>Optional keyboard focus on Build</summary>"
+                        f'<img alt="Build action" src="data:image/svg+xml;base64,{action}">'
+                        "</details>"
+                    )
                 actual: Contract = json.loads(path.read_text())
                 gaps = compare(expected, actual, mono=mode == "mono")
                 launcher_path = path.with_suffix(".launcher.json")
@@ -113,7 +114,7 @@ def report(source: Path, destination: Path, revision: str) -> int:
                     f'<pre class="{mode}" style="font-size:{100 / (width * 0.6021)}cqw">'
                     f"{frame.html}</pre></div><div>Mounted · {escape(revision)}"
                     f'<img alt="{name}" src="data:image/svg+xml;base64,{svg}"></div></article>'
-                    f"{initial}<ul>{items}</ul></section>"
+                    f"{alternate}<ul>{items}</ul></section>"
                 )
     destination.mkdir(parents=True, exist_ok=True)
     packet = {"production": revision, "frames": results}

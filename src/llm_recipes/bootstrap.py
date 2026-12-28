@@ -474,7 +474,7 @@ class Launcher:
 
     def session_operations(self) -> Controls:
         def run_here(job_id: str, revision: int) -> None:
-            self.run_worker(job_id, revision)
+            self.operations(job_id=job_id).run(job_id, revision)
 
         return self.operations(spawn=run_here)
 
@@ -487,7 +487,9 @@ class Launcher:
         return self.session_operations().resume_docker_job(expected)
 
     def run_worker(self, job_id: str, revision: int) -> Job:
-        return self.operations(job_id=job_id).run(job_id, revision)
+        return self.operations(job_id=job_id).run(
+            job_id, revision, record_access_refusal=self.jobs.record_worker_access_refusal
+        )
 
     @staticmethod
     def _check_release(materials: Materials, key: str) -> str:

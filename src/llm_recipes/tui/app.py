@@ -64,6 +64,7 @@ from llm_recipes.tui.navigation.dialogs import (
 )
 from llm_recipes.tui.navigation.quit import QuitBlocker, QuitDialog, operation_label
 from llm_recipes.tui.navigation.registry import (
+    BUILD_ENTRIES,
     FIRST_USE_CHOICES,
     Action,
     Context,
@@ -85,7 +86,8 @@ from llm_recipes.tui.workspaces.profiles.editor import Editor
 from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation, start
 from llm_recipes.tui.workspaces.profiles.presentation import introductory
 from llm_recipes.tui.workspaces.resources import Resources
-from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker, build_picker
+from llm_recipes.tui.workspaces.runtimes.build import RuntimeBuild
+from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker
 
 WIDTHS = [(0, "-compact"), (120, "-wide")]
 HEIGHTS = [(0, "-short"), (26, "-tall")]
@@ -634,13 +636,12 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         count = len(welcome.devices)
         wide = self.size.width >= 120
         roomy = roomy_rows(self.size)
-        has_inputs = self.first_use_library == (welcome.store, True)
-        facts = introductory(welcome, wide=wide, roomy=roomy, has_inputs=has_inputs)
+        facts = introductory(welcome, wide=wide, roomy=roomy)
         # The tab, heading, choices and gap, pane padding, and action bar occupy 20 rows.
         available_rows = self.size.height - 20 - int(self.size.height >= 45)
         if count > 1 and roomy and len(facts.splitlines()) + 4 > available_rows:
             roomy = False
-            facts = introductory(welcome, wide=wide, roomy=False, has_inputs=has_inputs)
+            facts = introductory(welcome, wide=wide, roomy=False)
         padded = roomy or (count > 1 and wide and len(facts.splitlines()) + 3 <= available_rows)
         frame.show_selection(f"This device · {count} GPUs" if count > 1 else "This device")
         pane = frame.summary
@@ -1099,20 +1100,22 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             table.scope,
             table.target,
             table.scroll_y,
-            self.focused,
+            self.first_use if item.id == "shell.packaged" else self.focused,
         )
         if item.destination == "receipt_models" and (browser := self.browsing_jobs):
             self.inspect_job_receipt_models(browser, origin)
             return
         self.reads.stop()
-        if item.id == "shell.packaged" or item.id == "shell.build":
+        if item.id in BUILD_ENTRIES:
             snapshot, commands, runtimes = table.snapshot, self.commands, self.runtimes
             if snapshot and commands and runtimes:
-                family = table.selected.key if item.id == "shell.build" and table.selected else None
-                picker = build_picker(self.reads, commands, runtimes, snapshot, family=family)
-                self.push_screen(picker, lambda _: self.restore(origin, None))
+                if item.requires_row and not table.selected:
+                    return
+                family = table.selected.key if item.requires_row and table.selected else None
+                build = RuntimeBuild(self.reads, commands, runtimes, snapshot, family)
+                self.push_screen(build, lambda result: self.restore(origin, result))
             return
-        dialog: Dialog | ReleasePicker | None
+        dialog: Dialog | None
         if item.destination == "diagnostics":
             dialog = Diagnostics(self.reads, self.observations, table)
         elif (
@@ -1211,10 +1214,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         else:
             text = details(table.selected) if item.requires_row and table.selected else ""
             dialog = Dialog(item.destination, text=text)
-        if isinstance(dialog, ReleasePicker):
-            self.push_screen(dialog, lambda _: self.restore(origin, None))
-        else:
-            self.push_screen(dialog, lambda result: self.restore(origin, result))
+        self.push_screen(dialog, lambda result: self.restore(origin, result))
 
     def restore(self, origin: Origin, result: Result | None) -> None:
         table = self.table

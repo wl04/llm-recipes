@@ -14,7 +14,7 @@ from tests.tui.reviews.visual_report import report
 pytestmark = pytest.mark.policy
 
 
-def test_launcher_contract_requires_one_match_without_changing_the_picker_reference() -> None:
+def test_launcher_contract_requires_inline_selection_without_changing_the_reference() -> None:
     from tests.tui.reviews.launcher_contract import launcher_contract
 
     reference = contract(render(load_screens(DESIGN / "screens.toml")["B01"], 120, 30))
@@ -22,7 +22,9 @@ def test_launcher_contract_requires_one_match_without_changing_the_picker_refere
     expected = launcher_contract("B01", reference, mono=False, store="store")
 
     assert reference["roles"]["badge"][0][-1] == "2 matches"
-    assert expected["roles"]["badge"] == [(107, 2, 9, "1 match")]
+    assert expected["panels"] == [(13, 4, 94, 16)]
+    assert expected["roles"]["badge"] == [(95, 2, 12, "Build only")]
+    assert expected["roles"]["focus"] == [(15, 7, 90, "Radiance v2.10.1 Available")]
     assert "idle" not in expected["roles"]
     assert "key" not in expected["roles"]
     assert "2 matches" not in str(expected["roles"])
@@ -109,6 +111,8 @@ def test_report_preserves_geometry_after_json_round_trip(tmp_path: Path) -> None
     assert failures == 0
     html = (tmp_path / "result/index.html").read_text()
     assert html.count("data:image/svg+xml;base64,") == 108
+    assert html.count("Optional keyboard focus on Build") == 9
+    assert "Initial safe Back focus" not in html
     assert 'id="X04N-120-light"' in html
     assert "Supplemental · Launcher X04N" in html
     assert "Proposal C · 901394a000f6" in html
@@ -135,6 +139,12 @@ def test_report_preserves_geometry_after_json_round_trip(tmp_path: Path) -> None
     assert set(picker["gaps"]) == {"badge"}
     assert picker["launcher_gaps"] == {}
     assert picker["expected"] != picker["launcher_expected"]
+
+    decision = json.loads((case / "B02.json").read_text())
+    decision["roles"]["primary"][0][3] = "Build a different release"
+    (case / "B02.json").write_text(json.dumps(decision))
+    with pytest.raises(ValueError, match="Launcher contract failed: B02-80-dark"):
+        report(tmp_path, tmp_path / "result", "revision")
 
 
 def test_compare_ignores_color_surfaces_but_requires_mono_cues_without_color() -> None:
