@@ -34,7 +34,7 @@ from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.workspace import ImportedVariant, completed_import
 from llm_recipes.domain.contracts import Problem, Reason, Review, Step
 from llm_recipes.tui.components.bar import ActionButton, PointerButton
-from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin
+from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.navigation.controls import ControlsOrigin
 from llm_recipes.tui.navigation.dialogs import Dialog, Result
@@ -209,10 +209,15 @@ class ImportModel(Inspection[Discovery]):
     AUTO_FOCUS = "#import-gguf-paths"
     DEFAULT_CSS = """
     ImportModel .import-form {
-        width: 100%; height: 100%; background: $background;
+        width: 100%; height: 100%; background: $background; align-horizontal: center;
     }
-    ImportModel .import-sheet { height: 1fr; background: $panel; }
-    ImportModel .import-inputs { height: auto; }
+    ImportModel WorkspaceStrip { dock: top; }
+    ImportModel .import-column { width: 100%; max-width: 98; height: 1fr; }
+    ImportModel ScreenHeading, ImportModel .import-sheet { margin: 1 2 0 2; }
+    ImportModel .import-sheet { height: 1fr; }
+    ImportModel .import-inputs, ImportModel .import-content {
+        height: auto; background: $panel;
+    }
     ImportModel .model-facts, ImportModel .transfer-name {
         height: auto; padding: 0 2; background: $panel;
     }
@@ -220,12 +225,10 @@ class ImportModel(Inspection[Discovery]):
     ImportModel VerticalScroll { height: 1fr; }
     ImportModel .path-entry-only { display: none; }
     ImportModel.-path-entry .path-entry-only { display: block; }
-    ImportModel.-path-entry .import-inputs { background: $panel; padding-top: 1; }
+    ImportModel.-path-entry .import-inputs { padding-top: 1; }
     ImportModel.-path-entry .path-caption { padding: 0 2; text-style: bold; color: $secondary; }
     ImportModel.-path-entry .path-guidance { height: auto; padding: 0 2; margin: 0 0 1 0; }
-    ImportModel.-path-entry .path-readout, ImportModel.-path-entry .import-feedback {
-        height: auto; padding: 0 2; background: $panel;
-    }
+    ImportModel .import-feedback { height: auto; padding: 0 2; }
     ImportModel.-path-entry #import-gguf-paths {
         height: 1; border: none; padding: 0 2; background: $launcher-bar;
     }
@@ -241,7 +244,6 @@ class ImportModel(Inspection[Discovery]):
     }
     ImportModel.-path-entry #import-gguf-paths:nocolor:focus { text-style: reverse bold; }
     ImportModel.-selection .path-entry-only { display: block; }
-    ImportModel.-selection .import-inputs { height: auto; background: $panel; }
     ImportModel.-selection #import-gguf-paths, ImportModel.-operation #import-gguf-paths {
         height: 1; border: none; padding: 0 2; background: $launcher-bar;
     }
@@ -249,9 +251,6 @@ class ImportModel(Inspection[Discovery]):
         background: $primary; color: $launcher-on-focus; background-tint: transparent;
     }
     ImportModel.-selection .path-caption, ImportModel.-selection .path-guidance { display: none; }
-    ImportModel.-selection .import-feedback, ImportModel.-operation .import-feedback {
-        height: auto; padding: 0 2; background: $panel;
-    }
     ImportModel.-operation .import-feedback { margin-top: 1; }
     ImportModel.-selection #import-model-name > .input--placeholder { color: $foreground; }
     ImportModel.-selection #import-model-name { height: 1; width: 1fr; border: none; padding: 0; }
@@ -271,7 +270,7 @@ class ImportModel(Inspection[Discovery]):
     }
     ImportModel .method-list > Static.warning { color: $warning; }
     ImportModel.-operation-active .import-feedback { color: $secondary; }
-    ImportModel .model-name { height: 1; padding: 0 2; }
+    ImportModel .model-name { height: 1; padding: 0 2; background: $panel; }
     ImportModel .model-name Static { width: 7; color: $secondary; text-style: bold; }
     """
     CSS = """
@@ -345,7 +344,6 @@ class ImportModel(Inspection[Discovery]):
         self.transfer_name.display = self.model_facts.display = self.name_row.display = False
         self.path_heading.show_target("Import a model", "Local files")
         self.body.add_class("import-feedback")
-        self.path_readout = Static(classes="path-entry-only path-readout")
         self.method_buttons = tuple(
             button for button in self.bar.buttons if button.item.context == "import mode"
         )
@@ -369,7 +367,8 @@ class ImportModel(Inspection[Discovery]):
             classes="method-comparison",
         )
         self.comparison.display = False
-        self.viewport = VerticalScroll(self.body, self.comparison, self.path_readout)
+        content = Vertical(self.body, self.comparison, classes="import-content")
+        self.viewport = VerticalScroll(content)
         self.sheet = Vertical(
             self.inputs,
             self.name_row,
@@ -407,9 +406,10 @@ class ImportModel(Inspection[Discovery]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="import-form"):
             yield self.workspace_strip
-            yield self.path_heading
-            yield self.sheet
-            yield self.bar
+            with Vertical(classes="import-column"):
+                yield self.path_heading
+                yield self.sheet
+                yield self.bar
 
     def on_mount(self) -> None:
         self.watch(self.viewport, "virtual_size", self.review_layout_changed, init=False)
@@ -428,6 +428,8 @@ class ImportModel(Inspection[Discovery]):
         self.inputs.visible = not operation
         if operation:
             self.path.visible = False
+        elif self.variant_lost or (self.choice.display and not self.selected):
+            self.path.visible = True
         comparing = "choose_mode" in self.context.actions
         selecting = (
             not operation
@@ -445,7 +447,6 @@ class ImportModel(Inspection[Discovery]):
             for button in self.method_buttons:
                 button.disabled = True
         self.recheck.display = selecting and self.variant_lost
-        columns = self.app.size.width
         self.set_class(operation, "-operation")
         self.set_class(operation and self.tone in ("warning", "failed"), "-operation-warning")
         self.set_class(operation and self.tone == "active", "-operation-active")
@@ -453,10 +454,6 @@ class ImportModel(Inspection[Discovery]):
         if operation or not (path_entry or selecting):
             state = self.message.partition(" / ")[0]
             self.path_heading.show_target("Import a model", state)
-        self.path_readout.display = path_entry
-        margin = frame_margin(columns)
-        self.path_heading.align_below_strip(columns)
-        self.sheet.styles.margin = (1, margin, 0, margin)
         self.bar.add_class("-frame")
         focus_check = "check" in self.context.actions and "check" not in self.bar.context.actions
         context = replace(self.context, inline_actions=tuple(item.id for item in TRANSFER_ACTIONS))
@@ -646,6 +643,8 @@ class ImportModel(Inspection[Discovery]):
             self.name_variant = key
 
     def source_lines(self) -> tuple[str, ...]:
+        if self.path_text or not self.paths:
+            return ()
         return ("Source paths:", *(plain(path) for path in self.paths))
 
     def set_paths(self, paths: tuple[Path, ...]) -> None:
@@ -721,9 +720,7 @@ class ImportModel(Inspection[Discovery]):
             return
         self.add_class("-path-entry")
         self.path_heading.show_target("Import a model", "Local files")
-        path_text = self.path_text or shlex.join(str(path) for path in self.paths)
-        self.path_readout.update(Text(plain(path_text), overflow="fold"))
-        self.present(text, message, tone)
+        self.present("\n".join(filter(None, (text, *self.source_lines()))), message, tone)
 
     def reload(self, *, manual: bool = False) -> None:
         if not self.active:

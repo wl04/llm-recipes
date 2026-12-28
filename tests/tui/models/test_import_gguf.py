@@ -658,8 +658,8 @@ def test_import_gguf_preserves_folder_variant_selection_through_help_and_resize(
             choice = screen.query_one(Select)
             field.value = str(source)
             await wait_for_text(pilot, "3 complete model variants")
-            assert "Source paths:" in rendered(ui)
-            assert str(source) in rendered(ui).replace("\n", "")
+            assert "Source paths:" not in rendered(ui)
+            assert field.value == str(source)
             assert screen.query_one("#import_gguf-move", ActionButton).disabled
 
             await pilot.press("tab")
@@ -762,6 +762,9 @@ def test_import_requires_explicit_replacement_when_selected_variant_changes(
             assert replacement.exists()
             assert "Selected variant is no longer available" in rendered(ui)
             assert "Unavailable: Beta.gguf" in rendered(ui)
+            assert field.visible
+            assert field.value == str(source)
+            assert "Source paths:" not in rendered(ui)
             assert ui.screen.focused is screen.query_one("#import-recheck-source")
             await pilot.press("enter")
             await wait_for_text(pilot, "Selected variant is no longer available")

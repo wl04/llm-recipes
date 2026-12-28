@@ -141,10 +141,18 @@ def check_import_surface(
     assert heading[1] < model[1] < summary[1]
     assert model[0] == summary[0]
     assert abs(heading[0] - model[0]) <= 1
+    panel = importer.viewport.region
+    assert panel.width <= 94
+    assert panel.x == (importer.size.width - panel.width) // 2
+    assert importer.bar.buttons[0].region.x == panel.x
     if not importer.app.no_color:
         # Highlighted rows can cover the entire panel. Only canvas paint splits the surface.
-        panel = importer.viewport.region
-        for y in range(model[1], panel.bottom):
+        bottom = max(importer.body.region.bottom, importer.comparison.region.bottom)
+        if panel.bottom > bottom + 2:
+            fill = importer.get_style_at(panel.x + 1, bottom + 2).bgcolor
+            assert fill is not None
+            assert fill.get_truecolor().hex == palette["bg"]
+        for y in range(model[1], bottom):
             for x in range(panel.x, panel.right):
                 fill = importer.get_style_at(x, y).bgcolor
                 assert fill is not None
@@ -443,6 +451,9 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
                 assert app.screen.id == "job"
                 await pilot.press("escape")
                 await wait_for_text(pilot, "View job")
+                await wait_until(
+                    pilot, lambda: not view_job.has_class("-active"), "View job release"
+                )
                 assert importer.active
                 assert importer.viewport.scroll_offset == scroll
                 assert path.value == paths
