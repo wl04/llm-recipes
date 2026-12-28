@@ -88,6 +88,11 @@ BUILD_EFFECTS = {
 }
 
 
+def build_route(review: Review) -> str | None:
+    route = _build_engine(review).get("route")
+    return route if isinstance(route, str) else None
+
+
 def build_daemon(review: Review) -> str:
     engine = _build_engine(review)
     daemon = engine.get("daemon")
@@ -166,7 +171,7 @@ class DecisionPanels:
 def build_panels(review: Review) -> DecisionPanels:
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
-    route = _build_engine(review).get("route")
+    route = build_route(review)
     changes = [
         f"{index}   {plain(BUILD_EFFECTS.get(step.kind, step.kind))}"
         for index, step in enumerate(review.steps, 1)

@@ -17,6 +17,7 @@ from llm_recipes.application.jobs.recovery import Attempt, Intent, Recovery
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target
+from llm_recipes.tui.reviews.presentation import build_route
 from llm_recipes.tui.reviews.submission import REFUSALS, Submission
 
 
@@ -61,6 +62,7 @@ class JobCommands:
     recovery: Recovery | None = None
     observations: Observations | None = None
     profiles: ProfileWorkspace | None = None
+    admit_session_build: Callable[[Review, str], Receipt | Review] | None = None
 
     @property
     def running_here(self) -> tuple[str, str] | None:
@@ -83,8 +85,29 @@ class JobCommands:
             self.session_job = None
         return finished
 
-    def submit(self, intent: Intent, attempt: Submission) -> Receipt | Review:
-        approve = self.operations.approve
+    def requires_session(self, review: Review) -> bool:
+        return (
+            self.run_here is not None
+            and self.admit_session_build is not None
+            and review.operation == "runtimes.build"
+            and any("docker" in step.access for step in review.steps)
+            and build_route(review) == "cached"
+        )
+
+    def submit(
+        self, intent: Intent, attempt: Submission, *, session_build: bool = False
+    ) -> Receipt | Review:
+        review = attempt.review
+        inline_build = (
+            session_build
+            and review.operation == "runtimes.build"
+            and intent == (review.store, review.operation, review.target)
+        )
+        approve = (
+            self.admit_session_build if inline_build and self.requires_session(review) else None
+        )
+        if approve is None:
+            approve = self.operations.approve
         if not self.recovery:
             return approve(attempt.review, attempt.id)
         repeat = attempt.durable is not None
@@ -100,7 +123,9 @@ class JobCommands:
         try:
             result = self.recovery.send(durable, attempt.review, admit, repeat=repeat)
         except Problem as error:
-            if called and error.reason in REFUSALS:
+            if called and (
+                error.reason in REFUSALS or (inline_build and error.reason == Reason.INTERACTIVE)
+            ):
                 self.recovery.abandon_absent(durable)
                 attempt.durable = None
             elif not called and not repeat:
@@ -120,6 +145,8 @@ class JobCommands:
     def receipt_job(self, receipt: Receipt) -> Job | Receipt:
         try:
             job = self.inspect(Target(receipt.store, receipt.job_id, ""))
+        except OSError as error:
+            raise Problem(Reason.UNAVAILABLE, "Cannot inspect the approved job") from error
         except Problem as error:
             if error.reason != Reason.MISSING:
                 raise
