@@ -257,7 +257,14 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
             if destination == "review":
                 assert app.focused is app.screen.query_one("#build-releases")
                 assert not backend.jobs.recent()
-            await pilot.press("escape")
+                await pilot.press("escape")
+                assert app.tabs.active == Workspace.RUNTIMES
+                if pointer:
+                    assert await pilot.click("#profiles")
+                else:
+                    await pilot.press("left", "left")
+            else:
+                await pilot.press("escape")
             await settle(pilot)
             assert app.tabs.active == Workspace.PROFILES
             assert app.focused is app.query_one("#first-use")
