@@ -267,6 +267,7 @@ def test_import_frames_show_inline_choices_and_progress_when_copying_shards(
             assert importer.focused is path
             path.value = paths
             await wait_for_text(pilot, "Keeps the originals")
+            await wait_for_text(pilot, "Copy model")
             assert importer.focused is path
             assert name.placeholder
             preview = app.export_screenshot()
