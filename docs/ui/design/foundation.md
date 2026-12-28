@@ -7,9 +7,9 @@ Choose by user task. The [terminal contract](../../architecture/terminal.md) def
 | Task | Reuse | Keep specific to the task |
 | --- | --- | --- |
 | Browse a workspace (W01, B00) | [InventoryTable and Target](../../../src/llm_recipes/tui/components/inventory.py), [summary](../../../src/llm_recipes/tui/components/summary.py) | Distinguish empty, filtered, missing and unverified. Never select a replacement by name or position. |
-| Choose a resource | [ResourcePicker](../../../src/llm_recipes/tui/components/picker.py) for an exact snapshot choice | A filtered release with a live preview (B01) needs its own picker. Selecting is not approval. |
-| Review a decision (B02, B03) | [ScreenHeading and WorkspaceStrip](../../../src/llm_recipes/tui/components/frame.py), [build decision](../../../src/llm_recipes/tui/reviews/view.py) | Keep target, effects, costs, access and first blocker visible before approval. Details are read-only. |
-| Follow a build (B07, B08) | [BuildProgress](../../../src/llm_recipes/tui/workspaces/jobs/progress.py) in Review and Jobs | Report measured progress only. Distinguish session ownership from job state. Completion can use one centered panel. |
+| Choose a resource | [ResourcePicker](../../../src/llm_recipes/tui/components/picker.py) for an exact snapshot choice; [Runtimes](../../../src/llm_recipes/tui/workspaces/runtimes/build.py) for a release with live requirements (B01) | Selecting is not approval. Show the filter on request. |
+| Review a decision (B02, B03) | [ScreenHeading](../../../src/llm_recipes/tui/components/frame.py), [requirements](../../../src/llm_recipes/tui/workspaces/runtimes/panels.py) | Keep target, effects, costs, access and first blocker visible before approval. Details are read-only. |
+| Follow a build (B07, B08) | [Runtimes](../../../src/llm_recipes/tui/workspaces/runtimes/build.py) and [Jobs](../../../src/llm_recipes/tui/workspaces/jobs/progress.py) | Report measured progress only. Distinguish session ownership from job state. Keep the release selected when the build finishes. |
 | Edit a path (X04N) | [StorageApp](../../../src/llm_recipes/tui/storage.py) field and preview | Only a demonstrably new store enters setup. A failed read (X04) requires recovery. |
 | Protect a decision (X10, X10Q, X14) | [ResizeGuard](../../../src/llm_recipes/tui/navigation/dialogs.py) and [QuitDialog](../../../src/llm_recipes/tui/navigation/quit.py) | Measure actual effects and controls. Never expose a hidden confirmation or stack duplicate decisions. |
 
