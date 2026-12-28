@@ -263,3 +263,36 @@ def test_build_keeps_the_exact_target_visible_when_the_release_list_scrolls(
             assert not backend.jobs.recent()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.layout
+def test_build_restores_approval_only_after_the_decision_fits_without_scrolling(
+    tmp_path: Path,
+) -> None:
+    backend = launcher(None, False, authority=tmp_path / "authority", run=External(base=False))
+    backend.store.initialize()
+    app = LauncherApp(
+        backend, operations=backend.operations(spawn=lambda *_: None), runtimes=backend.runtimes()
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await pilot.press("b")
+            await wait_until(pilot, lambda: "Enter Build" in rendered(app), "build decision")
+            pane = app.screen
+            summary = pane.query_one("#review-summary")
+
+            # Details and the short decision share a viewport. Its extent can settle late.
+            summary.styles.min_height = 30
+            await wait_until(pilot, lambda: "Enlarge" in rendered(app), "clipped decision")
+            assert "Enter Build" not in rendered(app)
+            await pilot.press("enter")
+            assert not backend.jobs.recent()
+
+            summary.styles.min_height = None
+            await wait_until(pilot, lambda: "Enter Build" in rendered(app), "restored decision")
+            assert app.focused is pane.query_one("#build-releases")
+            assert not backend.jobs.recent()
+
+    asyncio.run(exercise())

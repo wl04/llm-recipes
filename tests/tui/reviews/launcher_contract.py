@@ -6,6 +6,52 @@ from scripts.ui_preview.contract import Contract
 from tests.tui.reviews.visual import checked_roles
 
 
+def inline_build(key: str, expected: Contract, *, mono: bool) -> None:
+    """Keep the release decision, evidence and receipt in one centered build pane."""
+    columns, rows = expected["size"]
+    roles = expected["roles"]
+    width = min(94, columns - 4)
+    left = (columns - width) // 2
+    height = {"B01": 16, "B02": 18, "B03": rows - 6, "B07": 11, "B08": 9}[key]
+    expected["panels"] = [(left, 4, width, height)]
+    roles["title"] = [(left + 1, 2, 15, "Build a runtime")]
+    badge = {"B03": "Details", "B07": "Running", "B08": "Succeeded"}.get(key, "Build only")
+    badge_width = len(badge) + 2
+    roles["badge"] = [(left + width - badge_width, 2, badge_width, badge)]
+    roles["caption"] = []
+    roles["focus"] = []
+    roles["primary"] = []
+    footer = rows - 1
+    gutter = {80: 2, 120: 4, 160: 8}[columns]
+    action = gutter + 12  # Esc Back and its spacing.
+    if key in ("B01", "B02"):
+        roles["focus"] = [(left + 2, 7, width - 4, "Radiance v2.10.1 Available")]
+        roles["primary"] = [(action, footer, 21, "Enter Build v2.10.1")]
+        hint = "No model will start or run tests."
+        commands = "Esc Back Enter Build v2.10.1 s Details Ctrl+O More ? Help"
+    else:
+        roles["caption"] = [(left + 2, 5, 17, "Radiance v2.10.1")]
+        if key == "B03":
+            roles["caption"].append((left + 2, 7, 34, "Technical details · build inputs"))
+            hint = "Read only. Back returns to the build."
+            commands = "Esc Back s Hide details Ctrl+O More ? Help"
+        elif key == "B07":
+            hint = "Running outside this session. Back hides progress."
+            roles["caption"].append((gutter + 1, footer - 1, len(hint), hint))
+            roles["primary"] = [(action, footer, 12, "j View job")]
+            commands = "Esc Back j View job s Details Ctrl+O More ? Help"
+        else:
+            hint = "No model was started or tested."
+            roles["focus"] = [(action, footer, 12, "Enter Done")]
+            if mono:
+                roles["primary"] = roles["focus"].copy()
+            commands = "Esc Back Enter Done j View job s Details Ctrl+O More"
+            if columns >= 120:
+                commands += " ? Help"
+    roles["hint"] = [(0, footer - 1, columns, hint)]
+    roles["bar"][-1] = (0, footer, columns, commands)
+
+
 def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) -> Contract:
     """Apply approved terminal and fixture differences without changing the raw reference."""
     expected = deepcopy(reference)
@@ -59,28 +105,8 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
         expected["panels"].append((x, top, width, 6 if wide else 4))
         roles["caption"].append((x + 2, top + int(wide), 11, "This device"))
         label("hint", "Storage verified. Use the arrow keys, then Enter to choose.")
-    elif key == "B01":
-        label("badge", "1 match")
-        x, y, width, _ = roles["focus"][0]
-        roles["focus"][0] = (x, y - 2, width, "Radiance v2.10.1 Available")
-        label("caption", "Releases Filter:")
-        label("bar", "Enter Review build Esc Back", -1)
-    elif key == "B02":
-        label("caption", "Changes on daemon-a")
-    elif key in ("B07", "B08"):
-        # Back retains focus. The fixture worker runs outside this session.
-        left = roles["focus"][0][0] - (12 if key == "B07" else 35)
-        roles["focus"] = [(left, rows - 1, 10 if mono else 12, "Esc Back")]
-        if key == "B07":
-            label("caption", "Build steps", 1)
-            label("hint", "Running outside this session. Back hides progress.")
-            label("bar", "Esc Back j View job s Details Ctrl+O More ? Help", -1)
-            roles["primary"] = [(left + 12, rows - 1, 12, "j View job")]
-        else:
-            label("hint", "Build finished. View installation to check the image.")
-            actions = "Esc Back i View installation j View job s Details Ctrl+O More"
-            label("bar", actions + (" ? Help" if columns >= 120 else ""), -1)
-            roles["primary"] = [(left + 12, rows - 1, 21, "i View installation")]
+    elif key in ("B01", "B02", "B03", "B07", "B08"):
+        inline_build(key, expected, mono=mono)
     elif key == "X12":
         label("badge", "1 running job")
         label("caption", "Quit will not cancel work")
@@ -96,7 +122,7 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
     if not mono:
         if key in ("B00", "X04N"):
             padding("primary", 1)
-        if key in ("B03", "X12C", "X12", "X13"):
+        if key in ("X12C", "X12", "X13"):
             padding("focus", 1)
     # Nested preview styles (e.g. key, idle) are not independent launcher landmarks.
     expected["roles"] = {role: roles[role] for role in checked_roles(mono=mono) if role in roles}

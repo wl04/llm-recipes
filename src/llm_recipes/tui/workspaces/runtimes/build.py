@@ -100,6 +100,9 @@ class RuntimeBuild(ReviewScreen):
         )
         self.bar.add_class("-frame")
 
+    def on_mount(self) -> None:
+        self.watch(self.viewport, "virtual_size", self.schedule_measurement, init=False)
+
     def compose(self) -> ComposeResult:
         with Vertical(classes="build-form"):
             yield WorkspaceStrip("Runtimes")
@@ -344,7 +347,10 @@ class RuntimeBuild(ReviewScreen):
             message = "No model will start or run tests."
         prefix = "Offline / " if self.offline else ""
         self.bar.present(self.context, prefix + message, self.tone)
-        if "build" in actions and self.submission:
+        self.schedule_measurement()
+
+    def schedule_measurement(self) -> None:
+        if self.active and "build" in self.context.actions and self.submission:
             self.call_after_refresh(self.measure_decision, self.submission)
 
     def decision_visible(self) -> bool:
@@ -372,11 +378,17 @@ class RuntimeBuild(ReviewScreen):
         ):
             return
         if self.decision_visible():
-            self.painted = submission
-        else:
-            self.bar.present(
-                replace(self.context, actions=()), "Enlarge to see the full build.", "warning"
-            )
+            if "build" not in self.bar.context.actions:
+                self.present_bar()
+            else:
+                self.painted = submission
+            return
+        self.painted = None
+        self.bar.present(
+            replace(self.context, actions=tuple(a for a in self.context.actions if a != "build")),
+            "Enlarge to see the full build.",
+            "warning",
+        )
 
     def on_screen_suspend(self) -> None:
         self.invalidate()

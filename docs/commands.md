@@ -150,9 +150,11 @@ The CLI reconstructs the preview from the current inputs. If a different writer 
 
 In **Profiles**, select a preparable row and press `p`. Use **Details** to inspect the plan. **Approve preparation** submits exactly that review. If material facts change, use **View changes** and make a new decision. **Check submission** looks up an unanswered submission without creating work. Keep the displayed submission ID for lookup if you leave the application. **History cleared** confirms earlier admission and disposition even though the detail is gone.
 
-In **Runtimes**, select a family and press `b` for **Build only**. Choose an exact release, inspect the build steps, then select **Approve build**. This operation does not require a profile or a model. Build only is never a fallback for a blocked preparation.
+In **Runtimes**, press `b` (**Build only**) or `v` (**Versions**) on a family. From an empty library, choose **Build a runtime** to see all families. Highlight a release with the arrows or a click. Press `/` to filter; Enter in the filter returns to the list without submitting. Check the steps, download, disk allowance and Docker access. **Details** (`s`) shows the exact bundle, base and build flags. A verified reusable installation needs no build.
 
-While a build is running, use **More → Cancel job…** if available. The confirmation starts on **Keep running**. A request does not confirm a stop or undo completed steps. Use `j` for **View job** to check the outcome. After success, use `i` for **View installation** to inspect the image from that build.
+With the release list focused, `Enter Build <version>` submits the visible plan once. If the plan changes, inspect **View changes** and decide again. If the response is lost, use **Check submission** (`k`) to resolve the original attempt. No model or profile is required. Build only does not start a model, run inference tests or replace a blocked preparation.
+
+Follow the build in place. **Back** leaves without cancelling. For an eligible job, **More → Cancel job…** opens a confirmation on **Keep running**. A request does not confirm a stop or undo completed steps. **View job** (`j`) is optional. After success, press Enter on **Done** to refresh the inventory, or use **View installation** (`i`) to inspect the image for this receipt.
 
 Use `jobs retry ID --revision N` or **Jobs → Review failed…** for a confirmed failure. Review the recalculated costs and submit separately. Retry does not run the remaining unstarted steps. An offline retry can use completed, verified inputs but cannot repeat a failed download. If a failed producer or a required input changed, review the full operation instead. The launcher retains the parent detail while an admitted retry needs it.
 
@@ -232,7 +234,7 @@ For CLI submissions:
 
 If a detached worker cannot use a terminal-scoped Docker grant, check `jobs show ID`. For a queued Job, run `jobs resume ID --revision N --foreground` in the authorized terminal. Keep it open until the worker returns. This uses the same approval, worker lock and conditional claim. It neither prompts for credentials nor repeats an uncertain effect.
 
-In Job details, wait while a normal worker can claim the Job. **Resume queued job** (`u`) requests another detached worker. A queue delay alone does not establish an access problem. For an eligible Docker Job, **Check session access** (`k`) checks the approval and Docker access without claiming or starting the Job.
+A queue delay alone does not establish an access problem. Wait for the worker. If the worker reports a Docker authentication refusal, the build pane offers **Check session access** (`k`). This check is also available under **More** for eligible queued builds and in Job details for eligible Docker jobs. It checks the approval and Docker access without claiming or starting the Job. In Job details, **Resume queued job** (`u`) requests another detached worker.
 
 If the check requires a grant, use **Authenticate Docker** (`g`). The OS handles authentication; the launcher then rechecks the same Job. After a successful check, choose **Run in this session** (`x`) to use the same approval and claim in the launcher's terminal. **Authenticate and inspect** repeats only a read. A denied or cancelled challenge does not run work. Use **Check session access** to check again without prompting.
 

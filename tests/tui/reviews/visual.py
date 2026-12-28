@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterable
 
 from rich.cells import cell_len
+from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Input
 
@@ -12,11 +13,11 @@ from scripts.ui_preview.contract import Box, Contract, Span
 FIXTURES = {
     "W01": "Desk prepared, Code needs an image. Synthetic saved profiles; no submission.",
     "B00": "Empty initialized store. Hardware and available space are fixture-dependent.",
-    "B01": "Filter rad. One packaged Radiance match rather than the two example versions.",
-    "B02": "Uncached Radiance on daemon-a. Unknown free space. Tab from Back, no approval.",
-    "B03": "Read-only inputs for the same Radiance build. Worker resolves paths and labels.",
+    "B01": "Filter rad. One packaged Radiance match. Enter in the filter returns to the list.",
+    "B02": "Uncached Radiance on daemon-a. Unknown free space. Build from the selected release.",
+    "B03": "Read-only inputs for that release in the build pane. No build action in Details.",
     "B07": "Radiance pinned pull held at the CPU boundary. Worker outside the launcher session.",
-    "B08": "Same receipt after the worker finishes on daemon-a. Back retains focus.",
+    "B08": "Same receipt after the worker finishes on daemon-a. Done returns to Runtimes.",
     "X12C": "Clean Quit from Profiles. No edits or unfinished jobs.",
     "X12": "Quit with an import of /lab/Atlas Desk.gguf running in the fixture store. No edits.",
     "X13": "Unsaved profile name and the same running job. Stay restores the editor.",
@@ -125,7 +126,13 @@ def measure(
         if focused is not None:
             # A recommended button can also own focus. Decorative emphasis outside
             # the focused widget is never evidence of keyboard focus.
-            owned = [focused.region.contains(x, y) for x in range(width)]
+            # A reversed scrollbar thumb is not a keyboard focus cue.
+            region = (
+                focused.scrollable_content_region
+                if isinstance(focused, VerticalScroll)
+                else focused.region
+            )
+            owned = [region.contains(x, y) for x in range(width)]
             marked = y == last and "".join(
                 char for char, inside in zip(row, owned, strict=True) if inside
             ).lstrip().startswith(("> ", "Enter "))
