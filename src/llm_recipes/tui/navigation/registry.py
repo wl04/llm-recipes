@@ -66,6 +66,7 @@ class Context:
     quit_blocked: bool = False
     quit_stay: bool = False
     build_details: bool = False
+    build_version: str = ""
     quit_discard: bool = False
     inline_actions: tuple[str, ...] = ()
     recovery_view: bool = False
@@ -135,6 +136,7 @@ class Action:
     def enter_when_focused(self) -> bool:
         return self.id in {
             "review.build",
+            "review.done",
             "import_gguf.done",
             "import_gguf.use_model",
         } or self.id.startswith("import_gguf.approve_")
@@ -161,12 +163,21 @@ class Action:
         return self
 
     def placement_for(self, context: Context | None) -> Placement:
+        if context and "inline_build" in context.actions:
+            if self.id == "review.check_access" and "worker_refused" not in context.actions:
+                return Placement.OVERFLOW
+            if self.id == "review.filter_releases" or (
+                self.id == "review.installation" and "done" in context.actions
+            ):
+                return Placement.OVERFLOW
         if context and "outcome" in context.actions:
             return self.bar_slot
         return self.placement
 
     def label_for(self, context: Context | None = None) -> str:
         if context:
+            if self.id == "review.build" and context.build_version:
+                return f"Build {context.build_version}"
             if "outcome" in context.actions:
                 if self.id == "job.reconcile":
                     return "Check outcome…"
@@ -357,7 +368,16 @@ def _review(command: str, label: str, binding: str = "") -> Action:
         Placement.SECONDARY if command == "expand" else Placement.PRIMARY,
         "review state",
         command=command,
-        recovery="Back" if command in ("expand", "changes") else "Check submission",
+        returns="origin" if command == "done" else "stay",
+        recovery={
+            "expand": "Back",
+            "changes": "Back",
+            "done": "Refresh inventory",
+            "filter_releases": "Clear filter",
+            "check_access": "Refresh job",
+            "reauthenticate": "Check session access",
+            "run_here": "Refresh job",
+        }.get(command, "Check submission"),
     )
 
 
@@ -578,8 +598,8 @@ WORKSPACE_ACTIONS = (
     _form("artifacts", "new", "New profile…", "n", "editor"),
     _form("artifacts", "check", "Verify files", "f"),
     _form("artifacts", "repair", "Review repair…", "e", "discover"),
-    _entry("packaged", "Packaged runtimes", "", "picker", Workspace.PROFILES),
-    _entry("versions", "Versions", "v", "picker", Workspace.RUNTIMES, row=True),
+    _entry("packaged", "Packaged runtimes", "", "review", Workspace.PROFILES),
+    _entry("versions", "Versions", "v", "review", Workspace.RUNTIMES, row=True),
     _entry(
         "runtime_advanced",
         "Advanced runtime actions…",
@@ -755,7 +775,7 @@ ACTIONS = (
         "b",
         Placement.PRIMARY,
         "buildable runtime",
-        destination="picker",
+        destination="review",
         returns="origin",
         recovery="Refresh runtimes",
     ),
@@ -869,6 +889,11 @@ ACTIONS = (
     _open("cancel", "Cancel job…", "c", Placement.OVERFLOW, "job"),
     _review("prepare", "Approve preparation"),
     _review("build", "Approve build"),
+    _review("done", "Done"),
+    _review("check_access", "Check session access", "k"),
+    _review("reauthenticate", "Authenticate Docker", "g"),
+    _review("run_here", "Run in this session", "x"),
+    _review("filter_releases", "Filter", "/"),
     _review("build_verify", "Build and verify"),
     _review("verify_image", "Verify image"),
     _review("register_bundle", "Register bundle"),
@@ -1083,7 +1108,7 @@ def _destination(item: Action) -> Action:
         "review.installation",
     ):
         return lookup(item.id)
-    if owner == "shell" and item.destination == "picker":
+    if item.id == "shell.build":
         return lookup("shell.build")
     if owner == "picker" and item.destination == "review":
         return lookup("picker.choose")
@@ -1146,6 +1171,11 @@ def _validate_route(item: Action) -> None:
         "reconcile",
         "retry",
         "check",
+        "done",
+        "check_access",
+        "reauthenticate",
+        "run_here",
+        "filter_releases",
         "expand",
         "changes",
     ):
@@ -1190,6 +1220,14 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
                 )
                 or (
                     key_name == "v" and {previous, item.id} == {"review.changes", "review.instance"}
+                )
+                or (
+                    key_name == "k"
+                    and {previous, item.id} == {"review.check", "review.check_access"}
+                )
+                or (
+                    key_name == "g"
+                    and {previous, item.id} == {"review.review_start", "review.reauthenticate"}
                 )
             ):
                 raise ValueError(f"Duplicate binding: {key}")

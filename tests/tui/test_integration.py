@@ -421,33 +421,36 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(
         async with ui.run_test(size=(80, 24)) as pilot:
             await ui.workers.wait_for_complete()
             await pilot.press("enter")
-            await ui.workers.wait_for_complete()
-            assert "Packaged runtimes" in rendered(ui)
-            await pilot.press(*(["down"] * index), "enter")
-            await ui.workers.wait_for_complete()
-            await pilot.pause()
+            await wait_until(pilot, lambda: "Build v2.10.1" in rendered(ui), "first decision")
+            await pilot.press(*(["down"] * index))
+            await wait_until(
+                pilot,
+                lambda: f"Build {chosen.runtime.release}" in rendered(ui),
+                "chosen release decision",
+            )
             screen = ui.screen
             assert isinstance(screen, ReviewScreen)
             assert screen.submission is not None
             assert screen.submission.review == preview
-            assert "Approve build" in rendered(ui)
+            assert "Approve build" not in rendered(ui)
             assert "Approve preparation" not in rendered(ui)
-            assert ui.focused is screen.query_one("#review-back")
+            assert ui.focused is screen.query_one("#build-releases")
             assert not scheduled
             await pilot.click("#review-build", times=2)
-            await ui.workers.wait_for_complete()
+            await wait_until(pilot, lambda: "Queued" in rendered(ui), "queued build")
+            assert ui.screen is screen
             await pilot.press("escape")
-            assert ui.screen.id == "picker"
-            await pilot.press("escape")
+            await wait_until(pilot, lambda: len(ui.screen_stack) == 1, "return to Profiles")
             assert ui.table.scope == Workspace.PROFILES
-            assert ui.focused is ui.table
+            await wait_until(pilot, lambda: ui.focused is ui.table, "restored inventory")
 
     asyncio.run(build())
 
     (key,) = scheduled
     assert backend.run_worker(key, 1).state == JobState.SUCCEEDED
     assert engine.effects == ["build"]
-    assert ("profiles", "shell.packaged", "picker") in edges()
-    assert ("runtimes", "shell.build", "picker") in edges()
+    assert ("profiles", "shell.packaged", "review") in edges()
+    assert ("runtimes", "shell.build", "review") in edges()
+    assert ("runtimes", "shell.versions", "review") in edges()
     assert ("picker", "picker.choose", "review") in edges()
     assert ("review", "review.back", "picker") in edges()

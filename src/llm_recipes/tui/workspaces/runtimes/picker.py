@@ -29,6 +29,16 @@ from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 
 
+def installation_details(
+    workspace: RuntimeWorkspace, release: Release, review: Review, job: Job | None
+) -> str:
+    item = workspace.completed_installation(job) if job else workspace.reused_installation(review)
+    return plain(
+        f"{release.runtime.family} {release.runtime.release}\n"
+        f"Daemon: {item.daemon}\nInstallation: {item.id}\nImage: {item.image}"
+    )
+
+
 def build_review(
     reads: Reads,
     commands: JobCommands,
@@ -39,16 +49,6 @@ def build_review(
     release = selection.release
     runtime = release.runtime
     family = runtime_family_label(runtime.family)
-
-    def installation(review: Review, job: Job | None) -> str:
-        if job:
-            item = workspace.completed_installation(job)
-        else:
-            item = workspace.reused_installation(review)
-        return plain(
-            f"{release.runtime.family} {release.runtime.release}\n"
-            f"Daemon: {item.daemon}\nInstallation: {item.id}\nImage: {item.image}"
-        )
 
     return ReviewScreen(
         reads,
@@ -61,7 +61,7 @@ def build_review(
         build_platform=runtime.platform,
         build_architecture=runtime.architecture,
         guard=partial(workspace.guard, selection),
-        installation=installation,
+        installation=partial(installation_details, workspace, release),
     )
 
 

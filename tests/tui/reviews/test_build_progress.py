@@ -14,6 +14,7 @@ from llm_recipes.application.contracts import Job, JobState, Workspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.infrastructure.processes import Result
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.reviews.view import ReviewScreen
 from tests.instances.external import External, Hardware
 from tests.tui.navigation import select_workspace
 from tests.tui.profiles.test_editor import ui
@@ -45,20 +46,31 @@ async def running_build(
         run=HeldPull(),
     )
     backend.store.initialize()
+    release = next(row for row in backend.runtimes().releases() if row.runtime.family == "radiance")
     app = ui(backend)
     app.theme = theme
     async with app.run_test(size=size) as pilot:
         await select_workspace(pilot, app, Workspace.RUNTIMES)
-        await pilot.press("b", "enter")
-        await wait_until(pilot, lambda: "Approve build" in rendered(app), "build review")
-        assert await click_action(pilot, "#review-build")
+        await pilot.press("b")
+        review = app.screen
+        assert isinstance(review, ReviewScreen)
+        assert app.focused is review.query_one("#build-releases", OptionList)
+        await wait_until(pilot, lambda: "Enter Build v2.10.1" in rendered(app), "build decision")
+        assert not backend.jobs.recent()
+        assert await pilot.click("#review-build")
         await wait_until(pilot, lambda: "View job" in rendered(app), "receipt")
         (job,) = backend.jobs.recent()
+        assert job.review.target == release.id
+        assert review.receipt is not None
+        assert review.receipt.job_id == job.id
+        assert review.receipt.digest == job.review.digest
+        assert app.screen is review
         task = asyncio.create_task(asyncio.to_thread(backend.run_worker, job.id, job.revision))
         try:
             await wait_until(
                 pilot, lambda: started.is_set() and "Transfer size unknown" in rendered(app), "pull"
             )
+            assert app.screen is review
             yield app, pilot, finish, task
         finally:
             finish.set()
@@ -98,7 +110,7 @@ def test_cancel_checks_the_same_build_when_confirming_from_more(
                 assert (await task).state == JobState.SUCCEEDED
             assert await click_action(pilot, "#cancel-confirm")
             if complete:
-                await wait_until(pilot, lambda: "View installation" in rendered(app), "success")
+                await wait_until(pilot, lambda: "Succeeded" in rendered(app), "success")
                 assert "No cancellation requested" in rendered(app)
             else:
                 await wait_until(
@@ -157,6 +169,7 @@ def test_cancel_explains_refusal_when_pull_is_interrupted_during_confirmation(
 
             assert "No cancellation requested" in check_bar(app)
             assert "View installation" not in rendered(app)
+            assert "Effects uncertain" in rendered(app)
 
     asyncio.run(exercise())
 
@@ -176,7 +189,7 @@ def test_cancel_skips_confirmation_when_build_finishes_inside_more(
             assert completed.state == JobState.SUCCEEDED
 
             assert await pilot.click(menu, offset=(2, row))
-            await wait_until(pilot, lambda: "View installation" in rendered(app), "fresh receipt")
+            await wait_until(pilot, lambda: "Succeeded" in rendered(app), "fresh receipt")
 
             assert app.screen is review
             assert "Job changed before confirmation" in check_bar(app)

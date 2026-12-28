@@ -36,7 +36,7 @@ BAR_ORDER = (Placement.BACK, Placement.PRIMARY, Placement.SECONDARY, Placement.M
 
 def button_width(item: Action, context: Context | None = None) -> int:
     if item.enter_when_focused:
-        return cell_len(f"Enter {item.label}") + 2
+        return cell_len(f"Enter {item.label_for(context)}") + 2
     if context and item.id == "shell.details":
         # Reserve the initial profile caption before the first inventory read completes.
         return max(cell_len("Enter View profile"), cell_len(item.caption_for(context))) + 2
@@ -179,6 +179,12 @@ class ActionButton(PointerButton):
                 key = ""
         if self.item.enter_when_focused and (
             focused is self
+            or (
+                self.item.id == "review.build"
+                and context.build_version
+                and isinstance(focused, OptionList)
+                and not self.disabled
+            )
             or (
                 isinstance(focused, ActionButton)
                 and focused.item.context == "import mode"

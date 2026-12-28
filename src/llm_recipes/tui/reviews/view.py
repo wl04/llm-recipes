@@ -407,6 +407,15 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         width = max(1, min(94, columns - 2 * margin))
         self.viewport.styles.width = width
         self.viewport.styles.margin = (2, 0, 0, (columns - width) // 2)
+        self.update_evidence()
+        hint = (
+            "Read only. Back returns to preparation review."
+            if self.action == "prepare"
+            else "Read only. Return to the review to approve."
+        )
+        self.bar.present(self.context, hint)
+
+    def update_evidence(self) -> None:
         separator = "\n\n" if roomy_rows(self.app.size) else "\n"
         caption = Text(
             "Technical details  ·  build inputs" if self.action == "build" else "Technical details",
@@ -420,12 +429,6 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         if self.changes:
             evidence.append(f"\n\n{self.changes}")
         self.evidence.update(evidence)
-        hint = (
-            "Read only. Back returns to preparation review."
-            if self.action == "prepare"
-            else "Read only. Return to the review to approve."
-        )
-        self.bar.present(self.context, hint)
 
     def reset_decision_view(self) -> None:
         self.remove_class("-blocked-start")
@@ -677,8 +680,6 @@ class ReviewScreen(Inspection[Review | StartPreview]):
                     if cached
                     else "No service will start. Start requires a separate review."
                 )
-            self.build_decision.show_decision(panels, caption, hint)
-            self.build_decision.display = True
             notices: list[str] = []
             if self.start_preview and self.start_preview.warning:
                 notices.append(plain(f"Warning: {self.start_preview.warning}"))
@@ -688,7 +689,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
                 notices.append(f"{first}{more}")
             if prepare:
                 notices[0:0] = [plain(f"Blocked: {item}") for item in review.blockers[1:]]
-            text = preparation_notices(review, notices) if prepare else "\n".join(notices)
+            text = self.decision_content(review, panels, caption, hint, notices)
         elif self.instance:
             panel = instance_decision(self.instance, review)
             text = self.show_instance_panel(self.instance, panel)
@@ -705,7 +706,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
                         for key in ("changes", "port", "service", "replacement")
                         if key in facts
                     ),
-                    text,
+                    str(text),
                 )
             )
         if self.changes and not self.changes_seen:
@@ -750,6 +751,21 @@ class ReviewScreen(Inspection[Review | StartPreview]):
             "warning" if self.changes else "normal",
             actions=(self.action, "expand"),
         )
+
+    def decision_content(
+        self,
+        review: Review,
+        panels: DecisionPanels | StartPanels,
+        caption: str,
+        hint: str,
+        notices: list[str],
+        /,
+    ) -> str | Text:
+        self.build_decision.show_decision(panels, caption, hint)
+        self.build_decision.display = True
+        if self.action == "prepare" and preparation_target(review):
+            return preparation_notices(review, notices)
+        return "\n".join(notices)
 
     def dispatch(self, item: Action) -> None:
         if not self.active or not item.availability(self.context):

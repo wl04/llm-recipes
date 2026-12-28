@@ -144,7 +144,7 @@ flowchart LR
     v_review -->|"Review start"| v_review
     v_models -->|"Download…"| v_discover
     v_shell -->|"Benchmark…"| v_benchmark
-    v_runtimes -->|"Build only…"| v_picker
+    v_runtimes -->|"Build only…"| v_review
     v_instances -->|"Connect…"| v_connect
     v_shell -->|"Details"| v_details
     v_shell -->|"Diagnostics"| v_diagnostics
@@ -168,7 +168,7 @@ flowchart LR
     v_instances -->|"Monitor…"| v_monitor
     v_shell -->|"More"| v_more
     v_profiles -->|"New profile…"| v_editor
-    v_profiles -->|"Packaged runtimes"| v_picker
+    v_profiles -->|"Packaged runtimes"| v_review
     v_profiles -->|"View job"| v_job
     v_profiles -->|"Prepare…"| v_review
     v_shell -->|"Profiles"| v_profiles
@@ -182,7 +182,7 @@ flowchart LR
     v_instances -->|"Stop…"| v_review
     v_models -->|"Variants"| v_artifacts
     v_instances -->|"Verify inference…"| v_review
-    v_runtimes -->|"Versions"| v_picker
+    v_runtimes -->|"Versions"| v_review
     v_storage -->|"Continue to Profiles"| v_profiles
     v_storage -->|"Help"| v_help
     v_storage -->|"Initialize"| v_profiles
@@ -516,9 +516,7 @@ flowchart LR
 | picker | picker.back | artifacts |
 | picker | picker.back | editor |
 | picker | picker.back | endpoints |
-| picker | picker.back | profiles |
 | picker | picker.back | results |
-| picker | picker.back | runtimes |
 | picker | picker.back | versions |
 | picker | picker.choose | review |
 | picker | resize | guard |
@@ -544,7 +542,7 @@ flowchart LR
 | profiles | shell.models | models |
 | profiles | shell.more | more |
 | profiles | shell.new | editor |
-| profiles | shell.packaged | picker |
+| profiles | shell.packaged | review |
 | profiles | shell.preparation | job |
 | profiles | shell.prepare | review |
 | profiles | shell.profiles | profiles |
@@ -599,8 +597,23 @@ flowchart LR
 | review | review.back | picker |
 | review | review.back | profiles |
 | review | review.back | review |
+| review | review.back | runtimes |
 | review | review.back | versions |
 | review | review.cancel | cancel |
+| review | review.done | benchmark |
+| review | review.done | bundle |
+| review | review.done | connect |
+| review | review.done | discover |
+| review | review.done | endpoints |
+| review | review.done | instance |
+| review | review.done | instances |
+| review | review.done | job |
+| review | review.done | manage |
+| review | review.done | picker |
+| review | review.done | profiles |
+| review | review.done | review |
+| review | review.done | runtimes |
+| review | review.done | versions |
 | review | review.help | help |
 | review | review.installation | details |
 | review | review.instance | instance |
@@ -609,7 +622,7 @@ flowchart LR
 | review | review.outcome | reconcile |
 | review | review.review_start | review |
 | runtimes | resize | guard |
-| runtimes | shell.build | picker |
+| runtimes | shell.build | review |
 | runtimes | shell.details | details |
 | runtimes | shell.diagnostics | diagnostics |
 | runtimes | shell.filter | filter |
@@ -623,7 +636,7 @@ flowchart LR
 | runtimes | shell.quit | quit |
 | runtimes | shell.runtime_advanced | versions |
 | runtimes | shell.runtimes | runtimes |
-| runtimes | shell.versions | picker |
+| runtimes | shell.versions | review |
 | storage | resize | guard |
 | storage | storage.continue | profiles |
 | storage | storage.help | help |

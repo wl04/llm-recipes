@@ -10,6 +10,7 @@ from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import select_workspace
 from tests.tui.profiles.test_editor import ui
 from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_until
 
 
 def test_editor_preserves_draft_across_registration_and_workspace_returns(tmp_path: Path) -> None:
@@ -39,7 +40,7 @@ def test_editor_preserves_draft_across_registration_and_workspace_returns(tmp_pa
             assert app.table.target
             assert app.table.target.key == profile.id
             for workspace, key, screen in (
-                (Workspace.RUNTIMES, "v", "picker"),
+                (Workspace.RUNTIMES, "v", "review"),
                 (Workspace.MODELS, "f", "artifacts"),
             ):
                 await select_workspace(pilot, app, workspace)
@@ -49,7 +50,8 @@ def test_editor_preserves_draft_across_registration_and_workspace_returns(tmp_pa
                 await settle(pilot)
                 assert app.screen.id == screen
                 if workspace == Workspace.RUNTIMES:
-                    assert "Review build" in rendered(app)
+                    await wait_until(pilot, lambda: "Build v" in rendered(app), "build decision")
+                    assert app.focused is app.screen.query_one("#build-releases")
                     assert "Esc Back" in rendered(app)
                 else:
                     check_bar(app)

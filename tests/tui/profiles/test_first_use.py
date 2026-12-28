@@ -24,7 +24,6 @@ from llm_recipes.infrastructure.database.submissions import AttemptJournal
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.workspaces.models.import_model import ImportModel
-from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker
 from tests.adapters.strata.fixture import gguf
 from tests.instances.external import DEVICE, IMAGE, External, Hardware
 from tests.instances.test_lifecycle import ready
@@ -131,16 +130,21 @@ def test_first_use_build_retains_loading_state_when_filter_changes_during_releas
                 await pilot.press("enter")
                 await wait_until(pilot, started.is_set, "release read started")
                 screen = app.screen
-                assert isinstance(screen, ReleasePicker)
-                await wait_until(pilot, lambda: "Packaged runtimes" in rendered(app), "picker")
+                assert isinstance(screen, ReviewScreen)
+                await wait_until(
+                    pilot, lambda: "Reading runtime releases" in rendered(app), "release read"
+                )
+                field = screen.query_one("#build-filter", Input)
                 assert "Get started" not in rendered(app)
-                assert screen.confirm.disabled
+                assert screen.submission is None
+                assert "Build v" not in rendered(app)
 
-                assert await pilot.click(screen.field)
+                assert await pilot.click(field)
                 await pilot.press("r", "a", "d")
                 assert "Reading runtime releases" in rendered(app)
                 assert "No matching releases" not in rendered(app)
-                assert screen.confirm.disabled
+                assert screen.submission is None
+                assert "Build v" not in rendered(app)
                 if leave_early:
                     await pilot.press("escape")
                     await wait_until(pilot, lambda: app.focused is app.first_use, "menu focus")
@@ -148,7 +152,7 @@ def test_first_use_build_retains_loading_state_when_filter_changes_during_releas
                 release.set()
             if not leave_early:
                 await wait_until(pilot, lambda: "Radiance" in rendered(app), "release results")
-                assert screen.field.value == "rad"
+                assert field.value == "rad"
                 await pilot.press("escape")
             await wait_until(pilot, lambda: app.focused is app.first_use, "restored menu focus")
             assert not backend.jobs.recent()

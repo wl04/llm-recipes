@@ -186,7 +186,8 @@ def test_first_use_names_the_runtime_task_in_the_fixed_menu(
             assert "Enter Build a runtime" in check_bar(app, snapshot=svg)
 
             assert await pilot.click(app.first_use, offset=(3, 0))
-            await wait_until(pilot, lambda: "Review build" in rendered(app), "release picker")
+            await wait_until(pilot, lambda: "Build v2.10.1" in rendered(app), "build decision")
+            assert app.focused is app.screen.query_one("#build-releases")
             await pilot.press("escape")
             assert app.focused is app.first_use
             assert not external.effects
