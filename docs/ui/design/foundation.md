@@ -19,6 +19,7 @@ Choose by user task. The [terminal contract](../../architecture/terminal.md) def
 - Keep the target and state together above borderless panels. Stack related panels at 80 columns. Where two columns help at 120 and 160, align the headings and leave a three-cell gutter. Scroll the body, not the actions. Preserve identity when values wrap.
 - Use [theme roles](../../../src/llm_recipes/tui/appearance.py) and [shared styles](../../../src/llm_recipes/tui/styles/shell.tcss). Use `panel` for grouped content, `secondary` for captions, `launcher-muted` for labels, `warning` for risks and `error` for failures. State the consequence in words. Never infer severity from color alone.
 - Distinguish selection, recommendation and focus. Use `launcher-selected` for selection, `accent` for the recommended action and `primary` for focus with their contrasting foregrounds. In monochrome, use explicit state text, bold recommendation and reverse focus. No active underline or `>` marker.
+- Use the shared input colors for paths, names, filters and settings. Show italic hints in muted text at rest and in the same contrasting ink as typed text on focus. Underline the blinking caret and use the bar background with normal text color to distinguish it from both the field and the selection. Invert the focus colors for selected text.
 - On storage entry, preserve the caret and manual selection. Disable automatic selection and focus tint. Inspect the painted field and selected text, not just the input rectangle.
 
 ## Vertical rhythm

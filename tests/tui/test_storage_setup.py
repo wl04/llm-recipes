@@ -124,8 +124,17 @@ def test_storage_shows_preview_and_focuses_path_at_breakpoints(
             assert ui.focused is field
             assert field.region.height == 1
             assert field.selected_text == ""
-            await pilot.press("end", "shift+left")
-            assert field.selected_text == "I"
+            field.cursor_blink = False
+            await pilot.press("end", "shift+left", "shift+left")
+            assert field.selected_text == "AI"
+            x, y = field.cursor_screen_offset
+            caret = ui.screen.get_style_at(x, y)
+            selected = ui.screen.get_style_at(x + 1, y)
+            typed = ui.screen.get_style_at(x - 1, y)
+            assert caret.underline
+            assert not selected.underline
+            assert selected.bgcolor == typed.color
+            assert selected.color == typed.bgcolor
             assert ui.query_one("#storage-initialize").display
             directory = ui.query_one("#storage-directory").region
             preview = ui.query_one("#storage-preview").region

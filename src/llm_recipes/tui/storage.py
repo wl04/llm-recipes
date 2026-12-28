@@ -63,15 +63,7 @@ class StorageApp(LauncherAppearance, inherit_bindings=False):
         }
         #storage .storage-panel Static { padding: 0 2; }
         #storage.-roomy .setup-note { margin-top: 1; }
-        #storage Input { height: 1; border: none; padding: 0 2; background: $launcher-bar; }
-        #storage Input:focus {
-            background: $primary; background-tint: transparent;
-            color: $launcher-on-focus; text-style: bold;
-        }
-        #storage Input:focus > .input--selection {
-            background: $launcher-on-focus; color: $primary;
-        }
-        #storage Input:nocolor:focus { text-style: reverse bold; }
+        #storage Input { height: 1; border: none; padding: 0 2; }
         #storage-summary { height: auto; text-style: bold; }
         #storage-details { scrollbar-size-vertical: 1; }
         #storage.-recovery #storage-directory, #storage.-recovery .setup-heading { display: none; }
