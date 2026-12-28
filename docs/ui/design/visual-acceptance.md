@@ -90,7 +90,7 @@ Do not commit captures.
 
 The build review uses only recorded facts. It reports Docker free space as unknown when the plan does not measure it.
 
-**W01 and B00:** Use **Library** when the fixture has no store alias. Keep the device panel below the first-use choices. Do not invent hardware, storage or running state. At 80×24, W01 and B08 keep their commands and expose Help through **More**, `?` and `Ctrl+P`. At wider sizes, verify the visible Help action too.
+**W01 and B00:** Use **Library** when the fixture has no store alias. Keep the device panel below the first-use choices. After a standalone model import or runtime registration, show GPU, memory and storage alongside **Next step**. Focus **Create a profile** until the operator selects another task or saves a profile. Do not invent hardware, storage or running state. At 80×24, W01 and B08 keep their commands and expose Help through **More**, `?` and `Ctrl+P`. At wider sizes, verify the visible Help action too.
 
 **X04N:** The badge is not a panel caption. Color focus includes the input padding; monochrome reverse video covers only the editable span. Keep both two-cell gutters neutral in monochrome. A contrasting caret inside the focus fill does not split the field. Check manual selection and the disabled Initialize action after a failed preview.
 

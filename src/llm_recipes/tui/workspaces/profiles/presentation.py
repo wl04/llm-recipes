@@ -14,7 +14,7 @@ def amount(value: int | None) -> str:
     return f"{value:,} B"
 
 
-def introductory(welcome: Welcome, *, wide: bool, roomy: bool) -> str:
+def introductory(welcome: Welcome, *, wide: bool, roomy: bool, has_inputs: bool) -> str:
     memory = amount(welcome.memory)
     storage = f"{amount(welcome.free)} free"
     cards = [f"{plain(g.gfx)} · {amount(g.vram_bytes)}" for g in welcome.devices]
@@ -27,8 +27,14 @@ def introductory(welcome: Welcome, *, wide: bool, roomy: bool) -> str:
         )
     elif wide:
         lines = [f"{'GPU':40}{'Memory':24}Storage", f"{gpu:40}{memory:24}{storage}"]
+    elif has_inputs:
+        lines = [f"GPU     {gpu}", f"Memory  {memory}     Storage  {storage}"]
     else:
         lines = [f"GPU       {gpu}", f"Memory    {memory}", f"Storage   {storage}"]
+    if has_inputs:
+        # Keep guidance visible above a long, scrollable GPU list.
+        hint = "Next step: Choose a model and runtime to create your first profile."
+        lines.insert(0 if len(cards) > 1 else len(lines), hint)
     gap = "\n\n" if roomy and len(cards) > 1 else "\n"
     return gap.join([*lines, *map(plain, welcome.blockers)])
 

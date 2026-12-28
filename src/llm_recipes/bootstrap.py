@@ -82,6 +82,7 @@ from llm_recipes.infrastructure.processes import (
     require_installation_state,
 )
 from llm_recipes.infrastructure.profile_files import (
+    device_info,
     export_destination,
     read_profile,
     replace_profile,
@@ -312,6 +313,7 @@ class Launcher:
             partial(welcome, catalog, self.host),
             read_profile,
             partial(write_profile, self.store),
+            device_info=partial(device_info, catalog, self.host),
             inspect_file=partial(export_destination, self.store),
             replace_file=partial(replace_profile, self.store),
         )
