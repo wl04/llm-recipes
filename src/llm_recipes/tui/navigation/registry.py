@@ -7,7 +7,6 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
-BUILD_ENTRIES = ("shell.packaged", "shell.build", "shell.versions")
 FORMS = (
     "versions",
     "bundle",
@@ -62,7 +61,6 @@ class Context:
     interactive: bool = False
     actions: tuple[str, ...] = ()
     prepare: bool = False
-    build: bool = False
     instance_rows: bool = False
     quit_blocked: bool = False
     quit_stay: bool = False
@@ -121,7 +119,6 @@ class Action:
             "row",
             "selection",
             "preparable profile",
-            "buildable runtime",
             "instance",
         )
 
@@ -137,7 +134,7 @@ class Action:
     def enter_when_focused(self) -> bool:
         return self.id in {
             "review.build",
-            "review.done",
+            "review.prepare_build",
             "import_gguf.done",
             "import_gguf.use_model",
         } or self.id.startswith("import_gguf.approve_")
@@ -164,13 +161,20 @@ class Action:
         return self
 
     def placement_for(self, context: Context | None) -> Placement:
-        if context and "inline_build" in context.actions:
-            if self.id == "review.check_access" and "worker_refused" not in context.actions:
-                return Placement.OVERFLOW
-            if self.id == "review.filter_releases" or (
-                self.id == "review.installation" and "done" in context.actions
-            ):
-                return Placement.OVERFLOW
+        if (
+            context
+            and "inline_build" in context.actions
+            and self.id
+            in (
+                "review.filter_releases",
+                "review.installation",
+                "review.runtime_advanced",
+                "review.install",
+                "review.diagnostics",
+                "review.quit",
+            )
+        ):
+            return Placement.OVERFLOW
         if context and "outcome" in context.actions:
             return self.bar_slot
         return self.placement
@@ -241,7 +245,7 @@ class Action:
             return False
         if self.context == "preparable profile" and not current.prepare:
             return False
-        if self.context == "buildable runtime" and not current.build:
+        if self.id == "review.back" and "runtime_root" in current.actions:
             return False
         if self.command == "authenticate" and not current.interactive:
             return False
@@ -369,15 +373,11 @@ def _review(command: str, label: str, binding: str = "") -> Action:
         Placement.SECONDARY if command == "expand" else Placement.PRIMARY,
         "review state",
         command=command,
-        returns="origin" if command == "done" else "stay",
+        returns="stay",
         recovery={
             "expand": "Back",
             "changes": "Back",
-            "done": "Refresh inventory",
             "filter_releases": "Clear filter",
-            "check_access": "Refresh job",
-            "reauthenticate": "Check session access",
-            "run_here": "Refresh job",
         }.get(command, "Check submission"),
     )
 
@@ -599,18 +599,12 @@ WORKSPACE_ACTIONS = (
     _form("artifacts", "new", "New profile…", "n", "editor"),
     _form("artifacts", "check", "Verify files", "f"),
     _form("artifacts", "repair", "Review repair…", "e", "discover"),
-    _entry("packaged", "Packaged runtimes", "", "review", Workspace.PROFILES),
-    _entry("versions", "Versions", "v", "review", Workspace.RUNTIMES, row=True),
-    _entry(
-        "runtime_advanced",
-        "Advanced runtime actions…",
-        "",
-        "versions",
-        Workspace.RUNTIMES,
-        row=True,
-        placement=Placement.OVERFLOW,
-    ),
-    _entry("install", "Install runtime…", "t", "bundle", Workspace.PROFILES, Workspace.RUNTIMES),
+    _entry("packaged", "Build a runtime", "", "runtimes", Workspace.PROFILES),
+    _entry("install", "Install runtime…", "t", "bundle", Workspace.PROFILES),
+    _form("review", "runtime_advanced", "Advanced runtime actions…", "", "versions"),
+    _form("review", "install", "Register bundle…", "t", "bundle"),
+    _form("review", "diagnostics", "Diagnostics", "d", "diagnostics"),
+    _form("review", "quit", "Quit", "ctrl+q", "quit"),
     _form("bundle", "register", "Review bundle…", "ctrl+s", "review", primary=True),
     _form("versions", "select", "Choose version…", "v", "picker"),
     _form("versions", "install", "Install…", "i", "review", primary=True),
@@ -770,17 +764,6 @@ ACTIONS = (
         recovery="Refresh profiles",
     ),
     Action(
-        "shell.build",
-        "shell",
-        "Build only…",
-        "b",
-        Placement.PRIMARY,
-        "buildable runtime",
-        destination="review",
-        returns="origin",
-        recovery="Refresh runtimes",
-    ),
-    Action(
         "picker.choose",
         "picker",
         "Choose",
@@ -890,10 +873,7 @@ ACTIONS = (
     _open("cancel", "Cancel job…", "c", Placement.OVERFLOW, "job"),
     _review("prepare", "Approve preparation"),
     _review("build", "Approve build"),
-    _review("done", "Done"),
-    _review("check_access", "Check session access", "k"),
-    _review("reauthenticate", "Authenticate Docker", "g"),
-    _review("run_here", "Run in this session", "x"),
+    _review("prepare_build", "Review build…"),
     _review("filter_releases", "Filter", "/"),
     _review("build_verify", "Build and verify"),
     _review("verify_image", "Verify image"),
@@ -1051,8 +1031,6 @@ def _sources(item: Action) -> tuple[str, ...]:
         return (Workspace.JOBS,)
     if item.id == "shell.prepare":
         return (Workspace.PROFILES,)
-    if item.id == "shell.build":
-        return (Workspace.RUNTIMES,)
     if item.context in ("instance", "instance inventory"):
         return (Workspace.INSTANCES,)
     return ROOTS if item.owner == "shell" else (item.owner,)
@@ -1077,8 +1055,6 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
     for item in actions:
         if item.command and item.returns == "origin":
             for origin, route, view in routes:
-                if item.id == "review.done" and route not in BUILD_ENTRIES:
-                    continue
                 if view != item.owner or route in resumed:
                     continue
                 result.add((view, item.id, origin))
@@ -1111,8 +1087,6 @@ def _destination(item: Action) -> Action:
         "review.installation",
     ):
         return lookup(item.id)
-    if item.id == "shell.build":
-        return lookup("shell.build")
     if owner == "picker" and item.destination == "review":
         return lookup("picker.choose")
     if item.destination == "review" and owner in ("shell", "job"):
@@ -1158,6 +1132,7 @@ def _validate_route(item: Action) -> None:
     elif owner == "review" and item.command in (
         "prepare",
         "build",
+        "prepare_build",
         "verify_image",
         "build_verify",
         "register_bundle",
@@ -1174,10 +1149,6 @@ def _validate_route(item: Action) -> None:
         "reconcile",
         "retry",
         "check",
-        "done",
-        "check_access",
-        "reauthenticate",
-        "run_here",
         "filter_releases",
         "expand",
         "changes",
@@ -1223,14 +1194,6 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
                 )
                 or (
                     key_name == "v" and {previous, item.id} == {"review.changes", "review.instance"}
-                )
-                or (
-                    key_name == "k"
-                    and {previous, item.id} == {"review.check", "review.check_access"}
-                )
-                or (
-                    key_name == "g"
-                    and {previous, item.id} == {"review.review_start", "review.reauthenticate"}
                 )
             ):
                 raise ValueError(f"Duplicate binding: {key}")

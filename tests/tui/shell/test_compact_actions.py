@@ -77,20 +77,24 @@ def test_build_keeps_commands_and_offers_help_in_more_when_completed_at_minimum_
 ) -> None:
     async def exercise() -> None:
         async with running_build(tmp_path, (80, 24)) as (app, pilot, finish, task):
-            assert app.focused is app.screen.query_one("#build-content")
+            assert app.focused is app.screen.query_one("#build-releases")
 
             finish.set()
             await task
-            await wait_until(pilot, lambda: "Enter Done" in rendered(app), "build receipt")
+            await wait_until(pilot, lambda: "Succeeded" in rendered(app), "build receipt")
 
             screen = check_bar(app)
-            assert app.focused is app.screen.query_one("#review-done")
+            assert app.focused is app.screen.query_one("#build-releases")
             assert "Succeeded" in screen
-            assert "Esc Back" in screen
-            assert "Enter Done" in screen
+            assert "Esc Back" not in screen
+            assert "Enter Done" not in screen
             assert "j View job" in screen
             assert "s Details" in screen
             assert "Ctrl+O More" in screen
-            await check_compact_help(app, pilot, "review")
+            await pilot.press("?")
+            assert app.screen.id == "help"
+            await pilot.press("escape", "ctrl+o")
+            assert app.screen.id == "more"
+            assert "View installation" in rendered(app)
 
     asyncio.run(exercise())

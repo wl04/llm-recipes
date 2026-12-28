@@ -39,25 +39,19 @@ def test_editor_preserves_draft_across_registration_and_workspace_returns(tmp_pa
             await settle(pilot)
             assert app.table.target
             assert app.table.target.key == profile.id
-            for workspace, key, screen in (
-                (Workspace.RUNTIMES, "v", "review"),
-                (Workspace.MODELS, "f", "artifacts"),
-            ):
-                await select_workspace(pilot, app, workspace)
-                await settle(pilot)
-                origin = app.table.target
-                await pilot.press(key)
-                await settle(pilot)
-                assert app.screen.id == screen
-                if workspace == Workspace.RUNTIMES:
-                    await wait_until(pilot, lambda: "Build v" in rendered(app), "build decision")
-                    assert app.focused is app.screen.query_one("#build-releases")
-                    assert "Esc Back" in rendered(app)
-                else:
-                    check_bar(app)
-                await pilot.press("escape")
-                await settle(pilot)
-                assert app.table.target == origin
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await wait_until(pilot, lambda: "Build v" in rendered(app), "build decision")
+            assert app.focused is app.screen.query_one("#build-releases")
+            assert "Esc Back" not in rendered(app)
+            await select_workspace(pilot, app, Workspace.MODELS)
+            origin = app.table.target
+            await pilot.press("f")
+            await settle(pilot)
+            assert app.screen.id == "artifacts"
+            check_bar(app)
+            await pilot.press("escape")
+            await settle(pilot)
+            assert app.table.target == origin
             assert app.tabs.active == Workspace.MODELS
             await pilot.press("w")
             await settle(pilot)

@@ -870,11 +870,12 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         self.show_unknown()
         self.app.run_worker(self.submit(attempt), group="admissions")
 
+    async def send(self, attempt: Submission) -> Review | Receipt:
+        return await asyncio.to_thread(self.commands.submit, self.intent, attempt)
+
     async def submit(self, attempt: Submission) -> None:
         try:
-            result: Review | Receipt | Problem = await asyncio.to_thread(
-                self.commands.submit, self.intent, attempt
-            )
+            result: Review | Receipt | Problem = await self.send(attempt)
         except Problem as error:
             result = error
         except OSError:

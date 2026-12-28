@@ -188,7 +188,7 @@ def test_first_use_names_the_runtime_task_in_the_fixed_menu(
             assert await pilot.click(app.first_use, offset=(3, 0))
             await wait_until(pilot, lambda: "Build v2.10.1" in rendered(app), "build decision")
             assert app.focused is app.screen.query_one("#build-releases")
-            await pilot.press("escape")
+            await select_workspace(pilot, app, Workspace.PROFILES)
             assert app.focused is app.first_use
             assert not external.effects
             assert not backend.jobs.recent()
@@ -301,11 +301,11 @@ async def click_runtimes_tab(pilot: Pilot[None], app: LauncherApp) -> None:
         "Runtimes workspace after pointer click",
     )
     assert app.table.scope == Workspace.RUNTIMES
-    assert len(app.screen_stack) == 1
+    await wait_until(pilot, lambda: "Enter Build" in rendered(app), "runtime release list")
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
-def test_runtime_families_paint_the_reference_highlight_on_pointer_entry_in_dark_mode(
+def test_releases_paint_the_reference_highlight_on_pointer_entry_in_dark_mode(
     runtime_family_app: LauncherApp, size: tuple[int, int]
 ) -> None:
     app = runtime_family_app
@@ -314,30 +314,36 @@ def test_runtime_families_paint_the_reference_highlight_on_pointer_entry_in_dark
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await click_runtimes_tab(pilot, app)
-            point = caption_cell(app.export_screenshot(), "Radiance", app.table.region)
+            choices = app.screen.query_one("#build-releases")
+            point = caption_cell(app.export_screenshot(), "Radiance", choices.region)
             style = app.screen.get_style_at(*point)
 
-            assert app.focused is app.table
+            assert app.focused is choices
             assert style.bgcolor is not None
             assert style.bgcolor.get_truecolor().hex == reference_palette("dark")["focus"]
 
     asyncio.run(exercise())
 
 
-def test_runtime_family_heading_shows_only_the_name_on_pointer_entry(
-    runtime_family_app: LauncherApp,
-) -> None:
+def test_runtime_tabs_switch_workspaces_when_clicked(runtime_family_app: LauncherApp) -> None:
     app = runtime_family_app
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await click_runtimes_tab(pilot, app)
-            summary = app.query_one("#runtimes .summary").region
-            svg = app.export_screenshot()
-            _, heading_y = caption_cell(svg, "Radiance", summary)
-            heading = Region(summary.x, heading_y, summary.width, 1)
-
-            assert visible_evidence(svg, heading) == "Radiance"
+            await pilot.press("down")
+            assert await pilot.click("#runtimes")
+            assert app.focused is app.screen.query_one("#build-releases")
+            await pilot.press("d")
+            assert app.screen.id == "diagnostics"
+            await pilot.press("escape", "ctrl+q")
+            assert app.screen.id == "quit"
+            await pilot.press("escape")
+            assert await pilot.click("#models")
+            await wait_until(pilot, lambda: app.table.has_focus, "models inventory")
+            assert app.tabs.active == Workspace.MODELS
+            assert await pilot.click(app.tabs.get_tab(Workspace.RUNTIMES))
+            await wait_until(pilot, lambda: "Enter Build v0.2.33" in rendered(app), "return")
 
     asyncio.run(exercise())
 
@@ -351,34 +357,28 @@ def test_runtime_families_show_inventory_hierarchy_after_the_tab_is_clicked(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await click_runtimes_tab(pilot, app)
-            tab = app.tabs.get_tab(Workspace.RUNTIMES)
+            screen = app.screen
             svg = app.export_screenshot()
-            for action in ("View runtime", "Versions", "More"):
-                caption_cell(svg, action, app.bar.region)
-            if size[0] >= 120:
-                caption_cell(svg, "Filter", app.bar.region)
-            family_rows = [
-                caption_cell(svg, family, app.table.region)[1]
+            bar = screen.query_one("ActionBar").region
+            for action in ("Enter Build v2.10.1", "Details", "More"):
+                caption_cell(svg, action, bar)
+            footer = visible_evidence(svg, bar)
+            for old in ("View runtime", "Versions", "Build only", "Authenticate"):
+                assert old not in footer
+            inventory = screen.query_one("#release-list").region
+            summary = screen.query_one("#build-content").region
+            rows = [
+                caption_cell(svg, family, inventory)[1]
                 for family in ("Radiance", "Strata", "TabbyAPI")
             ]
-            assert family_rows == sorted(set(family_rows))
-
-            workspace = Region(0, tab.region.bottom, size[0], app.bar.region.y - tab.region.bottom)
-            badge_x, heading_y = caption_cell(svg, "3 families", workspace)
-            title_x, _ = caption_cell(svg, "Runtimes", Region(0, heading_y, size[0], 1))
-            assert title_x < badge_x
-            inventory = app.query_one("#runtimes .inventory").region
-            summary = app.query_one("#runtimes .summary").region
-            _, list_y = caption_cell(svg, "Runtime families", inventory)
-            _, selection_y = caption_cell(svg, "Radiance", summary)
-            assert heading_y < list_y < family_rows[0]
-            if size[0] == 80:
-                assert inventory.x == summary.x
-                assert inventory.bottom < summary.y
-            else:
-                assert list_y == selection_y
-                assert summary.x - inventory.right == 3
-            assert summary.bottom <= app.bar.region.y
+            assert rows == sorted(set(rows))
+            assert inventory.x == summary.x
+            assert inventory.bottom < summary.y
+            assert summary.bottom < bar.y
+            assert caption_cell(svg, "Version", inventory)[1] < rows[0]
+            caption_cell(svg, "Build requirements", screen.query_one("#build-subject").region)
+            for label in ("Download", "Disk space", "Docker"):
+                caption_cell(svg, label, summary)
 
     asyncio.run(exercise())
 
@@ -391,30 +391,25 @@ def test_runtime_families_keep_selection_and_compact_rows_when_terminal_is_short
     async def exercise() -> None:
         async with app.run_test(size=(120, 30)) as pilot:
             await click_runtimes_tab(pilot, app)
-            await focus_control(pilot, app.table)
+            choices = app.screen.query_one("#build-releases", OptionList)
             await pilot.press("down")
-            await wait_until(
-                pilot,
-                lambda: app.table.selected is not None and app.table.selected.label == "strata",
-                "Strata row selected",
-            )
-            target = app.table.target
-
-            for size, stride in (((120, 29), 1), ((160, 24), 1), ((160, 45), 2)):
+            for size in ((120, 29), (160, 24), (160, 45)):
                 await pilot.resize_terminal(*size)
                 await pilot.pause()
-                assert app.table.target == target
-                assert app.focused is app.table
+                assert choices.highlighted == 1
+                assert app.focused is choices
                 svg = app.export_screenshot()
-                first = caption_cell(svg, "Radiance", app.table.region)[1]
-                next_row = caption_cell(svg, "Strata", app.table.region)[1]
-                assert next_row - first == stride
+                first = caption_cell(svg, "Radiance", choices.region)[1]
+                next_row = caption_cell(svg, "Strata", choices.region)[1]
+                assert next_row > first
+                heading = app.screen.query_one("#build-subject").region
+                assert "Strata" in visible_evidence(svg, heading)
 
     asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("size", [*PRINCIPAL, *BREAKPOINTS])
-def test_runtime_family_details_show_real_counts_when_selection_changes(
+def test_requirements_follow_the_exact_release_when_selection_changes(
     runtime_family_app: LauncherApp, size: tuple[int, int]
 ) -> None:
     app = runtime_family_app
@@ -422,36 +417,17 @@ def test_runtime_family_details_show_real_counts_when_selection_changes(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await click_runtimes_tab(pilot, app)
-            summary = app.query_one("#runtimes .summary").region
-            caption_cell(app.export_screenshot(), "Radiance", summary)
-            await focus_control(pilot, app.table)
             await pilot.press("down")
-            await wait_until(
-                pilot,
-                lambda: app.table.selected is not None and app.table.selected.label == "strata",
-                "Strata row selected",
-            )
+            await wait_until(pilot, lambda: "Enter Build v0.2.33" in rendered(app), "Strata")
             svg = app.export_screenshot()
-            _, title_y = caption_cell(svg, "Strata", summary)
-            detail = visible_evidence(svg, summary)
-            assert detail.count("Strata") == 1
-            assert "Radiance" not in detail
-
-            facts = (
-                ("Releases", "1 packaged"),
-                ("Images", "None recorded"),
-                ("Used by", "No profiles"),
-            )
-            fact_rows = []
-            for label, value in facts:
-                label_x, fact_y = caption_cell(svg, label, summary)
-                value_x, value_y = caption_cell(svg, value, summary)
-                assert value_x > label_x
-                assert value_y == fact_y
-                fact_rows.append(fact_y)
-            assert fact_rows[0] == title_y + 2
-            stride = 1 if size[0] == 80 else 2
-            assert fact_rows == list(range(fact_rows[0], fact_rows[0] + 3 * stride, stride))
+            title = visible_evidence(svg, app.screen.query_one("#build-subject").region)
+            assert "Strata" in title
+            assert "v0.2.33" in title
+            assert "Radiance" not in title
+            summary = app.screen.query_one("#build-content").region
+            labels = ("Download", "Disk space", "Docker")
+            rows = [caption_cell(svg, key, summary)[1] for key in labels]
+            assert rows == sorted(set(rows))
 
     asyncio.run(exercise())
 

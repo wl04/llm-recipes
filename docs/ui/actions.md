@@ -208,13 +208,13 @@
 | review.cancel | Cancel job… | review | eligible job | c | overflow | cancel | origin | Back |
 | review.changes | View changes | review | review state | v | primary | changes | stay | Back |
 | review.check | Check submission | review | review state | k | primary | check | stay | Check submission |
-| review.check_access | Check session access | review | review state | k | primary | check_access | stay | Refresh job |
 | review.cleanup | Remove selected items | review | review state | — | primary | cleanup | stay | Check submission |
-| review.done | Done | review | review state | — | primary | done | origin | Refresh inventory |
+| review.diagnostics | Diagnostics | review | form | d | secondary | diagnostics | origin | Check selection |
 | review.download | Download files | review | review state | — | primary | download | stay | Check submission |
 | review.expand | Details | review | review state | s | secondary | expand | stay | Back |
 | review.filter_releases | Filter | review | review state | / | primary | filter_releases | stay | Clear filter |
 | review.help | Help | review | dialog | question_mark,ctrl+p | hint | help | origin | Back |
+| review.install | Register bundle… | review | form | t | secondary | bundle | origin | Check selection |
 | review.install_tool | Install tool | review | review state | — | primary | install_tool | stay | Check submission |
 | review.installation | View installation | review | review state | i | primary | details | origin | Back |
 | review.instance | View instance | review | review state | v | primary | instance | origin | Back |
@@ -223,7 +223,8 @@
 | review.outcome | Check outcome… | review | eligible job | e | primary | reconcile | origin | Back |
 | review.pi | Configure Pi | review | review state | — | primary | pi | stay | Check submission |
 | review.prepare | Approve preparation | review | review state | — | primary | prepare | stay | Check submission |
-| review.reauthenticate | Authenticate Docker | review | review state | g | primary | reauthenticate | stay | Check session access |
+| review.prepare_build | Review build… | review | review state | — | primary | prepare_build | stay | Check submission |
+| review.quit | Quit | review | form | ctrl+q | secondary | quit | origin | Check selection |
 | review.rebind | Rebind endpoint | review | review state | — | primary | rebind | stay | Check submission |
 | review.reconcile | Reconcile endpoint | review | review state | — | primary | reconcile | stay | Check submission |
 | review.refresh | Refresh | review | dialog | r | overflow | refresh | stay | Retry refresh |
@@ -231,7 +232,7 @@
 | review.release | Release endpoint | review | review state | — | primary | release | stay | Check submission |
 | review.retry | Retry failed steps | review | review state | — | primary | retry | stay | Check submission |
 | review.review_start | Review start | review | review state | g | primary | review | origin | Back |
-| review.run_here | Run in this session | review | review state | x | primary | run_here | stay | Refresh job |
+| review.runtime_advanced | Advanced runtime actions… | review | form | — | secondary | versions | origin | Check selection |
 | review.start | Start instance | review | review state | — | primary | start | stay | Check submission |
 | review.stop | Stop instance | review | review state | — | primary | stop | stay | Check submission |
 | review.verify | Verify inference | review | review state | — | primary | verify | stay | Check submission |
@@ -239,7 +240,6 @@
 | shell.acquire | Download… | shell | collection | w | secondary | discover | origin | Refresh inventory |
 | shell.authenticate | Authenticate and inspect | shell | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | shell.benchmark | Benchmark… | shell | selection | k | overflow | benchmark | origin | Refresh inventory |
-| shell.build | Build only… | shell | buildable runtime | b | primary | review | origin | Refresh runtimes |
 | shell.connect | Connect… | shell | instance | c | secondary | connect | origin | Refresh instances |
 | shell.details | Details | shell | row | enter | primary | details | origin | Back |
 | shell.diagnostics | Diagnostics | shell | workspace | d | overflow | diagnostics | origin | Back |
@@ -273,7 +273,7 @@
 | shell.monitor | Monitor… | shell | selection | z | overflow | monitor | origin | Refresh inventory |
 | shell.more | More | shell | workspace | ctrl+o | more | more | origin | Back |
 | shell.new | New profile… | shell | collection | n | primary | editor | origin | Refresh inventory |
-| shell.packaged | Packaged runtimes | shell | collection | — | secondary | review | origin | Refresh inventory |
+| shell.packaged | Build a runtime | shell | collection | — | secondary | runtimes | origin | Refresh inventory |
 | shell.preparation | View job | shell | selection | j | primary | job | origin | Refresh inventory |
 | shell.prepare | Prepare… | shell | preparable profile | p | primary | review | origin | Refresh profiles |
 | shell.profiles | Profiles | shell | workspace | — | tab | profiles | retain selection | Choose tab |
@@ -282,13 +282,11 @@
 | shell.remove | Remove profile… | shell | selection | delete | secondary | remove | origin | Refresh inventory |
 | shell.rename | Rename… | shell | selection | ctrl+u | secondary | rename | origin | Refresh inventory |
 | shell.results | Results… | shell | collection | ctrl+t | secondary | results | origin | Refresh inventory |
-| shell.runtime_advanced | Advanced runtime actions… | shell | selection | — | overflow | versions | origin | Refresh inventory |
 | shell.runtimes | Runtimes | shell | workspace | — | tab | runtimes | retain selection | Choose tab |
 | shell.start | Review start | shell | selection | g | primary | review | origin | Refresh inventory |
 | shell.stop | Stop… | shell | instance | s | secondary | review | origin | Refresh instances |
 | shell.variants | Variants | shell | selection | f | secondary | artifacts | origin | Refresh inventory |
 | shell.verify | Verify inference… | shell | selection | h | overflow | review | origin | Refresh inventory |
-| shell.versions | Versions | shell | selection | v | secondary | review | origin | Refresh inventory |
 | storage.back | Back | storage | storage recovery | ctrl+b | back | back | stay | Inspect storage again |
 | storage.cancel | Cancel | storage | setup or recovery | escape | back | cancel | exit | Reopen launcher |
 | storage.continue | Continue to Profiles | storage | storage recovery | ctrl+n | primary | profiles | enter launcher | Inspect storage again |

@@ -439,7 +439,8 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(
             await pilot.click("#review-build", times=2)
             await wait_until(pilot, lambda: "Queued" in rendered(ui), "queued build")
             assert ui.screen is screen
-            await pilot.press("escape")
+            assert ui.tabs.active == Workspace.RUNTIMES
+            await pilot.press("left", "left")
             await wait_until(pilot, lambda: len(ui.screen_stack) == 1, "return to Profiles")
             assert ui.table.scope == Workspace.PROFILES
             await wait_until(pilot, lambda: ui.focused is ui.table, "restored inventory")
@@ -449,8 +450,6 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(
     (key,) = scheduled
     assert backend.run_worker(key, 1).state == JobState.SUCCEEDED
     assert engine.effects == ["build"]
-    assert ("profiles", "shell.packaged", "review") in edges()
-    assert ("runtimes", "shell.build", "review") in edges()
-    assert ("runtimes", "shell.versions", "review") in edges()
+    assert ("profiles", "shell.packaged", "runtimes") in edges()
     assert ("picker", "picker.choose", "review") in edges()
     assert ("review", "review.back", "picker") in edges()

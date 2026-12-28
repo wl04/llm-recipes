@@ -135,16 +135,19 @@ flowchart LR
     v_results -->|"More"| v_more
     v_results -->|"Choose report…"| v_picker
     v_review -->|"Cancel job…"| v_cancel
+    v_review -->|"Diagnostics"| v_diagnostics
     v_review -->|"Help"| v_help
+    v_review -->|"Register bundle…"| v_bundle
     v_review -->|"View installation"| v_details
     v_review -->|"View instance"| v_instance
     v_review -->|"View job"| v_job
     v_review -->|"More"| v_more
     v_review -->|"Check outcome…"| v_reconcile
+    v_review -->|"Quit"| v_quit
     v_review -->|"Review start"| v_review
+    v_review -->|"Advanced runtime actions…"| v_versions
     v_models -->|"Download…"| v_discover
     v_shell -->|"Benchmark…"| v_benchmark
-    v_runtimes -->|"Build only…"| v_review
     v_instances -->|"Connect…"| v_connect
     v_shell -->|"Details"| v_details
     v_shell -->|"Diagnostics"| v_diagnostics
@@ -156,7 +159,7 @@ flowchart LR
     v_shell -->|"Help"| v_help
     v_profiles -->|"Import profile…"| v_portable
     v_shell -->|"Import model"| v_import_gguf
-    v_shell -->|"Install runtime…"| v_bundle
+    v_profiles -->|"Install runtime…"| v_bundle
     v_instances -->|"Details"| v_instance
     v_shell -->|"Instances"| v_instances
     v_jobs -->|"Open job"| v_job
@@ -168,7 +171,7 @@ flowchart LR
     v_instances -->|"Monitor…"| v_monitor
     v_shell -->|"More"| v_more
     v_profiles -->|"New profile…"| v_editor
-    v_profiles -->|"Packaged runtimes"| v_review
+    v_profiles -->|"Build a runtime"| v_runtimes
     v_profiles -->|"View job"| v_job
     v_profiles -->|"Prepare…"| v_review
     v_shell -->|"Profiles"| v_profiles
@@ -176,13 +179,11 @@ flowchart LR
     v_profiles -->|"Remove profile…"| v_remove
     v_models -->|"Rename…"| v_rename
     v_jobs -->|"Results…"| v_results
-    v_runtimes -->|"Advanced runtime actions…"| v_versions
     v_shell -->|"Runtimes"| v_runtimes
     v_profiles -->|"Review start"| v_review
     v_instances -->|"Stop…"| v_review
     v_models -->|"Variants"| v_artifacts
     v_instances -->|"Verify inference…"| v_review
-    v_runtimes -->|"Versions"| v_review
     v_storage -->|"Continue to Profiles"| v_profiles
     v_storage -->|"Help"| v_help
     v_storage -->|"Initialize"| v_profiles
@@ -220,7 +221,7 @@ flowchart LR
 | benchmark | resize | guard |
 | bundle | bundle.back | editor |
 | bundle | bundle.back | profiles |
-| bundle | bundle.back | runtimes |
+| bundle | bundle.back | review |
 | bundle | bundle.help | help |
 | bundle | bundle.more | more |
 | bundle | bundle.register | review |
@@ -250,6 +251,7 @@ flowchart LR
 | diagnostics | diagnostics.back | jobs |
 | diagnostics | diagnostics.back | models |
 | diagnostics | diagnostics.back | profiles |
+| diagnostics | diagnostics.back | review |
 | diagnostics | diagnostics.back | runtimes |
 | diagnostics | diagnostics.help | help |
 | diagnostics | diagnostics.more | more |
@@ -542,7 +544,7 @@ flowchart LR
 | profiles | shell.models | models |
 | profiles | shell.more | more |
 | profiles | shell.new | editor |
-| profiles | shell.packaged | review |
+| profiles | shell.packaged | runtimes |
 | profiles | shell.preparation | job |
 | profiles | shell.prepare | review |
 | profiles | shell.profiles | profiles |
@@ -558,6 +560,7 @@ flowchart LR
 | quit | quit.back | jobs |
 | quit | quit.back | models |
 | quit | quit.back | profiles |
+| quit | quit.back | review |
 | quit | quit.back | runtimes |
 | quit | quit.back | storage |
 | quit | resize | guard |
@@ -597,34 +600,31 @@ flowchart LR
 | review | review.back | picker |
 | review | review.back | profiles |
 | review | review.back | review |
-| review | review.back | runtimes |
 | review | review.back | versions |
 | review | review.cancel | cancel |
-| review | review.done | profiles |
-| review | review.done | runtimes |
+| review | review.diagnostics | diagnostics |
 | review | review.help | help |
+| review | review.install | bundle |
 | review | review.installation | details |
 | review | review.instance | instance |
 | review | review.job | job |
 | review | review.more | more |
 | review | review.outcome | reconcile |
+| review | review.quit | quit |
 | review | review.review_start | review |
+| review | review.runtime_advanced | versions |
 | runtimes | resize | guard |
-| runtimes | shell.build | review |
 | runtimes | shell.details | details |
 | runtimes | shell.diagnostics | diagnostics |
 | runtimes | shell.filter | filter |
 | runtimes | shell.help | help |
-| runtimes | shell.install | bundle |
 | runtimes | shell.instances | instances |
 | runtimes | shell.jobs | jobs |
 | runtimes | shell.models | models |
 | runtimes | shell.more | more |
 | runtimes | shell.profiles | profiles |
 | runtimes | shell.quit | quit |
-| runtimes | shell.runtime_advanced | versions |
 | runtimes | shell.runtimes | runtimes |
-| runtimes | shell.versions | review |
 | storage | resize | guard |
 | storage | storage.continue | profiles |
 | storage | storage.help | help |
@@ -633,7 +633,7 @@ flowchart LR
 | storage | storage.quit | quit |
 | storage | storage.session | profiles |
 | versions | resize | guard |
-| versions | versions.back | runtimes |
+| versions | versions.back | review |
 | versions | versions.build | review |
 | versions | versions.build_verify | review |
 | versions | versions.help | help |

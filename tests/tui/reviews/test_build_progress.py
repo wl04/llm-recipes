@@ -51,7 +51,6 @@ async def running_build(
     app.theme = theme
     async with app.run_test(size=size) as pilot:
         await select_workspace(pilot, app, Workspace.RUNTIMES)
-        await pilot.press("b")
         review = app.screen
         assert isinstance(review, ReviewScreen)
         assert app.focused is review.query_one("#build-releases", OptionList)
@@ -77,6 +76,28 @@ async def running_build(
             await task
 
 
+def test_refresh_shows_built_when_background_build_finishes_on_another_row(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        async with running_build(tmp_path, (80, 24)) as (app, pilot, finish, task):
+            assert "Radiance v2.10.1 Building" in " ".join(rendered(app).split())
+            await pilot.press("down")
+            await wait_until(pilot, lambda: "Enter Build v0.2.33" in rendered(app), "Strata")
+            finish.set()
+            assert (await task).state == JobState.SUCCEEDED
+
+            await pilot.press("r")
+            await wait_until(
+                pilot,
+                lambda: "Radiance v2.10.1 Built" in " ".join(rendered(app).split()),
+                "refreshed build status",
+            )
+
+            assert "Build requirements Strata v0.2.33" in " ".join(rendered(app).split())
+            assert app.screen.query_one(OptionList).highlighted == 1
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize("complete", [False, True], ids=["request", "finished"])
 def test_cancel_checks_the_same_build_when_confirming_from_more(
@@ -87,7 +108,7 @@ def test_cancel_checks_the_same_build_when_confirming_from_more(
             review = app.screen
             assert "Downloading the pinned base" in check_bar(app)
             assert "1 of 3 steps complete" in rendered(app)
-            assert "outside this session" in rendered(app)
+            assert "Building in the background" in rendered(app)
             await pilot.press("ctrl+o")
             assert "Radiance" in rendered(app)
             assert "Running" in rendered(app)

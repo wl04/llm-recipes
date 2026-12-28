@@ -48,6 +48,7 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use options")
             await pilot.press("enter")
+            await wait_until(pilot, lambda: "Enter Build" in rendered(app), "runtime workspace")
             review = app.screen
             assert isinstance(review, ReviewScreen)
             releases = review.query_one("#build-releases", OptionList)
@@ -71,10 +72,13 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
                 assert review.submission.review.target == release.id
                 panel = review.query_one("#build-content").region
                 summary = review.query_one("#review-summary").region
-                assert panel.width == min(width - 4, 94)
+                inventory = review.query_one("#release-list").region
+                assert inventory.bottom < panel.y
+                assert inventory.width == panel.width >= width - 16
                 assert panel.x == (width - panel.width) // 2
-                assert panel.contains_region(field.region)
-                assert panel.contains_region(releases.region)
+                assert inventory.contains_region(field.region)
+                assert inventory.contains_region(releases.region)
+                assert releases.region.height >= 1
                 assert panel.contains_region(summary)
                 assert field.region.bottom <= releases.region.y
                 assert releases.region.bottom <= summary.y
@@ -83,10 +87,11 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
                 assert review.viewport.max_scroll_x == review.viewport.max_scroll_y == 0
                 assert review.query_one("#review-build").region.y == height - 1
                 text = " ".join(check_bar(app).split())
-                assert "Build a runtime" in text
+                assert "Build requirements" in text
+                assert "daemon-a" not in text
                 assert "Radiance v2.10.1" in text
                 assert "Enter Build v2.10.1" in text
-                for label in ("Download", "Disk", "Docker", "daemon-a"):
+                for label in ("Download", "Disk", "Docker", "Ready"):
                     assert label in text
                 assert release.runtime.bundle not in text
                 assert "Approve" not in text
@@ -94,7 +99,9 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
             assert app.screen is review
 
             await pilot.press("escape")
-            assert app.screen is app.screen_stack[0]
+            assert not field.display
+            assert app.screen is review
+            await select_workspace(pilot, app, Workspace.PROFILES)
             assert app.focused is app.first_use
 
     asyncio.run(exercise())
@@ -104,7 +111,8 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
 
 async def open_advanced_build(app: LauncherApp, pilot: Pilot[None]) -> ReviewScreen:
     await select_workspace(pilot, app, Workspace.RUNTIMES)
-    assert await click_action(pilot, "#shell-runtime_advanced")
+    await wait_until(pilot, lambda: "Radiance" in rendered(app), "release list")
+    assert await click_action(pilot, "#review-runtime_advanced")
     await wait_until(pilot, lambda: "Choose version" in rendered(app), "advanced runtime actions")
     await pilot.press("v", "enter")
     await wait_until(pilot, lambda: "Build only" in rendered(app), "selected release")

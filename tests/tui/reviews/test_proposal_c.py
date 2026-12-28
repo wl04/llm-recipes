@@ -11,15 +11,15 @@ from xml.etree import ElementTree
 import pytest
 from rich.cells import cell_len
 from textual.geometry import Region
-from textual.widgets import Input, OptionList
+from textual.widgets import Input, OptionList, Tab, Tabs
 
 from llm_recipes.application.contracts import Row, Snapshot, StorageLocation, Workspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.bar import ActionBar
-from llm_recipes.tui.reviews.view import ReviewScreen
 from llm_recipes.tui.storage import StorageApp
+from llm_recipes.tui.workspaces.runtimes.build import RuntimeBuild
 from scripts.ui_preview import load_screens
 from scripts.ui_preview.contract import contract
 from scripts.ui_preview.layout import render
@@ -102,58 +102,52 @@ def painted_position(svg: str, label: str) -> tuple[float, float] | None:
 def review_gaps(svg: str) -> list[str]:
     text = " ".join(screen_text(svg).casefold().split())
     required = (
-        "linux/amd64 · gfx1201",
-        "wrap the pinned radiance base image; no source compilation.",
-        "1 register the verified package",
-        "2 download the missing pinned base",
-        "3 build and install the image locally",
+        "build requirements radiance v2.10.1",
         "download size unknown · network required",
-        "disk ~160 gib · disk free: unknown",
-        "docker allowed now · can expire",
-        "direct · rechecked at execution",
-        "disk use may be higher.",
-        "no model will start or run tests.",
+        "disk space ~160 gib · disk free: unknown · use may be higher",
+        "docker ready · rechecked at build time",
+        "register the package, download the base and build the image locally.",
     )
     gaps = [f"B02: not visible before Build: {fact}" for fact in required if fact not in text]
     if "sha-256:" in text or re.search(r"[\da-f]{64}|--network=|--pull=", text):
         gaps.append("B02: technical evidence is visible before Details")
-    effects = painted_position(svg, "Build and install the image locally")
-    costs = painted_position(svg, "Disk")
-    if not effects or not costs or effects[0] != costs[0] or effects[1] >= costs[1]:
-        gaps.append("B02: effects must precede costs in one aligned column")
+    effects = painted_position(svg, "Register the package")
+    costs = painted_position(svg, "Disk space")
+    if not effects or not costs or effects[0] != costs[0] or costs[1] >= effects[1]:
+        gaps.append("B02: costs must precede effects in one aligned column")
     return gaps
 
 
-def screen_color(review: ReviewScreen, x: int, y: int, *, foreground: bool = False) -> str:
+def screen_color(review: RuntimeBuild, x: int, y: int, *, foreground: bool = False) -> str:
     style = review.get_style_at(x, y)
     use_foreground = foreground != bool(style.reverse)
     color = style.color if use_foreground else style.bgcolor
     return color.get_truecolor().hex if color and not color.is_default else "default"
 
 
-def review_palette(review: ReviewScreen, mode: str, svg: str) -> dict[str, dict[str, str]]:
+def review_palette(review: RuntimeBuild, mode: str, svg: str) -> dict[str, dict[str, str]]:
     palette = reference_palette(mode)
     summary = review.query_one("#review-summary").content_region
     actions = review.query_one(ActionBar).content_region
     releases = review.query_one("#build-releases").content_region
-    back = review.query_one("#review-back").content_region
+    details = review.query_one("#review-expand").content_region
     build = review.query_one("#review-build").content_region
     selected = caption_cell(svg, "Radiance", releases)
     primary = caption_cell(svg, "Build v2.10.1", build)
     samples = {
         "canvas": ("bg", (0, 1), False),
         "summary surface": ("panel", (summary.x, summary.y), False),
-        "summary text": ("text", caption_cell(svg, "Register the verified package", summary), True),
-        "Docker access": ("good", caption_cell(svg, "Allowed now", summary), True),
+        "summary text": ("text", caption_cell(svg, "Register the package", summary), True),
+        "Docker access": ("good", caption_cell(svg, "Ready", summary), True),
         "action bar": ("bar", (actions.right - 1, actions.bottom - 1), False),
-        "safe exit key": ("key", caption_cell(svg, "Esc", back), True),
+        "details key": ("key", caption_cell(svg, "s", details), True),
         "release focus": ("focus", selected, False),
         "release text": ("on-focus", selected, True),
         "primary action fill": ("accent", primary, False),
         "primary action text": ("ink", primary, True),
     }
-    for label in ("Download", "Disk", "Docker"):
-        cell = caption_cell(svg, label, Region(summary.x, summary.y + 5, 10, 3))
+    for label in ("Download", "Disk space", "Docker"):
+        cell = caption_cell(svg, label, Region(summary.x, summary.y, 10, 3))
         samples[f"{label} label"] = ("quiet", cell, True)
     return {
         role: {"expected": palette[token], "observed": screen_color(review, *cell, foreground=fg)}
@@ -161,18 +155,33 @@ def review_palette(review: ReviewScreen, mode: str, svg: str) -> dict[str, dict[
     }
 
 
-def assert_build_pane(review: ReviewScreen, svg: str) -> tuple[int, int]:
+def assert_build_pane(review: RuntimeBuild, svg: str) -> tuple[int, int]:
+    tabs = review.query_one(Tabs)
+    assert tabs.active == "runtimes"
+    tab = tabs.query_one("#runtimes", Tab)
+    assert review.get_widget_at(*caption_cell(svg, "Runtimes", tab.region))[0] is tab
     panel = review.query_one("#build-content").region
-    assert panel.width == min(review.size.width - 4, 94)
-    assert panel.x == (review.size.width - panel.width) // 2
-    assert panel.y == 4
-    assert panel.bottom <= review.bar.region.y
+    subject = review.query_one("#build-subject").region
+    gutter = {80: 2, 120: 4, 160: 8}[review.size.width]
+    assert panel.x == subject.x == gutter
+    assert panel.right == subject.right == review.size.width - gutter
+    assert panel.y == subject.bottom + 1
+    assert panel.bottom == review.bar.region.y - 1
     assert review.viewport.max_scroll_x == 0
-    if not review.evidence.display:
+    listing = review.query_one("#release-list")
+    if review.evidence.display:
+        assert not listing.display
+        assert subject.y == 4
+    else:
+        assert listing.region == Region(gutter, 4, panel.width, subject.y - 5)
+        releases = review.query_one("#build-releases")
+        assert listing.region.contains_region(releases.region)
+        assert releases.region.bottom == listing.region.bottom - 1
+        assert releases.has_focus
         assert panel.contains_region(review.query_one("#review-summary").region)
         assert review.viewport.max_scroll_y == 0
-    title = caption_cell(svg, "Build a runtime", review.region)
-    assert title == (panel.x + 1, 2)
+    title = caption_cell(svg, "Runtimes", Region(0, 2, review.size.width, 1))
+    assert title == (gutter + 1, 2)
     return title
 
 
@@ -212,27 +221,24 @@ def test_measure_excludes_the_scrollbar_when_a_read_only_pane_has_focus() -> Non
 
 @pytest.mark.policy
 @pytest.mark.parametrize(
-    ("cost_x", "cost_y", "aligned"), [(10, 100, True), (200, 30, False), (10, 12, False)]
+    ("cost_x", "cost_y", "aligned"), [(10, 30, True), (200, 30, False), (10, 100, False)]
 )
 def test_review_audit_requires_one_column_when_build_effects_and_costs_are_visible(
     cost_x: int, cost_y: int, aligned: bool
 ) -> None:
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg">
-        <text x="10" y="0">linux/amd64 · gfx1201 </text>
-        <text x="10" y="10">Wrap the pinned Radiance base image; no source compilation. </text>
-        <text x="10" y="30">1 Register the verified package </text>
-        <text x="10" y="48">2 Download the missing pinned base </text>
-        <text x="10" y="66">3 Build and install the image locally </text>
-        <text x="10" y="84">Download Size unknown · network required </text>
-        <text x="{cost_x}" y="{cost_y}">Disk ~160 GiB · Disk free: unknown </text>
-        <text x="10" y="120">Docker Allowed now · can expire </text>
-        <text x="10" y="130">Direct · rechecked at execution </text>
-        <text x="10" y="138">Disk use may be higher. No model will start or run tests.</text>
+        <text x="10" y="0">Build requirements Radiance v2.10.1 </text>
+        <text x="10" y="12">Download Size unknown · network required </text>
+        <text x="{cost_x}" y="{cost_y}">Disk space ~160 GiB · Disk free: unknown
+            · Use may be higher </text>
+        <text x="10" y="48">Docker Ready · Rechecked at build time </text>
+        <text x="10" y="84">Register the package, download the base
+            and build the image locally.</text>
     </svg>'''
 
     gaps = review_gaps(svg)
 
-    assert gaps == ([] if aligned else ["B02: effects must precede costs in one aligned column"])
+    assert gaps == ([] if aligned else ["B02: costs must precede effects in one aligned column"])
 
 
 @pytest.mark.layout
@@ -373,11 +379,10 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             else:
                 await pilot.press("enter")
             review = app.screen
-            assert isinstance(review, ReviewScreen)
+            assert isinstance(review, RuntimeBuild)
             releases = review.query_one("#build-releases", OptionList)
             field = review.query_one("#build-filter", Input)
             action = review.query_one("#review-build")
-            build_panel = review.query_one("#build-content")
             assert app.no_color == (mode == "mono")
 
             async def ready() -> None:
@@ -397,7 +402,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             initial = " ".join(check_bar(app, snapshot=summary).split())
             assert "Radiance v2.10.1 Available" in initial
             assert "Enter Build v2.10.1" in initial
-            assert "Esc Back" in initial
+            assert "Esc Back" not in initial
             assert "s Details" in initial
             assert "Approve" not in initial
             assert "Review build" not in initial
@@ -405,14 +410,20 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert not review.evidence.display
             assert action.region.y == size[1] - 1
             assert not action.disabled
-            assert build_panel.region.contains_region(releases.region)
-            assert build_panel.region.contains_region(field.region)
+            assert not field.display
+            assert releases.option_count == 3
             facts_region = review.query_one("#review-summary").region
-            assert field.region.bottom < releases.region.y
-            assert releases.region.bottom < facts_region.y
+            columns = review.query_one("#release-columns").region
             first = caption_cell(summary, "Radiance", releases.region)
             second = caption_cell(summary, "Strata", releases.region)
             last = caption_cell(summary, "TabbyAPI", releases.region)
+            for label, value in (
+                ("Runtime", "Radiance"),
+                ("Version", "v2.10.1"),
+                ("Status", "Available"),
+            ):
+                x, y = caption_cell(summary, label, columns)
+                assert caption_cell(summary, value, releases.region) == (x, y + 2)
             assert second == (first[0], first[1] + 1)
             assert last == (first[0], first[1] + 2)
             assert review.get_widget_at(*first)[0] is releases
@@ -429,14 +440,14 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             for index, (label, value) in enumerate(
                 (
                     ("Download", "Size unknown"),
-                    ("Disk", "~160 GiB"),
-                    ("Docker", "Allowed now"),
+                    ("Disk space", "~160 GiB"),
+                    ("Docker", "Ready"),
                 )
             ):
-                row = Region(facts_region.x, facts_region.y + 5 + index, facts_region.width, 1)
+                row = Region(facts_region.x, facts_region.y + index, facts_region.width, 1)
                 assert caption_cell(summary, label, row) == (row.x, row.y)
-                assert caption_cell(summary, value, row) == (row.x + 11, row.y)
-            assert review.get_style_at(*caption_cell(summary, "Allowed now", facts_region)).bold
+                assert caption_cell(summary, value, row) == (row.x + 12, row.y)
+            assert review.get_style_at(*caption_cell(summary, "Ready", facts_region)).bold
             gaps = review_gaps(summary)
             if mode != "mono":
                 colors = review_palette(review, mode, summary)
@@ -451,7 +462,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 )
 
             await pilot.press("tab")
-            assert review.query_one("#review-back").has_focus
+            assert review.viewport.has_focus
             assert "Enter Build" not in check_bar(app)
             await pilot.press("tab")
             focused = capture("B02-focused")
@@ -464,7 +475,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             else:
                 palette = reference_palette(mode)
                 assert screen_color(review, *point) == palette["focus"]
-                for key in ("Esc", "s", "Ctrl+O", "?"):
+                for key in ("s", "Ctrl+O", "?"):
                     region = (
                         review.query_one("#review-expand").region
                         if key == "s"
@@ -485,7 +496,8 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                     )
                     resized = app.export_screenshot()
                     assert_build_pane(review, resized)
-                    assert "Compile pinned Strata source" in check_bar(app, snapshot=resized)
+                    facts = " ".join(check_bar(app, snapshot=resized).split())
+                    assert "Build requirements Strata v0.2.33" in facts
                     assert releases.highlighted == 1
                     assert releases.has_focus
                     assert not backend.jobs.recent()
@@ -507,9 +519,9 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Radiance v2.10.1 Available" in picker_text
             assert "Strata" not in picker_text
             assert "TabbyAPI" not in picker_text
-            assert "Enter Build v2.10.1" in picker_text
+            assert "Esc Back Enter Build v2.10.1" in picker_text
             assert releases.highlighted == 0
-            assert caption_cell(picker, "Radiance", releases.region) == first
+            assert caption_cell(picker, "Radiance", releases.region) == (first[0], first[1] + 2)
             assert not review_gaps(picker)
             if size[0] == 80:
                 await pilot.press("/", "end", "z", "enter")
@@ -535,7 +547,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Radiance v2.10.1" in detail_text
             assert "s Hide details" in detail_text
             assert "Technical details · build inputs" in detail_text
-            assert "Read only. Back returns to the build." in detail_text
+            assert "Read only. Back returns to Runtimes." in detail_text
             assert "Docker daemon-a · linux/amd64" in detail_text
             assert "Context Verified package · worker resolves path and labels" in detail_text
             assert "Flags --quiet --pull=false --platform=linux/amd64 --network=none" in detail_text
@@ -563,8 +575,16 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert not review.evidence.display
             await ready()
             await pilot.press("escape")
+            await ready()
+            assert not field.display
+            assert releases.option_count == 3
+            assert "Esc Back" not in check_bar(app)
+            if mode == "light":
+                assert await pilot.click(review.query_one("#profiles", Tab))
+            else:
+                await pilot.press("left", "left")
+            await wait_until(pilot, lambda: app.first_use.has_focus, "Profiles tab")
             assert app.screen is app.screen_stack[0]
-            assert app.first_use.has_focus
 
             await pilot.press("ctrl+q")
             await wait_until(pilot, lambda: "No active jobs" in rendered(app), "clean Quit")
@@ -823,49 +843,49 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
         async with running_build(tmp_path / "progress", size, app.theme) as progress:
             build, pilot, finish, task = progress
             receipt_screen = build.screen
-            assert isinstance(receipt_screen, ReviewScreen)
-            assert receipt_screen.viewport.has_focus
+            assert isinstance(receipt_screen, RuntimeBuild)
             receipt = receipt_screen.receipt
             assert receipt is not None
             live_svg = capture("B07", build)
             assert assert_build_pane(receipt_screen, live_svg) == header
             live = " ".join(check_bar(build, snapshot=live_svg).split())
             subject = receipt_screen.query_one("#build-subject")
-            target = caption_cell(live_svg, "Radiance", subject.region)
-            assert "Radiance v2.10.1" in live
+            heading = " ".join(visible_evidence(live_svg, subject.region).split())
+            assert heading == "Running Radiance v2.10.1"
+            assert "Radiance v2.10.1 Building" in live
             assert "Register package Done" in live
             assert "Download base Running" in live
             assert "Downloading the pinned base" in live
             assert "Transfer size unknown" in live
             assert "Build image Pending" in live
             assert "1 of 3 steps complete" in live
-            assert "Running outside this session. Back hides progress." in live
+            assert "Building in the background." in live
+            assert "Esc Back" not in live
             assert "View installation" not in live
             assert "Check session access" not in live
             assert "%" not in live
             if size == (120, 30) and mode == "dark":
                 for height in (29, 30):
                     await pilot.resize_terminal(120, height)
-                    assert receipt_screen.viewport.has_focus
-                    assert receipt_screen.viewport.max_scroll_y == 0
+                    assert_build_pane(receipt_screen, build.export_screenshot())
                     assert receipt_screen.receipt == receipt
                     assert "Transfer size unknown" in check_bar(build)
             finish.set()
             completed = await task
             assert completed.id == receipt.job_id
             assert completed.review.digest == receipt.digest
-            await wait_until(pilot, lambda: "Enter Done" in rendered(build), "build receipt")
+            await wait_until(pilot, lambda: "built locally." in rendered(build), "build receipt")
             assert receipt_screen.receipt == receipt
-            assert receipt_screen.query_one("#review-done").has_focus
             done_svg = capture("B08", build)
             assert assert_build_pane(receipt_screen, done_svg) == header
             done = " ".join(check_bar(build, snapshot=done_svg).split())
-            assert caption_cell(done_svg, "Radiance", subject.region) == target
-            assert "Radiance v2.10.1" in done
-            assert "Succeeded" in done
+            heading = " ".join(visible_evidence(done_svg, subject.region).split())
+            assert heading == "Succeeded Radiance v2.10.1"
+            assert "Radiance v2.10.1 Built" in done
             assert "3 of 3 steps complete" in done
-            assert "No model was started or tested." in done
-            assert "Enter Done" in done
+            assert "Radiance v2.10.1 built locally." in done
+            assert "Enter Done" not in done
+            assert "Esc Back" not in done
             assert "j View job" in done
             assert "Check session access" not in done
             assert receipt_screen is build.screen
@@ -874,12 +894,11 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             await pilot.press("escape")
             assert build.screen is receipt_screen
             if mode == "light":
-                assert await pilot.click("#review-done")
+                assert await pilot.click(receipt_screen.query_one("#instances", Tab))
             else:
-                await pilot.press("enter")
-            await wait_until(pilot, lambda: build.screen is build.screen_stack[0], "Runtimes")
-            assert build.table.scope == Workspace.RUNTIMES
-            assert "Radiance" in rendered(build)
+                await pilot.press("right")
+            await wait_until(pilot, lambda: build.table.scope == Workspace.INSTANCES, "Instances")
+            assert build.screen is build.screen_stack[0]
         print(f"Proposal C {size[0]}x{size[1]} {mode}; evidence: {artifacts}")
         deck = load_screens(DESIGN / "screens.toml")
         for key in FIXTURES:

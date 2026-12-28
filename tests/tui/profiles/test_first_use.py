@@ -139,21 +139,23 @@ def test_first_use_build_retains_loading_state_when_filter_changes_during_releas
                 assert screen.submission is None
                 assert "Build v" not in rendered(app)
 
-                assert await pilot.click(field)
+                assert not field.display
+                await pilot.press("/")
+                assert field.has_focus
                 await pilot.press("r", "a", "d")
                 assert "Reading runtime releases" in rendered(app)
                 assert "No matching releases" not in rendered(app)
                 assert screen.submission is None
                 assert "Build v" not in rendered(app)
                 if leave_early:
-                    await pilot.press("escape")
+                    assert await pilot.click("#profiles")
                     await wait_until(pilot, lambda: app.focused is app.first_use, "menu focus")
             finally:
                 release.set()
             if not leave_early:
                 await wait_until(pilot, lambda: "Radiance" in rendered(app), "release results")
                 assert field.value == "rad"
-                await pilot.press("escape")
+                assert await pilot.click("#profiles")
             await wait_until(pilot, lambda: app.focused is app.first_use, "restored menu focus")
             assert not backend.jobs.recent()
             assert not external.effects
