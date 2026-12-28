@@ -64,6 +64,7 @@ from llm_recipes.tui.navigation.dialogs import (
 )
 from llm_recipes.tui.navigation.quit import QuitBlocker, QuitDialog, operation_label
 from llm_recipes.tui.navigation.registry import (
+    BUILD_ENTRIES,
     FIRST_USE_CHOICES,
     Action,
     Context,
@@ -1105,7 +1106,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             self.inspect_job_receipt_models(browser, origin)
             return
         self.reads.stop()
-        if item.id in ("shell.packaged", "shell.build", "shell.versions"):
+        if item.id in BUILD_ENTRIES:
             snapshot, commands, runtimes = table.snapshot, self.commands, self.runtimes
             if snapshot and commands and runtimes:
                 if item.requires_row and not table.selected:

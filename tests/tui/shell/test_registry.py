@@ -29,6 +29,12 @@ def test_edges_reach_every_root_and_return_to_origin_from_details() -> None:
         assert ("details", "details.back", scope) in graph
 
 
+def test_edges_returns_only_to_build_origins_when_activating_done() -> None:
+    origins = {target for _, action, target in edges() if action == "review.done"}
+
+    assert origins == {"profiles", "runtimes"}
+
+
 DETAILS = lookup("shell.details")
 
 

@@ -7,6 +7,7 @@ from enum import StrEnum
 from llm_recipes.application.contracts import Workspace
 
 ROOTS = tuple(scope.value for scope in Workspace)
+BUILD_ENTRIES = ("shell.packaged", "shell.build", "shell.versions")
 FORMS = (
     "versions",
     "bundle",
@@ -1076,6 +1077,8 @@ def edges(actions: tuple[Action, ...] = ACTIONS) -> tuple[Edge, ...]:
     for item in actions:
         if item.command and item.returns == "origin":
             for origin, route, view in routes:
+                if item.id == "review.done" and route not in BUILD_ENTRIES:
+                    continue
                 if view != item.owner or route in resumed:
                     continue
                 result.add((view, item.id, origin))
