@@ -98,10 +98,10 @@
 | filter.help | Help | filter | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | guard.quit | Quit… | guard | resize | ctrl+q | primary | quit | origin | Back |
 | help.back | Close help | help | dialog | escape | back | back | origin | Restore focus |
-| import_gguf.approve_copy | Approve copy | import_gguf | form | — | primary | approve_copy | stay | Check selection |
-| import_gguf.approve_hard_link | Approve hard link | import_gguf | form | — | primary | approve_hard_link | stay | Check selection |
-| import_gguf.approve_move | Approve move | import_gguf | form | — | secondary | approve_move | stay | Check selection |
-| import_gguf.approve_symlink | Approve symlink | import_gguf | form | — | primary | approve_symlink | stay | Check selection |
+| import_gguf.approve_copy | Copy model | import_gguf | form | — | primary | approve_copy | stay | Check selection |
+| import_gguf.approve_hard_link | Hard link model | import_gguf | form | — | primary | approve_hard_link | stay | Check selection |
+| import_gguf.approve_move | Move model | import_gguf | form | — | secondary | approve_move | stay | Check selection |
+| import_gguf.approve_symlink | Symlink model | import_gguf | form | — | primary | approve_symlink | stay | Check selection |
 | import_gguf.authenticate | Authenticate and inspect | import_gguf | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | import_gguf.back | Back | import_gguf | dialog | escape | back | back | origin | Restore focus |
 | import_gguf.cancel | Cancel job… | import_gguf | eligible job | c | overflow | cancel | origin | Back |
@@ -112,17 +112,13 @@
 | import_gguf.help | Help | import_gguf | dialog | question_mark,ctrl+p | hint | help | origin | Back |
 | import_gguf.inspect_models | Inspect Models | import_gguf | form | alt+v | primary | receipt_models | origin | Check selection |
 | import_gguf.job | View job | import_gguf | form | j | secondary | job | origin | Check selection |
-| import_gguf.model | View model | import_gguf | form | v | primary | artifacts | origin | Check selection |
+| import_gguf.model | View model | import_gguf | form | v | secondary | artifacts | origin | Check selection |
 | import_gguf.more | More | import_gguf | dialog | ctrl+o | more | more | origin | Back |
 | import_gguf.move | Move | import_gguf | import mode | — | secondary | move | stay | Inspect local model paths |
 | import_gguf.quit | Quit… | import_gguf | dialog | ctrl+q | overflow | quit | origin | Back |
 | import_gguf.refresh | Refresh | import_gguf | dialog | r | overflow | refresh | stay | Retry refresh |
-| import_gguf.review_copy | Review copy | import_gguf | form | — | primary | review_copy | stay | Check selection |
-| import_gguf.review_hard_link | Review hard link | import_gguf | form | — | primary | review_hard_link | stay | Check selection |
-| import_gguf.review_move | Review move | import_gguf | form | — | primary | review_move | stay | Check selection |
-| import_gguf.review_symlink | Review symlink | import_gguf | form | — | primary | review_symlink | stay | Check selection |
 | import_gguf.symlink | Symlink | import_gguf | import mode | — | secondary | symlink | stay | Inspect local model paths |
-| import_gguf.use_model | Use this model | import_gguf | form | — | primary | editor | resume draft | Check selection |
+| import_gguf.use_model | Use this model | import_gguf | form | u | primary | editor | resume draft | Check selection |
 | instance.authenticate | Authenticate and inspect | instance | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | instance.back | Back | instance | dialog | escape | back | back | origin | Restore focus |
 | instance.benchmark | Benchmark… | instance | form | k | overflow | benchmark | origin | Check selection |

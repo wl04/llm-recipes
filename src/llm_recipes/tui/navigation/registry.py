@@ -107,6 +107,10 @@ class Action:
         return " / ".join(display_key(key) for key in self.keys)
 
     @property
+    def enter_when_focused(self) -> bool:
+        return self.id == "review.build" or self.id.startswith("import_gguf.approve_")
+
+    @property
     def caption(self) -> str:
         return self.caption_for()
 
@@ -490,16 +494,15 @@ WORKSPACE_ACTIONS = (
     *(
         _form(
             "import_gguf",
-            f"{verb}_{key.replace('-', '_')}",
-            f"{verb.title()} {label.lower()}",
+            f"approve_{key.replace('-', '_')}",
+            f"{label} model",
             "",
-            primary=verb == "review" or key != "move",
+            primary=key != "move",
         )
-        for verb in ("review", "approve")
         for key, label in IMPORT_MODES
     ),
     _form("import_gguf", "details", "Details", "s", "details"),
-    _form("import_gguf", "model", "View model", "v", "artifacts", primary=True),
+    _form("import_gguf", "model", "View model", "v", "artifacts"),
     _form(
         "import_gguf", "inspect_models", "Inspect Models", "alt+v", "receipt_models", primary=True
     ),
@@ -508,7 +511,7 @@ WORKSPACE_ACTIONS = (
         "import_gguf.use_model",
         "import_gguf",
         "Use this model",
-        "",
+        "u",
         Placement.PRIMARY,
         "form",
         destination="editor",

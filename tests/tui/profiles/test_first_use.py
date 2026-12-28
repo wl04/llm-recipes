@@ -290,6 +290,7 @@ async def register_model(
     backend: Launcher, app: LauncherApp, pilot: Pilot[None], pointer: bool, source: Path
 ) -> str:
     source.write_bytes(gguf())
+    origin = app.screen
     await pilot.press("alt+i")
     await settle(pilot)
     dialog = app.screen
@@ -297,25 +298,20 @@ async def register_model(
     dialog.query_one(Input).value = shlex.quote(str(source))
     await pilot.press("enter")
     await wait_until(
-        pilot, lambda: "Choose a transfer mode" in rendered(app), "model import review"
+        pilot,
+        lambda: app.focused is not None and app.focused.id == "import_gguf-approve_copy",
+        "Copy model focus after inspection",
     )
     assert source.name in rendered(app)
     assert not backend.jobs.recent()
 
-    button = dialog.query_one("#import_gguf-symlink")
     if pointer:
         assert await click_action(pilot, "#import_gguf-symlink")
     else:
-        button.focus()
-        await pilot.press("enter")
+        await pilot.press("down")
     await wait_until(pilot, lambda: "Transfer: Symlink" in rendered(app), "symlink preview")
     assert not backend.jobs.recent()
-    if pointer:
-        assert await click_action(pilot, "#import_gguf-review_symlink")
-        assert await click_action(pilot, "#import_gguf-approve_symlink")
-    else:
-        await activate_action(pilot, app, "import_gguf.review_symlink")
-        await activate_action(pilot, app, "import_gguf.approve_symlink")
+    await activate(pilot, pointer, "#import_gguf-approve_symlink", "enter")
     await wait_until(pilot, lambda: "Queued" in rendered(app), "queued import")
     (job,) = backend.jobs.recent()
     assert job.review.operation == "models.import"
@@ -328,9 +324,17 @@ async def register_model(
     assert backend.jobs.recent()[0].state == JobState.QUEUED
     finished = await asyncio.to_thread(backend.run_worker, job.id, job.revision)
     assert finished.state == JobState.SUCCEEDED, finished.progress
-    await wait_until(pilot, lambda: "Succeeded" in rendered(app), "completed import")
+    await wait_until(pilot, lambda: "Imported tiny" in rendered(app), "completed import")
     assert source.exists()
-    await pilot.press("escape")
+    if origin.id == "editor":
+        assert "Use this model" in rendered(app)
+        if pointer:
+            assert await click_action(pilot, "#import_gguf-use_model")
+        else:
+            await activate_action(pilot, app, "import_gguf.use_model")
+    else:
+        await pilot.press("escape")
+    await wait_until(pilot, lambda: app.screen is origin, "return from model import")
     await settle(pilot)
     models = backend.materials(backend.store.identity()).models
     (registered,) = models.catalog.list(Kind.VARIANT)
@@ -731,8 +735,7 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             release = await register_runtime(backend, app, pilot, pointer, tmp_path / "source")
             assert app.screen.id == "editor"
             assert app.screen.query_one("#profile-name", Input).value == "local"
-            for key in ("f2", "f3"):
-                await select(pilot, key)
+            await select(pilot, "f3")
             estimate = rendered(app)
             assert "GPU" in estimate
             assert "Host" in estimate

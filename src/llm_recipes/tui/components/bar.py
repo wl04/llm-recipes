@@ -35,7 +35,7 @@ BAR_ORDER = (Placement.BACK, Placement.PRIMARY, Placement.SECONDARY, Placement.M
 
 
 def button_width(item: Action, context: Context | None = None) -> int:
-    if item.id == "review.build":
+    if item.enter_when_focused:
         return cell_len(f"Enter {item.label}") + 2
     if context and context.owner == "review" and {"job", "expand"} <= set(context.actions):
         if item.id == "review.expand":
@@ -172,7 +172,7 @@ class ActionButton(PointerButton):
             target = Input if context.owner == "filter" else (DataTable, OptionList)
             if self.disabled or not isinstance(focused, target):
                 key = ""
-        if self.item.id == "review.build" and focused is self:
+        if self.item.enter_when_focused and focused is self:
             key = "enter"
         if isinstance(focused, Input) and "ctrl+p" in self.item.keys:
             key = "ctrl+p"

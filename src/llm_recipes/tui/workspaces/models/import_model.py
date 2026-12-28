@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from os.path import commonpath
 from pathlib import Path
 
+from rich.filesize import decimal
 from rich.segment import Segment
 from rich.text import Text
 from textual.app import ComposeResult
@@ -58,7 +59,6 @@ from llm_recipes.tui.workspaces.jobs.detail import (
 from llm_recipes.tui.workspaces.jobs.presentation import (
     STATUS,
     elapsed_clock,
-    progress_label,
     receipt_text,
 )
 
@@ -115,15 +115,13 @@ def _discover(models: Models, paths: tuple[Path, ...]) -> Discovery:
 
 def _effects(mode: str, review: Review) -> str:
     count = sum(step.kind == TRANSFER for step in review.steps)
-    size = dict(review.facts)["bytes_to_copy"]
     paths = "path" if count == 1 else "paths"
-    effect = {
-        "move": f"Move removes {count} original {paths}; {size} B copied.",
-        "copy": f"Copy: {size} B; originals stay; library files are independent.",
-        "symlink": f"Symlink: {size} B copied; keep the original targets available.",
-        "hard-link": f"Hard link: {size} B copied; original paths stay; file contents are shared.",
-    }
-    return effect[mode]
+    return {
+        "move": f"Move removes {count} original {paths}.",
+        "copy": "Keeps the originals. Creates an independent copy.",
+        "symlink": "Symlink: keep the original targets available.",
+        "hard-link": "Hard link: file contents are shared.",
+    }[mode]
 
 
 def _review_line(line: str, cells: int = REVIEW_LINE_CELLS) -> str:
@@ -172,6 +170,26 @@ def _mapping(step: Step, sizes: dict[str, int]) -> str:
     return plain(text)
 
 
+class AlreadyImported(Dialog):
+    AUTO_FOCUS = "ActionButton"
+    DEFAULT_CSS = """
+    AlreadyImported .dialog { height: auto; max-height: 90%; max-width: 62; padding: 1 2; }
+    AlreadyImported .dialog Static { height: auto; }
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            "details",
+            screen_id="import-duplicate",
+            text=f"{plain(name)} is already in Models.\n\nEnter or Esc to edit the path.",
+        )
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield self.body
+            yield self.bar
+
+
 class ImportModel(Inspection[Discovery]):
     BINDINGS = bindings(VIEW)
     AUTO_FOCUS = "#import-gguf-paths"
@@ -205,6 +223,12 @@ class ImportModel(Inspection[Discovery]):
     ImportModel.-path-entry #import-gguf-paths:nocolor:focus { text-style: reverse bold; }
     ImportModel.-selection .path-entry-only { display: block; }
     ImportModel.-selection .import-inputs { height: auto; background: $panel; }
+    ImportModel.-selection #import-gguf-paths {
+        height: 1; border: none; padding: 0 2; background: $launcher-bar;
+    }
+    ImportModel.-selection #import-gguf-paths:focus {
+        background: $primary; color: $launcher-on-focus; background-tint: transparent;
+    }
     ImportModel.-selection .path-caption, ImportModel.-selection .path-guidance { display: none; }
     ImportModel .import-fields { height: auto; }
     ImportModel.-selection.-import-wide .import-fields { layout: horizontal; }
@@ -212,19 +236,14 @@ class ImportModel(Inspection[Discovery]):
     ImportModel.-selection .import-feedback, ImportModel.-selection .path-readout {
         height: auto; padding: 0 2; background: $panel;
     }
-    ImportModel .operation-panels { height: auto; }
-    ImportModel.-operation .operation-panels { margin-top: 1; }
-    ImportModel.-operation .import-feedback, ImportModel .operation-details {
-        height: auto; padding: 1 2; background: $panel;
+    ImportModel.-operation .import-feedback {
+        height: auto; padding: 1 2; margin-top: 1; background: $panel;
     }
-    ImportModel .operation-details { margin-top: 1; }
-    ImportModel.-transfer-review .operation-panels { margin-top: 0; }
-    ImportModel.-transfer-review .import-feedback, ImportModel.-transfer-review .operation-details {
-        padding: 0 2;
+    ImportModel.-selection .method-comparison { margin: 0; }
+    ImportModel.-selection #import-model-name { height: 1; width: 1fr; border: none; padding: 0; }
+    ImportModel.-selection #import-model-name:focus {
+        background: $primary; color: $launcher-on-focus; background-tint: transparent;
     }
-    ImportModel.-operation.-import-wide .operation-panels { layout: horizontal; }
-    ImportModel.-operation.-import-wide .operation-panels > * { width: 1fr; }
-    ImportModel.-operation.-import-wide .operation-details { margin: 0 0 0 1; }
     ImportModel.-operation-warning ScreenHeading .badge { color: $warning; }
     ImportModel.-operation-active ScreenHeading .badge { color: $launcher-key; }
     ImportModel.-operation-good ScreenHeading .badge { color: $success; }
@@ -236,6 +255,10 @@ class ImportModel(Inspection[Discovery]):
     ImportModel .method-preview {
         width: 3fr; height: auto; margin-left: 1; padding: 0 2; background: $panel;
     }
+    ImportModel .method-preview.warning { color: $warning; text-style: bold; }
+    ImportModel.-operation-active .import-feedback { color: $secondary; }
+    ImportModel .model-name { height: 1; padding: 0 2; }
+    ImportModel .model-name Static { width: 7; color: $secondary; text-style: bold; }
     """
     CSS = """
     ImportModel .method-list ActionButton {
@@ -281,7 +304,7 @@ class ImportModel(Inspection[Discovery]):
         )
         self.choice.display = False
         self.display_name = Input(placeholder="Display name", id="import-model-name")
-        self.display_name.border_title = "Display name (Esc ends edit)"
+        self.name_row = Horizontal(Static("Model: "), self.display_name, classes="model-name")
         self.display_name.display = False
         self.recheck = PointerButton("Recheck source", id="import-recheck-source", flat=True)
         self.recheck.display = False
@@ -298,7 +321,7 @@ class ImportModel(Inspection[Discovery]):
             ),
             self.path,
             self.recheck,
-            Vertical(self.choice, self.display_name, classes="import-fields"),
+            Vertical(self.choice, self.name_row, classes="import-fields"),
             classes="import-inputs",
         )
         self.workspace_strip = WorkspaceStrip("Models")
@@ -329,10 +352,7 @@ class ImportModel(Inspection[Discovery]):
             classes="method-comparison",
         )
         self.comparison.display = False
-        self.operation_details = Static(classes="operation-details")
-        self.operation_details.display = False
-        panels = Vertical(self.body, self.operation_details, classes="operation-panels")
-        self.viewport = VerticalScroll(panels, self.comparison, self.path_readout)
+        self.viewport = VerticalScroll(self.body, self.comparison, self.path_readout)
         self.debounce: Timer | None = None
         self.job_poll: Timer | None = None
         # Do not allow a new draft to bypass an unanswered submission on this store.
@@ -352,6 +372,7 @@ class ImportModel(Inspection[Discovery]):
         self.variant_lost = False
         self.name_variant = ""
         self.mode = ""
+        self.advance = False
         self.decision: Review | None = None
         self.measured_review_size: Size | None = None
         self.previews: ModePreviews | None = None
@@ -377,10 +398,9 @@ class ImportModel(Inspection[Discovery]):
     def present_bar(self) -> None:
         path_entry = self.has_class("-path-entry")
         reviewing = "details" in self.context.actions
-        tracking = not path_entry and bool(
+        operation = not path_entry and bool(
             self.receipt or self.saved_attempt or self.intent in self.commands.unanswered
         )
-        operation = reviewing or tracking
         self.inputs.display = not operation
         comparing = "choose_mode" in self.context.actions
         selecting = (
@@ -388,6 +408,7 @@ class ImportModel(Inspection[Discovery]):
             and not self.path.disabled
             and (self.variant_lost or self.choice.display or self.result is not None)
         )
+        self.name_row.display = self.display_name.display
         self.set_class(selecting, "-selection")
         self.comparison.display = comparing
         if comparing:
@@ -399,21 +420,17 @@ class ImportModel(Inspection[Discovery]):
         columns = self.app.size.width
         self.set_class(columns >= 120, "-import-wide")
         self.set_class(operation, "-operation")
-        self.set_class(reviewing, "-transfer-review")
         self.set_class(operation and self.tone in ("warning", "failed"), "-operation-warning")
         self.set_class(operation and self.tone == "active", "-operation-active")
         self.set_class(operation and self.tone == "success", "-operation-good")
-        if not operation:
-            self.operation_details.display = False
         if operation or not (path_entry or selecting):
             state = self.message.partition(" / ")[0]
             target = self.transfer_target if operation else "Import a model"
             target_cells = (columns - 2 * frame_margin(columns)) // 2
             self.path_heading.show_target(_review_line(target, target_cells), state)
-        self.path_readout.display = path_entry or comparing
+        self.path_readout.display = path_entry
         margin = frame_margin(columns)
-        if path_entry:
-            margin = max(margin, (columns - PATH_PANEL_MAX_WIDTH + 1) // 2)
+        margin = max(margin, (columns - PATH_PANEL_MAX_WIDTH + 1) // 2)
         self.path_heading.align_below_strip(columns)
         self.inputs.styles.margin = (1, margin, 0, margin)
         self.viewport.styles.margin = (0, margin)
@@ -451,6 +468,23 @@ class ImportModel(Inspection[Discovery]):
             self.measured_review_size = size
             self.present_bar()
             self.refresh_bindings()
+            if self.advance and self.review_is_visible():
+                self.focus_choice()
+
+    def focus_choice(self, *, deliberate: bool = False) -> None:
+        self.advance = False
+        if self.focused not in (self.path, self.display_name, *self.method_buttons):
+            return
+        if self.decision and (self.mode != "move" or deliberate) and self.review_is_visible():
+            method = self.mode.replace("-", "_")
+            approval = self.query_one(f"#import_gguf-approve_{method}", ActionButton)
+            if approval.display and not approval.disabled:
+                self.set_focus(approval, scroll_visible=False)
+                self.path.visible = False
+                return
+        first = next((button for button in self.method_buttons if not button.disabled), None)
+        if first:
+            self.set_focus(first, scroll_visible=False)
 
     def present_transfer(
         self,
@@ -459,17 +493,12 @@ class ImportModel(Inspection[Discovery]):
         tone: str,
         *,
         review: Review | None = None,
-        details: tuple[str, ...] = (),
         actions: tuple[str, ...] = (),
     ) -> None:
         self.remove_class("-path-entry")
         self.measured_review_size = None
         name = dict(review.facts).get("model") if review else None
         self.transfer_target = f"Import {plain(name)}" if name else "Import a model"
-        self.operation_details.display = bool(details)
-        if details:
-            heading = Text(details[0], style="bold")
-            self.operation_details.update(heading.append("\n" + "\n".join(details[1:]), "not bold"))
         self.present("\n".join(lines), message, tone, actions=actions)
 
     def update_method_rows(self) -> None:
@@ -484,44 +513,36 @@ class ImportModel(Inspection[Discovery]):
         self.show_method_preview()
 
     def show_method_preview(self) -> None:
-        focused = self.focused
-        item: Action | None
-        if focused in self.method_buttons and isinstance(focused, ActionButton):
-            item = focused.item
+        lines: list[str] = []
+        if self.decision:
+            label = next(item.label for item in TRANSFER_ACTIONS if item.command == self.mode)
+            lines.extend((f"Transfer: {label}", _effects(self.mode, self.decision)))
         else:
-            item = next(
-                (action for action in TRANSFER_ACTIONS if action.command == self.mode), None
-            )
-        review = self.reviewed.get(item.command) if item else None
-        if item and review:
-            lines = [f"{item.label} preview", _effects(item.command, review)]
-        elif self.reviewed:
-            lines = [
-                "Focus a method to preview its effects.",
-                "Enter or click selects it without importing.",
-            ]
-        else:
-            lines = ["No transfer method available"]
-        reasons = dict(self.context.disabled_reasons)
-        lines.extend(
-            f"{item.label} unavailable: {reasons[item.id]}"
-            for item in TRANSFER_ACTIONS
-            if item.id in reasons
-        )
+            lines.append("Choose an available transfer method.")
+        reasons = dict.fromkeys(reason for _, reason in self.context.disabled_reasons)
+        lines.extend(reasons)
+        self.method_preview.set_class(self.mode == "move" and bool(self.decision), "warning")
         self.method_preview.update(Text("\n".join(lines)))
-
-    def on_descendant_focus(self) -> None:
-        if self.active and "choose_mode" in self.context.actions:
-            self.show_method_preview()
 
     def on_key(self, event: Key) -> None:
         if not self.active or "choose_mode" not in self.context.actions:
             return
         enabled = tuple(button for button in self.method_buttons if not button.disabled)
         focused = self.focused
-        if not isinstance(focused, ActionButton) or focused not in enabled:
+        if not isinstance(focused, ActionButton) or not enabled:
             return
-        index = enabled.index(focused)
+        approving = focused.item.command.startswith("approve_")
+        if approving:
+            index = next(i for i, button in enumerate(enabled) if button.item.command == self.mode)
+        elif focused in enabled:
+            index = enabled.index(focused)
+        else:
+            return
+        if event.key == "right" and focused in enabled and focused.item.command == self.mode:
+            event.stop()
+            event.prevent_default()
+            self.focus_choice(deliberate=True)
+            return
         match event.key:
             case "up":
                 index = max(0, index - 1)
@@ -535,14 +556,26 @@ class ImportModel(Inspection[Discovery]):
                 return
         event.stop()
         event.prevent_default()
-        self.set_focus(enabled[index])
+        button = enabled[index]
+        self.set_focus(button)
+        self.dispatch(button.item)
+        if approving and self.mode != "move":
+            self.advance = True
 
     def remember_method_focus(self) -> None:
         focused = self.focused
-        if isinstance(focused, ActionButton) and focused in self.method_buttons and self.selected:
+        if not isinstance(focused, ActionButton) or not self.selected:
+            return
+        if focused in self.method_buttons:
             self.method_return = (self.selected, focused)
+        elif focused.item.command.startswith("approve_"):
+            for button in self.method_buttons:
+                if button.item.command == self.mode:
+                    self.method_return = (self.selected, button)
+                    break
 
     def on_screen_suspend(self) -> None:
+        self.advance = False
         self.remember_method_focus()
         super().on_screen_suspend()
         for button in (*self.method_buttons, self.recheck):
@@ -603,8 +636,10 @@ class ImportModel(Inspection[Discovery]):
         if not self.active or event.input.disabled or event.value != event.input.value:
             return
         if event.input is self.path and self.path.value != self.path_text:
+            self.advance = False
             self.reload()
         elif event.input is self.display_name and self.result is not None:
+            self.advance = False
             self.decision = None
             self.reads.stop()
             self.reviewed_input = None
@@ -614,12 +649,23 @@ class ImportModel(Inspection[Discovery]):
             self.debounce = self.set_timer(DEBOUNCE_SECONDS, self.preview_modes)
 
     def on_input_submitted(self) -> None:
-        # Enter flushes pending inspection; it never approves an import.
+        # A path or name submission can advance focus but never authorizes a transfer.
+        if not self.active or self.path.disabled or not self.paths:
+            return
+        self.advance = True
         if self.debounce is not None:
             if self.result is None:
                 self.inspect_paths()
             else:
                 self.preview_modes()
+        elif self.choice.display and not self.selected:
+            self.advance = False
+            self.set_focus(self.choice)
+        elif "choose_mode" in self.context.actions:
+            if not self.decision or self.review_is_visible():
+                self.focus_choice()
+        elif not self.reads.worker:
+            self.inspect_paths()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if (
@@ -632,6 +678,9 @@ class ImportModel(Inspection[Discovery]):
         ):
             if self.selected:
                 self.variant_lost = False
+            else:
+                self.mode = ""
+                self.decision = None
             self.preview_modes()
 
     def present_paths(self, message: str, text: str = "", tone: str = "normal") -> None:
@@ -759,6 +808,7 @@ class ImportModel(Inspection[Discovery]):
         self.reviewed_input = None
         self.result = None
         if reset_source:
+            self.path.visible = True
             self.mode = ""
             self.decision = None
             self.keys = ()
@@ -894,6 +944,9 @@ class ImportModel(Inspection[Discovery]):
             )
             if self.variant_lost and self.recheck.display:
                 self.set_focus(self.recheck, scroll_visible=False)
+            if self.advance and count and self.focused is self.path:
+                self.set_focus(self.choice)
+            self.advance = False
             return
         suggested = result.display_name((self.keys.index(key),))
         self.display_name.placeholder = suggested
@@ -932,6 +985,8 @@ class ImportModel(Inspection[Discovery]):
                         raise Problem(
                             Reason.CHANGED, "The file set no longer confirms this variant"
                         )
+                    if review.blockers and isinstance(facts.get("duplicate_model"), str):
+                        return ModePreviews((review,), None)
                     previews.append(review)
                     if isinstance(destination := facts.get("destination"), str):
                         destinations.add(destination)
@@ -955,11 +1010,29 @@ class ImportModel(Inspection[Discovery]):
                 else:
                     self.present(explain(previews), "Import unavailable", "failed")
                 return
+            first = previews.reviews[0]
+            if isinstance(first, Review) and self.show_duplicate(first):
+                return
             self.previews = previews
             self.reviewed_input = inputs
             self.show_previews()
 
         self.reads.start(read, apply)
+
+    def edit_path(self) -> None:
+        self.advance = False
+        self.reads.stop()
+        self.invalidate(reset_source=True)
+        self.present_paths("Edit the path or press Enter to inspect again.")
+        self.set_focus(self.path)
+
+    def show_duplicate(self, review: Review) -> bool:
+        name = dict(review.facts).get("duplicate_model")
+        if not review.blockers or not isinstance(name, str):
+            return False
+        self.edit_path()
+        self.app.push_screen(AlreadyImported(name))
+        return True
 
     def show_previews(self) -> None:
         result = self.result
@@ -968,16 +1041,11 @@ class ImportModel(Inspection[Discovery]):
         index = self.keys.index(self.selected)
         variant = result.scan.variants[index]
         self.selected_source = plain(variant.files[0].name)
-        name = self.display_name.value
-        label = display_name(name) if name else result.display_name((index,))
-        quantization = ", ".join(variant.quantization) or "unknown quantization"
+        total = sum(file.size for file in variant.files)
+        amount = decimal(total) if total >= 1000 else f"{total} B"
         unit = "shard" if variant.format == "gguf" else "file"
         unit += "s" if len(variant.files) != 1 else ""
-        heading = _review_line(f"Model: {label}", PREVIEW_LINE_CELLS)
-        scope = _review_line(
-            f"{variant.format.upper()} · {len(variant.files)} {unit} · {quantization}",
-            PREVIEW_LINE_CELLS,
-        )
+        scope = f"{variant.format.upper()} · {len(variant.files)} {unit} · Size: {amount}"
         self.reviewed.clear()
         blocked: list[tuple[str, str]] = []
         for action, review in zip(TRANSFER_ACTIONS, self.previews.reviews, strict=True):
@@ -990,98 +1058,56 @@ class ImportModel(Inspection[Discovery]):
                 reason = explain(error)
                 blocked.append((action.id, reason))
 
-        selected = self.reviewed.get(self.mode)
-        expired = bool(self.decision and (not selected or selected.digest != self.decision.digest))
-        if expired:
+        if not self.reviewed:
             self.decision = None
-        absent = self.absent_attempt
-        changed = bool(selected and absent and selected.digest != absent.digest)
-        if changed:
-            self.decision = None
-        exclusions = [f"Excluded: {plain(reason)}" for reason in result.scan.blockers]
-        source = _path_fact("Source: ", self.selected_source)
-        mode = next(
-            (action.label for action in TRANSFER_ACTIONS if action.command == self.mode),
-            "Choose a method",
-        )
-        transfer = f"Transfer: {mode}" + (" (unavailable)" if self.mode and not selected else "")
-        method = self.mode.replace("-", "_")
-        if selected and self.decision:
-            facts = dict(selected.facts)
-            destination = str(facts["destination"])
-            name = _exact_review_value(facts["model"])
-            space = self.previews.space
-            free = (
-                f"{space[1]} B available at last check"
-                if space and space[0] == destination
-                else "Available space unknown"
-            )
-            other_variants = len(self.keys) - 1
-            exclusions_summary = (
-                f"Excluded variants: {other_variants}. Non-model files stay untouched."
-                if other_variants
-                else "Files outside this selection stay untouched."
-            )
-            sources = (
-                _move_sources(selected)
-                if self.mode == "move"
-                else (f"Source: {self.selected_source}",)
-            )
-            self.present_transfer(
-                (
-                    f"Register as: {name}",
-                    _review_line(f"Scope: {len(variant.files)} {unit} / {quantization}"),
-                    *sources,
-                    f"Destination: model library / {plain(Path(destination).name)}",
-                    "Register one model. No overwrite.",
-                    exclusions_summary,
-                ),
-                f"Review {mode.lower()}",
-                "warning" if self.mode == "move" else "normal",
-                review=selected,
-                details=(
-                    "Transfer effects (␠ = space)"
-                    if any("␠" in line for line in (name, *sources))
-                    else "Transfer effects",
-                    _effects(self.mode, selected),
-                    free,
-                    "No ownership claim for cleanup.",
-                ),
-                actions=(f"approve_{method}", "details"),
-            )
+            self.advance = False
+            self.path_heading.show_target("Import a model", "Unavailable")
+            self.present(blocked[0][1], "Check the source or destination", "warning")
             return
 
-        actions = ("choose_mode", *self.reviewed)
-        warning: tuple[str, ...] = ()
-        if changed:
-            status = "Import review changed"
-            warning = ("Dismiss the absent attempt in Jobs, then refresh here.",)
-        elif expired:
-            status = "Import review changed / review again"
-        elif selected:
-            status = "Review the selected transfer"
+        if not self.mode and "copy" in self.reviewed:
+            self.mode = "copy"
+        selected = self.reviewed.get(self.mode)
+        expired = self.decision and (not selected or selected.digest != self.decision.digest)
+        self.decision = selected
+        self.measured_review_size = None
+        self.path_heading.show_target("Import a model", "Local files")
+        available = selected or next(iter(self.reviewed.values()))
+        label = plain(dict(available.facts)["model"])
+        self.display_name.placeholder = label
+        lines = [f"{scope} · Destination: Models"]
+        if Text(label).cell_len > 30:
+            lines.insert(0, f"Model: {label}")
+        if self.mode == "move" and selected:
+            lines.extend(_move_sources(selected))
         else:
-            status = "Choose a transfer mode" if self.reviewed else "No transfer mode available"
-        if selected and not changed:
-            actions += (f"review_{method}",)
-        self.path_heading.show_target("Import a model", "Choose method")
-        evidence = (*exclusions, "Original paths:", *(plain(file.path) for file in variant.files))
-        self.path_readout.update(Text("\n".join(evidence), overflow="fold"))
+            lines.append(_path_fact("Source: ", self.selected_source))
+        if len(self.keys) > 1:
+            lines.append(f"Excluded variants: {len(self.keys) - 1}")
+        if result.scan.blockers:
+            lines.append(f"Excluded: {plain(result.scan.blockers[0])}")
+        actions = ("choose_mode", *self.reviewed)
+        status = "Up and Down select a method. Right focuses its action."
+        tone = "normal"
+        if selected:
+            actions += ("details",)
+            if self.absent_attempt and self.absent_attempt.digest != selected.digest:
+                status = "Dismiss the absent attempt in Jobs, then refresh here."
+                tone = "warning"
+            else:
+                actions += (f"approve_{self.mode.replace('-', '_')}",)
+                if self.mode == "move":
+                    status, tone = "Check the originals. Right focuses the action.", "warning"
+        else:
+            status, tone = "Choose an available transfer method.", "warning"
+        if expired:
+            self.advance = False
+            status, tone = "Transfer changed. Check the new effects.", "warning"
         self.present(
-            "\n".join(
-                (
-                    heading,
-                    scope,
-                    transfer,
-                    source,
-                    *warning,
-                )
-            ),
-            status,
-            "warning" if changed or expired or not self.reviewed else "normal",
-            actions=actions,
-            disabled_reasons=tuple(blocked),
+            "\n".join(lines), status, tone, actions=actions, disabled_reasons=tuple(blocked)
         )
+        if not selected and self.advance:
+            self.focus_choice()
         returning, self.method_return = self.method_return, None
         if returning and returning[0] == self.selected and self.focused is self.bar.buttons[0]:
             button = returning[1]
@@ -1106,10 +1132,11 @@ class ImportModel(Inspection[Discovery]):
                 self.message,
                 "Transfer methods",
                 (
-                    "Tab to a method and press Enter, or click it, to select it.",
-                    "Up and Down preview another method without changing the selection.",
-                    "Choose Review for the selected method to see its effects.",
-                    "Only Approve starts the selected transfer.",
+                    "Up and Down select a method without importing.",
+                    "Right on the selected method focuses its transfer button.",
+                    "Enter in the path or name field inspects without importing.",
+                    "Only the named transfer button imports the model.",
+                    "Move removes originals. Check the listed paths first.",
                 ),
             )
         return ControlsOrigin(target, self.message, "Import tasks")
@@ -1131,7 +1158,13 @@ class ImportModel(Inspection[Discovery]):
         lines = [
             f"{mode} / exact source and destination",
             plain(f"Destination: {facts['destination']}"),
-            "Read only. Back returns to the transfer review.",
+            "Read only. Back returns to the import.",
+            (
+                f"{self.previews.space[1]} B available at last check"
+                if self.previews and self.previews.space
+                else "Available space unknown"
+            ),
+            "Register one model. No overwrite. No ownership claim for cleanup.",
             *(_mapping(step, sizes) for step in self.decision.steps),
             *excluded,
             plain(f"Architecture: {variant.architecture or 'unknown'}"),
@@ -1165,7 +1198,7 @@ class ImportModel(Inspection[Discovery]):
             return
         if (
             item.context == "import mode"
-            or item.command.startswith(("review_", "approve_"))
+            or item.command.startswith("approve_")
             or item.destination == "details"
         ):
             if (
@@ -1179,23 +1212,18 @@ class ImportModel(Inspection[Discovery]):
                 return
             method = self.mode.replace("-", "_")
             if item.context == "import mode":
+                self.advance = False
+                self.path.visible = False
                 self.mode = item.command
+                self.decision = None
                 self.viewport.scroll_to(y=0, animate=False)
                 self.show_previews()
-            elif item.command == f"review_{method}" and (review := self.reviewed.get(self.mode)):
-                self.decision = review
-                self.viewport.scroll_to(y=0, animate=False)
-                self.show_previews()
-                self.set_focus(self.bar.buttons[0], scroll_visible=False)
             elif item.command == f"approve_{method}":
                 self.approve()
             elif item.destination == "details":
                 self.open_transfer_details()
-        elif (
-            item.command == "back" and self.decision and not self.receipt and not self.path.disabled
-        ):
-            self.decision = None
-            self.show_previews()
+        elif item.command == "back" and self.result and not self.receipt and not self.path.disabled:
+            self.edit_path()
         elif item.destination == "receipt_models":
             self.open_cleared_models()
         elif item.destination in ("editor", "artifacts"):
@@ -1272,15 +1300,19 @@ class ImportModel(Inspection[Discovery]):
             self.absent_attempt = None
             self.journal_checked = self.commands.recovery is None
             self.invalidate()
+            if isinstance(result, Review) and self.show_duplicate(result):
+                return
             if isinstance(result, Problem):
                 detail = explain(result)
             elif result.blockers:
                 detail = plain(result.blockers[0])
             else:
                 detail = "The import preview changed."
+            self.path.visible = True
             self.present(
                 f"{detail}\nRefresh or edit the paths to inspect again.", "Not admitted", "warning"
             )
+            self.set_focus(self.path)
         else:
             self.checked(attempt, result)
 
@@ -1288,6 +1320,7 @@ class ImportModel(Inspection[Discovery]):
         self.path.disabled = self.choice.disabled = self.display_name.disabled = True
         self.viewport.scroll_to(y=0, animate=False)
         facts = dict(attempt.review.facts)
+        identity = submission_identity(attempt.review.store, attempt.id)
         guidance = (
             "Back does not cancel the request."
             if attempt.sending
@@ -1297,8 +1330,8 @@ class ImportModel(Inspection[Discovery]):
             (
                 guidance,
                 *((error,) if error else ()),
-                submission_identity(attempt.review.store, attempt.id),
-                plain(f"Transfer: {facts.get('mode')} / {facts.get('destination')}"),
+                *(() if attempt.sending else (identity,)),
+                plain(f"Transfer: {facts.get('mode')} to Models"),
             ),
             "Submitting…" if attempt.sending else "Submission unknown",
             "active" if attempt.sending else "warning",
@@ -1335,15 +1368,9 @@ class ImportModel(Inspection[Discovery]):
         if receipt.history_cleared:
             self.show_cleared(receipt)
             return
-        destination = dict(review.facts).get("destination") if review else None
         self.present_transfer(
-            (
-                "The import was accepted. Checking Job progress.",
-                BACK_LEAVES_IMPORT,
-                receipt_text(receipt),
-                *((f"Destination: {plain(destination)}",) if destination else ()),
-            ),
-            "Admitted",
+            ("Waiting for the import to start.", BACK_LEAVES_IMPORT),
+            "Queued",
             "active",
             review=review,
         )
@@ -1556,19 +1583,13 @@ class ImportModel(Inspection[Discovery]):
         mode_label = next(
             (item.label for item in TRANSFER_ACTIONS if item.command == mode), "Transfer"
         )
-        destination = facts.get("destination")
         status = STATUS[result.state]
-        finished = sum(progress.state == "succeeded" for progress in result.progress)
         clock = elapsed_clock(result.state, result.started_at, result.ended_at, time.time())
-        lines = [status, f"Steps: {finished} / {len(result.review.steps)} succeeded"]
+        lines = [status]
         if clock:
             lines.append(f"Elapsed: {clock}")
         if not result.state.terminal:
             lines.append(BACK_LEAVES_IMPORT)
-        if destination:
-            lines.append(_path_fact(f"{mode_label} to: ", str(destination)))
-        lines.append(identity)
-        steps = ["Import steps"]
         file_number = 0
         for index, step in enumerate(result.review.steps):
             progress = result.progress[index] if index < len(result.progress) else None
@@ -1579,11 +1600,10 @@ class ImportModel(Inspection[Discovery]):
             else:
                 caption = "Register model"
             if progress is None:
-                state = "No evidence"
-            elif progress.state == "running":
+                continue
+            if progress.state == "running":
                 if step.kind == TRANSFER:
-                    active = _path_fact(f"{unit} {file_number} of {len(transfers)}: ", name)
-                    lines.insert(1, active)
+                    lines.insert(1, f"{unit} {file_number} of {len(transfers)}")
                     if progress.completed is not None:
                         amount = (
                             f"{progress.completed} / {progress.total} B"
@@ -1593,27 +1613,24 @@ class ImportModel(Inspection[Discovery]):
                         lines.insert(2, f"Transfer: {amount} · current file")
                         if mode == "copy" and has_overall_evidence:
                             lines.insert(3, f"Overall: {copied + progress.completed} / {planned} B")
-                state = plain(f"Running {progress.detail}").strip()
-            else:
-                state = progress_label(progress)
-                if progress.state in ("failed", "uncertain", "blocked") and progress.detail:
-                    lines.insert(1, _review_line(f"{caption}: {progress.detail}"))
-            steps.append(f"{caption}: {state}")
+                else:
+                    lines.insert(1, "Registering model…")
+            elif progress.state in ("failed", "uncertain", "blocked") and progress.detail:
+                lines.insert(1, _review_line(f"{caption}: {progress.detail}"))
         actions = ["job"]
         if self.can_cancel(self.receipt, result):
             actions.append("cancel")
-        if self.cancel_notice:
-            lines.insert(0, self.cancel_notice)
         if isinstance(imported, Problem):
             lines.append(f"Imported variant unavailable: {explain(imported)}")
         elif self.imported:
-            label = plain(f"{self.imported.model.label} / {self.imported.variant.label}")
-            lines.append(f"Registered: {label}")
-            lines.append("No profile was saved and no service was started.")
+            status = "Complete"
+            lines = [plain(f"Imported {self.imported.model.label}")]
             if self.receipt.submission_id == self.profile_submission:
                 actions.append("use_model")
             elif self.model_details:
                 actions.append("model")
+        if self.cancel_notice:
+            lines.insert(0, self.cancel_notice)
         tone = "warning"
         if self.imported:
             tone = "success"
@@ -1624,7 +1641,6 @@ class ImportModel(Inspection[Discovery]):
             status,
             tone,
             review=result.review,
-            details=tuple(steps),
             actions=tuple(actions),
         )
         if result.state.terminal:
