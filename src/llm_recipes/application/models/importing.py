@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from llm_recipes.application.contracts import Job, Request
+from llm_recipes.application.contracts import Job, Progress, Request
 from llm_recipes.application.models import SAFETENSORS_SIDECARS, ModelFile, Variant
 from llm_recipes.application.models.local import selection_key
 from llm_recipes.application.models.naming import CandidateName, Discovery
@@ -20,6 +20,11 @@ REGISTER = "register-import"
 MODES = frozenset({"move", "copy", "symlink", "hard-link"})
 type Stamp = tuple[int, int, int, int, int]
 type Members = tuple[tuple[str, str], ...]
+
+
+class DestinationOccupied(Problem):
+    def __init__(self) -> None:
+        super().__init__(Reason.CONFLICT, "Import destination already exists")
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +122,33 @@ def _matches(file: ModelFile, identity: Stamp) -> bool:
     )
 
 
+def _transferred_source(
+    directory: Path, file: ModelFile, step: Step, progress: Progress
+) -> ImportSource:
+    fields = dict(step.inputs)
+    mode = fields.get("mode")
+    if (
+        step.kind != TRANSFER
+        or step.target != str(directory / file.name)
+        or fields.get("source") != file.path
+        or mode not in {"copy", "symlink", "hard-link"}
+        or progress.state != "succeeded"
+    ):
+        raise DestinationOccupied()
+    expected = read_stamp(fields.get("stamp"))
+    if mode == "hard-link":
+        # Creating the link changes ctime on the original inode.
+        published = read_stamp(dict(progress.outputs).get("stamp"))
+        if published[:4] != expected[:4]:
+            raise DestinationOccupied()
+        expected = published
+    if "blob" in fields or "link_stamp" in fields:
+        return ImportSource(
+            _path(fields.get("blob")), expected, read_stamp(fields.get("link_stamp"))
+        )
+    return ImportSource(Path(file.path), expected)
+
+
 class Library(Protocol):
     def discover(self, paths: tuple[Path, ...]) -> Discovery: ...
     def preview(self, directory: Path, sources: tuple[Path, ...], mode: str, size: int) -> None: ...
@@ -137,10 +169,30 @@ class Imports:
     register: Callable[[Step, str, Discovery, str, str], Options]
     recover_registration: Callable[[str], Options]
     validate_registration: Callable[[Path, Variant, CandidateName, str, str], None]
+    successful_import: Callable[[str], Job | None]
+    imported_label: Callable[[Job], str]
 
     def available_bytes(self, directory: Path) -> int:
         """Sample free space without making it part of the approval digest."""
         return self.library.available_bytes(directory)
+
+    def _duplicate_model(
+        self, directory: Path, variant: Variant, observed: tuple[ImportSource, ...]
+    ) -> str:
+        job = self.successful_import(str(directory))
+        if job is None or len(job.review.steps) != len(variant.files) + 1:
+            raise DestinationOccupied()
+        pins = dict(job.review.steps[-1].inputs).get("pins")
+        if not isinstance(pins, str):
+            raise DestinationOccupied()
+        for file, entry, step, progress in zip(
+            variant.files, observed, job.review.steps[:-1], job.progress[:-1], strict=True
+        ):
+            expected = _transferred_source(directory, file, step, progress)
+            if not _matches(file, entry.stamp) or entry != expected:
+                raise Problem(Reason.CHANGED, "Model source changed since import")
+        self.library.check_receipts(directory, job, read_import_members(pins))
+        return self.imported_label(job)
 
     def plan(self, request: Request) -> Review:
         options = dict(request.options)
@@ -191,16 +243,29 @@ class Imports:
         slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", first).strip(".-")[:80] or "model"
         directory = self.root / f"{slug}-{digest(tuple(map(str, paths)))[:12]}"
         size = sum(file.size for file in variant.files) if mode == "copy" else 0
+        facts = (*facts, ("destination", str(directory)), ("bytes_to_copy", size))
         try:
             observed = tuple(self.library.source(path, mode) for path in paths)
-            self.library.preview(directory, paths, mode, size)
+            try:
+                self.library.preview(directory, paths, mode, size)
+            except DestinationOccupied:
+                duplicate = self._duplicate_model(directory, variant, observed)
+                return Review(
+                    self.store,
+                    IMPORT,
+                    request.target,
+                    (),
+                    (*facts, ("duplicate_model", duplicate)),
+                    offline=request.offline,
+                    blockers=(f"{duplicate} is already in Models.",),
+                )
         except Problem as error:
             return Review(
                 self.store,
                 IMPORT,
                 request.target,
                 (),
-                (*facts, ("destination", str(directory)), ("bytes_to_copy", size)),
+                facts,
                 offline=request.offline,
                 blockers=(error.detail,),
             )
@@ -235,7 +300,7 @@ class Imports:
             )
             members.append((file.name, str(entry.target) if mode == "symlink" else ""))
         pins = canonical({"import": 1, "members": members})
-        facts = (*facts, ("destination", str(directory)), ("bytes_to_copy", size), ("model", label))
+        facts = (*facts, ("model", label))
         try:
             self.validate_registration(directory, variant, result.names[index], pins, label)
         except Problem as error:

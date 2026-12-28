@@ -556,6 +556,18 @@ class Jobs:
         with self.store.read() as db:
             return _load(db, job_id)
 
+    def successful_import(self, destination: str) -> Job | None:
+        """Find the last completed local import registered at this destination."""
+        with self.store.read() as db:
+            row = db.execute(
+                "SELECT id FROM jobs WHERE state=? AND json_extract(review,'$.operation')=? "
+                "AND json_extract(review,'$.steps[#-1].kind')=? "
+                "AND json_extract(review,'$.steps[#-1].target')=? "
+                "ORDER BY ended DESC,id LIMIT 1",
+                (JobState.SUCCEEDED, IMPORT, REGISTER, destination),
+            ).fetchone()
+            return _load(db, row[0]) if row else None
+
     def history(self) -> tuple[Job, ...]:
         with self.store.read() as db:
             rows = db.execute("SELECT id FROM jobs WHERE ended IS NOT NULL ORDER BY ended DESC,id")

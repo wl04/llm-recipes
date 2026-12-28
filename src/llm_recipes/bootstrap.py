@@ -37,6 +37,7 @@ from llm_recipes.application.models import ModelFile, Variant
 from llm_recipes.application.models.importing import TRANSFER, Imports, Stamp
 from llm_recipes.application.models.registration import Models
 from llm_recipes.application.models.sources import PinnedFile
+from llm_recipes.application.models.workspace import completed_import
 from llm_recipes.application.preparation import Provider
 from llm_recipes.application.preparation.planner import Planner
 from llm_recipes.application.profiles import Profiles
@@ -279,6 +280,8 @@ class Launcher:
             models.register_import,
             models.recover_registration,
             models.validate_import_registration,
+            self.jobs.successful_import,
+            lambda job: completed_import(models, job, verify_files=True).model.label,
         )
 
         bundles = LocalBundles(
