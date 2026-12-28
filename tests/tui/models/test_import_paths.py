@@ -18,7 +18,7 @@ from llm_recipes.tui.workspaces.profiles.editor import Editor
 from tests.models.fixtures import gguf, split_gguf
 from tests.tui.instances.test_managed import activate
 from tests.tui.models.test_import_gguf import setup_import, wait_for_text
-from tests.tui.navigation import focus_control, select_workspace
+from tests.tui.navigation import select_workspace
 from tests.tui.reviews.test_proposal_c import caption_cell, reference_palette, visible_evidence
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
 from tests.tui.waits import wait_until
@@ -45,10 +45,15 @@ def check_path_focus(screen: ImportModel, mode: str) -> None:
 
 def check_path_panel(screen: ImportModel) -> None:
     columns = screen.app.size.width
-    expected_width = columns - 2 * screen.path_heading.region.x
+    expected_width = min(columns - 4, 94)
     panel = screen.inputs.region
     assert panel.width == expected_width
     assert panel.x == (columns - expected_width) // 2
+    assert screen.path_heading.region.x == panel.x
+    assert screen.bar.buttons[0].region.x == panel.x
+    if not screen.app.no_color:
+        canvas = screen.get_style_at(0, 1).bgcolor
+        assert screen.get_style_at(panel.x + 1, panel.bottom + 2).bgcolor == canvas
     assert screen.viewport.region.x == panel.x
     assert screen.viewport.region.width == panel.width
 
@@ -56,7 +61,7 @@ def check_path_panel(screen: ImportModel) -> None:
 @pytest.mark.layout
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize("mode", ["dark", "light", "mono"])
-def test_import_paths_keeps_the_complete_entry_visible_while_inspecting(
+def test_import_paths_preserves_the_editable_entry_without_echo_during_inspection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], mode: str
 ) -> None:
     if mode == "mono":
@@ -108,7 +113,8 @@ def test_import_paths_keeps_the_complete_entry_visible_while_inspecting(
             try:
                 assert app.post_message(events.Paste(lexeme))
                 await wait_for_text(pilot, "Waiting to inspect")
-                assert "".join(lexeme.split()) in path_evidence(screen)
+                assert screen.path.value == lexeme
+                assert "atlas-" not in path_evidence(screen)
                 await pilot.press("home", "end")
                 caption_cell(app.export_screenshot(), f"{paths[-1].name[-9:]}'", screen.path.region)
                 assert not requests
@@ -117,7 +123,8 @@ def test_import_paths_keeps_the_complete_entry_visible_while_inspecting(
                 await pilot.press("enter")
                 await wait_until(pilot, started.is_set, "held inspection")
                 await wait_for_text(pilot, "Inspecting local paths")
-                assert "".join(lexeme.split()) in path_evidence(screen)
+                assert screen.path.value == lexeme
+                assert "atlas-" not in path_evidence(screen)
                 check_path_focus(screen, mode)
                 assert "Esc Back" in check_bar(app)
                 assert not backend.jobs.recent()
@@ -127,7 +134,8 @@ def test_import_paths_keeps_the_complete_entry_visible_while_inspecting(
 
                 if size == PRINCIPAL[-1]:
                     await pilot.resize_terminal(160, 45)
-                    assert "".join(lexeme.split()) in path_evidence(screen)
+                    assert screen.path.value == lexeme
+                    assert "atlas-" not in path_evidence(screen)
                     check_path_panel(screen)
                     check_path_focus(screen, mode)
                     assert "Esc Back" in check_bar(app)
@@ -138,7 +146,10 @@ def test_import_paths_keeps_the_complete_entry_visible_while_inspecting(
 
 
 @pytest.mark.layout
-def test_import_paths_scrolls_an_oversized_readout_without_hiding_back(tmp_path: Path) -> None:
+def test_import_paths_shows_one_editable_entry_for_short_and_long_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(import_model, "DEBOUNCE_SECONDS", 10)
     backend, app = setup_import(tmp_path)
     entries = [f"/not-inspected/{index:02d}-{'x' * 128}" for index in range(12)]
     path_text = " ".join((*entries, "relative-last"))
@@ -150,17 +161,23 @@ def test_import_paths_scrolls_an_oversized_readout_without_hiding_back(tmp_path:
             screen = app.screen
             assert isinstance(screen, ImportModel)
 
+            await pilot.resize_terminal(216, 56)
+            assert app.post_message(events.Paste("/local/model-folder"))
+            await wait_for_text(pilot, "Waiting to inspect")
+            assert rendered(app).count("/local/model-folder") == 1
+            check_path_panel(screen)
+
+            await pilot.resize_terminal(80, 24)
+            await pilot.press("ctrl+shift+a")
             assert app.post_message(events.Paste(path_text))
             await wait_for_text(pilot, "Check the paths")
-            assert "/not-inspected/00-" in path_evidence(screen)
-            assert "relative-last" not in path_evidence(screen)
-            await focus_control(pilot, screen.viewport)
+            assert "/not-inspected/" not in path_evidence(screen)
+            await pilot.press("home")
+            field = screen.path.region
+            assert "/not-inspected/00-" in visible_evidence(app.export_screenshot(), field)
             await pilot.press("end")
-            await wait_until(pilot, lambda: "relative-last" in path_evidence(screen), "path tail")
-            await focus_control(pilot, screen.path)
-            await pilot.press("ctrl+shift+a")
-            assert app.post_message(events.Paste(path_text.replace("/00-", "/updated-")))
-            await wait_until(pilot, lambda: "/updated-" in path_evidence(screen), "updated readout")
+            assert "relative-last" in visible_evidence(app.export_screenshot(), field)
+            assert screen.path.value == path_text
             assert "Enterabsolutepaths,quotingeachpath" in path_evidence(screen)
 
             assert "Esc Back" in check_bar(app)
