@@ -62,6 +62,33 @@ def test_build_recovers_verified_image_after_access_change_without_new_build(
     assert not preview(app, request).steps
 
 
+def test_reconcile_preserves_build_diagnostic_when_image_cannot_be_proven(tmp_path: Path) -> None:
+    class BrokenBuildx(EngineHost):
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if argv[5:6] == ("build",):
+                self.effects.append("build")
+                error = "ERROR: mkdir /proc/self/buildx: permission denied\nsecret=xyz"
+                return Result(1, err=error)
+            return super().__call__(argv, foreground=foreground)
+
+    run = BrokenBuildx(base=True)
+    app, profile = selected(tmp_path, run)
+    request = Request("runtimes.build", profile.draft.release)
+    key = approve(app, preview(app, request), "buildx-error")
+    app.run_worker(key, 1)
+    pending = app.jobs.inspect_job(key)
+    detail = pending.progress[-1].detail
+    assert "Buildx cannot write" in detail
+    assert "secret" not in detail
+
+    result = app.operations().reconcile(key, pending.revision)
+
+    assert result.state == JobState.UNCERTAIN
+    assert result.actions == ("reconcile",)
+    assert result.progress[-1].detail == detail
+    assert run.effects == ["build"]
+
+
 def test_prepare_reuses_installation_offline_when_build_base_is_pruned(tmp_path: Path) -> None:
     run = EngineHost()
     app, profile = prepared(tmp_path, run)
