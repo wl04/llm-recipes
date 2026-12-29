@@ -431,7 +431,11 @@ class Jobs:
                 if intents:
                     position, token = intents[0]
                     previous = job.progress[position]
-                    outcome = evidence or Progress("uncertain", "External outcome unknown")
+                    build = job.review.steps[position].kind == "build-image"
+                    detail = previous.detail if build and previous.state == "uncertain" else ""
+                    outcome = evidence or Progress(
+                        "uncertain", detail or "External outcome unknown"
+                    )
                     if outcome.state == "unstarted":
                         if (
                             job.review.operation != IMPORT

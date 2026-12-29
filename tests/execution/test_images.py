@@ -1,4 +1,6 @@
-from dataclasses import dataclass, field
+import os
+import stat
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -103,3 +105,143 @@ def test_build_preserves_uncertainty_on_unproven_completion(tmp_path: Path, faul
     assert error.value.reason == Reason.UNCERTAIN
     (build,) = [cmd for cmd in registry.commands if cmd[0] == "build"]
     assert "--network=none" in build
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["direct", "sudo"])
+@pytest.mark.parametrize("fail", [False, True], ids=["success", "error"])
+def test_build_isolates_writable_state_for_each_buildx_invocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cached: bool, fail: bool
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path))
+    registry = Registry()
+    configs: list[Path] = []
+    engine = ENGINE if cached else replace(ENGINE, route="direct")
+
+    def run(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        if argv == ("/usr/bin/sudo", "-V"):
+            return registry(argv)
+        prefix = ("/usr/bin/sudo", "-n", "-N", "--")
+        if cached:
+            assert argv[:4] == prefix
+            argv = argv[4:]
+        assert argv[:2] == ("/usr/bin/docker", "--config")
+        assert argv[3:5] == ("--host", engine.endpoint)
+        if argv[5] == "build":
+            config = Path(argv[2])
+            configs.append(config)
+            assert not config.is_relative_to(tmp_path)
+            if cached:
+                assert config.parent == Path("/run")
+                assert not config.exists(follow_symlinks=False)
+            else:
+                assert config.parent == Path("/tmp")
+                assert stat.S_IMODE(config.stat().st_mode) == 0o700
+                assert not list(config.iterdir())
+                (config / "buildx" / "instances").mkdir(parents=True)
+            if fail:
+                return Result(1, err="build failed")
+        else:
+            assert argv[2] == "/proc/self"
+        return registry((*prefix, *argv))
+
+    docker = Docker(run, engine.endpoint)
+    for _ in range(2):
+        if fail:
+            with pytest.raises(Problem) as error:
+                docker.build(engine, tmp_path, BUNDLE, OP, network=False)
+            assert error.value.reason == Reason.UNCERTAIN
+        else:
+            assert docker.build(engine, tmp_path, BUNDLE, OP, network=False) == IMAGE
+
+    assert len(set(configs)) == 2
+    assert all(not path.exists() for path in configs)
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "expected"),
+    [
+        ("ERROR: mkdir /proc/self/buildx: no such file or directory", "Buildx cannot write"),
+        ("ERROR: open /private/buildx/.lock: permission denied", "Buildx cannot write"),
+        ("ERROR: no space left on device", "No space left"),
+        ("ERROR: failed to solve: process /bin/sh did not complete", "BuildKit"),
+        ("ERROR: the buildx component is missing or broken", "Buildx is unavailable"),
+        ("sudo: a password is required", "Docker access"),
+        ("Unknown tool output", "Docker build"),
+    ],
+)
+def test_build_reports_safe_diagnostic_without_copying_untrusted_output(
+    tmp_path: Path, diagnostic: str, expected: str
+) -> None:
+    private = "\x1b[31mhttps://alice:password@host/private?token=abc\nAuthorization: secret"
+
+    def fail(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        return Result(17, out=private, err=f"{diagnostic}\n{private}")
+
+    docker = Docker(Registry(), ENGINE.endpoint, long_run=fail)
+    with pytest.raises(Problem) as error:
+        docker.build(ENGINE, tmp_path, BUNDLE, OP, network=True)
+
+    assert error.value.reason == Reason.UNCERTAIN
+    detail = error.value.detail
+    assert expected in detail
+    assert "exit 17" in detail
+    assert "Reconcile in Jobs" in detail
+    assert not any(value in detail for value in ("alice", "secret", "private", "\x1b", "abc"))
+
+
+@pytest.mark.parametrize("fault", ["unowned", "writable", "symlink", "occupied", "inaccessible"])
+def test_build_refuses_unsafe_privileged_config_before_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    original = Path.lstat
+
+    def observe(path: Path) -> os.stat_result:
+        if path == Path("/run"):
+            mode = stat.S_IFDIR | 0o755
+            if fault == "writable":
+                mode |= 0o020
+            if fault == "symlink":
+                mode = stat.S_IFLNK | 0o777
+            uid = 1000 if fault == "unowned" else 0
+            return os.stat_result((mode, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+        if path.parent == Path("/run"):
+            if fault == "inaccessible":
+                raise PermissionError
+            if fault == "occupied":
+                return os.stat_result((stat.S_IFLNK, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            raise FileNotFoundError
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", observe)
+    registry = Registry()
+    docker = Docker(registry, ENGINE.endpoint)
+
+    with pytest.raises(Problem) as error:
+        docker.build(ENGINE, tmp_path, BUNDLE, OP, network=False)
+
+    assert error.value.reason == Reason.UNAVAILABLE
+    assert not any(cmd[0] == "build" for cmd in registry.commands)
+
+
+def test_build_keeps_both_diagnostics_when_the_post_build_probe_fails(tmp_path: Path) -> None:
+    dispatched = False
+    registry = Registry()
+
+    def run(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        nonlocal dispatched
+        if argv[9:10] == ("build",):
+            dispatched = True
+            return Result(1, err="no space left on device\nprivate data")
+        if dispatched and argv[9:10] == ("info",):
+            return Result(1, err="daemon unavailable: private data")
+        return registry(argv)
+
+    with pytest.raises(Problem) as error:
+        Docker(run, ENGINE.endpoint).build(ENGINE, tmp_path, BUNDLE, OP, network=False)
+
+    assert error.value.reason == Reason.UNCERTAIN
+    assert "No space left on device (exit 1)" in error.value.detail
+    assert "Docker inspection unavailable" in error.value.detail
+    assert "Reconcile in Jobs" in error.value.detail
+    assert "private data" not in error.value.detail

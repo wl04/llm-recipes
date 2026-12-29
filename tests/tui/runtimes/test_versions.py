@@ -896,19 +896,25 @@ def test_build_offers_inspection_instead_of_approval_for_verified_reuse(
     assert backend.jobs.recent() == (completed,)
 
 
-def test_packaged_build_keeps_the_original_job_when_the_pinned_pull_is_interrupted(
+@pytest.mark.parametrize("build_error", [False, True], ids=["interrupted-pull", "buildx-error"])
+def test_packaged_build_keeps_the_original_job_when_a_docker_step_is_uncertain(
     tmp_path: Path,
+    build_error: bool,
 ) -> None:
     pulls: list[str] = []
 
-    class InterruptedPull(External):
+    class InterruptedDocker(External):
         def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
             if argv[5:7] == ("image", "pull"):
                 pulls.append(argv[-1])
-                return Result(130, err="interrupted")
+                if not build_error:
+                    return Result(130, err="interrupted")
+            if argv[5] == "build" and build_error:
+                self.effects.append("build")
+                return Result(1, err="ERROR: mkdir /proc/self/buildx: permission denied\ntoken=xyz")
             return super().__call__(argv, foreground=foreground)
 
-    run = InterruptedPull(base=False)
+    run = InterruptedDocker(base=False)
     backend = runtime_backend(tmp_path, run)
     app = ui(backend)
     release = next(
@@ -916,7 +922,7 @@ def test_packaged_build_keeps_the_original_job_when_the_pinned_pull_is_interrupt
     )
 
     async def exercise() -> None:
-        async with app.run_test(size=(120, 30)) as pilot:
+        async with app.run_test(size=(80, 24) if build_error else (120, 30)) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
             await pilot.press("enter")
             review = await wait_for_decision(app, pilot)
@@ -938,10 +944,16 @@ def test_packaged_build_keeps_the_original_job_when_the_pinned_pull_is_interrupt
             assert app.screen is review
             assert release.runtime.release in rendered(app)
             assert "Build v2.10.1" not in rendered(app)
+            if build_error:
+                assert "Buildx cannot write its state (exit 1). Reconcile in Jobs." in rendered(app)
+                assert "token=xyz" not in rendered(app)
             assert await click_action(pilot, "#review-job")
             await wait_until(pilot, lambda: app.screen.id == "job", "original Job details")
 
             assert job.id in rendered(app)
+            if build_error:
+                assert "Buildx cannot write its state" in " ".join(rendered(app).split())
+                assert "token=xyz" not in rendered(app)
             await pilot.press("f")
             assert app.screen.id == "job"
             assert "Review failed…" not in rendered(app)
@@ -953,7 +965,7 @@ def test_packaged_build_keeps_the_original_job_when_the_pinned_pull_is_interrupt
             assert [item.id for item in backend.jobs.recent()] == [job.id]
 
     asyncio.run(exercise())
-    assert not run.effects
+    assert run.effects == (["pull", "build"] if build_error else [])
     assert not backend.runtimes().release(release.id).installations
 
 
