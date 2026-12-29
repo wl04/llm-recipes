@@ -53,6 +53,8 @@ class RuntimeHost:
             self.base = True
             return Result(0)
         if args[:2] == ("image", "ls"):
+            if "--all" not in args:
+                return Result(0)
             return Result(0, IMAGE if self.build and self.build in args[-1] else "")
         if args[0] == "build":
             assert self.base

@@ -65,7 +65,7 @@ from llm_recipes.tui.workspaces.jobs.detail import (
     unrecorded_cancellation,
 )
 from llm_recipes.tui.workspaces.jobs.launch import StartProgress, observe_start, open_instance
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, job_text
+from llm_recipes.tui.workspaces.jobs.presentation import job_status, job_text
 from llm_recipes.tui.workspaces.jobs.progress import BuildProgress
 
 _DECISION_NEEDS_ROOM = "Resize to show the full decision before approval."
@@ -1040,12 +1040,12 @@ class ReviewScreen(Inspection[Review | StartPreview]):
                 else "Running outside this session. Back hides progress."
             )
             if job.state == JobState.CANCELLING:
-                hint = STATUS[job.state]
+                hint = job_status(job)
         text = ""
         if self.progress_details:
             self.build_heading.show_target(
                 f"Build {self.subject}",
-                STATUS[job.state].partition(" / ")[0],
+                job_status(job).partition(" / ")[0],
                 detail=self.build_detail,
             )
             text = job_text(job, time.time(), expanded=True, receipt=receipt)
@@ -1074,7 +1074,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         self.viewport.display = False
         local = self.commands.running_here == (receipt.store, receipt.job_id)
         self.progress_panel.show_job(job, time.time(), title, "", local=local)
-        hint = STATUS[job.state]
+        hint = job_status(job)
         if job.state == JobState.RUNNING:
             hint = (
                 "Keep the launcher open. Back only closes progress."
@@ -1311,7 +1311,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
                     receipt=receipt,
                     subject=f"{self.subject}   {self.build_detail}".rstrip() if build else "",
                 ),
-                STATUS[result.state],
+                job_status(result),
                 tone,
                 actions=self.progress_actions(
                     result,

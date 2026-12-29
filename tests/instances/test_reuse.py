@@ -62,6 +62,37 @@ def test_build_recovers_verified_image_after_access_change_without_new_build(
     assert not preview(app, request).steps
 
 
+def test_reconcile_recovers_untagged_image_when_original_lookup_missed_it(tmp_path: Path) -> None:
+    class HiddenImage(EngineHost):
+        hidden = True
+
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if self.hidden and argv[5:7] == ("image", "ls"):
+                return Result(0)
+            return super().__call__(argv, foreground=foreground)
+
+    run = HiddenImage(base=True)
+    app, profile = selected(tmp_path, run)
+    request = Request("runtimes.build", profile.draft.release)
+    key = approve(app, preview(app, request), "untagged")
+    pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    assert "No matching image" in pending.progress[-1].detail
+    missing = app.operations().reconcile(key, pending.revision)
+    assert missing.state == JobState.UNCERTAIN
+    assert "No matching image" in missing.progress[-1].detail
+    assert "Reconcile in Jobs" not in missing.progress[-1].detail
+    run.hidden = False
+
+    result = app.operations().reconcile(key, missing.revision)
+
+    assert result.state == JobState.SUCCEEDED
+    assert result.id == key
+    assert result.review.digest == pending.review.digest
+    assert not preview(app, request).steps
+    assert run.effects == ["build"]
+
+
 def test_reconcile_preserves_build_diagnostic_when_image_cannot_be_proven(tmp_path: Path) -> None:
     class BrokenBuildx(EngineHost):
         def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
@@ -85,7 +116,11 @@ def test_reconcile_preserves_build_diagnostic_when_image_cannot_be_proven(tmp_pa
 
     assert result.state == JobState.UNCERTAIN
     assert result.actions == ("reconcile",)
-    assert result.progress[-1].detail == detail
+    assert "Buildx cannot write its state (exit 1)" in result.progress[-1].detail
+    assert "Last check: No matching image" in result.progress[-1].detail
+    assert "Reconcile in Jobs" not in result.progress[-1].detail
+    repeated = app.operations().reconcile(key, result.revision)
+    assert repeated.progress == result.progress
     assert run.effects == ["build"]
 
 

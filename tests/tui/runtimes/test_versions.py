@@ -916,7 +916,13 @@ def test_packaged_build_keeps_the_original_job_when_a_docker_step_is_uncertain(
 
     run = InterruptedDocker(base=False)
     backend = runtime_backend(tmp_path, run)
-    app = ui(backend)
+    app = LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        recovery=backend.job_recovery(),
+        profiles=backend.editor(),
+        runtimes=backend.runtimes(),
+    )
     release = next(
         item for item in backend.runtimes().releases() if item.runtime.family == "radiance"
     )
@@ -954,6 +960,19 @@ def test_packaged_build_keeps_the_original_job_when_a_docker_step_is_uncertain(
             if build_error:
                 assert "Buildx cannot write its state" in " ".join(rendered(app).split())
                 assert "token=xyz" not in rendered(app)
+                await pilot.press("e")
+                await wait_until(pilot, lambda: app.screen.id == "reconcile", "reconcile decision")
+                assert await pilot.click("#reconcile-confirm")
+                await wait_until(
+                    pilot,
+                    lambda: "Last check: No matching image" in " ".join(rendered(app).split()),
+                    "missing image explanation",
+                )
+                text = " ".join(rendered(app).split())
+                assert "Buildx cannot write its state" in text
+                assert "Do not rebuild" in text
+                assert "Reconcile in Jobs" not in text
+                assert "reconcile before retry" not in text
             await pilot.press("f")
             assert app.screen.id == "job"
             assert "Review failed…" not in rendered(app)
@@ -963,6 +982,15 @@ def test_packaged_build_keeps_the_original_job_when_a_docker_step_is_uncertain(
             assert receipt.digest == approved.digest
             assert pulls == [pull.target]
             assert [item.id for item in backend.jobs.recent()] == [job.id]
+            if build_error:
+                await pilot.press("escape")
+                await wait_until(pilot, lambda: "Last check:" in rendered(app), "refreshed build")
+                assert "Do not rebuild" in rendered(app)
+                assert "reconcile before retry" not in rendered(app)
+                await select_workspace(pilot, app, Workspace.JOBS)
+                await pilot.press("ctrl+a")
+                await wait_until(pilot, lambda: "Do not rebuild" in rendered(app), "attention row")
+                assert "reconcile before retry" not in rendered(app)
 
     asyncio.run(exercise())
     assert run.effects == (["pull", "build"] if build_error else [])
