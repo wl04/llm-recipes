@@ -37,7 +37,8 @@ class Registry:
                 return Result(0, f"{IMAGE} {self.platform}")
             return Result(0, f"{IMAGE} {self.platform} {BUNDLE} {self.label}")
         if args[:2] == ("image", "ls"):
-            return Result(0, self.built)
+            # Docker 29 omits this untagged build result from the default listing.
+            return Result(0, self.built if "--all" in args else "")
         if args[0] == "build":
             return Result(0, self.built)
         raise AssertionError(args)
@@ -82,11 +83,26 @@ def test_build_verifies_unique_image_labels_and_unmodified_reviewed_context(tmp_
         str(tmp_path),
     )
     assert docker.built(ENGINE, BUNDLE, OP) == IMAGE
+    for lookup in (cmd for cmd in registry.commands if cmd[:2] == ("image", "ls")):
+        assert "--quiet" in lookup
+        assert "--no-trunc" in lookup
+        assert lookup[lookup.index("--filter") + 1] == f"label=llm-recipes.operation={OP}"
     assert len([cmd for cmd in registry.commands if cmd[0] == "build"]) == 1
 
 
-@pytest.mark.parametrize("fault", ["unknown", "foreign", "multiple", "wrong platform"])
-def test_build_preserves_uncertainty_on_unproven_completion(tmp_path: Path, fault: str) -> None:
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("unknown", "No matching image"),
+        ("foreign", "Runtime build identity changed"),
+        ("multiple", "Multiple image results"),
+        ("malformed", "invalid image ID"),
+        ("wrong platform", "Runtime build identity changed"),
+    ],
+)
+def test_build_preserves_uncertainty_on_unproven_completion(
+    tmp_path: Path, fault: str, diagnostic: str
+) -> None:
     registry = Registry()
     match fault:
         case "unknown":
@@ -95,6 +111,8 @@ def test_build_preserves_uncertainty_on_unproven_completion(tmp_path: Path, faul
             registry.label = "foreign"
         case "multiple":
             registry.built = IMAGE + "\n" + IMAGE
+        case "malformed":
+            registry.built = "not-an-id"
         case "wrong platform":
             registry.platform = "linux/arm64"
     docker = Docker(registry, ENGINE.endpoint)
@@ -103,6 +121,7 @@ def test_build_preserves_uncertainty_on_unproven_completion(tmp_path: Path, faul
         docker.build(ENGINE, tmp_path, BUNDLE, OP, network=False)
 
     assert error.value.reason == Reason.UNCERTAIN
+    assert diagnostic in error.value.detail
     (build,) = [cmd for cmd in registry.commands if cmd[0] == "build"]
     assert "--network=none" in build
 

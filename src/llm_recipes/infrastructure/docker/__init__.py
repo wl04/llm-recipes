@@ -267,13 +267,18 @@ class Docker:
             engine,
             "image",
             "ls",
+            "--all",
             "--quiet",
             "--no-trunc",
             "--filter",
             f"label={LABEL}={operation}",
         )
+        if not identity:
+            raise Problem(Reason.UNCERTAIN, "No matching image on the original Docker daemon")
+        if "\n" in identity:
+            raise Problem(Reason.UNCERTAIN, "Multiple image results for this build")
         if not re.fullmatch("sha256:[a-f0-9]{64}", identity):
-            raise Problem(Reason.UNCERTAIN, "No unique build result")
+            raise Problem(Reason.UNCERTAIN, "Docker returned an invalid image ID")
         template = (
             '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "llm-recipes.bundle"}} '
             '{{index .Config.Labels "llm-recipes.operation"}}'
