@@ -9,6 +9,7 @@ from textual.widgets import Input, OptionList, Tabs
 from llm_recipes.application.contracts import Row, Workspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.components.bar import ActionBar
 from tests.instances.external import External, Hardware
 from tests.tui.navigation import focus_control, select_workspace
 from tests.tui.reviews.test_proposal_c import caption_cell
@@ -56,9 +57,14 @@ def test_workspace_keeps_tabs_and_shortcuts_aligned_when_switching_inventory(
 
                 text = check_bar(app)
                 assert "Resize to continue" not in text
-                assert app.tabs.get_tab("profiles").region.x == margin
-                assert min(b.region.x for b in app.bar.buttons if b.display) == margin
-                more = app.query_one("#shell-more")
+                bar = app.screen.query_one(ActionBar)
+                tabs = app.screen.query_one(Tabs) if workspace == Workspace.RUNTIMES else app.tabs
+                profiles = tabs.get_tab("profiles")
+                assert profiles is not None
+                assert profiles.region.x == margin
+                assert min(b.region.x for b in bar.buttons if b.display) == margin
+                menu = "#review-more" if workspace == Workspace.RUNTIMES else "#shell-more"
+                more = bar.query_one(menu)
                 assert more.display
                 assert "Ctrl+O More" in text
                 assert "More…" not in text

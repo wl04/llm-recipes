@@ -21,6 +21,7 @@ from llm_recipes.application.contracts import (
     DataOrigin,
     Finding,
     Job,
+    Receipt,
     Request,
     Row,
     Setting,
@@ -471,6 +472,10 @@ class Launcher:
 
     def authenticate(self) -> None:
         self.docker.authenticate()
+
+    def admit_session_build(self, review: Review, submission_id: str) -> Receipt | Review:
+        """Journal the build before the terminal dispatches its worker."""
+        return self.operations(spawn=lambda *_: None).approve(review, submission_id)
 
     def session_operations(self) -> Controls:
         def run_here(job_id: str, revision: int) -> None:

@@ -13,6 +13,7 @@ from llm_recipes.domain.contracts import Review
 from llm_recipes.tui.app import LauncherApp
 from tests.instances.external import External, Hardware
 from tests.tui.navigation import select_workspace
+from tests.tui.runtimes.test_build_admission import build, commands
 from tests.tui.shell.test_shell import rendered
 from tests.tui.waits import wait_until
 
@@ -37,7 +38,6 @@ def test_build_keeps_a_delayed_worker_queued_without_prompting_for_session_acces
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
-            await pilot.press("b")
             await wait_until(pilot, lambda: "Enter Build v2.10.1" in rendered(app), "build action")
             pane = app.screen
             assert not spawned
@@ -60,14 +60,54 @@ def test_build_keeps_a_delayed_worker_queued_without_prompting_for_session_acces
             await app.workers.wait_for_complete()
             assert app.focused is focus
             await pilot.press("escape")
-            await pilot.press("escape")
+            assert pane.query_one("#build-releases").display
+            await pilot.press("right")
+            assert app.tabs.active == Workspace.INSTANCES
+            await pilot.press("left")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "same queued receipt")
             assert app.tabs.active == Workspace.RUNTIMES
-            assert len(app.screen_stack) == 1
             (job,) = backend.jobs.recent()
             assert spawned == [job.id]
             assert job.state == JobState.QUEUED
             assert not job.cancel_requested
             assert not run.effects
+
+    asyncio.run(exercise())
+
+
+def test_check_unlocks_release_navigation_when_saved_submission_was_admitted(
+    tmp_path: Path,
+) -> None:
+    backend, intent, attempt = build(tmp_path)
+    receipt = commands(backend).submit(intent, attempt, session_build=True)
+    assert isinstance(receipt, Receipt)
+    app = LauncherApp(
+        backend,
+        operations=backend.operations(spawn=lambda *_: None),
+        recovery=backend.job_recovery(),
+        runtimes=backend.runtimes(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_until(pilot, lambda: not app.first_read, "initial inventory")
+            assert await pilot.click(app.tabs.get_tab(Workspace.RUNTIMES))
+            await wait_until(pilot, lambda: "Check submission" in rendered(app), "saved attempt")
+            assert app.screen.query_one(OptionList).disabled
+
+            await pilot.press("k")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "recovered receipt")
+
+            assert not app.screen.query_one(OptionList).disabled
+            await pilot.press("/", "z")
+            await wait_until(pilot, lambda: "No matching releases" in rendered(app), "empty filter")
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "restored release")
+            await pilot.press("down")
+            await wait_until(pilot, lambda: "Enter Build v0.2.33" in rendered(app), "Strata")
+            (job,) = backend.jobs.recent()
+            assert job.id == receipt.job_id
+            assert job.state == JobState.QUEUED
 
     asyncio.run(exercise())
 
@@ -100,7 +140,6 @@ def test_build_checks_only_the_original_attempt_when_the_admission_response_is_l
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
-            await pilot.press("b")
             await wait_until(pilot, lambda: "Enter Build" in rendered(app), "build decision")
             pane = app.screen
             await pilot.press("enter")
@@ -145,7 +184,6 @@ def test_build_explains_release_enter_without_submitting_when_help_opens(tmp_pat
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
-            await pilot.press("v")
             await wait_until(pilot, lambda: "Enter Build" in rendered(app), "build decision")
             pane = app.screen
             await pilot.press("?")
@@ -162,8 +200,8 @@ def test_build_explains_release_enter_without_submitting_when_help_opens(tmp_pat
 
 
 @pytest.mark.parametrize("mismatch", ["store", "job", "digest"])
-def test_access_rejects_an_unrelated_job_when_the_check_returns_a_different_identity(
-    tmp_path: Path, mismatch: str
+def test_progress_refuses_session_recovery_when_receipt_returns_an_unrelated_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str
 ) -> None:
     backend = launcher(None, False, authority=tmp_path / "authority", run=External(base=True))
     backend.store.initialize()
@@ -181,7 +219,6 @@ def test_access_rejects_an_unrelated_job_when_the_check_returns_a_different_iden
         backend,
         operations=backend.operations(spawn=lambda *_: None),
         runtimes=backend.runtimes(),
-        check_access=wrong_job,
         run_here=lambda _: pytest.fail("Unrelated job must not run"),
         authenticate=lambda: pytest.fail("Unrelated job must not authenticate"),
     )
@@ -189,14 +226,14 @@ def test_access_rejects_an_unrelated_job_when_the_check_returns_a_different_iden
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
-            await pilot.press("b")
             await wait_until(pilot, lambda: "Enter Build" in rendered(app), "build decision")
             await pilot.press("enter")
             await wait_until(pilot, lambda: "Queued" in rendered(app), "queued build")
             (job,) = backend.jobs.recent()
 
-            await pilot.press("k", "k")
-            await app.workers.wait_for_complete()
+            monkeypatch.setattr(Controls, "inspect_job", lambda *_: wrong_job(job))
+            await pilot.press("r")
+            await wait_until(pilot, lambda: "job details unavailable" in rendered(app), "refusal")
             assert "Run in this session" not in rendered(app)
             assert "Authenticate Docker" not in rendered(app)
             await pilot.press("g", "x")
@@ -215,7 +252,6 @@ def test_build_shows_the_recorded_blocker_when_the_first_step_cannot_start(tmp_p
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
-            await pilot.press("b")
             await wait_until(pilot, lambda: "Enter Build" in rendered(app), "build decision")
             await pilot.press("enter")
             await wait_until(pilot, lambda: "Queued" in rendered(app), "queued build")
@@ -250,7 +286,6 @@ def test_build_keeps_the_exact_target_visible_when_the_release_list_scrolls(
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
-            await pilot.press("b")
             await wait_until(pilot, lambda: "Enter Build" in rendered(app), "build decision")
             choices = app.screen.query_one("#build-releases", OptionList)
             choices.scroll_end(animate=False)
@@ -278,7 +313,6 @@ def test_build_restores_approval_only_after_the_decision_fits_without_scrolling(
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await select_workspace(pilot, app, Workspace.RUNTIMES)
-            await pilot.press("b")
             await wait_until(pilot, lambda: "Enter Build" in rendered(app), "build decision")
             pane = app.screen
             summary = pane.query_one("#review-summary")

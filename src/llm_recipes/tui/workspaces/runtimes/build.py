@@ -1,37 +1,52 @@
 """Choose, approve and follow a model-free build on one surface."""
 
+import asyncio
 import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import ClassVar
 
-from rich.cells import cell_len
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
-from textual.widgets import Input, OptionList, Static
+from textual.events import Click
+from textual.widgets import Input, OptionList, Static, Tab, Tabs
 from textual.widgets.option_list import Option
 
-from llm_recipes.application.contracts import Job, JobState, Receipt, Snapshot
+from llm_recipes.application.contracts import Job, JobState, Receipt, Snapshot, Workspace
 from llm_recipes.application.jobs import can_run_docker_job_here, worker_access_refused
 from llm_recipes.application.runtimes.acquisition import Strategy
 from llm_recipes.application.runtimes.workspace import Release, RuntimeWorkspace, Selection
 from llm_recipes.domain.contracts import Problem, Reason, Review
-from llm_recipes.tui.components.frame import WorkspaceStrip
+from llm_recipes.tui.components.frame import frame_margin
 from llm_recipes.tui.components.inventory import Target, plain, runtime_family_label
+from llm_recipes.tui.diagnostics.view import Diagnostics
 from llm_recipes.tui.navigation.controls import ControlsOrigin
-from llm_recipes.tui.navigation.dialogs import MenuOptions
+from llm_recipes.tui.navigation.dialogs import MenuOptions, Result
 from llm_recipes.tui.navigation.registry import Action, lookup
 from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.launch import StartPanels
 from llm_recipes.tui.reviews.presentation import DecisionPanels, size
 from llm_recipes.tui.reviews.submission import Submission
-from llm_recipes.tui.reviews.view import ReviewScreen
+from llm_recipes.tui.reviews.view import ReviewScreen, StartPreview
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock, job_text
+from llm_recipes.tui.workspaces.runtimes.bundle import RegisterBundle
+from llm_recipes.tui.workspaces.runtimes.panels import release_row, requirements
 from llm_recipes.tui.workspaces.runtimes.picker import installation_details
+from llm_recipes.tui.workspaces.runtimes.versions import Versions
+
+
+@dataclass
+class BuildState:
+    """Keep release identity and acknowledged jobs across workspace switches."""
+
+    selection: Target | None = None
+    receipts: dict[Target, Receipt] = field(default_factory=dict)
+    filter_text: str = ""
+    statuses: dict[Target, str] = field(default_factory=dict)
 
 
 class RuntimeBuild(ReviewScreen):
@@ -39,24 +54,29 @@ class RuntimeBuild(ReviewScreen):
 
     AUTO_FOCUS = "#build-releases"
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("enter", "build_selected", show=False, priority=True)
+        Binding("enter", "build_selected", show=False, priority=True),
+        Binding("left", "switch_tab(-1)", show=False),
+        Binding("right", "switch_tab(1)", show=False),
     ]
     DEFAULT_CSS = """
-    RuntimeBuild .build-form { background: $background; align-horizontal: center; }
-    RuntimeBuild WorkspaceStrip { dock: top; }
-    RuntimeBuild #build-content.-details { height: 1fr; }
-    RuntimeBuild .build-column { width: 100%; max-width: 98; height: 1fr; padding: 1 2 0 2; }
+    RuntimeBuild .build-form { background: $background; }
+    RuntimeBuild Tabs { dock: top; }
+    RuntimeBuild Tab { padding: 0 1; }
+    RuntimeBuild .build-column { width: 100%; height: 1fr; padding: 1 2; }
     RuntimeBuild ScreenHeading { margin-bottom: 1; }
+    RuntimeBuild #release-list { background: $panel; padding: 1 2; height: 1fr; }
+    RuntimeBuild #release-columns { height: 1; color: $launcher-muted; margin-bottom: 1; }
     RuntimeBuild #build-content {
-        width: 100%; height: auto; max-height: 100%; background: $panel; padding: 1 2;
+        width: 100%; height: auto; max-height: 55%; background: $panel; padding: 1 2;
     }
+    RuntimeBuild #build-content.-details { height: 1fr; max-height: 100%; }
     RuntimeBuild #build-filter { height: 1; margin-bottom: 1; }
-    RuntimeBuild #build-releases { padding: 0; border: none; background: $panel; }
+    RuntimeBuild #build-releases { padding: 0; border: none; height: 1fr; background: $panel; }
     RuntimeBuild #build-releases:focus { border: none; }
-    RuntimeBuild #build-releases > .option-list--option { padding: 0 1; }
+    RuntimeBuild #build-releases > .option-list--option { padding: 0; }
     RuntimeBuild #build-releases > .option-list--option-highlighted { text-style: bold; }
-    RuntimeBuild #build-subject { height: auto; text-style: bold; color: $secondary; }
-    RuntimeBuild #review-summary, RuntimeBuild #review-details { height: auto; margin-top: 1; }
+    RuntimeBuild #build-subject { height: auto; margin: 1 0; text-style: bold; color: $secondary; }
+    RuntimeBuild #review-summary, RuntimeBuild #review-details { height: auto; margin: 0; }
     """
 
     def __init__(
@@ -65,18 +85,19 @@ class RuntimeBuild(ReviewScreen):
         commands: JobCommands,
         workspace: RuntimeWorkspace,
         snapshot: Snapshot,
-        family: str | None,
+        state: BuildState,
     ) -> None:
         self.workspace = workspace
         self.snapshot = snapshot
-        self.family = family
+        self.state = state
         self.releases: tuple[Release, ...] = ()
         self.matches: tuple[Release, ...] = ()
         self.selected: Target | None = None
-        self.filter_text = ""
+        self.filter_text = state.filter_text
         self.loading_releases = False
         self.painted: Submission | None = None
-        self.access: tuple[Job, Problem | None] | None = None
+        self.needs_access = False
+        self.approved: Receipt | None = None
         super().__init__(
             reads,
             commands,
@@ -85,15 +106,23 @@ class RuntimeBuild(ReviewScreen):
             self.preview_release,
             operation="runtimes.build",
         )
-        self.field = Input(placeholder="Filter releases", id="build-filter", compact=True)
+        self.tabs = Tabs(
+            *(Tab(scope.title(), id=scope.value) for scope in Workspace), active="runtimes"
+        )
+        self.field = Input(
+            self.filter_text, placeholder="Filter releases", id="build-filter", compact=True
+        )
+        self.field.display = bool(self.filter_text)
         self.choices = MenuOptions()
         self.choices.id = "build-releases"
         self.selected_label = Static(id="build-subject")
-        self.selected_label.display = False
-        self.viewport = VerticalScroll(
+        self.list_panel = Vertical(
             self.field,
+            Static(release_row("Runtime", "Version", "Status"), id="release-columns"),
             self.choices,
-            self.selected_label,
+            id="release-list",
+        )
+        self.viewport = VerticalScroll(
             self.body,
             self.evidence,
             id="build-content",
@@ -105,11 +134,38 @@ class RuntimeBuild(ReviewScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="build-form"):
-            yield WorkspaceStrip("Runtimes")
+            yield self.tabs
             with Vertical(classes="build-column"):
                 yield self.build_heading
+                yield self.list_panel
+                yield self.selected_label
                 yield self.viewport
             yield self.bar
+
+    def on_resize(self) -> None:
+        margin = frame_margin(self.size.width)
+        self.tabs.styles.padding = (0, margin)
+        self.query_one(".build-column").styles.padding = (1, margin)
+        self.schedule_measurement()
+
+    def on_click(self, event: Click) -> None:
+        if isinstance(event.widget, Tab) and event.widget.id == "runtimes":
+            self.set_focus(self.choices)
+
+    def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
+        if event.tab.id and event.tab.id != "runtimes" and self.active:
+            self.leave(Workspace(event.tab.id))
+
+    def action_switch_tab(self, direction: int) -> None:
+        if self.active and not isinstance(self.focused, Input):
+            self.leave(Workspace.MODELS if direction < 0 else Workspace.INSTANCES)
+
+    def leave(self, scope: Workspace) -> None:
+        self.invalidate()
+        self.reads.stop()
+        if self.receipt:
+            self.finish_receipt()
+        self.dismiss(Result(lookup(f"shell.{scope}")))
 
     @property
     def highlighted_release(self) -> Release | None:
@@ -131,13 +187,26 @@ class RuntimeBuild(ReviewScreen):
         if not self.active or self.pending:
             return
         self.invalidate()
+        finished = (self.progress and self.progress.state.terminal) or (
+            self.receipt and self.receipt.history_cleared
+        )
+        if manual and finished and self.selected:
+            self.finish_receipt()
+            self.state.receipts.pop(self.selected, None)
+            self.state.statuses.pop(self.selected, None)
+            self.receipt = self.progress = None
+            self.progress_details = False
+            self.submission = self.saved_attempt = None
         if self.receipt or self.intent in self.commands.unanswered or self.saved_attempt:
             super().reload(manual=manual)
             return
         if self.focused and (
-            self.focused.id in ("review-build", "review-authenticate")
+            self.focused.id in ("review-build", "review-prepare_build")
             or self.focused is self.viewport
         ):
+            self.set_focus(self.choices, scroll_visible=False)
+        if self.choices.disabled:
+            self.choices.disabled = False
             self.set_focus(self.choices, scroll_visible=False)
         self.loading_releases = True
         self.reset_decision_view()
@@ -150,7 +219,7 @@ class RuntimeBuild(ReviewScreen):
                 or self.snapshot.store != self.workspace.materials.models.store
             ):
                 raise Problem(Reason.CHANGED, "Store unavailable. Return and refresh.")
-            return self.workspace.releases(self.family)
+            return self.workspace.releases(None)
 
         self.reads.start(query, self.show_releases, manual=manual)
 
@@ -164,6 +233,7 @@ class RuntimeBuild(ReviewScreen):
             self.receive(result)
             return
         self.releases = result
+        self.state.statuses.clear()
         self.filter_releases()
 
     def release_label(self, release: Release) -> str:
@@ -191,24 +261,39 @@ class RuntimeBuild(ReviewScreen):
         self.invalidate()
         filtering = self.filter_text != self.field.value
         self.filter_text = self.field.value
+        self.state.filter_text = self.filter_text
         term = self.filter_text.strip().casefold()
         self.matches = tuple(item for item in self.releases if term in self.search_text(item))
         self.choices.clear_options()
-        self.choices.styles.height = max(1, min(3, len(self.matches)))
         for release in self.matches:
-            label = self.release_label(release)
-            self.choices.add_option(Option(Text(f"{label}    {plain(release.state)}")))
+            status = self.state.statuses.get(self.target(release), release.state)
+            self.choices.add_option(Option(self.row(release, status)))
+        selected = self.state.selection
         self.choices.highlighted = next(
-            (i for i, release in enumerate(self.matches) if self.target(release) == self.selected),
-            0 if self.matches and (filtering or self.selected is None) else None,
+            (i for i, release in enumerate(self.matches) if self.target(release) == selected),
+            0 if self.matches and (filtering or selected is None) else None,
         )
         self.choose_release()
+
+    def row(self, release: Release, status: str) -> Text:
+        family = runtime_family_label(release.runtime.family)
+        version = self.release_label(release).removeprefix(family).strip()
+        return release_row(family, version, plain(status))
 
     def choose_release(self) -> None:
         self.invalidate()
         self.reads.stop()
         release = self.highlighted_release
+        self.needs_access = False
+        if self.receipt:
+            self.finish_receipt()
+            self.saved_attempt = None
+        self.receipt = self.progress = None
+        self.progress_details = False
+        self.reset_decision_view()
         if not release:
+            self.subject = ""
+            self.selected = None
             self.submission = None
             self.present(
                 "No matching releases" if not self.matches else "Choose an exact release",
@@ -219,6 +304,7 @@ class RuntimeBuild(ReviewScreen):
         target = self.target(release)
         if self.selected != target:
             self.selected = target
+            self.state.selection = target
             self.intent = self.scope = (target.store, "runtimes.build", target.key)
             self.submission = self.commands.unanswered.get(self.intent)
             self.absent_attempt = self.saved_attempt = None
@@ -234,12 +320,17 @@ class RuntimeBuild(ReviewScreen):
         self.query_result = partial(
             self.workspace.preview, selection, self.commands.operations, self.snapshot
         )
+        if receipt := self.state.receipts.get(target):
+            self.show_receipt(None, receipt)
+            return
         super().reload()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         if (
             self.active
             and self.choices.display
+            and not self.choices.disabled
+            and self.list_panel.display
             and not self.loading_releases
             and event.option_list is self.choices
             and event.option_index == self.choices.highlighted
@@ -260,6 +351,7 @@ class RuntimeBuild(ReviewScreen):
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if self.active and event.input is self.field and self.choices.display:
             self.set_focus(self.choices)
+            self.field.display = bool(self.field.value)
 
     @property
     def controls_origin(self) -> ControlsOrigin:
@@ -281,7 +373,24 @@ class RuntimeBuild(ReviewScreen):
 
     def action_build_selected(self) -> None:
         if self.focused is self.choices:
-            self.dispatch(lookup("review.build"))
+            self.dispatch(lookup("review.prepare_build" if self.needs_access else "review.build"))
+
+    def receive(self, result: Review | StartPreview | Problem) -> None:
+        if not self.active:
+            return
+        self.needs_access = False
+        if isinstance(result, Problem) and result.reason == Reason.INTERACTIVE:
+            self.needs_access = self.reads.authenticate is not None
+            self.present(
+                "Docker needs permission to inspect this release.",
+                "Review build opens the system password prompt. No build will start."
+                if self.needs_access
+                else "Open the launcher in a foreground terminal to continue.",
+                "warning",
+                actions=("prepare_build",) if self.needs_access else (),
+            )
+            return
+        super().receive(result)
 
     def decision_content(
         self,
@@ -294,57 +403,54 @@ class RuntimeBuild(ReviewScreen):
     ) -> Text:
         if not isinstance(panels, DecisionPanels):
             raise ValueError("Expected a runtime decision")
-        # A scrollable list can hide the highlight without changing the approved target.
-        identity = self.build_detail
-        if len(self.matches) > 3 or any(
-            cell_len(self.release_label(item)) + cell_len(item.state) > 64 for item in self.matches
-        ):
-            identity = f"{self.subject} · {identity}"
-        rows = (
-            *notices,
-            identity,
-            panels.mode,
-            *panels.effects,
-        )
-        muted = self.app.get_theme_variable_defaults()["launcher-muted"]
-        success = f"bold {self.app.current_theme.success}" if panels.allowed else ""
-        return Text.assemble(
-            "\n".join(filter(None, rows)),
-            ("\nDownload   ", muted),
-            panels.transfer,
-            ("\nDisk       ", muted),
-            panels.disk,
-            ("\nDocker     ", muted),
-            (panels.docker, success),
-            f" · {panels.caption.removeprefix('Changes on ')}\n           {panels.recheck}",
-            "\nDisk use may be higher." if review.warnings else "",
+        return requirements(
+            review,
+            panels,
+            notices,
+            self.app.get_theme_variable_defaults()["launcher-muted"],
+            self.app.current_theme.success or "default",
         )
 
     def present_bar(self) -> None:
         self.invalidate()
         release = self.highlighted_release
-        details = self.details_return is not None
-        self.viewport.set_class(details or self.progress_details, "-details")
-        choosing = not (
-            self.receipt or details or self.saved_attempt or self.intent in self.commands.unanswered
+        details = self.details_return is not None or self.progress_details
+        self.viewport.set_class(details, "-details")
+        self.list_panel.display = not details
+        locked = self.receipt is None and (
+            self.saved_attempt is not None or self.intent in self.commands.unanswered
         )
-        self.field.display = self.choices.display = choosing
-        self.selected_label.display = not choosing
-        self.selected_label.update(Text(self.subject))
-        badge = "Details" if details or self.progress_details else "Build only"
-        if self.progress and not self.progress_details:
-            badge = STATUS[self.progress.state].partition(" / ")[0]
-        self.build_heading.show_target("Build a runtime", badge)
-        version = plain(release.runtime.release) if release and choosing else ""
-        actions = tuple(dict.fromkeys((*self.context.actions, "inline_build")))
-        if choosing and "filter_releases" not in actions:
-            actions += ("filter_releases",)
-        self.context = replace(self.context, build_version=version, actions=actions)
+        self.choices.disabled = locked
+        self.field.disabled = locked
+        title = "Details" if details else "Build requirements"
+        if self.progress and not details:
+            title = STATUS[self.progress.state].partition(" / ")[0]
+        self.selected_label.update(Text(f"{title}   {self.subject}"))
+        count = len(self.matches)
+        self.build_heading.show_target("Runtimes", f"{count} release" + ("s" if count != 1 else ""))
+        version = plain(release.runtime.release) if release else ""
+        actions = [action for action in self.context.actions if action != "runtime_root"]
+        actions.extend(("inline_build", "quit"))
+        if not details and not self.field.display:
+            actions.append("runtime_root")
+        if not details and not locked:
+            actions.extend(("filter_releases", "install"))
+            if self.commands.observations:
+                actions.append("diagnostics")
+            if release:
+                actions.append("runtime_advanced")
+                if release.installations and "build" in actions:
+                    actions.remove("build")
+        self.context = replace(
+            self.context, build_version=version, actions=tuple(dict.fromkeys(actions))
+        )
         message = self.message
         if details:
-            message = "Read only. Back returns to the build."
+            message = "Read only. Back returns to Runtimes."
         elif "build" in actions and not self.changes:
-            message = "No model will start or run tests."
+            message = f"Ready to build {self.subject}."
+        elif release and release.installations and message == "No work submitted":
+            message = "Image recorded. Use Advanced runtime actions to rebuild."
         prefix = "Offline / " if self.offline else ""
         self.bar.present(self.context, prefix + message, self.tone)
         self.schedule_measurement()
@@ -358,6 +464,9 @@ class RuntimeBuild(ReviewScreen):
         return bool(
             self.active
             and self.choices.display
+            and self.list_panel.display
+            and not self.choices.disabled
+            and self.selected_label.region.bottom <= self.viewport.region.y
             and not self.loading_releases
             and release
             and self.target(release) == self.selected
@@ -432,15 +541,55 @@ class RuntimeBuild(ReviewScreen):
         if not self.active or not item.availability(self.context):
             return
         if item.command == "filter_releases":
+            self.field.display = True
+            self.present_bar()
             self.set_focus(self.field)
-        elif item.command == "done":
-            self.action_back()
+        elif item.command == "back" and not (self.details_return or self.progress_details):
+            if self.field.display and not self.field.disabled:
+                self.field.display = False
+                self.field.value = ""
+                self.set_focus(self.choices)
+                self.filter_releases()
+        elif item.command == "prepare_build":
+            release = self.highlighted_release
+            if not self.needs_access or not release or self.target(release) != self.selected:
+                return
+            self.reads.stop()
+            error = self.reads.challenge()
+            if error:
+                self.message, self.tone = error, "failed"
+                self.present_bar()
+            elif self.active:
+                self.set_focus(self.choices)
+                self.reload()
+        elif item.destination == "bundle":
+            self.open_controls(
+                RegisterBundle(self.reads, self.commands, self.workspace, self.snapshot)
+            )
+        elif item.destination in ("versions", "diagnostics"):
+            release = self.highlighted_release
+            if release and self.target(release) != self.selected:
+                return
+            family = next(
+                (
+                    row
+                    for row in self.snapshot.rows
+                    if release and row.label == release.runtime.family
+                ),
+                None,
+            )
+            if item.destination == "diagnostics" and self.commands.observations:
+                self.open_controls(
+                    Diagnostics(self.reads, self.commands.observations, self.snapshot, family)
+                )
+            elif family:
+                self.open_controls(
+                    Versions(self.reads, self.commands, self.workspace, self.snapshot, family)
+                )
         elif item.command in ("expand", "changes") and not self.receipt:
             if item.command == "changes":
                 self.changes_seen = True
             self.toggle_decision_details()
-        elif item.command in ("check_access", "reauthenticate", "run_here") and self.progress:
-            self.recover(item.command, self.progress)
         else:
             if item.command == "check" and self.focused is self.query_one("#review-check"):
                 self.set_focus(self.viewport, scroll_visible=False)
@@ -449,15 +598,41 @@ class RuntimeBuild(ReviewScreen):
                 self.set_focus(self.viewport, scroll_visible=False)
 
     def show_receipt(self, review: Review | None, receipt: Receipt) -> None:
+        if self.selected:
+            self.state.receipts[self.selected] = receipt
         super().show_receipt(review, receipt)
-        self.set_focus(self.viewport, scroll_visible=False)
+        self.set_focus(self.choices, scroll_visible=False)
+
+    def update_row(self, status: str | None) -> None:
+        release = self.highlighted_release
+        index = self.choices.highlighted
+        if release is None or index is None or self.target(release) != self.selected:
+            return
+        target = self.target(release)
+        if status == self.state.statuses.get(target):
+            return
+        if status is None:
+            self.state.statuses.pop(target, None)
+        else:
+            self.state.statuses[target] = status
+        self.choices.replace_option_prompt_at_index(
+            index, self.row(release, status or release.state)
+        )
 
     def show_progress(self, result: Job | Receipt | Problem) -> None:
+        if isinstance(result, Receipt) and self.selected:
+            self.state.receipts[self.selected] = result
+            self.update_row(None)
         if not isinstance(result, Job) or not self.receipt:
             super().show_progress(result)
             return
         self.progress = result
         self.reads.schedule(self.polling)
+        status = {
+            JobState.SUCCEEDED: "Built",
+            JobState.RUNNING: "Building",
+        }.get(result.state, STATUS[result.state])
+        self.update_row(status)
         if self.progress_details:
             self.present(
                 job_text(result, time.time(), expanded=True, receipt=self.receipt),
@@ -467,98 +642,116 @@ class RuntimeBuild(ReviewScreen):
             return
         actions = ["job", "expand"]
         success = result.state == JobState.SUCCEEDED
-        message = "Back hides progress without cancelling the build."
-        tone = "active"
+        message, tone = STATUS[result.state], "active"
         if success:
-            actions.extend(("done", "installation"))
-            message, tone = "No model was started or tested.", "success"
+            actions.append("installation")
+            message, tone = f"{self.subject} built locally.", "success"
         elif self.commands.running_here == (result.review.store, result.id):
             message = "Keep the launcher open while this session runs the build."
         elif result.state == JobState.RUNNING:
-            message = "Running outside this session. Back hides progress."
-        elif self.can_recover(result):
-            actions.append("check_access")
-            if worker_access_refused(result):
-                actions.append("worker_refused")
-                message, tone = "Worker requires Docker authentication", "warning"
-            if self.access and self.access[0] == result:
-                problem = self.access[1]
-                if not problem:
-                    actions.append("run_here")
-                    message, tone = "Docker access checked. Run the approved job here.", "normal"
-                else:
-                    message, tone = explain(problem), "warning"
-                    if problem.reason == Reason.INTERACTIVE and self.reads.authenticate:
-                        actions.append("reauthenticate")
-                if "run_here" in actions or "reauthenticate" in actions:
-                    actions.remove("check_access")
+            message = "Building in the background."
+        elif result.state == JobState.QUEUED:
+            if self.approved == self.receipt and (
+                self.commands.requires_session(result.review) or worker_access_refused(result)
+            ):
+                self.launch_session(result)
+            failure = self.commands.session_failure
+            if failure and failure[0] == result:
+                message, tone = explain(failure[1]), "warning"
         else:
-            message, tone = STATUS[result.state], "warning"
+            tone = "warning"
         if self.cancel_notice and self.cancel_notice[0] == result:
             message = self.cancel_notice[1]
         self.present(
             build_progress(result), message, tone, actions=self.progress_actions(result, *actions)
         )
-        if success and self.focused is self.viewport:
-            self.set_focus(self.query_one("#review-done"), scroll_visible=False)
 
-    def can_recover(self, job: Job) -> bool:
-        return bool(
-            self.commands.run_here
-            and self.commands.check_access
-            and not self.commands.session_job
-            and (job.review.store, job.id) not in self.commands.pending
-            and can_run_docker_job_here(job, self.offline)
-        )
+    async def send(self, attempt: Submission) -> Receipt | Review:
+        intent = self.intent
+        if self.commands.requires_session(attempt.review) and self.commands.session_job:
+            raise Problem(Reason.BLOCKED, "Another build is using this terminal")
+        submit = partial(self.commands.submit, intent, attempt, session_build=True)
+        try:
+            result = await asyncio.to_thread(submit)
+        except Problem as error:
+            if error.reason != Reason.INTERACTIVE or attempt.durable is not None:
+                raise
+            if not self.active or self.commands.unanswered.get(intent) is not attempt:
+                raise
+            failure = self.reads.challenge()
+            if failure or not self.active:
+                raise Problem(Reason.DENIED, failure or "Build interrupted") from error
+            # The same approval and submission ID must still pass admission revalidation.
+            result = await asyncio.to_thread(submit)
+        if isinstance(result, Receipt) and attempt.matches(result):
+            self.approved = result
+            if self.commands.requires_session(attempt.review) and not result.history_cleared:
+                try:
+                    current = await asyncio.to_thread(self.commands.receipt_job, result)
+                except Problem:
+                    # Admission succeeded. Let the receipt reader report or retry inspection.
+                    return result
+                if isinstance(current, Job):
+                    self.launch_session(current)
+        return result
 
-    def recover(self, command: str, job: Job) -> None:
-        receipt, check = self.receipt, self.commands.check_access
-        if not receipt or not check or not self.can_recover(job):
+    def launch_session(self, job: Job) -> None:
+        commands = self.commands
+        if (
+            not commands.run_here
+            or commands.session_job
+            or (job.review.store, job.id) in commands.pending
+            or not can_run_docker_job_here(job, self.offline)
+        ):
             return
-        self.reads.stop()
-        if command == "run_here":
-            if self.access != (job, None) or not self.commands.run_here:
-                return
-            self.access = self.commands.session_failure = None
-            self.commands.session_job = job
-            self.show_progress(job)
-            self.app.run_worker(self.continue_job(self.commands.run_here, job), group="job-session")
-            return
-        self.present(build_progress(job), "Checking session access…")
-
-        def checked(result: Job | Receipt | Problem) -> None:
-            if not self.active or self.receipt != receipt:
-                return
-            if isinstance(result, Problem):
-                self.access = (job, result)
-                self.show_progress(job)
-            elif result != job:
-                # Only a fresh receipt lookup may advance the approved job's revision.
-                self.access = None
-                self.read_progress()
-            else:
-                self.access = (job, None)
-                self.show_progress(job)
-
-        def authenticate(current: Job | Receipt | Problem) -> None:
-            if not self.active or current != job or not self.can_recover(job):
-                self.show_progress(current)
-                return
-            error = self.reads.challenge()
-            if error:
-                checked(Problem(Reason.INTERACTIVE, error))
-            elif self.active:
-                self.reads.start(lambda: check(job), checked)
-
-        if command == "reauthenticate":
-            self.reads.start(lambda: self.commands.receipt_job(receipt), authenticate)
-        else:
-            self.reads.start(lambda: check(job), checked)
+        self.approved = None
+        commands.session_failure = None
+        commands.session_job = job
+        self.app.run_worker(self.continue_job(commands.run_here, job), group="job-session")
 
     async def continue_job(self, run: Callable[[Job], Job], job: Job) -> None:
-        await self.commands.run_in_session(run, job)
-        self.access = self.commands.session_failure
-        if self.is_mounted and self.active:
+        commands = self.commands
+        await commands.run_in_session(run, job)
+        failure = commands.session_failure
+        if (
+            failure
+            and failure[0] == job
+            and failure[1].reason == Reason.INTERACTIVE
+            and self.active
+            and self.receipt
+            and self.receipt.job_id == job.id
+            and self.reads.authenticate
+        ):
+            receipt, target = self.receipt, self.selected
+
+            def still_selected() -> bool:
+                release = self.highlighted_release
+                return bool(
+                    self.is_mounted
+                    and self.active
+                    and self.receipt == receipt
+                    and self.selected == target
+                    and release
+                    and self.target(release) == target
+                    and not commands.session_job
+                    and (job.review.store, job.id) not in commands.pending
+                )
+
+            try:
+                current = await asyncio.to_thread(commands.receipt_job, receipt)
+            except Problem as error:
+                if still_selected():
+                    self.show_progress(error)
+                return
+            if current == job and still_selected():
+                failure_message = self.reads.challenge()
+                if failure_message:
+                    commands.session_failure = (job, Problem(Reason.DENIED, failure_message))
+                elif still_selected():
+                    commands.session_job = job
+                    commands.session_failure = None
+                    await commands.run_in_session(run, job)
+        if self.is_mounted and self.active and self.receipt and self.receipt.job_id == job.id:
             self.read_progress()
 
 

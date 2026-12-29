@@ -1,8 +1,8 @@
 """Read-only Doctor evidence for one selected resource or store."""
 
-from llm_recipes.application.contracts import Finding, Observations, StoragePaths
+from llm_recipes.application.contracts import Finding, Observations, Row, Snapshot, StoragePaths
 from llm_recipes.domain.contracts import Reason
-from llm_recipes.tui.components.inventory import InventoryTable, plain
+from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.observations.inspection import Inspection, bindings
 from llm_recipes.tui.observations.reads import Reads
 
@@ -47,10 +47,10 @@ def evidence(finding: Finding) -> str:
 class Diagnostics(Inspection[tuple[Finding, ...]]):
     BINDINGS = bindings("diagnostics")
 
-    def __init__(self, reads: Reads, observations: Observations, table: InventoryTable) -> None:
-        row = table.selected
-        snapshot = table.snapshot
-        scope = table.scope.value.removesuffix("s") if row else "store"
+    def __init__(
+        self, reads: Reads, observations: Observations, snapshot: Snapshot | None, row: Row | None
+    ) -> None:
+        scope = snapshot.scope.value.removesuffix("s") if snapshot and row else "store"
         target = row.key if row else ""
         subject = f"{scope} {target}" if target else scope
         store = f" / Store: {snapshot.store}" if snapshot and snapshot.store else ""

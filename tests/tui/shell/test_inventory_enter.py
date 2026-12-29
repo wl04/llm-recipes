@@ -41,7 +41,6 @@ def test_inventory_enter_opens_only_the_selected_target_by_keyboard_and_pointer(
     routes = {
         Workspace.PROFILES: ("View profile", "details"),
         Workspace.MODELS: ("View model", "details"),
-        Workspace.RUNTIMES: ("View runtime", "details"),
         Workspace.INSTANCES: ("Logs", "logs"),
         Workspace.JOBS: ("Open job", "job"),
     }
@@ -50,8 +49,6 @@ def test_inventory_enter_opens_only_the_selected_target_by_keyboard_and_pointer(
         async with app.run_test(size=size) as pilot:
             for scope, (caption, destination) in routes.items():
                 await select_workspace(pilot, app, scope)
-                if scope == Workspace.RUNTIMES:
-                    await pilot.press("down")
                 target = app.table.target
                 assert target is not None
                 button = primary(app, caption)

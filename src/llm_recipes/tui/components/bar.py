@@ -180,7 +180,7 @@ class ActionButton(PointerButton):
         if self.item.enter_when_focused and (
             focused is self
             or (
-                self.item.id == "review.build"
+                self.item.id in ("review.build", "review.prepare_build")
                 and context.build_version
                 and isinstance(focused, OptionList)
                 and not self.disabled

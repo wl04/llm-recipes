@@ -31,6 +31,7 @@ from llm_recipes.application.contracts import (
     Job,
     Observations,
     Operations,
+    Receipt,
     Request,
     Snapshot,
     Workspace,
@@ -39,7 +40,7 @@ from llm_recipes.application.jobs.recovery import Recovery, RecoveryResult
 from llm_recipes.application.profiles.workspace import ProfileWorkspace, Welcome
 from llm_recipes.application.removal import Inventory
 from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
-from llm_recipes.domain.contracts import Problem, Reason
+from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.appearance import LauncherAppearance
 from llm_recipes.tui.components.bar import ActionBar, ActionButton
 from llm_recipes.tui.components.frame import WorkspaceFrame, roomy_rows
@@ -64,7 +65,6 @@ from llm_recipes.tui.navigation.dialogs import (
 )
 from llm_recipes.tui.navigation.quit import QuitBlocker, QuitDialog, operation_label
 from llm_recipes.tui.navigation.registry import (
-    BUILD_ENTRIES,
     FIRST_USE_CHOICES,
     Action,
     Context,
@@ -86,7 +86,7 @@ from llm_recipes.tui.workspaces.profiles.editor import Editor
 from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation, start
 from llm_recipes.tui.workspaces.profiles.presentation import introductory
 from llm_recipes.tui.workspaces.resources import Resources
-from llm_recipes.tui.workspaces.runtimes.build import RuntimeBuild
+from llm_recipes.tui.workspaces.runtimes.build import BuildState, RuntimeBuild
 from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker
 
 WIDTHS = [(0, "-compact"), (120, "-wide")]
@@ -133,6 +133,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         cleanup: Inventory | None = None,
         authenticate: Callable[[], None] | None = None,
         run_here: Callable[[Job], Job] | None = None,
+        admit_session_build: Callable[[Review, str], Receipt | Review] | None = None,
         check_access: Callable[[Job], Job] | None = None,
     ) -> None:
         validate()
@@ -152,6 +153,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 launches=(observations, instances) if instances else None,
                 performance=performance,
                 run_here=run_here,
+                admit_session_build=admit_session_build,
                 check_access=check_access,
                 recovery=recovery,
             )
@@ -159,6 +161,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             else None
         )
         self.runtimes = runtimes
+        self.build_state = BuildState()
         self.resources = (
             Resources(self.reads, self.commands, profiles, runtimes, cleanup)
             if self.commands and profiles and runtimes
@@ -373,11 +376,6 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             )
             + tuple(action for action in modes if self.resources or action != "job_inspect_models"),
             prepare=table.scope == Workspace.PROFILES and "prepare" in actions,
-            build=(
-                self.runtimes is not None
-                and table.scope == Workspace.RUNTIMES
-                and "runtimes.build" in actions
-            ),
             interactive=(
                 not table.loading
                 and self.reads.authenticate is not None
@@ -593,6 +591,19 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 elif snapshot.fresh and snapshot.rows:
                     self.first_use_library = None
             table.observe(snapshot)
+            if (
+                snapshot.scope == Workspace.RUNTIMES
+                and self.runtimes
+                and self.commands
+                and self.context.owner == "shell"
+                and snapshot.fresh
+                and not snapshot.problem
+            ):
+                build = RuntimeBuild(
+                    self.reads, self.commands, self.runtimes, snapshot, self.build_state
+                )
+                self.push_screen(build, self.leave_runtimes)
+                return
             if self.locate and not snapshot.problem and snapshot.fresh:
                 target, self.locate = self.locate, None
                 if snapshot.store == target.store:
@@ -1094,30 +1105,23 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
 
         self.resources.open_receipt_models(receipt, browser.origin.offline, back)
 
+    def leave_runtimes(self, result: Result | None) -> None:
+        self.set_focus(None)
+        self.tabs.active = result.action.destination if result else Workspace.PROFILES
+
     def open_dialog(self, item: Action) -> None:
         table = self.table
-        origin = Origin(
-            table.scope,
-            table.target,
-            table.scroll_y,
-            self.first_use if item.id == "shell.packaged" else self.focused,
-        )
+        origin = Origin(table.scope, table.target, table.scroll_y, self.focused)
         if item.destination == "receipt_models" and (browser := self.browsing_jobs):
             self.inspect_job_receipt_models(browser, origin)
             return
         self.reads.stop()
-        if item.id in BUILD_ENTRIES:
-            snapshot, commands, runtimes = table.snapshot, self.commands, self.runtimes
-            if snapshot and commands and runtimes:
-                if item.requires_row and not table.selected:
-                    return
-                family = table.selected.key if item.requires_row and table.selected else None
-                build = RuntimeBuild(self.reads, commands, runtimes, snapshot, family)
-                self.push_screen(build, lambda result: self.restore(origin, result))
+        if item.id == "shell.packaged":
+            self.tabs.active = Workspace.RUNTIMES
             return
         dialog: Dialog | None
         if item.destination == "diagnostics":
-            dialog = Diagnostics(self.reads, self.observations, table)
+            dialog = Diagnostics(self.reads, self.observations, table.snapshot, table.selected)
         elif (
             item.id == "shell.details"
             and self.resources
