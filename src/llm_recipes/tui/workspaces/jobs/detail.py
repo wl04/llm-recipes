@@ -28,7 +28,6 @@ from llm_recipes.tui.reviews.presentation import preparation_target
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, checked, eligible
 from llm_recipes.tui.workspaces.jobs.launch import StartProgress, observe_start, open_instance
 from llm_recipes.tui.workspaces.jobs.presentation import (
-    STATUS,
     job_status,
     job_text,
     receipt_text,
@@ -251,7 +250,7 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
                     and job.state in (JobState.RUNNING, JobState.CANCELLING)
                     and self.tone == "active"
                 )
-                or (prepare is not None and self.message == STATUS[job.state])
+                or (prepare is not None and self.message == job_status(job))
                 or (
                     self.start_progress is not None
                     and not self.access
@@ -301,7 +300,7 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
         target = f"Job {self.target.key}"
         if job:
             target = f"{target} · {job.review.target}"
-        state = STATUS[job.state] if job else self.message
+        state = job_status(job) if job else self.message
         return ControlsOrigin(target, state, "Job commands")
 
     def inspect_job(self) -> Job | Receipt:

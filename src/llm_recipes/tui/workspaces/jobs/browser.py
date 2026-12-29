@@ -20,7 +20,7 @@ from llm_recipes.application.models.importing import IMPORT
 from llm_recipes.domain.contracts import Problem
 from llm_recipes.tui.components.inventory import InventoryTable, Target, plain
 from llm_recipes.tui.observations.reads import explain
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, receipt_text, timestamp
+from llm_recipes.tui.workspaces.jobs.presentation import job_status, receipt_text, timestamp
 
 type Mode = Literal["attention", "history", "lookup"]
 
@@ -153,7 +153,7 @@ class JobBrowser:
                 job.id,
                 str(job.revision),
                 job.review.operation,
-                STATUS[job.state],
+                job_status(job),
                 job.review.target,
             )
             for job in self.jobs.values()
@@ -292,7 +292,7 @@ class JobBrowser:
             ended = f" / {timestamp(job.ended_at)}" if job.ended_at is not None else ""
             return (
                 Text(plain(f"{job.review.target}\nAttempt {job.attempt}{ended} / {job.id}")),
-                f"{STATUS[job.state]} / Open job for next action",
+                f"{job_status(job)} / Open job for next action",
                 "normal",
             )
         if self.table.missing and self.mode != "lookup":

@@ -10,7 +10,7 @@ from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, fram
 from llm_recipes.tui.components.inventory import plain
 from llm_recipes.tui.reviews.presentation import build_daemon, preparation_step, size
 from llm_recipes.tui.workspaces.jobs.launch import StartProgress
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock
+from llm_recipes.tui.workspaces.jobs.presentation import elapsed_clock, job_status
 
 _STAGES = {
     "register-packaged-bundle": ("Register package", "Registering the package"),
@@ -89,14 +89,13 @@ class BuildProgress(Vertical):
         build = job.review.operation == "runtimes.build"
         success = job.state == JobState.SUCCEEDED
         self.set_class(success, "-success")
-        label, _, guidance = STATUS[job.state].partition(" / ")
+        state = job_status(job)
+        label, _, guidance = state.partition(" / ")
         self.heading.show_target(title, label, detail=detail)
         self.session.update(
             "This session" if local else "Build steps" if build else "Preparation steps"
         )
-        stage = (
-            "Build in progress" if build and job.state == JobState.RUNNING else STATUS[job.state]
-        )
+        stage = "Build in progress" if build and job.state == JobState.RUNNING else state
         note = ""
         steps = Table.grid(expand=True)
         steps.add_column(ratio=1)

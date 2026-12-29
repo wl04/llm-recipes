@@ -32,7 +32,7 @@ from llm_recipes.tui.reviews.presentation import DecisionPanels, size
 from llm_recipes.tui.reviews.submission import Submission
 from llm_recipes.tui.reviews.view import ReviewScreen, StartPreview
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock, job_status, job_text
+from llm_recipes.tui.workspaces.jobs.presentation import elapsed_clock, job_status, job_text
 from llm_recipes.tui.workspaces.runtimes.bundle import RegisterBundle
 from llm_recipes.tui.workspaces.runtimes.panels import release_row, requirements
 from llm_recipes.tui.workspaces.runtimes.picker import installation_details
@@ -424,7 +424,7 @@ class RuntimeBuild(ReviewScreen):
         self.field.disabled = locked
         title = "Details" if details else "Build requirements"
         if self.progress and not details:
-            title = STATUS[self.progress.state].partition(" / ")[0]
+            title = job_status(self.progress).partition(" / ")[0]
         self.selected_label.update(Text(f"{title}   {self.subject}"))
         count = len(self.matches)
         self.build_heading.show_target("Runtimes", f"{count} release" + ("s" if count != 1 else ""))
@@ -631,7 +631,7 @@ class RuntimeBuild(ReviewScreen):
         status = {
             JobState.SUCCEEDED: "Built",
             JobState.RUNNING: "Building",
-        }.get(result.state, STATUS[result.state])
+        }.get(result.state, job_status(result).partition(" / ")[0])
         self.update_row(status)
         if self.progress_details:
             self.present(
