@@ -27,14 +27,15 @@ class RuntimeHost:
 
     def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
         assert not foreground
-        assert argv[:5] == (
-            "/usr/bin/docker",
-            "--config",
-            "/proc/self",
-            "--host",
-            "unix:///var/run/docker.sock",
-        )
         args = argv[5:]
+        assert argv[:2] == ("/usr/bin/docker", "--config")
+        assert argv[3:5] == ("--host", "unix:///var/run/docker.sock")
+        if args[0] == "build":
+            config = Path(argv[2])
+            assert config.parent in (Path("/tmp"), Path("/run"))
+            assert config.name.startswith("llm-recipes-build-")
+        else:
+            assert argv[2] == "/proc/self"
         if args[0] == "info":
             return Result(0, "daemon-a 28.1.0")
         if args[:2] == ("image", "inspect"):

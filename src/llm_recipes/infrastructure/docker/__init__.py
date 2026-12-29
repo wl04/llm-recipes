@@ -12,6 +12,7 @@ from llm_recipes.application.runtimes.bundles import check_reference, check_sha2
 from llm_recipes.application.runtimes.docker_build import build_flags
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.docker import usage
+from llm_recipes.infrastructure.docker.buildx import build_config, build_error
 from llm_recipes.infrastructure.docker.policy import LABEL, Launch, Mount, Route
 from llm_recipes.infrastructure.docker.policy import Engine as Engine
 from llm_recipes.infrastructure.docker.receipt import Container, Creation, parse
@@ -91,7 +92,7 @@ class Docker:
             return (_SUDO, "-n", "--")
         return (_SUDO, "-n", "-N", "--")
 
-    def _command(self, route: Route, *args: str) -> Result:
+    def _command(self, route: Route, *args: str, config: str = "/proc/self") -> Result:
         if self.context != "default" or self.endpoint not in (_SOCKET, "unix:///run/docker.sock"):
             raise Problem(Reason.UNSUPPORTED, "Only the local system Docker socket is supported")
         if route not in ("direct", "cached"):
@@ -100,9 +101,7 @@ class Docker:
         # Avoid reading the user's or root's config, credentials, proxies and contexts.
         long = args[:1] == ("build",) or args[:2] in (("image", "pull"), ("container", "wait"))
         run = self.long_run if long and self.long_run else self.run
-        return run(
-            (*prefix, "/usr/bin/docker", "--config", "/proc/self", "--host", self.endpoint, *args)
-        )
+        return run((*prefix, "/usr/bin/docker", "--config", config, "--host", self.endpoint, *args))
 
     def _probe(self, route: Route) -> Engine:
         info = _read(self._command(route, "info", "--format", "{{.ID}} {{.ServerVersion}}"))
@@ -295,23 +294,33 @@ class Docker:
             or root.resolve() != root
         ):
             raise Problem(Reason.INVALID, "Invalid build scope")
-        self._require(engine)
-        try:
-            image = self._query(
-                engine,
-                "build",
-                *build_flags(network=network),
-                "--label",
-                f"{LABEL}={operation}",
-                "--label",
-                f"llm-recipes.bundle={bundle}",
-                str(root),
-            )
-            if self.built(engine, bundle, operation) != image:
-                raise Problem(Reason.CHANGED, "Build result changed")
-        except Problem as exc:
-            raise Problem(Reason.UNCERTAIN, "Inspect the labeled build result") from exc
-        return image
+        with build_config(engine.route, root) as config:
+            self._require(engine)
+            failure = ""
+            try:
+                result = self._command(
+                    engine.route,
+                    "build",
+                    *build_flags(network=network),
+                    "--label",
+                    f"{LABEL}={operation}",
+                    "--label",
+                    f"llm-recipes.bundle={bundle}",
+                    str(root),
+                    config=config,
+                )
+                if result.code:
+                    failure = build_error(result)
+                self._require(engine)
+                if not failure:
+                    image = result.out.strip()
+                    if self.built(engine, bundle, operation) != image:
+                        raise Problem(Reason.CHANGED, "Build result changed")
+                    return image
+            except Problem as exc:
+                detail = f"{failure}. {exc.detail}" if failure else exc.detail
+                raise Problem(Reason.UNCERTAIN, f"{detail}. Reconcile in Jobs.") from exc
+            raise Problem(Reason.UNCERTAIN, f"{failure}. Reconcile in Jobs.")
 
     def inspect(self, engine: Engine, identity: str, launch: Launch | None = None) -> Container:
         if not re.fullmatch("[0-9a-f]{64}", identity):
