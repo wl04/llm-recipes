@@ -954,6 +954,19 @@ def test_packaged_build_keeps_the_original_job_when_a_docker_step_is_uncertain(
             if build_error:
                 assert "Buildx cannot write its state" in " ".join(rendered(app).split())
                 assert "token=xyz" not in rendered(app)
+                await pilot.press("e")
+                await wait_until(pilot, lambda: app.screen.id == "reconcile", "reconcile decision")
+                assert await pilot.click("#reconcile-confirm")
+                await wait_until(
+                    pilot,
+                    lambda: "Last check: No matching image" in " ".join(rendered(app).split()),
+                    "missing image explanation",
+                )
+                text = " ".join(rendered(app).split())
+                assert "Buildx cannot write its state" in text
+                assert "Do not rebuild" in text
+                assert "Reconcile in Jobs" not in text
+                assert "reconcile before retry" not in text
             await pilot.press("f")
             assert app.screen.id == "job"
             assert "Review failed…" not in rendered(app)

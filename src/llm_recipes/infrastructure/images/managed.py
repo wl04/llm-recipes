@@ -292,4 +292,6 @@ class ManagedImages:
         try:
             return self._build(work, intent, recover=True)
         except Problem as exc:
+            if work.step.kind == "build-image":
+                raise Problem(Reason.UNCERTAIN, exc.detail) from exc
             raise Problem(Reason.UNCERTAIN, "Verify original image operation") from exc

@@ -32,7 +32,7 @@ from llm_recipes.tui.reviews.presentation import DecisionPanels, size
 from llm_recipes.tui.reviews.submission import Submission
 from llm_recipes.tui.reviews.view import ReviewScreen, StartPreview
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
-from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock, job_text
+from llm_recipes.tui.workspaces.jobs.presentation import STATUS, elapsed_clock, job_status, job_text
 from llm_recipes.tui.workspaces.runtimes.bundle import RegisterBundle
 from llm_recipes.tui.workspaces.runtimes.panels import release_row, requirements
 from llm_recipes.tui.workspaces.runtimes.picker import installation_details
@@ -642,7 +642,7 @@ class RuntimeBuild(ReviewScreen):
             return
         actions = ["job", "expand"]
         success = result.state == JobState.SUCCEEDED
-        message, tone = STATUS[result.state], "active"
+        message, tone = job_status(result), "active"
         if success:
             actions.append("installation")
             message, tone = f"{self.subject} built locally.", "success"

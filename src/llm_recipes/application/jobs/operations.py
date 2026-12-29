@@ -38,6 +38,15 @@ class Repository(Submissions, Journal, Protocol):
     ) -> Job: ...
 
 
+def _unverified_build(previous: Progress, reason: str) -> Progress:
+    """Keep the initial diagnostic and only the latest check, not a growing history."""
+    original = previous.detail.partition("Last check: ")[0].rstrip()
+    original = original.removesuffix(" Reconcile in Jobs.")
+    if original == f"{reason}.":
+        reason = "same result"
+    return Progress("uncertain", f"{original} Last check: {reason}.".lstrip())
+
+
 @dataclass(frozen=True)
 class Controls:
     store: str
@@ -232,6 +241,9 @@ class Controls:
                 else:
                     evidence = self.recover_effect(step, intent)
             except Problem as exc:
+                if step.kind == "build-image" and exc.reason == Reason.UNCERTAIN:
+                    previous = job.progress[job.review.steps.index(step)]
+                    return _unverified_build(previous, exc.detail)
                 if job.review.operation == IMPORT and exc.reason == Reason.MISSING:
                     if job.cancel_requested:
                         return Progress("cancelled", exc.detail)

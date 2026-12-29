@@ -22,6 +22,14 @@ STATUS: dict[str, str] = {
 }
 
 
+def job_status(job: Job) -> str:
+    if job.state == JobState.UNCERTAIN and not job.cancel_requested:
+        for step, progress in zip(job.review.steps, job.progress, strict=False):
+            if step.kind == "build-image" and progress.state == "uncertain":
+                return "Image not verified / Do not rebuild"
+    return STATUS[job.state]
+
+
 def timestamp(value: float) -> str:
     try:
         return datetime.fromtimestamp(value, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -190,6 +198,8 @@ def job_text(
     for index, step in enumerate(review.steps):
         progress = job.progress[index] if index < len(job.progress) else None
         status = progress_label(progress) if progress else "No evidence"
+        if step.kind == "build-image":
+            status = status.removesuffix(" Reconcile in Jobs.")
         effect = BUILD_EFFECTS.get(step.kind) if build and not expanded else None
         lines.append(f"{index + 1}. {effect or step_label(step)} / {status}")
         if expanded and progress:

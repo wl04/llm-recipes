@@ -29,6 +29,7 @@ from llm_recipes.tui.workspaces.jobs.commands import JobCommands, checked, eligi
 from llm_recipes.tui.workspaces.jobs.launch import StartProgress, observe_start, open_instance
 from llm_recipes.tui.workspaces.jobs.presentation import (
     STATUS,
+    job_status,
     job_text,
     receipt_text,
     report_target,
@@ -371,7 +372,7 @@ class JobDetail(Inspection[Job | Receipt | StartProgress]):
             actions += self.start_progress.instance_actions
         if self.commands.performance and report_target(job):
             actions += ("results",)
-        status = STATUS[job.state]
+        status = job_status(job)
         guidance = ""
         disabled_reasons: tuple[tuple[str, str], ...] = ()
         if self.commands.running_here is not None:
