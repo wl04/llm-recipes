@@ -80,12 +80,16 @@ def _live(commands: JobCommands, store: str, profile: Profile) -> Row | None:
     match = None
     for row in instances.rows:
         facts = dict(row.details)
-        if facts.get("profile") != profile.id or facts.get("profile_revision") != profile.revision:
+        if facts.get("profile") != profile.id:
+            continue
+        revision = facts.get("profile_revision")
+        if type(revision) is not int:
+            raise Problem(Reason.CHANGED, "Cannot confirm the launched profile revision")
+        if revision != profile.revision:
             continue
         if (
             match is not None
             or not identity(row)
-            or type(facts.get("profile_revision")) is not int
             or facts.get("port") != profile.draft.port
             or facts.get("served_id") != profile.draft.served_id
             or row.summary != f"http://127.0.0.1:{profile.draft.port}/v1"

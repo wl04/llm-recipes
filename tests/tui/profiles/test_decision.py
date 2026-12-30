@@ -240,7 +240,9 @@ def test_inspect_profile_keeps_unconfirmed_success_when_instance_disappears(
     assert result == Decision(job=success, progress=result.progress)
 
 
-@pytest.mark.parametrize("fault", ["stale", "unavailable", "replaced", "advertisement"])
+@pytest.mark.parametrize(
+    "fault", ["stale", "unavailable", "replaced", "advertisement", "missing_revision"]
+)
 def test_inspect_profile_rejects_inconclusive_live_evidence_after_history_clears(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
@@ -256,6 +258,9 @@ def test_inspect_profile_rejects_inconclusive_live_evidence_after_history_clears
             instances = replace(instances, rows=(), problem=Reason.UNAVAILABLE)
         case "replaced":
             instances = replace(instances, rows=(replace(row, key="other"),))
+        case "missing_revision":
+            details = tuple(pair for pair in row.details if pair[0] != "profile_revision")
+            instances = replace(instances, rows=(replace(row, details=details),))
         case "advertisement":
             instances = replace(instances, rows=(replace(row, actions=()),))
     monkeypatch.setattr(Launcher, "observe", lambda *_: instances)
