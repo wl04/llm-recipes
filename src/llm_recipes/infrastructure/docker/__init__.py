@@ -9,9 +9,10 @@ from typing import Literal
 
 from llm_recipes.application.diagnostics import Check
 from llm_recipes.application.runtimes.bundles import check_reference, check_sha256
+from llm_recipes.application.runtimes.capacity import Capacity
 from llm_recipes.application.runtimes.docker_build import build_flags
 from llm_recipes.domain.contracts import Problem, Reason
-from llm_recipes.infrastructure.docker import usage
+from llm_recipes.infrastructure.docker import capacity, usage
 from llm_recipes.infrastructure.docker.buildx import build_config, build_error
 from llm_recipes.infrastructure.docker.policy import LABEL, Launch, Mount, Route
 from llm_recipes.infrastructure.docker.policy import Engine as Engine
@@ -159,6 +160,17 @@ class Docker:
         result = self._command(engine.route, *args)
         self._require(engine)
         return _read(result, resource)
+
+    def capacity(self, engine: Engine) -> Capacity:
+        """Measure the reviewed engine's image stores without renegotiating access."""
+        try:
+            self._require(engine)
+            info = _read(self._command(engine.route, "info", "--format", capacity.INFO))
+            result = capacity.observe(engine, info)
+            self._require(engine)
+        except Problem, OSError, ValueError, RecursionError:
+            return Capacity()
+        return result
 
     def inventory(self, engine: Engine) -> tuple[str, ...]:
         rows = self._query(engine, "container", "ls", "--all", "--no-trunc", "--quiet").splitlines()
