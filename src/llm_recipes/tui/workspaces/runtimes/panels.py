@@ -39,20 +39,22 @@ def requirements(
 ) -> Text:
     """Show the reviewed costs and access below the exact release heading."""
     warnings = [f"Warning: {w}" for w in review.warnings if w not in PROVISIONING_WARNINGS]
+    # The smallest split pane has 51 content cells, including the 12-cell label.
+    transfer = panels.transfer
+    if cell_len(transfer) > 39:
+        transfer = transfer.replace(" · ", "\n            ", 1)
     disk = panels.disk
     if panels.free:
-        disk = f"{disk} peak allowance · {panels.free}"
-        if cell_len(disk) > 60:
-            disk = f"{panels.disk} peak allowance\n            {panels.free}"
+        disk = f"{disk} peak allowance\n            {panels.free}"
     return Text.assemble(
         "".join(f"{plain(note)}\n" for note in (*notices, *warnings)),
         ("Download    ", muted),
-        panels.transfer,
+        transfer,
         ("\nDisk space  ", muted),
         disk,
         ("\nDocker      ", muted),
         ("Ready", f"bold {success}") if panels.allowed else panels.docker,
         " · Rechecked at build time" if panels.allowed and review.steps else "",
-        "\n" if "\n" in disk else "\n\n",
+        "\n" if panels.free else "\n\n",
         _effects(review),
     )

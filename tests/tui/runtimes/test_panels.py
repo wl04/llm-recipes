@@ -45,12 +45,14 @@ def test_requirements_fit_without_technical_metadata_for_packaged_build() -> Non
 
     lines = text.plain.splitlines()
     assert len(lines) <= 6
-    assert all(cell_len(line) <= 72 for line in lines)
+    assert all(cell_len(line) <= 51 for line in lines[:-1])
+    assert cell_len(lines[-1]) <= 72
     assert [" ".join(line.split()) for line in lines] == [
-        "Download Base size unavailable · no verified metadata",
-        "Disk space ~160 GiB peak allowance · cannot verify free space",
+        "Download Base size unavailable",
+        "no verified metadata",
+        "Disk space ~160 GiB peak allowance",
+        "cannot verify free space",
         "Docker Ready · Rechecked at build time",
-        "",
         "Register the package, download the base and build the image locally.",
     ]
 
@@ -71,7 +73,7 @@ def test_requirements_describe_only_planned_effects_for_available_inputs(
 
     text = requirements(review, build_panels(BuildPreview(review)), [], "grey50", "green")
 
-    assert text.plain.split("\n\n")[1] == effect
+    assert text.plain.splitlines()[-1] == effect
 
 
 def test_requirements_keep_unknowns_notices_and_warnings_when_access_is_unconfirmed() -> None:

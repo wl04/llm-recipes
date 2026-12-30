@@ -7,7 +7,7 @@ from tests.tui.reviews.visual import checked_roles
 
 
 def runtime_workspace(key: str, expected: Contract, *, mono: bool) -> None:
-    """Keep release selection above requirements and progress, except in read-only Details."""
+    """Keep selection and its context together, except in full-width read-only Details."""
     columns, rows = expected["size"]
     roles = expected["roles"]
     gutter = {80: 2, 120: 4, 160: 8}[columns]
@@ -30,15 +30,28 @@ def runtime_workspace(key: str, expected: Contract, *, mono: bool) -> None:
         hint = "Read only. Back returns to Runtimes."
         commands = "Esc Back s Hide details Ctrl+O More ? Help"
     else:
-        height = 9 if key == "B07" else 7
-        top = rows - 3 - height
-        expected["panels"] = [(gutter, 4, width, top - 7), (gutter, top, width, height)]
-        row = 9 if key == "B01" else 7
+        if columns >= 120:
+            left = (width - 3) // 2
+            right = gutter + left + 3
+            expected["panels"] = [
+                (gutter, 4, left, rows - 7),
+                (right, 4, width - left - 3, rows - 7),
+            ]
+            caption_x, caption_y = right + 2, 5
+        else:
+            left = width
+            height = 9 if key == "B07" else 7
+            top = rows - 3 - height
+            expected["panels"] = [(gutter, 4, width, top - 7), (gutter, top, width, height)]
+            caption_x, caption_y = gutter, top - 2
+        row = 7
+        if key == "B01":
+            row += 2 if columns >= 120 else 1
         status = {"B07": "Building", "B08": "Built"}.get(key, "Available")
-        roles["focus"] = [(gutter + 2, row, width - 4, f"Radiance v2.10.1 {status}")]
+        roles["focus"] = [(gutter + 2, row, left - 4, f"Radiance v2.10.1 {status}")]
         heading = {"B07": "Running", "B08": "Succeeded"}.get(key, "Build requirements")
         subject = f"{heading}   Radiance  v2.10.1"
-        roles["caption"] = [(gutter, top - 2, len(subject), subject)]
+        roles["caption"] = [(caption_x, caption_y, len(subject), subject)]
         if key in ("B01", "B02"):
             action = gutter + 12 if key == "B01" else gutter
             roles["primary"] = [(action, footer, 21, "Enter Build v2.10.1")]

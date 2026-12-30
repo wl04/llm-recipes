@@ -70,13 +70,22 @@ class RuntimeBuild(ReviewScreen):
         width: 100%; height: auto; max-height: 55%; background: $panel; padding: 1 2;
     }
     RuntimeBuild #build-content.-details { height: 1fr; max-height: 100%; }
-    RuntimeBuild #build-filter { height: 1; margin-bottom: 1; }
+    RuntimeBuild #build-filter { height: 1; }
+    RuntimeBuild .-split #build-filter { margin-bottom: 1; }
     RuntimeBuild #build-releases { padding: 0; border: none; height: 1fr; background: $panel; }
     RuntimeBuild #build-releases:focus { border: none; }
     RuntimeBuild #build-releases > .option-list--option { padding: 0; }
     RuntimeBuild #build-releases > .option-list--option-highlighted { text-style: bold; }
     RuntimeBuild #build-subject { height: auto; margin: 1 0; text-style: bold; color: $secondary; }
     RuntimeBuild #review-summary, RuntimeBuild #review-details { height: auto; margin: 0; }
+    RuntimeBuild .build-column.-split {
+        layout: grid; grid-size: 2 3; grid-columns: 1fr 1fr; grid-rows: 2 auto 1fr;
+        grid-gutter: 0 3;
+    }
+    RuntimeBuild .-split ScreenHeading { column-span: 2; }
+    RuntimeBuild .-split #release-list { row-span: 2; height: 100%; }
+    RuntimeBuild .-split #build-subject { background: $panel; margin: 0; padding: 1 2 0 2; }
+    RuntimeBuild .-split #build-content { height: 100%; max-height: 100%; }
     """
 
     def __init__(
@@ -109,6 +118,7 @@ class RuntimeBuild(ReviewScreen):
         self.tabs = Tabs(
             *(Tab(scope.title(), id=scope.value) for scope in Workspace), active="runtimes"
         )
+        self.column = Vertical(classes="build-column")
         self.field = Input(
             self.filter_text, placeholder="Filter releases", id="build-filter", compact=True
         )
@@ -135,7 +145,7 @@ class RuntimeBuild(ReviewScreen):
     def compose(self) -> ComposeResult:
         with Vertical(classes="build-form"):
             yield self.tabs
-            with Vertical(classes="build-column"):
+            with self.column:
                 yield self.build_heading
                 yield self.list_panel
                 yield self.selected_label
@@ -145,8 +155,12 @@ class RuntimeBuild(ReviewScreen):
     def on_resize(self) -> None:
         margin = frame_margin(self.size.width)
         self.tabs.styles.padding = (0, margin)
-        self.query_one(".build-column").styles.padding = (1, margin)
+        self.column.styles.padding = (1, margin)
+        self.reflow_panes()
         self.schedule_measurement()
+
+    def reflow_panes(self) -> None:
+        self.column.set_class(self.size.width >= 120 and self.list_panel.display, "-split")
 
     def on_click(self, event: Click) -> None:
         if isinstance(event.widget, Tab) and event.widget.id == "runtimes":
@@ -417,6 +431,7 @@ class RuntimeBuild(ReviewScreen):
         details = self.details_return is not None or self.progress_details
         self.viewport.set_class(details, "-details")
         self.list_panel.display = not details
+        self.reflow_panes()
         locked = self.receipt is None and (
             self.saved_attempt is not None or self.intent in self.commands.unanswered
         )
