@@ -100,6 +100,33 @@ def test_capacity_omits_image_store_when_configuration_changed_after_start(
     assert result.containerd is None
 
 
+def test_capacity_omits_image_store_when_config_directory_was_replaced(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replacement = host.config.parent / "replacement"
+    replacement.mkdir()
+    (replacement / host.config.name).write_text(f'root = "{host.docker}"\n')
+    directory = replacement.rename(host.config.parent / "containerd-config")
+    monkeypatch.setattr(capacity, "_CONFIG", directory / host.config.name)
+    # The directory was renamed after startup; its existing file predates startup.
+    fstat = os.fstat
+    inode = directory.stat().st_ino
+
+    def timestamp(fd: int) -> os.stat_result:
+        observed = fstat(fd)
+        if observed.st_ino == inode:
+            return os.stat_result((*observed[:9], 4_102_444_900))
+        return observed
+
+    monkeypatch.setattr(os, "fstat", timestamp)
+
+    result = Docker(host, ENGINE.endpoint).capacity(ENGINE)
+
+    assert result.layout == "unknown"
+    assert result.docker is not None
+    assert result.containerd is None
+
+
 @pytest.mark.parametrize("address", [ADDRESS, "/var/run/containerd/containerd.sock"])
 def test_capacity_counts_shared_default_storage_once_on_cached_route(
     host: Host, address: str

@@ -88,11 +88,13 @@ def _config(name: str | None, started: float) -> dict[str, object]:
     path = _CONFIG if name is None else _path(name)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
     with _directory(path.parent) as parent:
+        # Renaming a directory can replace the config without changing the file's ctime.
+        if os.fstat(parent).st_ctime >= started:
+            raise ValueError
         try:
             fd = os.open(path.name, flags, dir_fd=parent)
         except FileNotFoundError:
-            # A removed configuration does not prove the service uses defaults.
-            if name is not None or os.fstat(parent).st_ctime >= started:
+            if name is not None:
                 raise
             return {}
     with os.fdopen(fd, "rb") as stream:
