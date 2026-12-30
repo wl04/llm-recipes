@@ -8,7 +8,7 @@ from rich.text import Text
 
 from llm_recipes.application.contracts import Job, JobState, Receipt, Row, Snapshot, Workspace
 from llm_recipes.application.instances import START
-from llm_recipes.application.jobs import can_run_docker_job_here, worker_access_refused
+from llm_recipes.application.jobs import can_run_docker_job_here
 from llm_recipes.application.jobs.recovery import Attempt, Intent, RecoveryState
 from llm_recipes.application.profiles import DeviceChanged
 from llm_recipes.domain.contracts import Problem, Reason, Review
@@ -19,7 +19,7 @@ from llm_recipes.tui.navigation.dialogs import Result
 from llm_recipes.tui.navigation.registry import Action, Context
 from llm_recipes.tui.observations.reads import explain
 from llm_recipes.tui.reviews.presentation import details, difference
-from llm_recipes.tui.reviews.submission import REFUSALS, Submission, acknowledge
+from llm_recipes.tui.reviews.submission import REFUSALS, StaleSubmission, Submission, acknowledge
 from llm_recipes.tui.workspaces.instances.identity import Launch, identity
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail, job_decision
@@ -39,6 +39,14 @@ class InspectionResult:
     absent: Attempt | None = None
 
 
+def _cleared(receipt: Receipt) -> Problem:
+    return Problem(
+        Reason.BLOCKED,
+        f"History cleared. Job {receipt.job_id} / {receipt.disposition}.",
+        remedy="Check Jobs.",
+    )
+
+
 def _inspect(
     commands: JobCommands, resources: Resources, snapshot: Snapshot, row: Row
 ) -> InspectionResult:
@@ -55,9 +63,7 @@ def _inspect(
             elif not result.receipt:
                 return InspectionResult(Decision(), saved=saved)
             elif result.receipt.history_cleared:
-                raise Problem(
-                    Reason.BLOCKED, f"Job {result.receipt.job_id}: history cleared. Check Jobs."
-                )
+                raise _cleared(result.receipt)
     decision = inspect_profile(commands, resources.runtimes, snapshot, row)
     return InspectionResult(decision, absent=absent)
 
@@ -83,7 +89,6 @@ class ProfileFlow:
         self.busy = False
         self.notice = ""
         self.changed = ""
-        self.authorized: dict[Target, Receipt] = {}
 
     def current(self) -> bool:
         return (
@@ -147,13 +152,6 @@ class ProfileFlow:
             self.decision, self.saved = result.decision, result.saved
             if review := _review(self.decision):
                 self.offer(review, result.absent, previous, snapshot.offline)
-            if job := self.decision.job:
-                receipt = self.authorized.get(target)
-                if receipt and receipt.job_id == job.id and receipt.digest == job.review.digest:
-                    if job.state != JobState.QUEUED:
-                        self.authorized.pop(target, None)
-                    elif worker_access_refused(job) or self.commands.requires_session(job.review):
-                        self.launch_session(job, target)
             self.app.present()
             self.reads.schedule(self.polling)
 
@@ -163,6 +161,8 @@ class ProfileFlow:
         self, review: Review, absent: Attempt | None, previous: Submission | None, offline: bool
     ) -> None:
         try:
+            if cleared := self.commands.cleared.get((review.store, review.digest)):
+                raise _cleared(cleared)
             review.require(review.store, review.digest)
             if offline and any("network" in step.access for step in review.steps):
                 raise Problem(Reason.BLOCKED, "Offline: network access required")
@@ -402,7 +402,9 @@ class ProfileFlow:
             self.attempt = self.painted = None
             self.reads.stop()
             self.app.present()
-            self.app.run_worker(self.submit(intent, attempt, target), group="admissions")
+            self.app.run_worker(
+                self.submit(intent, attempt, target, snapshot.offline), group="admissions"
+            )
 
     def connect(self, target: Target, offline: bool) -> None:
         if not self.commands.launches:
@@ -482,22 +484,50 @@ class ProfileFlow:
         def apply(result: Receipt | Problem | None) -> None:
             if self.commands.unanswered.get(intent) is not attempt:
                 return
-            if result is None:
+            if isinstance(result, StaleSubmission):
+                del self.commands.unanswered[intent]
+                self.refresh(target)
+            elif result is None:
                 del self.commands.unanswered[intent]
                 self.refresh(target, "Request not admitted. Review before submitting again.")
             else:
-                self.finish(intent, attempt, target, result)
+                notice = ""
+                if isinstance(result, Receipt):
+                    notice = (
+                        f"Job {result.job_id} / {result.disposition}. Resume in Jobs if queued."
+                    )
+                self.finish(intent, attempt, target, result, notice=notice)
 
         self.reads.start(lambda: self.commands.check_submission(attempt), apply)
 
-    async def submit(self, intent: Intent, attempt: Submission, target: Target) -> None:
+    async def submit(
+        self, intent: Intent, attempt: Submission, target: Target, offline: bool
+    ) -> None:
+        session = self.commands.requires_session(attempt.review)
+        job = None
+        notice = ""
         result: Receipt | Review | Problem
         try:
-            if self.commands.requires_session(attempt.review) and self.commands.session_job:
+            if session and self.commands.session_job:
                 raise Problem(Reason.BLOCKED, "Another job is using this terminal")
             result = await asyncio.to_thread(
                 self.commands.submit, intent, attempt, session_build=True
             )
+            if (
+                session
+                and isinstance(result, Receipt)
+                and not result.history_cleared
+                and attempt.matches(result)
+            ):
+                try:
+                    observed = await asyncio.to_thread(self.commands.receipt_job, result)
+                except Problem as error:
+                    notice = f"Job {result.job_id} admitted. {explain(error)}"
+                else:
+                    if isinstance(observed, Job):
+                        job = observed
+                    else:
+                        result = observed
         except Problem as error:
             result = error
         except OSError:
@@ -519,10 +549,18 @@ class ProfileFlow:
             del self.commands.unanswered[intent]
             self.refresh(target, explain(result))
         else:
-            self.finish(intent, attempt, target, result)
+            self.finish(intent, attempt, target, result, notice=notice)
+            if job:
+                self.launch_session(job, target, offline)
 
     def finish(
-        self, intent: Intent, attempt: Submission, target: Target, result: Receipt | Problem
+        self,
+        intent: Intent,
+        attempt: Submission,
+        target: Target,
+        result: Receipt | Problem,
+        *,
+        notice: str,
     ) -> None:
         if isinstance(result, Problem) or not attempt.matches(result):
             if self.current() and self.target == target:
@@ -532,22 +570,22 @@ class ProfileFlow:
                 self.app.present()
             return
         del self.commands.unanswered[intent]
-        if not result.history_cleared:
-            self.authorized[target] = result
+        if result.history_cleared:
+            self.commands.cleared[result.store, result.digest] = result
+            notice = _cleared(result).detail
+        else:
             acknowledge(self.app, self.commands.recovery, attempt.durable)
-        self.refresh(target, "History cleared" if result.history_cleared else "")
+        self.refresh(target, notice)
 
-    def launch_session(self, job: Job, target: Target) -> None:
+    def launch_session(self, job: Job, target: Target, offline: bool) -> None:
         commands = self.commands
         if (
             not commands.run_here
             or commands.session_job
             or (target.store, job.id) in commands.pending
-            or not self.snapshot
-            or not can_run_docker_job_here(job, self.snapshot.offline)
+            or not can_run_docker_job_here(job, offline)
         ):
             return
-        self.authorized.pop(target, None)
         commands.session_job = job
         commands.session_failure = None
         run_here = commands.run_here
