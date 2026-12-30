@@ -4,11 +4,11 @@ from pathlib import Path
 from threading import Event
 
 import pytest
+from textual.widgets import Static
 
 from llm_recipes import bootstrap
 from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import JobState, Request
-from llm_recipes.tui.reviews.view import ReviewScreen
 from tests.instances.external import DEVICE, External, Hardware, Process
 from tests.instances.test_cli import call
 from tests.instances.test_prepare import selected
@@ -61,25 +61,25 @@ def test_projector_selects_pin_and_reviews_same_combined_plan_as_cli(
             await wait_for_profile(pilot, app, saved.id, saved.revision)
             assert not models.catalog.list(Kind.ARTIFACT)[-1].ownership
             review = call(tmp_path, "prepare", profile.id)
-            await pilot.press("p")
-            await settle(pilot)
-            screen = app.screen
-            assert isinstance(screen, ReviewScreen)
-            assert screen.submission
-            assert screen.submission.review.digest == review["digest"]
-            assert not screen.submission.review.blockers
-            assert pin.url in str(screen.evidence.content)
-            assert pin.sha256 in str(screen.evidence.content)
-            evidence = str(screen.evidence.content)
-            assert f"/blobs/{pin.sha256} → /model/vision.gguf (read-only)" in evidence
-            assert "/conversions/{intent} → /output (read-write)" in evidence
-            assert "→ /runtime (read-only)" in evidence
-            decision = " ".join(rendered(app).split())
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
+            assert app.profile_flow
+            assert app.profile_flow.attempt
+            assert app.profile_flow.attempt.review.digest == review["digest"]
+            assert not app.profile_flow.attempt.review.blockers
+            decision = " ".join(check_bar(app).split())
             assert "Download asset" in decision
             assert "Build image" in decision
             assert "Convert projector" in decision
-            assert screen.query_one("#review-prepare").display
-            check_bar(app)
+            assert "Enter Prepare" in decision
+
+            await pilot.press("i")
+            await settle(pilot)
+            evidence = str(app.screen.query_one("#profile-facts", Static).content)
+            assert pin.url in evidence
+            assert pin.sha256 in evidence
+            assert f"/blobs/{pin.sha256} → /model/vision.gguf (read-only)" in evidence
+            assert "/conversions/{intent} → /output (read-write)" in evidence
+            assert "→ /runtime (read-only)" in evidence
 
     asyncio.run(exercise())
     assert not run.effects
@@ -133,47 +133,42 @@ def test_prepare_reviews_only_missing_projector_conversion_when_other_inputs_are
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await wait_for_profile(pilot, app, saved.id, saved.revision)
-            capture_frame(app, captures, mode, "P05", saved.draft.name, "Review preparation")
-            assert app.query_one("#shell-details").has_class("-recommended")
-            assert not app.query_one("#shell-start").has_class("-recommended")
-            await pilot.press("p")
-            await wait_until(
-                pilot, lambda: "Approve preparation" in rendered(app), "Prepare review"
-            )
-
-            decision = " ".join(rendered(app).split())
-            assert isinstance(app.screen, ReviewScreen)
-            assert app.screen.submission
-            assert app.screen.submission.review == review
-            assert app.focused is app.screen.query_one("#review-back")
-            assert "Convert projector" in decision
-            assert "Q8_0 CPU projector" in decision
-            assert "GPU at start: ~" in decision
-            assert "Reuse verified runtime image, conversion, model" in decision
-            assert "network not planned" in decision
-            assert "Download base" not in decision
-            assert "Build image" not in decision
-            assert "No service will start" in decision
-            capture_frame(
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
+            origin = app.screen
+            assert app.profile_flow
+            assert app.profile_flow.attempt
+            assert app.profile_flow.attempt.review == review
+            assert app.table.has_focus
+            assert not app.screen.query_one("#shell-start").display
+            decision = capture_frame(
                 app,
                 captures,
                 mode,
                 "P06",
-                "Back",
                 saved.draft.name,
                 saved.draft.device,
-                saved.id,
                 f"r{saved.revision}",
-                "projector source",
-                "Approve preparation",
+                "Convert projector",
+                "Q8_0 CPU projector",
+                "GiB (fits) at start",
+                "Reuse verified runtime image, conversion, model, projector source",
+                "network not planned",
+                "No service will start",
+                "Enter Prepare",
             )
-            await pilot.press("s")
+            assert "Download base" not in decision
+            assert "Build image" not in decision
+            await pilot.press("i")
+            await settle(pilot)
+            evidence = str(app.screen.query_one("#profile-facts", Static).content)
+            assert saved.id in evidence
+            assert review.digest in evidence
             app.save_screenshot("P06-details.svg", path=str(captures))
             await pilot.press("escape")
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "return from Details")
             assert tuple(run.effects) == effects
-            assert await pilot.click("#review-prepare")
-            await wait_until(pilot, lambda: "View job" in rendered(app), "Prepare receipt")
-            origin = app.screen
+            assert await pilot.click("#shell-prepare")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "Prepare receipt")
             (job,) = [j for j in backend.jobs.recent() if j.review == review]
             assert job.state == JobState.QUEUED
 
@@ -183,46 +178,46 @@ def test_prepare_reviews_only_missing_projector_conversion_when_other_inputs_are
             try:
                 await wait_until(
                     pilot,
-                    lambda: converting.is_set() and "Running: Convert projector" in rendered(app),
+                    lambda: converting.is_set() and "Running" in rendered(app),
                     "running projector conversion",
                 )
                 running = " ".join(rendered(app).split())
-                back = origin.query_one("#review-back")
-                assert app.focused is back
-                assert f"Prepare {saved.id} / r{saved.revision}" in running
-                assert job.id in running
-                assert "0 of 1 steps complete" in running
+                assert app.screen is origin
+                assert app.table.has_focus
+                assert f"Revision {saved.revision}" in running
                 assert "View job" in running
-                assert "Details" in running
                 assert "%" not in running
-                capture_frame(app, captures, mode, "P06A", "Back", job.id, "Convert projector")
+                capture_frame(
+                    app, captures, mode, "P06A", saved.draft.name, "Running", "Convert projector"
+                )
+                await pilot.press("j")
+                await wait_until(pilot, lambda: job.id in rendered(app), "projector Job")
+                assert app.screen.id == "job"
+                assert "0 of 1 steps complete" in " ".join(rendered(app).split())
+                await pilot.press("escape")
+                await wait_until(pilot, lambda: app.screen is origin, "projector progress")
             finally:
                 release_conversion.set()
                 finished = await worker
 
             assert finished.state == JobState.SUCCEEDED, finished.progress
-            await wait_until(
-                pilot, lambda: "Preparation complete" in rendered(app), "Prepare outcome"
-            )
-            done = " ".join(rendered(app).split())
-            assert app.screen is origin
-            assert app.focused is back
-            assert job.id in done
-            assert "1 of 1 steps complete" in done
-            assert "No persistent service was started" in done
-            assert "View job" in done
-            capture_frame(app, captures, mode, "P07", "Back", "Preparation complete", job.id)
-
-            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Enter Start" in rendered(app), "prepared profile")
             await wait_for_profile(pilot, app, saved.id, saved.revision)
-            await wait_until(
-                pilot,
-                lambda: "Prepared. Review the saved profile." in rendered(app),
-                "prepared profile",
+            assert app.screen is origin
+            assert app.table.has_focus
+            assert app.profile_flow.attempt
+            assert app.profile_flow.attempt.review.operation == "instances.start"
+            capture_frame(
+                app,
+                captures,
+                mode,
+                "P07",
+                saved.draft.name,
+                "Prepared",
+                "Enter Start",
+                "127.0.0.1:5190",
             )
-            assert "Review start" in rendered(app)
-            assert app.query_one("#shell-details").has_class("-recommended")
-            app.save_screenshot("P07-profile.svg", path=str(captures))
+            assert not any(j.review.operation == "instances.start" for j in backend.jobs.recent())
 
     asyncio.run(exercise())
     assert run.effects[len(effects) :] == ["create", "start"]
@@ -250,26 +245,33 @@ def test_prepare_allows_projected_overrun_when_both_conversions_are_missing(
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_for_profile(pilot, app, profile.id, profile.revision)
-            await pilot.press("p")
+            await wait_until(pilot, lambda: "Enlarge the terminal" in rendered(app), "clipped plan")
+            assert "estimated demand" in rendered(app)
+            assert not app.query_one("#shell-prepare").display
+            await pilot.press("p", "enter")
             await settle(pilot)
+            assert not any(j.review.operation == "prepare" for j in backend.jobs.recent())
+
+            await pilot.resize_terminal(120, 30)
+            await pilot.press("r")
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
 
             decision = capture_frame(
                 app,
                 tmp_path,
                 "dark",
                 "P06",
-                "Back",
+                profile.draft.name,
                 gpu.pci,
                 "estimated demand",
                 "Convert model",
                 "Convert projector",
                 "Disk peak",
-                "Approve preparation",
+                "Enter Prepare",
             )
             assert ("Download asset" not in decision) == cached_source
-            assert not app.screen.query_one("#review-prepare").disabled
-            assert await pilot.click("#review-prepare")
-            await wait_until(pilot, lambda: "View job" in rendered(app), "Prepare receipt")
+            assert await pilot.click("#shell-prepare")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "Prepare receipt")
             (job,) = [job for job in backend.jobs.recent() if job.review.operation == "prepare"]
             assert job.review == review
 
