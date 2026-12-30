@@ -33,10 +33,16 @@ pytestmark = [
 ]
 
 
-async def open_editor(pilot: Pilot[None], app: LauncherApp, profile: Profile) -> None:
+async def open_editor(
+    pilot: Pilot[None], app: LauncherApp, profile: Profile, *, device_blocker: bool = False
+) -> None:
     await wait_for_profile(pilot, app, profile.id, profile.revision)
+    await settle(pilot)
     await pilot.press("u")
     await settle(pilot)
+    if device_blocker:
+        assert app.focused is app.screen.query_one("#profile-device")
+        assert await pilot.click("#profile-name")
     assert app.focused is app.screen.query_one("#profile-name")
 
 

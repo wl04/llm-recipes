@@ -47,7 +47,7 @@ def test_device_picker_keeps_the_choice_explicit_when_previewing_another_gpu(
 
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
-            await open_editor(pilot, app, profile)
+            await open_editor(pilot, app, profile, device_blocker=frame == "G03")
             editor = app.screen
             name = editor.query_one("#profile-name", Input)
             await pilot.press("end", "x", "f4")
@@ -137,7 +137,7 @@ def test_device_recheck_restores_the_estimate_when_the_saved_gpu_returns(
     async def exercise() -> None:
         nonlocal devices
         async with app.run_test(size=size) as pilot:
-            await open_editor(pilot, app, profile)
+            await open_editor(pilot, app, profile, device_blocker=frame == "G02")
             editor = app.screen
             name = editor.query_one("#profile-name", Input)
             await pilot.press("end", "x")
