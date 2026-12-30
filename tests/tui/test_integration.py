@@ -420,7 +420,7 @@ def test_build_reviews_only_the_chosen_release_without_a_profile(
         ui = LauncherApp(backend, operations=ops, profiles=backend.editor(), runtimes=service)
         async with ui.run_test(size=(80, 24)) as pilot:
             await ui.workers.wait_for_complete()
-            await pilot.press("enter")
+            await pilot.press("down", "down", "enter")
             await wait_until(pilot, lambda: "Build v2.10.1" in rendered(ui), "first decision")
             await pilot.press(*(["down"] * index))
             await wait_until(

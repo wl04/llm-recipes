@@ -4,8 +4,6 @@ import asyncio
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from llm_recipes.tui.workspaces.profiles.decision import Decision, inspect_profile
-from llm_recipes.tui.workspaces.profiles.pane import profile_pane
 from rich.text import Text
 
 from llm_recipes.application.contracts import Job, JobState, Receipt, Row, Snapshot, Workspace
@@ -24,7 +22,9 @@ from llm_recipes.tui.reviews.submission import REFUSALS, Submission, acknowledge
 from llm_recipes.tui.workspaces.instances.identity import Launch, identity
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands, eligible
 from llm_recipes.tui.workspaces.jobs.detail import JobDetail, job_decision
+from llm_recipes.tui.workspaces.profiles.decision import Decision, inspect_profile
 from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails
+from llm_recipes.tui.workspaces.profiles.pane import profile_pane
 from llm_recipes.tui.workspaces.resources import Resources
 
 if TYPE_CHECKING:

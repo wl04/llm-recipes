@@ -135,9 +135,9 @@ def test_runtimes_previews_all_releases_and_restores_selection_after_switching_t
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
             if first_use:
                 if pointer:
-                    assert await pilot.click("#first-use", offset=(3, 0))
+                    assert await pilot.click("#first-use", offset=(3, 4))
                 else:
-                    await pilot.press("enter")
+                    await pilot.press("down", "down", "enter")
             elif pointer:
                 assert await pilot.click(app.tabs.get_tab(Workspace.RUNTIMES))
             else:
@@ -258,7 +258,7 @@ def test_build_refuses_approval_when_the_pinned_base_is_unavailable_offline(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
-            await pilot.press("enter")
+            await pilot.press("down", "down", "enter")
             await wait_until(pilot, lambda: "pinned base" in rendered(app), "offline blocker")
             screen = app.screen
             assert isinstance(screen, RuntimeBuild)
@@ -443,7 +443,7 @@ def test_release_picker_restores_decision_after_reload_interaction(
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
-            await pilot.press("down", "down", "enter", "f3")
+            await pilot.press("enter", "f3")
             await wait_until(pilot, lambda: "Radiance v2.10.1" in picker_text(app), "release list")
             picker = app.screen
             assert isinstance(picker, RuntimeBuild)
@@ -486,7 +486,7 @@ def test_release_picker_avoids_scrolling_when_three_identities_wrap(
     async def exercise() -> None:
         async with app.run_test(size=(120, 30)) as pilot:
             await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
-            await pilot.press("down", "down", "enter", "f3")
+            await pilot.press("enter", "f3")
             await wait_until(pilot, lambda: "3 releases" in rendered(app), "release choices")
 
             assert isinstance(app.screen, RuntimeBuild)
@@ -506,7 +506,7 @@ def test_profile_release_selection_preserves_draft_when_leaving_without_a_choice
     async def exercise() -> None:
         async with asyncio.timeout(15), app.run_test(size=(80, 24)) as pilot:
             await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
-            await pilot.press("down", "down", "enter")
+            await pilot.press("enter")
             await wait_until(pilot, lambda: app.screen.id == "editor", "draft")
             field = app.screen.query_one("#profile-name", Input)
             field.focus()
@@ -538,7 +538,7 @@ def test_picker_keeps_network_visible_when_daemon_wraps(tmp_path: Path, daemon: 
     async def exercise() -> None:
         async with app.run_test(size=(120, 30)) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
-            await pilot.press("down", "down", "enter", "f3")
+            await pilot.press("enter", "f3")
             await pilot.press("slash", *"rad", "enter")
             await wait_until(pilot, lambda: "Enter Build v2.10.1" in rendered(app), "inputs")
 
@@ -693,7 +693,7 @@ def test_profile_build_changes_draft_only_after_explicit_use_release(
     async def exercise() -> None:
         async with asyncio.timeout(20), app.run_test(size=size) as pilot:
             await wait_until(pilot, lambda: app.first_use.display, "first-use choices")
-            await pilot.press("down", "down", "enter")
+            await pilot.press("enter")
             await wait_until(pilot, lambda: app.screen.id == "editor", "profile draft")
             draft = app.screen
             assert isinstance(draft, Editor)
@@ -999,7 +999,7 @@ def test_packaged_build_keeps_the_original_job_when_a_docker_step_is_uncertain(
     async def exercise() -> None:
         async with app.run_test(size=(80, 24) if build_error else (120, 30)) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use choices")
-            await pilot.press("enter")
+            await pilot.press("down", "down", "enter")
             review = await wait_for_decision(app, pilot)
             assert review.submission is not None
             approved = review.submission.review
