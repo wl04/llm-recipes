@@ -10,6 +10,7 @@ from llm_recipes.application.contracts import Job, JobState, Receipt, Row, Snaps
 from llm_recipes.application.instances import START
 from llm_recipes.application.jobs import can_run_docker_job_here, worker_access_refused
 from llm_recipes.application.jobs.recovery import Attempt, Intent, RecoveryState
+from llm_recipes.application.profiles import DeviceChanged
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.frame import WorkspaceFrame
 from llm_recipes.tui.components.inventory import InventoryTable, Target, plain
@@ -98,7 +99,7 @@ class ProfileFlow:
         return bool(
             (job and job.state in (JobState.QUEUED, JobState.RUNNING, JobState.CANCELLING))
             or (progress and (progress.poll or progress.state == "Ready"))
-            or self.decision.live
+            or (self.decision.live and self.decision.live.state in ("Ready", "Starting"))
         )
 
     def unanswered(self) -> Submission | None:
@@ -196,7 +197,7 @@ class ProfileFlow:
         if self.problem_access() and self.reads.authenticate:
             return "profile_access", "Check Docker access"
         if decision.problem:
-            if decision.problem.reason in (
+            if isinstance(decision.problem, DeviceChanged) or decision.problem.reason in (
                 Reason.INVALID,
                 Reason.MISSING,
                 Reason.BLOCKED,
@@ -213,7 +214,9 @@ class ProfileFlow:
                 and "connect" in decision.live.actions
             ):
                 return "profile_connect", "Connect"
-            if progress and not progress.poll and job and job.state == JobState.SUCCEEDED:
+            if (decision.live and decision.live.state != "Starting") or (
+                progress and not progress.poll and job and job.state == JobState.SUCCEEDED
+            ):
                 return "refresh", "Refresh"
             return "", ""
         if self.changed:
@@ -411,6 +414,12 @@ class ProfileFlow:
             launch = Launch(target.store, key)
         if not launch:
             return
+        if live:
+            expected = dict(live.details)
+        elif progress:
+            expected = dict(progress.job.review.facts)
+        else:
+            return
 
         def show(result: tuple[Snapshot, Row] | Problem) -> None:
             if not self.current() or self.target != target or not launch:
@@ -418,10 +427,22 @@ class ProfileFlow:
             if isinstance(result, Problem):
                 self.refresh(target, explain(result))
                 return
+            row = result[1]
+            facts = dict(row.details)
+            if (
+                row.state != "Ready"
+                or facts.get("profile") != target.key
+                or str(facts.get("profile_revision")) != target.revision
+                or row.summary != f"http://127.0.0.1:{expected.get('port')}/v1"
+                or any(
+                    facts.get(key) != expected.get(key)
+                    for key in ("profile_revision", "port", "served_id", "service", "image")
+                )
+            ):
+                self.refresh(target, "Service changed. Check the current launch.")
+                return
             self.app.push_screen(
-                Connect(
-                    self.reads, observations, instances, self.commands, launch, result[1], offline
-                ),
+                Connect(self.reads, observations, instances, self.commands, launch, row, offline),
                 lambda _: self.refresh(target),
             )
 

@@ -426,6 +426,10 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             self.profile_flow.painted = None
             self.call_after_refresh(self.profile_flow.measure, self.profile_flow.attempt)
 
+    def on_inventory_table_reflowed(self) -> None:
+        if self.profile_flow and self.profile_flow.current():
+            self.present()
+
     def check_size(self) -> None:
         if undersized(self.size):
             if isinstance(self.screen, QuitDialog) and self.screen.compact:
@@ -1172,7 +1176,12 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 expected_digest=digest,
             )
         elif item.scopes and self.resources and table.scope != Workspace.INSTANCES:
-            dialog = self.resources.dialog(item, table, starting=self.show_first_use(table))
+            dialog = self.resources.dialog(
+                item,
+                table,
+                starting=self.show_first_use(table),
+                focus_blocker=self.context.profile_action == "shell.edit",
+            )
             if not dialog:
                 self.refresh_inventory()
                 return

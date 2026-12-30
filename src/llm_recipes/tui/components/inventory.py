@@ -43,6 +43,9 @@ class Target:
 
 
 class InventoryTable(DataTable[Text]):
+    class Reflowed(Message):
+        """The profile decision and row state need the new pane geometry."""
+
     class Activated(Message):
         def __init__(self, table: InventoryTable, target: Target | None) -> None:
             super().__init__()
@@ -175,6 +178,8 @@ class InventoryTable(DataTable[Text]):
     def reflow_rows(self) -> None:
         with self.prevent(DataTable.RowHighlighted):
             self.populate(self.visible_rows, self.cursor_row)
+        if self.scope == Workspace.PROFILES:
+            self.post_message(self.Reflowed())
 
     def populate(self, rows: tuple[Row | None, ...], index: int) -> None:
         # A stable gutter prevents a growing inventory from hiding the final column.

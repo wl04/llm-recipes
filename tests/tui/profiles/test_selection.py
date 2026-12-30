@@ -19,7 +19,8 @@ from tests.instances.test_providers import release
 from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action
 from tests.tui.profiles.test_editor import highlight_runtime, select, ui
-from tests.tui.waits import wait_for_profile
+from tests.tui.shell.test_shell import rendered
+from tests.tui.waits import wait_for_profile, wait_until
 
 
 def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
@@ -221,19 +222,12 @@ def test_edit_focuses_device_when_saved_gpu_needs_replacement(
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_for_profile(pilot, app, profile.id, profile.revision)
-            assert app.table.snapshot
-            assert app.table.target
-            editor = Editor(
-                app.reads,
-                backend.editor(),
-                app.table.snapshot,
-                target=app.table.target,
-                pick_release=lambda _: pytest.fail("Unexpected runtime selection"),
-                focus_blocker=True,
-            )
+            await wait_until(pilot, lambda: "Enter Edit profile" in rendered(app), "device blocker")
 
-            await app.push_screen(editor)
+            await pilot.press("enter")
             await settle(pilot)
+            editor = app.screen
+            assert isinstance(editor, Editor)
 
             assert app.focused is editor.query_one("#profile-device")
             assert not editor.query_one("#editor-save").display

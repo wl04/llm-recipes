@@ -180,6 +180,11 @@ def profile_pane(
             "Connect to the advertised model. Inference verification is separate.",
             "success",
         )
+    if live:
+        state = plain(live.state) if live.state != "Ready" else "Unconfirmed"
+        starting = state == "Starting"
+        hint = "Waiting for model advertisement." if starting else "Check Logs in Instances."
+        return Pane(_body(row, muted, [("Service", state)]), state, hint, _tone(state))
     if preview := prepare or start:
         review = preview.review
         if isinstance(preview, BuildPreview):
@@ -205,7 +210,11 @@ def profile_pane(
         fields.append(("", progress.stage))
         fields.extend((name, value) if value else ("", name) for name, value in progress.rows)
         state = plain(progress.state)
-        return Pane(_body(row, muted, fields), state, plain(progress.hint), _tone(state))
+        hint = {
+            "Queued": "Switching tabs does not cancel the job.",
+            "Starting": "Switching tabs does not stop the service.",
+        }.get(state, progress.hint)
+        return Pane(_body(row, muted, fields), state, plain(hint), _tone(state))
     if job:
         state, _, message = job_status(job).partition(" / ")
         if job.state == JobState.SUCCEEDED and job.review.operation == START:

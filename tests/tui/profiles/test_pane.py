@@ -160,6 +160,17 @@ def test_profile_pane_withholds_connection_after_successful_start_without_live_e
     assert URL not in pane.body.plain
 
 
+@pytest.mark.parametrize("state", ["Starting", "Exited", "Model mismatch", "Startup timeout"])
+def test_profile_pane_reports_observed_state_when_start_history_is_missing(state: str) -> None:
+    live = replace(LIVE, state=state, actions=("logs",))
+
+    pane = profile_pane(SAVED, "grey50", live=live)
+
+    assert pane.state == state
+    assert URL not in pane.body.plain
+    assert "Logs" in pane.message or state == "Starting"
+
+
 @pytest.mark.parametrize(
     "live",
     [

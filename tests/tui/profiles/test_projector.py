@@ -253,7 +253,6 @@ def test_prepare_allows_projected_overrun_when_both_conversions_are_missing(
             assert not any(j.review.operation == "prepare" for j in backend.jobs.recent())
 
             await pilot.resize_terminal(120, 30)
-            await pilot.press("r")
             await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
 
             decision = capture_frame(

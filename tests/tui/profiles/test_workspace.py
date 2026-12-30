@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from llm_recipes.application.contracts import JobState, Workspace
+from llm_recipes.application.contracts import JobState, Observations, Row, Snapshot, Workspace
 from llm_recipes.application.verification import Verifier
+from llm_recipes.tui.workspaces.instances.identity import Launch
 from tests.instances.external import External
-from tests.instances.test_lifecycle import ready
+from tests.instances.test_lifecycle import prepared, ready, start
 from tests.instances.test_prepare import selected
 from tests.instances.test_verification import API
 from tests.tui.instances.test_managed import settle
@@ -73,7 +74,9 @@ def test_profiles_keep_selection_and_show_each_decision_until_explicit_approval(
                 (job,) = [j for j in backend.jobs.recent() if j.review.operation == operation]
                 assert job.state == JobState.QUEUED
                 assert app.tabs.active == Workspace.PROFILES
-                await wait_until(pilot, lambda: "Queued" in rendered(app), "inline queue")
+                await wait_until(pilot, lambda: rendered(app).count("Queued") >= 2, "inline queue")
+                assert "Back leaves" not in rendered(app)
+                assert "Prepared / recheck" not in rendered(app)
                 assert "Device" in rendered(app)
                 assert job.id not in rendered(app)
                 (tmp_path / f"{action}-queued.svg").write_text(app.export_screenshot())
@@ -85,5 +88,38 @@ def test_profiles_keep_selection_and_show_each_decision_until_explicit_approval(
             await settle(pilot)
             assert app.table.selected
             assert app.table.selected.key == profile.id
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("field", ["profile_revision", "served_id", "service", "port"])
+def test_connect_refuses_changed_binding_after_ready_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    backend, profile = prepared(tmp_path, External())
+    start(backend, profile)
+    app = mounted_editor(backend, monkeypatch, "dark")
+    inspect = Launch.inspect
+
+    def changed(
+        launch: Launch, observations: Observations, action: str | None = None
+    ) -> tuple[Snapshot, Row]:
+        snapshot, row = inspect(launch, observations, action)
+        if action == "connect":
+            facts = dict(row.details)
+            facts[field] = 9999 if field in ("port", "profile_revision") else "other"
+            row = replace(row, details=tuple(facts.items()))
+        return snapshot, row
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_until(pilot, lambda: "Enter Connect" in rendered(app), "ready launch")
+            monkeypatch.setattr(Launch, "inspect", changed)
+
+            await pilot.press("enter")
+            await settle(pilot)
+
+            assert len(app.screen_stack) == 1
+            assert "Service changed" in rendered(app)
 
     asyncio.run(exercise())
