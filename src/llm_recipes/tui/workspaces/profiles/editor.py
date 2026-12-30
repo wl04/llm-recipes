@@ -420,6 +420,8 @@ class Editor(Inspection[Choices]):
             if gpu and not catalog.devices.blocker(gpu):
                 return f"{gpu.gfx} · {gpu.pci} · {amount(gpu.vram_bytes)}"
             if not catalog.release:
+                if gpu:
+                    return f"{gpu.gfx} · {gpu.pci} · Select runtime to check"
                 return "Select a runtime first"
             return "Choose a compatible GPU" if catalog.devices.candidates else "Recheck GPUs"
         selected = self.selected.get(key)
