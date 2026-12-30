@@ -235,6 +235,7 @@
 | review.runtime_advanced | Advanced runtime actions… | review | form | — | secondary | versions | origin | Check selection |
 | review.start | Start instance | review | review state | — | primary | start | stay | Check submission |
 | review.stop | Stop instance | review | review state | — | primary | stop | stay | Check submission |
+| review.use_runtime | Use this runtime | review | form | — | primary | editor | resume draft | Check selection |
 | review.verify | Verify inference | review | review state | — | primary | verify | stay | Check submission |
 | review.verify_image | Verify image | review | review state | — | primary | verify_image | stay | Check submission |
 | shell.acquire | Download… | shell | collection | w | secondary | discover | origin | Refresh inventory |
@@ -272,10 +273,17 @@
 | shell.models | Models | shell | workspace | — | tab | models | retain selection | Choose tab |
 | shell.monitor | Monitor… | shell | selection | z | overflow | monitor | origin | Refresh inventory |
 | shell.more | More | shell | workspace | ctrl+o | more | more | origin | Back |
-| shell.new | New profile… | shell | collection | n | primary | editor | origin | Refresh inventory |
+| shell.new | New profile… | shell | collection | n | secondary | editor | origin | Refresh inventory |
 | shell.packaged | Build a runtime | shell | collection | — | secondary | runtimes | origin | Refresh inventory |
 | shell.preparation | View job | shell | selection | j | primary | job | origin | Refresh inventory |
 | shell.prepare | Prepare… | shell | preparable profile | p | primary | review | origin | Refresh profiles |
+| shell.profile_access | Check Docker access | shell | selection | — | primary | profile_access | stay | Back |
+| shell.profile_cancel | Cancel job… | shell | selection | — | overflow | cancel | origin | Refresh inventory |
+| shell.profile_changes | Review changes | shell | selection | — | primary | profile_changes | stay | Back |
+| shell.profile_check | Check submission | shell | selection | — | primary | profile_check | stay | Back |
+| shell.profile_connect | Connect | shell | selection | — | primary | connect | origin | Refresh inventory |
+| shell.profile_details | Details | shell | selection | i | overflow | details | origin | Refresh inventory |
+| shell.profile_outcome | Check outcome | shell | selection | — | primary | profile_outcome | stay | Back |
 | shell.profiles | Profiles | shell | workspace | — | tab | profiles | retain selection | Choose tab |
 | shell.quit | Quit… | shell | workspace | ctrl+q | overflow | quit | origin | Back |
 | shell.refresh | Refresh | shell | workspace | r | overflow | refresh | stay | Retry refresh |

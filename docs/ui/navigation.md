@@ -146,6 +146,7 @@ flowchart LR
     v_review -->|"Quit"| v_quit
     v_review -->|"Review start"| v_review
     v_review -->|"Advanced runtime actions…"| v_versions
+    v_review -->|"Use this runtime"| v_editor
     v_models -->|"Download…"| v_discover
     v_shell -->|"Benchmark…"| v_benchmark
     v_instances -->|"Connect…"| v_connect
@@ -174,6 +175,9 @@ flowchart LR
     v_profiles -->|"Build a runtime"| v_runtimes
     v_profiles -->|"View job"| v_job
     v_profiles -->|"Prepare…"| v_review
+    v_profiles -->|"Cancel job…"| v_cancel
+    v_profiles -->|"Connect"| v_connect
+    v_profiles -->|"Details"| v_details
     v_shell -->|"Profiles"| v_profiles
     v_shell -->|"Quit…"| v_quit
     v_profiles -->|"Remove profile…"| v_remove
@@ -228,13 +232,16 @@ flowchart LR
 | bundle | resize | guard |
 | cancel | cancel.back | import_gguf |
 | cancel | cancel.back | job |
+| cancel | cancel.back | profiles |
 | cancel | cancel.back | review |
 | cancel | cancel.confirm | import_gguf |
 | cancel | cancel.confirm | job |
+| cancel | cancel.confirm | profiles |
 | cancel | cancel.confirm | review |
 | cancel | resize | guard |
 | connect | connect.back | instance |
 | connect | connect.back | instances |
+| connect | connect.back | profiles |
 | connect | connect.help | help |
 | connect | connect.more | more |
 | connect | connect.pi | review |
@@ -261,6 +268,7 @@ flowchart LR
 | discard | discard.confirm | import_gguf |
 | discard | discard.confirm | portable |
 | discard | discard.confirm | profiles |
+| discard | discard.confirm | review |
 | discard | resize | guard |
 | discover | discover.back | artifacts |
 | discover | discover.back | models |
@@ -547,6 +555,9 @@ flowchart LR
 | profiles | shell.packaged | runtimes |
 | profiles | shell.preparation | job |
 | profiles | shell.prepare | review |
+| profiles | shell.profile_cancel | cancel |
+| profiles | shell.profile_connect | connect |
+| profiles | shell.profile_details | details |
 | profiles | shell.profiles | profiles |
 | profiles | shell.quit | quit |
 | profiles | shell.remove | remove |
@@ -613,6 +624,7 @@ flowchart LR
 | review | review.quit | quit |
 | review | review.review_start | review |
 | review | review.runtime_advanced | versions |
+| review | review.use_runtime | editor |
 | runtimes | resize | guard |
 | runtimes | shell.details | details |
 | runtimes | shell.diagnostics | diagnostics |
