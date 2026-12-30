@@ -1,5 +1,6 @@
 """Choose an exact candidate from the caller's resource snapshot."""
 
+from dataclasses import replace
 from typing import ClassVar
 
 from rich.text import Text
@@ -28,6 +29,7 @@ HEADINGS = {
 class ResourcePicker(ModalScreen[Target]):
     """Return only a chosen identity. Never resolve a missing selection by position."""
 
+    choice_label = ""
     BINDINGS: ClassVar[list[BindingType]] = [("escape", "back", "Back")]
 
     def __init__(self, snapshot: Snapshot, selected: Target | None = None) -> None:
@@ -67,6 +69,10 @@ class ResourcePicker(ModalScreen[Target]):
             self.choices.highlighted = self.initial
         self.set_focus(self.choices)
         if self.bar:
+            if self.choice_label:
+                for button in self.bar.buttons:
+                    if button.item.id == "picker.choose":
+                        button.item = replace(button.item, label=self.choice_label)
             self.watch(self.choices, "highlighted", self.present_selection_bar)
 
     def present_selection_bar(self, index: int | None) -> None:

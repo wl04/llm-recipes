@@ -58,6 +58,7 @@ def test_strata_frames_show_the_vision_dependency_until_a_projector_is_chosen(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await open_editor(pilot, app, profile)
+            assert await pilot.click("#profile-more")
             editor = app.screen
             context = editor.query_one("#profile-context", Input)
             await focus_control(pilot, context)
@@ -71,7 +72,7 @@ def test_strata_frames_show_the_vision_dependency_until_a_projector_is_chosen(
                 "step 256",
                 "CPU vision",
                 "MTP drafting",
-                "Ctrl+S Save",
+                "Enter Save profile",
                 "Esc Back",
             )
             vision = editor.query_one("#profile-vision", Checkbox)
@@ -136,6 +137,7 @@ def test_runtime_frames_show_only_applicable_controls_when_reopening_a_saved_pro
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await open_editor(pilot, app, profile)
+            assert await pilot.click("#profile-more")
             context = app.screen.query_one("#profile-context", Input)
             assert await pilot.click(context)
             await pilot.press("end")
@@ -163,7 +165,7 @@ def test_runtime_frames_show_only_applicable_controls_when_reopening_a_saved_pro
                 assert "Draft model" not in text
             assert "CPU vision" not in text
             assert "MTP drafting" not in text
-            assert "Ctrl+S Save" in text
+            assert ("Ctrl+S Save" if family == "tabbyapi" else "Enter Save profile") in text
             assert "Esc Back" in text
 
     asyncio.run(exercise())
@@ -189,6 +191,7 @@ def test_repair_frame_keeps_the_precision_reset_reachable_when_drafting_is_disab
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await open_editor(pilot, app, profile)
+            assert await pilot.click("#profile-more")
             editor = app.screen
             toggle = editor.query_one("#profile-draft", Checkbox)
             assert toggle.value

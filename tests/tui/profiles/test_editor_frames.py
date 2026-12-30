@@ -109,7 +109,7 @@ def test_editor_frames_show_targets_and_focus_when_editing_a_saved_profile(
 
             await pilot.press("f2")
             await settle(pilot)
-            capture("P00", "model.gguf", "Choose primary model", "Enter Choose", "Esc Back")
+            capture("P00", "model.gguf", "Choose primary model", "Enter Use model", "Esc Back")
             await pilot.press("escape")
             assert app.screen is editor
             assert app.focused is name
@@ -121,6 +121,8 @@ def test_editor_frames_show_targets_and_focus_when_editing_a_saved_profile(
             assert app.screen is editor
             assert app.focused is name
 
+            assert await pilot.click("#profile-more")
+            assert await pilot.click(name)
             await pilot.press("end")
             await settle(pilot)
             capture(
@@ -131,7 +133,7 @@ def test_editor_frames_show_targets_and_focus_when_editing_a_saved_profile(
                 "v0.2.33",
                 "local-api",
                 "5190",
-                "Ctrl+S Save",
+                "Enter Save profile",
                 "Esc Back",
             )
             await pilot.press("x", "escape")

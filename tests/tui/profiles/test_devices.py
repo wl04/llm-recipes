@@ -332,7 +332,8 @@ def test_save_requires_explicit_choice_when_new_draft_has_two_matching_gpus(
             await settle(pilot)
             editor = app.screen
             assert isinstance(editor, Editor)
-            editor.name_input.value = "Two cards"
+            name = editor.name_input
+            name.value = "Two cards"
             await select(pilot, "f2")
             await select(pilot, "f3")
             for action in ("escape", "enter"):
@@ -340,8 +341,13 @@ def test_save_requires_explicit_choice_when_new_draft_has_two_matching_gpus(
                 await settle(pilot)
                 assert app.screen is editor
                 assert not backend.profiles().catalog.list(Kind.PROFILE)
-                await pilot.press("f4")
+                if action == "escape":
+                    assert await pilot.click("#profile-device")
+                else:
+                    name.focus()
+                    await pilot.press("enter")
                 await settle(pilot)
+                assert "Enter Use device" in rendered(app)
                 assert first.pci in rendered(app)
                 assert second.pci in rendered(app)
                 await pilot.press("down", action)

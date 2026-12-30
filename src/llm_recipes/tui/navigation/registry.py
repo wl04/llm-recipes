@@ -168,6 +168,8 @@ class Action:
         return self
 
     def placement_for(self, context: Context | None) -> Placement:
+        if self.id in ("editor.tuning", "editor.model", "editor.release", "editor.device"):
+            return Placement.OVERFLOW
         if (
             context
             and "inline_build" in context.actions
@@ -603,7 +605,8 @@ WORKSPACE_ACTIONS = (
     _entry("variants", "Variants", "f", "artifacts", Workspace.MODELS, row=True),
     _entry("rename", "Rename…", "ctrl+u", "rename", Workspace.MODELS, row=True),
     _form("rename", "confirm", "Rename", "ctrl+s", primary=True),
-    _form("editor", "save", "Save", "ctrl+s", primary=True),
+    _form("editor", "save", "Save profile", "enter,ctrl+s", primary=True),
+    _form("editor", "tuning", "More settings", "alt+t"),
     _form("editor", "model", "Model…", "f2", "picker"),
     _form("editor", "release", "Runtime…", "f3", "picker"),
     _form("editor", "device", "Device…", "f4", "picker"),

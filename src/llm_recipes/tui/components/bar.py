@@ -174,9 +174,9 @@ class ActionButton(PointerButton):
     def present(self, context: Context, focused: Widget | None) -> None:
         key = self.item.keys[0] if self.item.keys else ""
         if key == "enter" and focused is not self:
-            target = Input if context.owner == "filter" else (DataTable, OptionList)
+            target = Input if context.owner in ("filter", "editor") else (DataTable, OptionList)
             if self.disabled or not isinstance(focused, target):
-                key = ""
+                key = "ctrl+s" if self.item.id == "editor.save" else ""
         if self.item.enter_when_focused and (
             focused is self
             or (

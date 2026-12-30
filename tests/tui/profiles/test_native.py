@@ -38,6 +38,7 @@ def test_save_preserves_sparse_context_after_settings_round_trip(
             await settle(pilot)
             await pilot.press("u")
             await settle(pilot)
+            await pilot.press("alt+t")
             editor = app.screen
             assert isinstance(editor, Editor)
             context = editor.query_one("#profile-context", Input)
@@ -67,6 +68,7 @@ def test_save_preserves_sparse_context_after_settings_round_trip(
             assert dict(saved.effective)["context"] == 2048
             await pilot.press("u")
             await settle(pilot)
+            await pilot.press("alt+t")
             assert app.screen.query_one("#profile-context", Input).value == "2048"
             assert "Saved" in rendered(app)
 
@@ -94,6 +96,7 @@ def test_settings_offers_conversion_only_for_unquantized_draft(
             await settle(pilot)
             await pilot.press("u")
             await settle(pilot)
+            await pilot.press("alt+t")
             editor = app.screen
             assert isinstance(editor, Editor)
             assert not editor.query_one("#profile-draft", Checkbox).value
@@ -152,6 +155,7 @@ def test_reset_preserves_selected_draft_and_cache_after_disabling_drafting(
             await settle(pilot)
             await pilot.press("u")
             await settle(pilot)
+            await pilot.press("alt+t")
             assert await pilot.click("#profile-draft")
             await settle(pilot)
             assert "F5" in rendered(app)
@@ -194,10 +198,10 @@ def test_save_refuses_invalid_context_and_stale_revision_after_repair(
             await settle(pilot)
             await pilot.press("u")
             await settle(pilot)
+            await pilot.press("alt+t")
             context = app.screen.query_one("#profile-context", Input)
             context.value = "2049"
-            await settle(pilot)
-            assert "multiple of 256" in rendered(app)
+            await wait_until(pilot, lambda: "multiple of 256" in rendered(app), "invalid context")
             await pilot.press("ctrl+s")
             assert backend.profiles().get(profile.id) == profile
             context.value = "2048"
@@ -229,6 +233,7 @@ def test_choose_mtp_preserves_disabled_switch_until_explicit_edit(
             await settle(pilot)
             await pilot.press("u")
             await settle(pilot)
+            await pilot.press("alt+t")
             editor = app.screen
             assert isinstance(editor, Editor)
             mtp = editor.query_one("#profile-mtp", Checkbox)
@@ -270,6 +275,7 @@ def test_reload_disables_native_controls_until_choices_return(
             await settle(pilot)
             await pilot.press("u")
             await settle(pilot)
+            await pilot.press("alt+t")
             vision = app.screen.query_one("#profile-vision", Checkbox)
             context = app.screen.query_one("#profile-context", Input)
             port = app.screen.query_one("#profile-port", Input)
@@ -316,6 +322,7 @@ def test_cache_exposes_retained_invalid_precision_and_accepts_first_valid_choice
             assert "Invalid: 5" in rendered(app)
             assert "4 bits" not in rendered(app)
             cache = editor.query_one("#profile-cache-bits", Select)
+            assert app.focused is cache
             await pilot.click(cache)
             assert cache.expanded
             await pilot.press("home", "enter")

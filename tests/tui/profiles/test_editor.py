@@ -393,6 +393,84 @@ def test_model_selection_refuses_changed_variant_on_picker_return(
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
+def test_editor_saves_with_enter_after_explicit_model_and_runtime_choices(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    run = External()
+    backend, original = selected(tmp_path, run)
+    backend.profiles().remove(original.id, original.revision)
+    jobs = backend.jobs.recent()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            await pilot.press(*"desk")
+            text = rendered(app)
+            assert "Enter Choose model" in text
+            assert "More settings" in text
+            assert "API ID" not in text
+            assert "CPU vision" not in text
+            assert not app.screen.query_one("#editor-save").display
+
+            await pilot.press("enter")
+            await settle(pilot)
+            assert "Enter Use model" in rendered(app)
+            await pilot.press("enter")
+            await settle(pilot)
+            assert "Enter Choose runtime" in rendered(app)
+            await select(pilot, "enter")
+            text = check_bar(app)
+            assert "Enter Save profile" in text
+            assert "Estimated VRAM" in text
+            assert not backend.profiles().catalog.list(Kind.PROFILE)
+
+            await pilot.press("enter")
+            await settle(pilot)
+            (record,) = backend.profiles().catalog.list(Kind.PROFILE)
+            saved = backend.profiles().get(record.id)
+            assert saved.draft.name == "desk"
+            assert saved.draft.model == original.draft.model
+            assert saved.draft.release == original.draft.release
+            assert saved.draft.device == DEVICE.claim
+            assert not saved.draft.settings
+
+    asyncio.run(exercise())
+    assert backend.jobs.recent() == jobs
+    assert not run.effects
+
+
+def test_editor_opens_import_and_keeps_name_when_no_models_are_registered(tmp_path: Path) -> None:
+    run = External()
+    backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            await pilot.press(*"desk")
+            assert "Enter Import model" in rendered(app)
+
+            await pilot.press("enter")
+            await settle(pilot)
+            assert app.screen.id == "import_gguf"
+            await pilot.press("escape")
+            await settle(pilot)
+            field = app.screen.query_one("#profile-name", Input)
+            assert field.has_focus
+            assert field.value == "desk"
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+    assert not run.effects
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize("pointer", [True, False])
 @pytest.mark.parametrize("release_first", [True, False])
 def test_new_profile_selects_resources_in_either_order_and_saves_without_execution(
@@ -426,11 +504,12 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             await settle(pilot)
             check_bar(app)
             app.screen.query_one("#profile-name", Input).value = "A profile"
+            await settle(pilot, wait_for_idle=True)
             order = ("f3", "f2") if release_first else ("f2", "f3")
             for key in order:
                 if pointer:
                     action = {"f2": "model", "f3": "release"}[key]
-                    assert await click_action(pilot, f"#editor-{action}")
+                    assert await pilot.click(f"#profile-{action}")
                     await settle(pilot)
                     assert await pilot.click("#picker-choose")
                     await settle(pilot)
@@ -440,9 +519,12 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             assert "GPU" in str(body.content)
             assert "8192" in str(body.content)
             context = app.screen.query_one("#profile-context", Input)
+            assert await pilot.click("#profile-more")
+            assert await pilot.click(context)
             context.value = "2048"
-            await settle(pilot)
-            assert "2048" in str(body.content)
+            await wait_until(pilot, lambda: "context 2048" in str(body.content), "updated estimate")
+            await pilot.press("alt+t")
+            assert "Overrides · context: 2048" in rendered(app)
             await pilot.resize_terminal(79, 23)
             assert app.screen.id == "guard"
             await pilot.resize_terminal(*size)
@@ -575,6 +657,7 @@ def test_save_identifies_invalid_field_without_losing_edits(
             await settle(pilot)
 
             assert hint in rendered(app)
+            assert app.focused is control
             assert "Edit profile · revision 1 / Local" in rendered(app)
             assert backend.profiles().get(original.id) == original
             assert name.value == "Desk"
@@ -649,7 +732,7 @@ def test_back_keeps_pending_model_choice_when_catalog_read_is_interrupted(
                 release.set()
 
             await settle(pilot)
-            assert "Model F2: model.gguf" in rendered(app)
+            assert "F2 Model model.gguf" in " ".join(rendered(app).split())
             assert app.screen.query_one("#profile-name", Input).value == ("x" if dirty else "")
 
     asyncio.run(exercise())
@@ -671,6 +754,7 @@ def test_editor_restores_selection_and_scroll_after_cancel(tmp_path: Path, key: 
                 app.screen.query_one("#profile-served", Input).value = "bad id"
             offset = 1 if key == "invalid" else 3
             await settle(pilot)
+            name.focus()
             await pilot.press("end", "shift+left")
             selection = name.selection
             evidence = app.screen.query_one(VerticalScroll)

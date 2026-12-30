@@ -18,6 +18,7 @@ from llm_recipes.application.profiles.ranking import compare
 from llm_recipes.application.profiles.workspace import Evidence, ProfileWorkspace, Projection
 from llm_recipes.domain.contracts import Options, Problem, Reason, Scalar, canonical
 from llm_recipes.domain.settings import resolve
+from llm_recipes.tui.components.bar import PointerButton
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.components.picker import ResourcePicker
@@ -72,8 +73,24 @@ class Editor(Inspection[Choices]):
     Editor #native-dependency.-warning { color: $warning; }
     Editor NativeRow .setting-unit { width: 17; }
     Editor #profile-estimate { height: auto; }
-    Editor .selectors { height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
-    Editor.-roomy .selectors { height: 5; }
+    Editor .caption Static { width: 1fr; }
+    Editor .caption Button { width: auto; height: 1; }
+    Editor .resource { width: 1fr; height: 1; content-align: left middle; }
+    Editor.-roomy #profile-release { margin: 1 0; }
+    Editor .resource, Editor .caption Button {
+        border: none !important; padding: 0 1; background: $surface; color: $text;
+    }
+    Editor .resource.-needed { color: $warning; text-style: bold; }
+    Editor .resource:focus, Editor .caption Button:focus {
+        background: $primary; color: $launcher-on-focus; text-style: bold;
+    }
+    Editor:nocolor .resource:focus, Editor:nocolor .caption Button:focus {
+        text-style: bold reverse;
+    }
+    Editor #overrides { height: 2; color: $text; text-overflow: ellipsis; }
+    Editor .optional { display: none; height: auto; }
+    Editor.-expanded .optional { display: block; }
+    Editor.-expanded #overrides { display: none; }
     """
 
     def __init__(
@@ -87,6 +104,7 @@ class Editor(Inspection[Choices]):
         imported: Imported | None = None,
         register: Callable[[str], Dialog] | None = None,
         pick_release: Callable[[str], Dialog],
+        focus_blocker: bool = False,
     ) -> None:
         super().__init__("editor", reads, snapshot.offline, self.load, self.populate)
         self.service = service
@@ -95,6 +113,7 @@ class Editor(Inspection[Choices]):
         self.imported = imported
         self.register = register
         self.pick_release = pick_release
+        self.focus_blocker = focus_blocker
         self.previous: Profile | None = None
         self.catalog: Choices | None = None
         self.cached: Evidence | None = None
@@ -103,7 +122,9 @@ class Editor(Inspection[Choices]):
         self.selected: dict[str, str] = {"model": variant} if variant else {}
         self.device = imported.hardware if imported else None
         self.overrides: Options = ()
-        self.name_input = Input(id="profile-name", compact=True, max_length=128)
+        self.name_input = Input(
+            id="profile-name", placeholder="Enter a profile name", compact=True, max_length=128
+        )
         self.port = Input(value="5190", id="profile-port", compact=True, max_length=5)
         self.served = Input(value="local-api", id="profile-served", compact=True, max_length=96)
         self.native = {
@@ -120,7 +141,11 @@ class Editor(Inspection[Choices]):
         assert isinstance(context, Input)
         self.context_input = context
         self.controls = (self.name_input, self.served, self.port, context)
-        self.settings_heading = Static("Effective configuration", classes="caption")
+        self.settings_heading = Static("Launch estimate")
+        self.more = PointerButton("Alt+T More settings", id="profile-more", flat=True)
+        self.advanced = PointerButton("F5 Advanced", id="profile-advanced", flat=True)
+        self.advanced.display = False
+        self.summary = Static(id="overrides")
         self.limits = Static(id="context-limits")
         self.dependency = Static(id="native-dependency")
         for control in self.controls:
@@ -130,7 +155,12 @@ class Editor(Inspection[Choices]):
         self.evidence = VerticalScroll()
         self.return_scroll = 0.0
         self.body = Static(id="profile-estimate")
-        self.resources = Static(classes="selectors")
+        self.selectors = {
+            key: PointerButton(id=f"profile-{key}", flat=True)
+            for key in ("model", "release", "device")
+        }
+        for selector in self.selectors.values():
+            selector.add_class("resource")
         self.initial = ""
         self.confirming = ""
         self.saved: Profile | Problem | None = None
@@ -151,25 +181,32 @@ class Editor(Inspection[Choices]):
         yield self.heading
         with self.panels:
             with Vertical(id="draft-identity", classes="draft-panel"):
-                yield Static("Profile", classes="caption")
+                with Horizontal(classes="caption"):
+                    yield Static("Profile")
+                    yield self.more
                 with Horizontal(classes="entry"):
                     yield Static("Name")
                     yield self.name_input
-                yield self.resources
-                with Horizontal(classes="entry"):
-                    yield Static("API ID")
-                    yield self.served
-                with Horizontal(classes="entry"):
-                    yield Static("Port")
-                    yield self.port
+                yield from self.selectors.values()
+                yield self.summary
+                with Vertical(classes="optional"):
+                    with Horizontal(classes="entry"):
+                        yield Static("API ID")
+                        yield self.served
+                    with Horizontal(classes="entry"):
+                        yield Static("Port")
+                        yield self.port
             with Vertical(id="draft-effective", classes="draft-panel"):
-                yield self.settings_heading
-                yield self.native["context"]
-                yield self.limits
-                for key, row in self.native.items():
-                    if key != "context":
-                        yield row
-                yield self.dependency
+                with Horizontal(classes="caption"):
+                    yield self.settings_heading
+                    yield self.advanced
+                with Vertical(classes="optional"):
+                    yield self.native["context"]
+                    yield self.limits
+                    for key, row in self.native.items():
+                        if key != "context":
+                            yield row
+                    yield self.dependency
                 with self.evidence:
                     yield self.body
         yield self.bar
@@ -181,8 +218,6 @@ class Editor(Inspection[Choices]):
         self.panels.styles.margin = (2 if columns >= 120 else 1, margin, 1, margin)
         self.set_class(columns >= 120, "-wide")
         self.set_class(roomy_rows(self.size), "-roomy")
-        if self.catalog:
-            self.resources.update(Text(self.selection_text(self.catalog)))
 
     def load(self) -> Choices:
         if self.snapshot.store != self.service.materials.models.store:
@@ -263,7 +298,8 @@ class Editor(Inspection[Choices]):
         elif not self.return_scroll:
             self.return_scroll = self.evidence.scroll_y
         self.show_heading()
-        self.resources.update("Reading available choices…")
+        for selector in self.selectors.values():
+            selector.label = "Reading available choices…"
         self.context_input.placeholder = "Checking runtime…"
         self.cached = None
         self.projection = None
@@ -342,11 +378,7 @@ class Editor(Inspection[Choices]):
                 control.disabled = False
             self.set_focus(self.name_input, scroll_visible=False)
         self.bind_sole_device(choices.devices)
-        family = {"strata": "Strata", "tabbyapi": "TabbyAPI", "radiance": "Radiance"}
-        title = family.get(choices.family)
-        self.settings_heading.update(f"{title} settings" if title else "Effective configuration")
         self.context_input.placeholder = self.default_context()
-        self.resources.update(Text(self.selection_text(choices)))
         self.recalculate()
         focus, self.registration_focus = self.registration_focus, None
         if (
@@ -370,27 +402,85 @@ class Editor(Inspection[Choices]):
                 return f"Release default: {setting.default}"
         return "Select a runtime"
 
-    def selection_text(self, choices: Choices) -> str:
-        lines = []
-        for role, key in (
-            ("Model F2", "model"),
-            ("Runtime F3", "release"),
-        ):
+    def next_choice(self, catalog: Choices) -> str:
+        for key in ("model", "release"):
             selected = self.selected.get(key)
-            row = next((r for r in choices.rows[key] if r.key == selected), None)
-            label = row.label if row else "Unavailable" if selected else "Choose…"
-            lines.append(
-                plain(f"{role}: {label[:40]}" + (f" / {selected[:18]}" if selected else ""))
-            )
-        gpu = self.device
-        blocker = choices.devices.blocker(gpu)
-        if gpu:
-            capacity = "unverified" if blocker else amount(gpu.vram_bytes)
-            label = f"{gpu.gfx} · {gpu.pci} · {capacity}"
+            if not any(row.key == selected for row in catalog.rows[key]):
+                return key
+        if not catalog.fields:
+            return "release"
+        return "device" if catalog.devices.blocker(self.device) else ""
+
+    def import_needed(self, catalog: Choices) -> bool:
+        return self.register is not None and not catalog.rows["model"] and not catalog.warnings
+
+    def choice_label(self, catalog: Choices, key: str) -> str:
+        if key == "device":
+            gpu = self.device
+            if gpu and not catalog.devices.blocker(gpu):
+                return f"{gpu.gfx} · {gpu.pci} · {amount(gpu.vram_bytes)}"
+            if not catalog.release:
+                return "Select a runtime first"
+            return "Choose a compatible GPU" if catalog.devices.candidates else "Recheck GPUs"
+        selected = self.selected.get(key)
+        row = next((r for r in catalog.rows[key] if r.key == selected), None)
+        if row:
+            if sum(r.label == row.label for r in catalog.rows[key]) > 1:
+                return f"{row.label} / {row.key[:12]}"
+            return row.label
+        if key == "model" and self.import_needed(catalog):
+            return "Import model"
+        action = "Choose model" if key == "model" else "Choose runtime"
+        return action + (" · selection unavailable" if selected else "")
+
+    def show_choices(self, catalog: Choices) -> None:
+        needed = self.next_choice(catalog)
+        labels = {"model": "F2 Model", "release": "F3 Runtime", "device": "F4 Device"}
+        for key, button in self.selectors.items():
+            detail = self.choice_label(catalog, key)
+            button.set_class(needed == key, "-needed")
+            prefix = "Enter " if needed == key and self.name_input.value.strip() else ""
+            button.label = Text(plain(f"{labels[key]:12}  {prefix}{detail}"))
+
+    def show_tuning(self, expanded: bool) -> None:
+        self.set_class(expanded, "-expanded")
+        self.more.label = "Alt+T Less" if expanded else "Alt+T More settings"
+        family = {"strata": "Strata", "tabbyapi": "TabbyAPI", "radiance": "Radiance"}
+        title = family.get(self.catalog.family) if self.catalog else None
+        self.advanced.display = bool(expanded and self.catalog and self.catalog.fields)
+        self.settings_heading.update(
+            f"{title} settings" if expanded and title else "Launch estimate"
+        )
+
+    def reveal_setting(self, key: str) -> None:
+        expanded = self.has_class("-expanded")
+        self.show_tuning(True)
+        if self.focus_blocker or not expanded:
+            if key in self.native and self.native[key].display:
+                control: Widget = self.native[key].control
+            else:
+                control = {"port": self.port, "served": self.served}.get(key, self.advanced)
+            self.set_focus(control, scroll_visible=False)
+            self.focus_blocker = False
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input not in self.controls or not self.active or self.pending or not self.catalog:
+            return
+        event.stop()
+        if self.projection:
+            self.dispatch(lookup("editor.save"))
+        elif not self.name_input.value.strip():
+            self.name_input.focus()
+        elif key := self.next_choice(self.catalog):
+            self.choose_resource(key)
         else:
-            label = blocker
-        lines.append(plain(f"GPU F4: {label}"))
-        return ("\n\n" if roomy_rows(self.size) else "\n").join(lines)
+            self.focus_blocker = True
+            self.recalculate()
+
+    def choose_resource(self, key: str) -> None:
+        if key == "model" and self.catalog and self.import_needed(self.catalog):
+            key = "import_gguf"
+        self.dispatch(lookup(f"editor.{key}"))
 
     def fingerprint(self) -> str:
         return canonical(
@@ -456,6 +546,16 @@ class Editor(Inspection[Choices]):
             self.change_native(row, row.choices[event.value])
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button is self.more:
+            self.dispatch(lookup("editor.tuning"))
+            return
+        if event.button is self.advanced:
+            self.dispatch(lookup("editor.settings"))
+            return
+        for key, selector in self.selectors.items():
+            if event.button is selector:
+                self.choose_resource(key)
+                return
         row = event.button.parent
         if not isinstance(row, NativeRow) or not self.active or self.pending or not row.display:
             return
@@ -530,7 +630,9 @@ class Editor(Inspection[Choices]):
     ) -> None:
         if not self.catalog:
             return
-        actions = ["model", "release", "device"]
+        self.show_choices(self.catalog)
+        self.show_tuning(self.has_class("-expanded"))
+        actions = ["model", "release", "device", "tuning"]
         if all(self.selected.get(k) for k in ("model", "release", "device")):
             actions.append("rank")
         if self.register:
@@ -561,6 +663,17 @@ class Editor(Inspection[Choices]):
             explicit = self.options()
         except Problem:
             explicit = self.overrides
+        overrides = [f"{key}: {value}" for key, value in explicit]
+        if self.port.value != "5190":
+            overrides.append(f"Port: {self.port.value}")
+        if self.served.value != "local-api":
+            overrides.append(f"API ID: {self.served.value}")
+        overrides.extend(
+            f"{key}: {value}" for key, value in self.selected.items() if key not in self.selectors
+        )
+        self.summary.update(
+            Text(plain("Overrides · " + " · ".join(overrides)) if overrides else "")
+        )
         notes.append("Explicit settings: " + plain(canonical(explicit)))
         self.present("\n".join(notes), message, tone, actions=tuple(actions))
 
@@ -572,6 +685,18 @@ class Editor(Inspection[Choices]):
         self.show_heading()
         if self.catalog:
             self.show_native(self.catalog)
+            needed = self.next_choice(self.catalog)
+            if self.focus_blocker and needed:
+                self.set_focus(self.selectors[needed], scroll_visible=False)
+                self.focus_blocker = False
+            if needed in ("model", "release"):
+                action = self.choice_label(self.catalog, needed)
+                hint = (
+                    f"Enter {action}" if self.name_input.value.strip() else "Enter a profile name"
+                )
+                self.describe(action, hint, "warning")
+                self.restore_scroll()
+                return
             try:
                 if self.catalog.fields:
                     resolve(self.catalog.fields, self.options())
@@ -582,6 +707,7 @@ class Editor(Inspection[Choices]):
                     remedy = f"Check {self.native[key].caption} or Reset"
                 if key == "draft_bits":
                     remedy = "F5 Reset precision or enable draft"
+                self.reveal_setting(key)
                 self.show_dependency(f"{key or 'Settings'}: {error.detail}", warning=True)
                 self.describe(explain(error), remedy, "warning")
                 self.restore_scroll()
@@ -597,6 +723,13 @@ class Editor(Inspection[Choices]):
         try:
             draft = self.draft()
         except Problem as error:
+            if error.detail.startswith("API ID"):
+                self.reveal_setting("served")
+            elif error.detail.startswith("Use a port"):
+                self.reveal_setting("port")
+            elif self.focus_blocker:
+                self.name_input.focus()
+                self.focus_blocker = False
             self.describe(explain(error), "Draft incomplete / check inputs", "warning")
             self.restore_scroll()
             return
@@ -636,7 +769,7 @@ class Editor(Inspection[Choices]):
         self.projection = result
         self.reviewed = draft
         self.cached = result.inputs
-        hint = "Draft only / F5 settings / Ctrl+S save"
+        hint = "Save profile only · Ctrl+S also saves"
         tone = "normal"
         if notice := capacity_notice(result):
             if exceeds_vram(result):
@@ -665,8 +798,10 @@ class Editor(Inspection[Choices]):
                     "draft": "F9 Choose matching draft or turn drafting off",
                     "context": "Check model context limit",
                 }.get(check.subject, check.remedy)
+                self.reveal_setting(check.subject)
                 self.show_dependency(f"{check.subject}: {check.reason}", warning=True)
                 break
+        self.focus_blocker = False
         self.describe(estimate(result), hint, tone)
         self.restore_scroll()
 
@@ -713,7 +848,7 @@ class Editor(Inspection[Choices]):
                 devices = Devices(architecture, failure=explain(devices))
             self.catalog = replace(catalog, devices=devices)
             self.bind_sole_device(devices)
-            self.resources.update(Text(self.selection_text(self.catalog)))
+            self.show_choices(self.catalog)
             if not devices.candidates or (
                 not catalog.devices.candidates and not devices.blocker(self.device)
             ):
@@ -750,6 +885,8 @@ class Editor(Inspection[Choices]):
         def chosen(value: Target | None) -> None:
             if value:
                 self.picked = key, value, None
+                if key in ("model", "release"):
+                    self.registration_focus = self.name_input
             self.reload()
 
         self.reads.stop()
@@ -766,6 +903,7 @@ class Editor(Inspection[Choices]):
             target = Target(self.snapshot.store, current, revision)
         picker = ResourcePicker(replace(self.snapshot, scope=Workspace.MODELS, rows=rows), target)
         picker.heading = "Choose " + ("primary model" if key == "model" else key)
+        picker.choice_label = f"Use {key}"
         self.app.push_screen(picker, chosen)
 
     def edit_settings(self, catalog: Choices) -> None:
@@ -873,7 +1011,11 @@ class Editor(Inspection[Choices]):
         catalog = self.catalog
         if not catalog:
             return
-        if action == "rank":
+        if action == "tuning":
+            expanded = not self.has_class("-expanded")
+            self.show_tuning(expanded)
+            self.set_focus(self.served if expanded else self.name_input, scroll_visible=False)
+        elif action == "rank":
             self.rank(catalog)
         elif action == "device":
             self.choose_device(catalog)

@@ -66,7 +66,7 @@ def test_device_picker_keeps_the_choice_explicit_when_previewing_another_gpu(
                 "Focused device",
                 devices[0].render,
                 "Estimated VRAM",
-                "Enter Choose",
+                "Enter Use device",
                 "Esc Back",
             )
             choices = picker.query_one(OptionList)
@@ -183,7 +183,7 @@ def test_device_warning_keeps_save_visible_when_projected_use_exceeds_vram(
                 "16 GiB",
                 "Estimated VRAM",
                 "Projected GPU",
-                "Ctrl+S Save",
+                "Enter Save profile",
                 "Esc Back",
             )
 
