@@ -85,6 +85,7 @@ from llm_recipes.tui.workspaces.jobs.detail import JobDetail
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from llm_recipes.tui.workspaces.profiles.launch import ProfileDetails, guard_preparation, start
 from llm_recipes.tui.workspaces.profiles.presentation import introductory
+from llm_recipes.tui.workspaces.profiles.workflow import ProfileFlow
 from llm_recipes.tui.workspaces.resources import Resources
 from llm_recipes.tui.workspaces.runtimes.build import BuildState, RuntimeBuild
 from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker
@@ -172,6 +173,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             if instances is not None or self.commands is not None
             else None
         )
+        self.profile_flow = ProfileFlow(self, self.resources) if self.resources else None
         self.tabs = TabbedContent(initial="profiles")
         self.tables = {scope: InventoryTable(scope) for scope in Workspace}
         self.filters = {
@@ -301,7 +303,9 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             if browser := self.browsing_jobs:
                 if browser.polling and not browser.pending:
                     self.refresh_job_browser(browser, background=True)
-            elif active_inventory(self.table.snapshot):
+            elif active_inventory(self.table.snapshot) or (
+                self.profile_flow and self.profile_flow.current() and self.profile_flow.polling
+            ):
                 self.refresh_inventory(background=True)
 
     @property
@@ -352,7 +356,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         ):
             modes = ("job_attention", "job_history", "job_lookup")
         starter = self.first_use.highlighted_option if starting else None
-        return Context(
+        base = Context(
             "shell",
             "" if browser and browser.destination else table.reason,
             job_rows=(
@@ -383,6 +387,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 and snapshot.problem == Reason.INTERACTIVE
             ),
         )
+        return self.profile_flow.context(base, table) if self.profile_flow else base
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "invoke_key":
@@ -417,6 +422,9 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
         self.tabs.set_class(event.size.width >= 160, "-extra-wide")
         self.tabs.set_class(event.size.height >= 45, "-extra-tall")
         self.call_later(self.check_size)
+        if self.profile_flow and self.profile_flow.attempt:
+            self.profile_flow.painted = None
+            self.call_after_refresh(self.profile_flow.measure, self.profile_flow.attempt)
 
     def check_size(self) -> None:
         if undersized(self.size):
@@ -585,7 +593,7 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 self.welcome = welcome
                 self.first_use_snapshot = snapshot if welcome else None
                 if welcome and self.first_use_library != (snapshot.store, has_inputs):
-                    choice = "shell.new" if has_inputs else "shell.packaged"
+                    choice = "shell.new"
                     self.first_use.highlighted = self.first_use.get_option_index(choice)
                     self.first_use_library = (snapshot.store, has_inputs)
                 elif snapshot.fresh and snapshot.rows:
@@ -750,6 +758,15 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
                 message = f"Offline / {message}"
             return body, message, tone
         muted = self.get_theme_variable_defaults()["launcher-muted"]
+        working = bool(
+            self.profile_flow and scope == Workspace.PROFILES and row and not table.loading
+        )
+        frame.set_class(working, "-working")
+        if self.profile_flow and scope == Workspace.PROFILES:
+            self.profile_flow.select(table)
+            if working and row and self.profile_flow.snapshot is table.snapshot:
+                self.present_profile_entry(table, frame, Text(), "", "normal")
+                return self.profile_flow.render(frame, row, muted)
         body, message, tone = summary(
             table,
             muted,
@@ -788,6 +805,8 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             self.summary_selections[table.scope] = selection
             frame.summary.scroll_home(animate=False, immediate=True)
         self.bar.present(self.inventory_context(), message, tone)
+        if self.profile_flow and self.profile_flow.attempt and self.profile_flow.current():
+            self.call_after_refresh(self.profile_flow.measure, self.profile_flow.attempt)
         if isinstance(self.screen, Dialog) and self.screen.view == "details":
             self.screen.body.update(Text(table.reason or (details(row) if row else "")))
         self.refresh_bindings()
@@ -896,6 +915,11 @@ class LauncherApp(LauncherAppearance, inherit_bindings=False):
             else:
                 self.set_focus(None)
                 self.tabs.active = item.destination
+        elif self.profile_flow and (
+            identifier.startswith("shell.profile_")
+            or identifier in ("shell.start", "shell.prepare", "shell.preparation")
+        ):
+            self.profile_flow.dispatch(item)
         elif item.command.startswith("job_"):
             self.job_browser_action(item.command)
         elif item.command == "refresh":

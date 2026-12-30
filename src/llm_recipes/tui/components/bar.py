@@ -276,6 +276,15 @@ class ActionBar(Vertical):
         overflow = tuple(key for key, _ in self.context.disabled_reasons)
         if self.context.inline_actions:
             overflow += ("shell.install", "shell.filter")
+        elif self.context.profile_action is not None:
+            overflow += (
+                "shell.import",
+                "shell.export",
+                "shell.duplicate",
+                "shell.remove",
+                "shell.filter",
+                "shell.install",
+            )
         elif any(
             item.id == "shell.start" and item.availability(self.context) for item in applicable
         ):

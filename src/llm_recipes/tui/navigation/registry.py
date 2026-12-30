@@ -31,9 +31,9 @@ DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker", "receipt_models")
 VIEWS = ("storage", *ROOTS, *DIALOGS, "guard")
 
 FIRST_USE_CHOICES = {
-    "shell.packaged": ("Build a runtime", "Use a packaged release without a model"),
-    "shell.import_gguf": ("Import a model", "Add a local model folder or files"),
     "shell.new": ("Create a profile", "Choose a model and runtime"),
+    "shell.import_gguf": ("Import a model", "Add a local model folder or files"),
+    "shell.packaged": ("Build a runtime", "Use a packaged release without a model"),
     "shell.import": ("Import a profile", "Open a saved draft"),
 }
 
@@ -74,6 +74,8 @@ class Context:
     workspace: Workspace | None = None
     starter: str = ""
     empty_models: bool = False
+    profile_action: str | None = None
+    profile_label: str = ""
 
     @property
     def inventory_enter(self) -> str:
@@ -90,6 +92,8 @@ class Context:
             return "shell.job_check" if "job_check" in self.actions else ""
         if self.row_reason:
             return ""
+        if self.profile_action is not None:
+            return self.profile_action
         if self.job_rows:
             return "shell.job"
         if self.instance_rows:
@@ -149,6 +153,8 @@ class Action:
         return Placement.PRIMARY if self.id == "job.reconcile" else self.placement
 
     def for_inventory(self, context: Context) -> Action:
+        if context.profile_action is not None and self.id == "shell.new":
+            return replace(self, placement=Placement.SECONDARY)
         if self.owner != "shell" or not (primary := context.inventory_enter):
             return self
         if self.id == primary:
@@ -181,6 +187,8 @@ class Action:
 
     def label_for(self, context: Context | None = None) -> str:
         if context:
+            if self.id == context.profile_action and context.profile_label:
+                return context.profile_label
             if self.id == "review.build" and context.build_version:
                 return f"Build {context.build_version}"
             if "outcome" in context.actions:
@@ -227,6 +235,8 @@ class Action:
         if self.disabled_reason(current):
             return None
         if self.command == "exit" and current.quit_blocked:
+            return False
+        if current.profile_action is not None and self.id == "shell.details":
             return False
         if self.id == "shell.details" and (current.inline_actions or current.empty_models):
             return False
@@ -494,6 +504,51 @@ IMPORT_MODES = (
 )
 
 WORKSPACE_ACTIONS = (
+    _entry(
+        "profile_details",
+        "Details",
+        "i",
+        "details",
+        Workspace.PROFILES,
+        row=True,
+        placement=Placement.OVERFLOW,
+    ),
+    _entry(
+        "profile_connect",
+        "Connect",
+        "",
+        "connect",
+        Workspace.PROFILES,
+        row=True,
+        placement=Placement.PRIMARY,
+    ),
+    _entry(
+        "profile_cancel",
+        "Cancel job…",
+        "",
+        "cancel",
+        Workspace.PROFILES,
+        row=True,
+        placement=Placement.OVERFLOW,
+    ),
+    *(
+        Action(
+            f"shell.profile_{key}",
+            "shell",
+            label,
+            "",
+            Placement.PRIMARY,
+            "selection",
+            command=f"profile_{key}",
+            scopes=(Workspace.PROFILES,),
+        )
+        for key, label in (
+            ("access", "Check Docker access"),
+            ("check", "Check submission"),
+            ("outcome", "Check outcome"),
+            ("changes", "Review changes"),
+        )
+    ),
     _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, placement=Placement.PRIMARY),
     _entry("edit", "Edit", "u", "editor", Workspace.PROFILES, row=True),
     _entry("import", "Import profile…", "o", "portable", Workspace.PROFILES),
@@ -1191,6 +1246,10 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
                 (
                     key_name == "enter"
                     and {previous, item.id} <= {"shell.details", "shell.job", "shell.logs"}
+                )
+                or (
+                    key_name == "i"
+                    and {previous, item.id} == {"shell.profile_details", "shell.instance_details"}
                 )
                 or (
                     key_name == "v" and {previous, item.id} == {"review.changes", "review.instance"}
