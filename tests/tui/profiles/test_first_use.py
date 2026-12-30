@@ -444,8 +444,8 @@ def test_profiles_offer_creation_without_saving_after_local_import(
                 await settle(pilot)
                 assert app.screen.id == "editor"
                 assert app.screen.query_one("#profile-name", Input).value == ""
-                assert "Model F2: Choose" in rendered(app)
-                assert "Runtime F3: Choose" in rendered(app)
+                assert "Choose model" in rendered(app)
+                assert "Choose runtime" in rendered(app)
                 await pilot.press("escape")
                 await settle(pilot)
                 check_resource_menu(app)

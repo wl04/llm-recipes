@@ -37,16 +37,18 @@ async def highlight_runtime(pilot: Pilot[None], release: str = "") -> None:
     picker = pilot.app.screen
     assert isinstance(picker, RuntimeBuild)
     picker.choices.highlighted = next(
-        i for i, item in enumerate(picker.matches)
+        i
+        for i, item in enumerate(picker.matches)
         if item.registered and (not release or item.id == release)
     )
     await settle(pilot)
     assert "use_runtime" in picker.context.actions
 
+
 async def select(pilot: Pilot[None], key: str) -> None:
     await pilot.press(key)
     await settle(pilot)
-    if key == "f3":
+    if isinstance(pilot.app.screen, RuntimeBuild):
         await highlight_runtime(pilot)
     else:
         assert pilot.app.screen.id == "picker"
@@ -236,7 +238,7 @@ def test_dirty_back_preserves_the_exact_draft_until_explicit_discard(
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize(
     ("index", "destination"),
-    [(0, "review"), (1, "import_gguf"), (2, "editor"), (3, "portable")],
+    [(0, "editor"), (1, "import_gguf"), (2, "review"), (3, "portable")],
 )
 def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
     tmp_path: Path, pointer: bool, size: tuple[int, int], index: int, destination: str
@@ -250,7 +252,7 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
             screen, _, footer = check_bar(app).rstrip().rpartition("\n")
-            assert "Enter Build a runtime" in footer
+            assert "Enter Create a profile" in footer
             for choice in (
                 "Build a runtime",
                 "Import a model",
@@ -301,7 +303,7 @@ def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Pat
             assert "gfx1201" in screen
             assert "free" in screen
             check_bar(app)
-            assert await pilot.click("#first-use", offset=(3, 4))
+            assert await pilot.click("#first-use", offset=(3, 0))
             await settle(pilot)
             assert app.screen.id == "editor"
             await pilot.press("escape")
@@ -336,7 +338,7 @@ def test_first_use_keeps_setup_choices_after_last_profile_is_removed(tmp_path: P
             assert "Import a model" in screen
             assert "Create a profile" in screen
 
-            await pilot.press("up", "r")
+            await pilot.press("down", "r")
             await settle(pilot)
             await pilot.resize_terminal(120, 30)
             await settle(pilot)
@@ -511,7 +513,19 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
                     action = {"f2": "model", "f3": "release"}[key]
                     assert await pilot.click(f"#profile-{action}")
                     await settle(pilot)
-                    assert await pilot.click("#picker-choose")
+                    if key == "f3":
+                        picker = app.screen
+                        assert isinstance(picker, RuntimeBuild)
+                        index = next(
+                            i
+                            for i, item in enumerate(picker.matches)
+                            if item.id == original.draft.release
+                        )
+                        assert await pilot.click("#build-releases", offset=(3, index))
+                        await settle(pilot)
+                        assert await pilot.click("#review-use_runtime")
+                    else:
+                        assert await pilot.click("#picker-choose")
                     await settle(pilot)
                 else:
                     await select(pilot, key)
@@ -543,7 +557,7 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             await wait_for_profile(pilot, app, record.id, record.revision)
             assert app.table.selected
             assert app.table.selected.label == "A profile"
-            assert not app.screen.query_one("#shell-new").display
+            await wait_until(pilot, lambda: "Enter Prepare A profile" in rendered(app), "Prepare")
             assert "Get started" not in rendered(app)
             assert "Saved profiles" in rendered(app)
             assert app.focused is app.table

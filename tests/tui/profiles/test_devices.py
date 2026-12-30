@@ -170,16 +170,15 @@ def test_device_picker_binds_only_confirmed_gpu_when_labels_match(
             assert backend.jobs.recent() == jobs
             await wait_for_profile(pilot, app, saved.id, saved.revision)
 
-            await pilot.press("p")
-            await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "saved decision")
             decision = rendered(app)
             assert OTHER.claim in decision
             assert DEVICE.claim not in decision
-            assert saved.id in decision
+            assert saved.draft.name in decision
             assert "r2" in decision
             assert backend.jobs.recent() == jobs
             review = preview(backend, Request("prepare", saved.id))
-            assert await pilot.click("#review-prepare")
+            assert await pilot.click("#shell-prepare")
             await settle(pilot)
             (job,) = [job for job in backend.jobs.recent() if job not in jobs]
             assert job.review == review
@@ -238,7 +237,8 @@ def test_editor_ignores_late_estimate_after_draft_change(
                         picker = app.screen
                         assert isinstance(picker, ResourcePicker)
                         picker.choices.highlighted = next(
-                            i for i, item in enumerate(picker.targets)
+                            i
+                            for i, item in enumerate(picker.targets)
                             if item and item.key == original.model
                         )
                     await pilot.press("enter")
@@ -288,25 +288,27 @@ def test_save_preserves_references_when_capacity_is_unknown_or_overrun(
             assert saved.revision == 2
             assert backend.jobs.recent() == jobs
             await wait_for_profile(pilot, app, saved.id, saved.revision)
-            await pilot.press("p")
             await settle(pilot)
 
-            decision = capture_frame(app, tmp_path, "dark", "P06", "Back", gpu.pci)
-            assert saved.id in decision
+            decision = capture_frame(app, tmp_path, "dark", "P06", "Local", gpu.pci)
+            assert "r2" in decision
             if unknown:
-                assert "Blocked: host: missing or stale capacity" in decision
-                assert "Approve preparation" not in decision
+                assert "missing or stale capacity" in decision
+                assert "Enter Prepare" not in decision
             else:
                 assert "estimated demand" in decision
                 assert "(warning)" in decision
-                assert "Approve preparation" in decision
+                assert "Enter Prepare Local" in decision
             assert backend.jobs.recent() == jobs
-            await pilot.press("s")
-            assert gpu.claim in str(app.screen.query_one("#review-details", Static).content)
+            await pilot.press("i")
+            await settle(pilot)
+            assert gpu.claim in str(app.screen.query_one("#profile-facts", Static).content)
             await pilot.press("escape")
             if not unknown:
-                assert not app.screen.query_one("#review-prepare").disabled
-                assert await pilot.click("#review-prepare")
+                await wait_until(
+                    pilot, lambda: "Enter Prepare" in rendered(app), "return to Prepare"
+                )
+                assert await pilot.click("#shell-prepare")
                 await settle(pilot)
                 (job,) = [job for job in backend.jobs.recent() if job not in jobs]
                 assert job.review.operation == "prepare"

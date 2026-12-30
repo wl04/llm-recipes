@@ -74,7 +74,7 @@ def capture_frame(
         assert "panels" not in gaps
         assert "badge" not in gaps
     if key == "P01":
-        for selector in ("#picker-back", "#picker-choose"):
+        for selector in ("#review-back", "#review-use_runtime"):
             button = app.screen.query_one(selector)
             assert button.region.y == size[1] - 1
             assert app.screen.get_widget_at(*button.region.offset)[0] is button
@@ -116,7 +116,7 @@ def test_editor_frames_show_targets_and_focus_when_editing_a_saved_profile(
 
             await pilot.press("f3")
             await settle(pilot)
-            capture("P01", "Strata", "v0.2.33", "Registered", "Enter Use release", "Esc Back")
+            capture("P01", "Strata", "v0.2.33", "Registered", "Enter Use this runtime", "Esc Back")
             await pilot.press("escape")
             assert app.screen is editor
             assert app.focused is name

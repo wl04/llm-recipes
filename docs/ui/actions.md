@@ -76,8 +76,9 @@
 | editor.refresh | Refresh | editor | dialog | r | overflow | refresh | stay | Retry refresh |
 | editor.release | Runtime… | editor | form | f3 | secondary | picker | origin | Check selection |
 | editor.reset | Reset options… | editor | form | — | secondary | reset | stay | Check selection |
-| editor.save | Save | editor | form | ctrl+s | primary | save | stay | Check selection |
+| editor.save | Save profile | editor | form | enter,ctrl+s | primary | save | stay | Check selection |
 | editor.settings | Settings… | editor | form | f5 | secondary | settings | stay | Check selection |
+| editor.tuning | More settings | editor | form | alt+t | secondary | tuning | stay | Check selection |
 | endpoints.authenticate | Authenticate and inspect | endpoints | interactive-required | a | primary | authenticate | stay | Retry inspection |
 | endpoints.back | Back | endpoints | dialog | escape | back | back | origin | Restore focus |
 | endpoints.help | Help | endpoints | dialog | question_mark,ctrl+p | hint | help | origin | Back |
