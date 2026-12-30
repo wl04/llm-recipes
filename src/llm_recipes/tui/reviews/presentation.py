@@ -167,6 +167,7 @@ class DecisionPanels:
     docker: str
     allowed: bool
     recheck: str
+    free: str = ""
 
 
 def _amount(count: int, *, upper: bool = False) -> str:
@@ -209,18 +210,6 @@ def _free(preview: BuildPreview, peak: object) -> str:
     return f"Docker {roots} / containerd {layers} free"
 
 
-def _build_disk(preview: BuildPreview) -> str:
-    review = preview.review
-    if not any(step.kind in ("pull-base", "build-image") for step in review.steps):
-        return "No build planned"
-    peak = dict(review.facts).get("peak_disk")
-    allowance = f"{_disk(peak)} peak allowance"
-    free = _free(preview, peak)
-    # At 80 columns the value has 60 cells beside its label. Keep each size with its unit.
-    compact = f"{allowance} · {free}"
-    return compact if len(compact) <= 60 else f"{allowance}\n{free}"
-
-
 def build_panels(preview: BuildPreview) -> DecisionPanels:
     review = preview.review
     facts = dict(review.facts)
@@ -233,12 +222,15 @@ def build_panels(preview: BuildPreview) -> DecisionPanels:
     if not review.steps:
         changes.append("No work proposed" if review.blockers else "Reuse the verified image")
     mode = identity.get("build_mode") if isinstance(identity, dict) else None
+    peak = facts.get("peak_disk")
+    building = any(step.kind in ("pull-base", "build-image") for step in review.steps)
     allowed = route in ("direct", "cached")
     return DecisionPanels(
         caption=f"Changes on {plain(build_daemon(review))}",
         effects=tuple(changes),
         mode=plain(mode) if review.steps and isinstance(mode, str) else "",
-        disk=_build_disk(preview),
+        disk=_disk(peak) if building else "No build planned",
+        free=_free(preview, peak) if building else "",
         transfer=_download(preview),
         docker="Allowed now · can expire" if allowed else "Access not confirmed",
         allowed=allowed,

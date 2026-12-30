@@ -39,15 +39,20 @@ def requirements(
 ) -> Text:
     """Show the reviewed costs and access below the exact release heading."""
     warnings = [f"Warning: {w}" for w in review.warnings if w not in PROVISIONING_WARNINGS]
+    disk = panels.disk
+    if panels.free:
+        disk = f"{disk} peak allowance · {panels.free}"
+        if cell_len(disk) > 60:
+            disk = f"{panels.disk} peak allowance\n            {panels.free}"
     return Text.assemble(
         "".join(f"{plain(note)}\n" for note in (*notices, *warnings)),
         ("Download    ", muted),
         panels.transfer,
         ("\nDisk space  ", muted),
-        panels.disk.replace("\n", "\n            "),
+        disk,
         ("\nDocker      ", muted),
         ("Ready", f"bold {success}") if panels.allowed else panels.docker,
         " · Rechecked at build time" if panels.allowed and review.steps else "",
-        "\n" if "\n" in panels.disk else "\n\n",
+        "\n" if "\n" in disk else "\n\n",
         _effects(review),
     )

@@ -155,7 +155,9 @@ class BuildDecision(Vertical):
             return
         muted = self.app.get_theme_variable_defaults()["launcher-muted"]
         success = f"bold {self.app.current_theme.success}" if panels.allowed else ""
-        self.disk.update(Text.assemble(("Disk peak".ljust(15), muted), panels.disk))
+        label = "Disk allowance" if panels.free else "Disk peak"
+        disk = f"{panels.disk} · {panels.free}" if panels.free else panels.disk
+        self.disk.update(Text.assemble((label.ljust(15), muted), disk))
         self.transfer.update(Text.assemble(("Download".ljust(15), muted), panels.transfer))
         self.docker.update(Text.assemble(("Docker".ljust(15), muted), (panels.docker, success)))
         self.recheck.update(Text(panels.recheck))
