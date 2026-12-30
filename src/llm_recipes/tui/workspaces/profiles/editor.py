@@ -463,6 +463,12 @@ class Editor(Inspection[Choices]):
             self.set_focus(control, scroll_visible=False)
             self.focus_blocker = False
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Enter belongs to the focused input or button, never the estimate pane.
+        if action == "inspect_action" and parameters == ("editor.save", "enter"):
+            return False
+        return super().check_action(action, parameters)
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input not in self.controls or not self.active or self.pending or not self.catalog:
             return
@@ -763,6 +769,9 @@ class Editor(Inspection[Choices]):
             return
         for check in result.plan.assessment.compatibility.checks:
             if check.subject in ("device", draft.device) and not check.supported:
+                if self.focus_blocker:
+                    self.set_focus(self.selectors["device"], scroll_visible=False)
+                    self.focus_blocker = False
                 self.describe(check.reason, "F4 Choose a compatible GPU", "warning")
                 self.restore_scroll()
                 return
@@ -786,6 +795,11 @@ class Editor(Inspection[Choices]):
                 else "Native EXL3 · no conversion"
             )
         for check in result.plan.assessment.compatibility.checks:
+            if self.focus_blocker and not check.supported and check.subject not in INLINE:
+                self.set_focus(self.selectors["model"], scroll_visible=False)
+                hint = f"F2 Choose model · {check.reason}"
+                tone = "warning"
+                break
             if check.supported and check.subject == "vision" and dict(draft.settings).get("vision"):
                 self.show_dependency("Projector · matching BF16 reference")
             if check.supported and check.subject == "mtp" and dict(draft.settings).get("mtp"):

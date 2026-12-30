@@ -156,6 +156,9 @@ def test_device_picker_binds_only_confirmed_gpu_when_labels_match(
                 assert app.screen is editor
                 if confirm:
                     assert app.focused is editor.evidence
+                    await pilot.press("enter")
+                    await settle(pilot)
+                    assert app.screen is editor
                 assert (OTHER.pci if confirm else DEVICE.pci) in rendered(app)
                 assert editor.context_input.value == "2048"
                 assert backend.profiles().get(profile.id) == profile
@@ -185,6 +188,27 @@ def test_device_picker_binds_only_confirmed_gpu_when_labels_match(
             assert job.state == JobState.QUEUED
 
     asyncio.run(exercise())
+
+
+def test_edit_focuses_model_when_registered_release_rejects_its_format(tmp_path: Path) -> None:
+    backend, profile = selected(tmp_path, External())
+    other = release(backend, "tabbyapi", tmp_path / "other")
+    saved = backend.profiles().edit(profile.id, 1, replace(profile.draft, release=other))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Edit profile" in rendered(app), "model blocker")
+
+            await pilot.press("enter")
+            await settle(pilot)
+
+            assert app.focused is app.screen.query_one("#profile-model")
+            assert "Expected safetensors" in rendered(app)
+
+    asyncio.run(exercise())
+    assert backend.profiles().get(profile.id) == saved
 
 
 @pytest.mark.parametrize("change", ["context", "model", "release"])
