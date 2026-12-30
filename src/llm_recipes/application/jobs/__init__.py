@@ -9,10 +9,12 @@ from uuid import uuid4
 
 from llm_recipes.application.benchmarking import RUN as BENCHMARK
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
+from llm_recipes.application.instances import START
 from llm_recipes.application.models.importing import IMPORT, TRANSFER
 from llm_recipes.application.preparation import INTENTS
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step
 
+SESSION_OPERATIONS = ("runtimes.build", "prepare", START)
 WORKER_ACCESS_REFUSAL = "Worker requires Docker authentication"
 
 
@@ -33,7 +35,7 @@ def can_run_docker_job_here(job: Job, offline: bool) -> bool:
 def worker_access_refused(job: Job) -> bool:
     """Report a worker observation, not permission to resume the job."""
     return (
-        job.review.operation == "runtimes.build"
+        job.review.operation in SESSION_OPERATIONS
         and can_run_docker_job_here(job, offline=False)
         and job.progress[:1] == (Progress("unstarted", WORKER_ACCESS_REFUSAL),)
     )
@@ -157,7 +159,7 @@ class Worker:
                 self.record_access_refusal is not None
                 and problem.reason == Reason.INTERACTIVE
                 and problem.resource == "docker"
-                and approved.operation == "runtimes.build"
+                and approved.operation in SESSION_OPERATIONS
             ):
                 self.record_access_refusal(job)
             if (latest := self.journal.inspect_job(job_id)).revision != revision:

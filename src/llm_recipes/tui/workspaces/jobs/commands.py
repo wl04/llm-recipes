@@ -13,7 +13,9 @@ from llm_recipes.application.contracts import (
     Operations,
     Receipt,
 )
+from llm_recipes.application.jobs import SESSION_OPERATIONS
 from llm_recipes.application.jobs.recovery import Attempt, Intent, Recovery
+from llm_recipes.application.profiles.inventory import preparation_revision
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.domain.contracts import Problem, Reason, Review
 from llm_recipes.tui.components.inventory import Target
@@ -86,25 +88,33 @@ class JobCommands:
         return finished
 
     def requires_session(self, review: Review) -> bool:
+        if self.run_here is None or self.admit_session_build is None:
+            return False
+        if review.operation == "instances.start":
+            return (
+                len(review.steps) == 1
+                and review.steps[0].kind == "start"
+                and review.steps[0].target == review.target
+                and {"docker", "cached"}.issubset(review.steps[0].access)
+            )
         return (
-            self.run_here is not None
-            and self.admit_session_build is not None
-            and review.operation == "runtimes.build"
+            review.operation in SESSION_OPERATIONS
             and any("docker" in step.access for step in review.steps)
             and build_route(review) == "cached"
+            and (review.operation != "prepare" or preparation_revision(review) is not None)
         )
 
     def submit(
         self, intent: Intent, attempt: Submission, *, session_build: bool = False
     ) -> Receipt | Review:
         review = attempt.review
-        inline_build = (
+        inline_session = (
             session_build
-            and review.operation == "runtimes.build"
+            and review.operation in SESSION_OPERATIONS
             and intent == (review.store, review.operation, review.target)
         )
         approve = (
-            self.admit_session_build if inline_build and self.requires_session(review) else None
+            self.admit_session_build if inline_session and self.requires_session(review) else None
         )
         if approve is None:
             approve = self.operations.approve
@@ -124,7 +134,7 @@ class JobCommands:
             result = self.recovery.send(durable, attempt.review, admit, repeat=repeat)
         except Problem as error:
             if called and (
-                error.reason in REFUSALS or (inline_build and error.reason == Reason.INTERACTIVE)
+                error.reason in REFUSALS or (inline_session and error.reason == Reason.INTERACTIVE)
             ):
                 self.recovery.abandon_absent(durable)
                 attempt.durable = None
