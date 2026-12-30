@@ -50,6 +50,9 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
     local.command.parent.mkdir()
     local.command.write_bytes(b"/usr/bin/containerd\0")
     local.config.write_text('disabled_plugins = ["cri"]\n')
+    # Simulate a service started after the fixture configuration was installed.
+    (tmp_path / "stat").write_text("btime 4102444800\n")
+    (local.command.parent / "stat").write_text("12 (containerd) S " + "0 " * 18 + "100\n")
     monkeypatch.setattr(capacity, "_SERVICE", local.service)
     monkeypatch.setattr(capacity, "_PROC", tmp_path)
     monkeypatch.setattr(capacity, "_CONFIG", local.config)
@@ -78,6 +81,23 @@ def test_capacity_measures_classic_custom_root_without_read_access(host: Host) -
             "info",
             "--format",
         )
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_capacity_omits_image_store_when_configuration_changed_after_start(
+    host: Host, removed: bool
+) -> None:
+    (host.config.parent / "stat").write_text("btime 946684800\n")
+    if removed:
+        host.config.unlink()
+    else:
+        host.config.write_text(f'root = "{host.docker}"\n')
+
+    result = Docker(host, ENGINE.endpoint).capacity(ENGINE)
+
+    assert result.layout == "unknown"
+    assert result.docker is not None
+    assert result.containerd is None
 
 
 @pytest.mark.parametrize("address", [ADDRESS, "/var/run/containerd/containerd.sock"])

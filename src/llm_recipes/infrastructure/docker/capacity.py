@@ -58,10 +58,18 @@ def _volume(path: Path) -> tuple[int | None, int | None]:
     return device, space.f_bavail * space.f_frsize
 
 
-def _options() -> dict[str, str]:
-    pid = _SERVICE.read_text().strip()
-    if not pid.isascii() or not pid.isdecimal():
+def _started(pid: str) -> float:
+    # Linux /proc/<pid>/stat field 22 counts clock ticks since boot. The command
+    # in field 2 may contain spaces or parentheses. Use the lower bound for boot.
+    fields = (_PROC / pid / "stat").read_text().rpartition(") ")[2].split()
+    if len(fields) < 20:
         raise ValueError
+    with (_PROC / "stat").open() as system:
+        (boot,) = (int(line[6:]) for line in system if line.startswith("btime "))
+    return boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+
+
+def _options(pid: str) -> dict[str, str]:
     command = (_PROC / pid / "cmdline").read_bytes().decode().split("\0")
     if command[-1] or Path(command[0]).name != "containerd":
         raise ValueError
@@ -76,25 +84,35 @@ def _options() -> dict[str, str]:
     return options
 
 
-def _config(name: str | None) -> dict[str, object]:
+def _config(name: str | None, started: float) -> dict[str, object]:
     path = _CONFIG if name is None else _path(name)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
-    try:
-        with _directory(path.parent) as parent:
+    with _directory(path.parent) as parent:
+        try:
             fd = os.open(path.name, flags, dir_fd=parent)
-    except FileNotFoundError:
-        if name is not None:
-            raise
-        return {}
+        except FileNotFoundError:
+            # A removed configuration does not prove the service uses defaults.
+            if name is not None or os.fstat(parent).st_ctime >= started:
+                raise
+            return {}
     with os.fdopen(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
             raise ValueError
-        return tomllib.load(stream)
+        config = tomllib.load(stream)
+        if os.fstat(fd).st_ctime >= started:
+            raise ValueError
+        return config
 
 
 def _containerd_root() -> Path:
-    options = _options()
-    config = _config(options.get("--config"))
+    pid = _SERVICE.read_text().strip()
+    if not pid.isascii() or not pid.isdecimal():
+        raise ValueError
+    options = _options(pid)
+    config = _config(options.get("--config"), _started(pid))
+    if _SERVICE.read_text().strip() != pid:
+        raise ValueError
     version = config.get("version", 1)
     if type(version) is not int or version not in (1, 2, 3, 4):
         raise ValueError
