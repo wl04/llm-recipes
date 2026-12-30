@@ -14,6 +14,7 @@ from llm_recipes.application.profiles import Draft, Profile, Profiles
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.workspaces.runtimes.build import RuntimeBuild
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
@@ -32,10 +33,23 @@ def ui(backend: Launcher) -> LauncherApp:
     )
 
 
+async def highlight_runtime(pilot: Pilot[None], release: str = "") -> None:
+    picker = pilot.app.screen
+    assert isinstance(picker, RuntimeBuild)
+    picker.choices.highlighted = next(
+        i for i, item in enumerate(picker.matches)
+        if item.registered and (not release or item.id == release)
+    )
+    await settle(pilot)
+    assert "use_runtime" in picker.context.actions
+
 async def select(pilot: Pilot[None], key: str) -> None:
     await pilot.press(key)
     await settle(pilot)
-    assert pilot.app.screen.id == "picker"
+    if key == "f3":
+        await highlight_runtime(pilot)
+    else:
+        assert pilot.app.screen.id == "picker"
     await pilot.press("enter")
     await settle(pilot)
     assert pilot.app.screen.id == "editor"

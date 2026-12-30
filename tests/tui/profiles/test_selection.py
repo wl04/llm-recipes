@@ -12,14 +12,13 @@ from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU, Row, Snapshot, Workspace
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.bootstrap import Launcher
-from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_providers import release
 from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action
-from tests.tui.profiles.test_editor import select, ui
+from tests.tui.profiles.test_editor import highlight_runtime, select, ui
 from tests.tui.waits import wait_for_profile
 
 
@@ -51,12 +50,7 @@ def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
             assert "tabbyapi" in str(editor.resources.content)
             await pilot.press("f3")
             await settle(pilot)
-            picker = app.screen
-            assert isinstance(picker, ResourcePicker)
-            index = next(
-                i for i, t in enumerate(picker.targets) if t and t.key == profile.draft.release
-            )
-            picker.choices.highlighted = index
+            await highlight_runtime(pilot, profile.draft.release)
             delayed.set()
 
             try:

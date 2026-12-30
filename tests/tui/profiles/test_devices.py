@@ -20,7 +20,7 @@ from tests.instances.test_providers import release
 from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf as unsupported_gguf
 from tests.tui.instances.test_managed import settle
-from tests.tui.profiles.test_editor import select, ui
+from tests.tui.profiles.test_editor import highlight_runtime, select, ui
 from tests.tui.profiles.test_editor_frames import capture_frame, mounted_editor
 from tests.tui.shell.test_shell import PRINCIPAL, rendered
 from tests.tui.waits import wait_for_profile, wait_until
@@ -232,12 +232,15 @@ def test_editor_ignores_late_estimate_after_draft_change(
                 else:
                     await pilot.press("f2" if change == "model" else "f3")
                     await settle(pilot)
-                    picker = app.screen
-                    assert isinstance(picker, ResourcePicker)
-                    target = original.model if change == "model" else original.release
-                    picker.choices.highlighted = next(
-                        i for i, item in enumerate(picker.targets) if item and item.key == target
-                    )
+                    if change == "release":
+                        await highlight_runtime(pilot, original.release)
+                    else:
+                        picker = app.screen
+                        assert isinstance(picker, ResourcePicker)
+                        picker.choices.highlighted = next(
+                            i for i, item in enumerate(picker.targets)
+                            if item and item.key == original.model
+                        )
                     await pilot.press("enter")
                 await wait_until(pilot, lambda: "Eligible" in rendered(app), "new estimate")
             finally:
