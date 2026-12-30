@@ -22,11 +22,11 @@ def test_launcher_contract_requires_inline_selection_without_changing_the_refere
     expected = launcher_contract("B01", reference, mono=False, store="store")
 
     assert reference["roles"]["badge"][0][-1] == "2 matches"
-    assert expected["panels"] == [(4, 4, 112, 13), (4, 20, 112, 7)]
+    assert expected["panels"] == [(4, 4, 54, 23), (61, 4, 55, 23)]
     assert expected["roles"]["current"] == [(22, 0, 10, "Runtimes")]
     assert expected["roles"]["badge"] == [(105, 2, 11, "1 release")]
-    assert expected["roles"]["focus"] == [(6, 9, 108, "Radiance v2.10.1 Available")]
-    assert expected["roles"]["caption"] == [(4, 18, 38, "Build requirements   Radiance  v2.10.1")]
+    assert expected["roles"]["focus"] == [(6, 9, 50, "Radiance v2.10.1 Available")]
+    assert expected["roles"]["caption"] == [(63, 5, 38, "Build requirements   Radiance  v2.10.1")]
     assert "idle" not in expected["roles"]
     assert "key" not in expected["roles"]
     assert "2 matches" not in str(expected["roles"])

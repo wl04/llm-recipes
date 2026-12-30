@@ -372,8 +372,13 @@ def test_runtime_families_show_inventory_hierarchy_after_the_tab_is_clicked(
                 for family in ("Radiance", "Strata", "TabbyAPI")
             ]
             assert rows == sorted(set(rows))
-            assert inventory.x == summary.x
-            assert inventory.bottom < summary.y
+            if size[0] >= 120:
+                assert inventory.right + 3 == summary.x
+                assert inventory.y == screen.query_one("#build-subject").region.y
+                assert inventory.bottom == summary.bottom
+            else:
+                assert inventory.x == summary.x
+                assert inventory.bottom < summary.y
             assert summary.bottom < bar.y
             assert caption_cell(svg, "Version", inventory)[1] < rows[0]
             caption_cell(svg, "Build requirements", screen.query_one("#build-subject").region)

@@ -99,17 +99,20 @@ def painted_position(svg: str, label: str) -> tuple[float, float] | None:
     return None
 
 
-def review_gaps(svg: str) -> list[str]:
-    text = " ".join(screen_text(svg).casefold().split())
+def review_gaps(svg: str, pane: Region | None = None) -> list[str]:
+    evidence = screen_text(svg)
+    if pane is not None:
+        evidence = " ".join(text for x, y, text in painted_runs(svg) if pane.contains(x, y))
+    text = " ".join(evidence.casefold().split())
     required = (
         "build requirements radiance v2.10.1",
         "download base up to 438.71 mib",
-        "disk space ~160 gib peak allowance · cannot verify free space",
+        "disk space ~160 gib peak allowance cannot verify free space",
         "docker ready · rechecked at build time",
         "register the package, download the base and build the image locally.",
     )
     gaps = [f"B02: not visible before Build: {fact}" for fact in required if fact not in text]
-    if "sha-256:" in text or re.search(r"[\da-f]{64}|--network=|--pull=", text):
+    if re.search(r"sha-256:|[\da-f]{64}|--network=|--pull=", screen_text(svg).casefold()):
         gaps.append("B02: technical evidence is visible before Details")
     effects = painted_position(svg, "Register the package")
     costs = painted_position(svg, "Disk space")
@@ -147,7 +150,7 @@ def review_palette(review: RuntimeBuild, mode: str, svg: str) -> dict[str, dict[
         "primary action text": ("ink", primary, True),
     }
     for label in ("Download", "Disk space", "Docker"):
-        cell = caption_cell(svg, label, Region(summary.x, summary.y, 10, 3))
+        cell = caption_cell(svg, label, Region(summary.x, summary.y, 10, 4))
         samples[f"{label} label"] = ("quiet", cell, True)
     return {
         role: {"expected": palette[token], "observed": screen_color(review, *cell, foreground=fg)}
@@ -163,17 +166,27 @@ def assert_build_pane(review: RuntimeBuild, svg: str) -> tuple[int, int]:
     panel = review.query_one("#build-content").region
     subject = review.query_one("#build-subject").region
     gutter = {80: 2, 120: 4, 160: 8}[review.size.width]
-    assert panel.x == subject.x == gutter
+    assert panel.x == subject.x
     assert panel.right == subject.right == review.size.width - gutter
-    assert panel.y == subject.bottom + 1
     assert panel.bottom == review.bar.region.y - 1
     assert review.viewport.max_scroll_x == 0
     listing = review.query_one("#release-list")
     if review.evidence.display:
         assert not listing.display
         assert subject.y == 4
+        assert panel.x == gutter
+        assert panel.y == subject.bottom + 1
     else:
-        assert listing.region == Region(gutter, 4, panel.width, subject.y - 5)
+        if review.size.width >= 120:
+            assert listing.region.x == gutter
+            assert listing.region.right + 3 == subject.x
+            assert listing.region.y == subject.y == 4
+            assert listing.region.bottom == panel.bottom
+            assert subject.bottom == panel.y
+        else:
+            assert panel.x == gutter
+            assert panel.y == subject.bottom + 1
+            assert listing.region == Region(gutter, 4, panel.width, subject.y - 5)
         releases = review.query_one("#build-releases")
         assert listing.region.contains_region(releases.region)
         assert releases.region.bottom == listing.region.bottom - 1
@@ -230,7 +243,7 @@ def test_review_audit_requires_one_column_when_build_effects_and_costs_are_visib
         <text x="10" y="0">Build requirements Radiance v2.10.1 </text>
         <text x="10" y="12">Download Base up to 438.71 MiB </text>
         <text x="{cost_x}" y="{cost_y}">Disk space ~160 GiB peak allowance
-            · cannot verify free space </text>
+            cannot verify free space </text>
         <text x="10" y="48">Docker Ready · Rechecked at build time </text>
         <text x="10" y="84">Register the package, download the base
             and build the image locally.</text>
@@ -437,18 +450,17 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert not style.reverse
             assert not style.underline
             assert review.get_widget_at(*build_cell)[0] is action
-            for index, (label, value) in enumerate(
-                (
-                    ("Download", "Base up to 438.71 MiB"),
-                    ("Disk space", "~160 GiB"),
-                    ("Docker", "Ready"),
-                )
+            for index, label, value in (
+                (0, "Download", "Base up to 438.71 MiB"),
+                (1, "Disk space", "~160 GiB"),
+                (3, "Docker", "Ready"),
             ):
                 row = Region(facts_region.x, facts_region.y + index, facts_region.width, 1)
                 assert caption_cell(summary, label, row) == (row.x, row.y)
                 assert caption_cell(summary, value, row) == (row.x + 12, row.y)
             assert review.get_style_at(*caption_cell(summary, "Ready", facts_region)).bold
-            gaps = review_gaps(summary)
+            pane = review.selected_label.region.union(review.viewport.region)
+            gaps = review_gaps(summary, pane)
             if mode != "mono":
                 colors = review_palette(review, mode, summary)
                 (artifacts / "B02-palette.json").write_text(
@@ -521,8 +533,10 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "TabbyAPI" not in picker_text
             assert "Esc Back Enter Build v2.10.1" in picker_text
             assert releases.highlighted == 0
-            assert caption_cell(picker, "Radiance", releases.region) == (first[0], first[1] + 2)
-            assert not review_gaps(picker)
+            shift = 2 if size[0] >= 120 else 1
+            assert caption_cell(picker, "Radiance", releases.region) == (first[0], first[1] + shift)
+            assert review.selected_label.region.union(review.viewport.region) == pane
+            assert not review_gaps(picker, pane)
             if size[0] == 80:
                 await pilot.press("/", "end", "z", "enter")
                 await wait_until(pilot, lambda: releases.option_count == 0, "no matches")

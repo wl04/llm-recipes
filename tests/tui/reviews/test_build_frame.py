@@ -58,7 +58,17 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
             assert field.has_focus
             await pilot.press(*"rad", "enter")
 
-            for width, height in ((80, 24), (120, 29), (120, 30), (160, 24), (160, 45), (216, 56)):
+            for width, height in (
+                (80, 24),
+                (120, 24),
+                (119, 24),
+                (120, 29),
+                (120, 30),
+                (160, 24),
+                (160, 45),
+                (216, 56),
+                (80, 24),
+            ):
                 await pilot.resize_terminal(width, height)
                 await wait_until(
                     pilot, lambda: "Enter Build v2.10.1" in rendered(app), "visible build decision"
@@ -73,15 +83,23 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
                 panel = review.query_one("#build-content").region
                 summary = review.query_one("#review-summary").region
                 inventory = review.query_one("#release-list").region
-                assert inventory.bottom < panel.y
-                assert inventory.width == panel.width >= width - 16
-                assert panel.x == (width - panel.width) // 2
+                subject = review.query_one("#build-subject").region
+                if width >= 120:
+                    assert inventory.right + 3 == panel.x == subject.x
+                    assert inventory.y == subject.y
+                    assert inventory.bottom == panel.bottom
+                    assert abs(inventory.width - panel.width) <= 1
+                    assert inventory.x == width - panel.right
+                else:
+                    assert inventory.bottom < subject.y < panel.y
+                    assert inventory.width == panel.width >= width - 16
+                    assert panel.x == (width - panel.width) // 2
+                    assert releases.region.bottom <= summary.y
                 assert inventory.contains_region(field.region)
                 assert inventory.contains_region(releases.region)
                 assert releases.region.height >= 1
                 assert panel.contains_region(summary)
                 assert field.region.bottom <= releases.region.y
-                assert releases.region.bottom <= summary.y
                 assert panel.bottom <= review.bar.region.y
                 assert review.bar.region.bottom == height
                 assert review.viewport.max_scroll_x == review.viewport.max_scroll_y == 0
@@ -107,6 +125,38 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
     asyncio.run(exercise())
     assert not backend.jobs.recent()
     assert not external.effects
+
+
+@pytest.mark.layout
+def test_build_keeps_filtered_strata_visible_and_clickable_when_narrowed(tmp_path: Path) -> None:
+    from tests.tui.reviews.test_proposal_c import caption_cell
+
+    run = External()
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run
+    )
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 30)) as pilot:
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await wait_until(pilot, lambda: "Enter Build" in rendered(app), "release list")
+            await pilot.press("/", *"str", "enter")
+            choices = app.screen.query_one("#build-releases", OptionList)
+            for size in ((120, 30), (80, 24), (120, 24)):
+                await pilot.resize_terminal(*size)
+                await wait_until(pilot, lambda: "Enter Build v0.2.33" in rendered(app), "Strata")
+                cell = caption_cell(app.export_screenshot(), "Strata", choices.region)
+                assert app.screen.get_widget_at(*cell)[0] is choices
+                assert await pilot.click(choices, offset=(1, 0))
+                assert choices.has_focus
+                assert choices.highlighted == 0
+                assert "build downloads unknown" in rendered(app)
+                assert not run.effects
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
 
 
 async def open_advanced_build(app: LauncherApp, pilot: Pilot[None]) -> ReviewScreen:
