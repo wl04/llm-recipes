@@ -39,19 +39,15 @@ def requirements(
 ) -> Text:
     """Show the reviewed costs and access below the exact release heading."""
     warnings = [f"Warning: {w}" for w in review.warnings if w not in PROVISIONING_WARNINGS]
-    estimate = any(w in PROVISIONING_WARNINGS for w in review.warnings) and any(
-        step.kind in ("pull-base", "build-image") for step in review.steps
-    )
     return Text.assemble(
         "".join(f"{plain(note)}\n" for note in (*notices, *warnings)),
         ("Download    ", muted),
         panels.transfer,
         ("\nDisk space  ", muted),
-        panels.disk,
-        "  ·  Use may be higher" if estimate else "",
+        panels.disk.replace("\n", "\n            "),
         ("\nDocker      ", muted),
         ("Ready", f"bold {success}") if panels.allowed else panels.docker,
         " · Rechecked at build time" if panels.allowed and review.steps else "",
-        "\n\n",
+        "\n" if "\n" in panels.disk else "\n\n",
         _effects(review),
     )

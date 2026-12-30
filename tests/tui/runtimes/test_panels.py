@@ -4,8 +4,10 @@ import pytest
 from rich.cells import cell_len
 
 from llm_recipes.application.runtimes.docker_build import PROVISIONING_WARNINGS
+from llm_recipes.application.runtimes.download import Download
+from llm_recipes.application.runtimes.requirements import BuildPreview
 from llm_recipes.domain.contracts import Review, Step, canonical
-from llm_recipes.tui.reviews.presentation import build_panels
+from llm_recipes.tui.reviews.presentation import build_details, build_panels
 from llm_recipes.tui.workspaces.runtimes.panels import release_row, requirements
 
 pytestmark = pytest.mark.policy
@@ -13,6 +15,19 @@ pytestmark = pytest.mark.policy
 REGISTER = Step("register-packaged-bundle", "bundle-id")
 PULL = Step("pull-base", "base@sha256:abcd", access=("network", "docker"))
 BUILD = Step("build-image", "image-id", access=("docker",))
+
+
+def test_build_shows_full_and_remaining_bytes_when_layers_are_shared() -> None:
+    build = Step("build-image", "image-id", access=("docker", "network"))
+    review = Review("store", "runtimes.build", "release-id", (PULL, build))
+    preview = BuildPreview(review, download=Download(9_458_617_209, 9_428_823_986))
+
+    panels = build_panels(preview)
+    inputs, notes = build_details(preview, "linux/amd64")
+
+    assert panels.transfer == "Base up to 8.79 GiB · build downloads unknown"
+    assert panels.transfer in "\n".join(inputs)
+    assert "9458617209 B total; up to 9428823986 B remaining" in notes
 
 
 def test_requirements_fit_without_technical_metadata_for_packaged_build() -> None:
@@ -26,14 +41,14 @@ def test_requirements_fit_without_technical_metadata_for_packaged_build() -> Non
         warnings=PROVISIONING_WARNINGS,
     )
 
-    text = requirements(review, build_panels(review), [], "grey50", "green")
+    text = requirements(review, build_panels(BuildPreview(review)), [], "grey50", "green")
 
     lines = text.plain.splitlines()
     assert len(lines) <= 6
     assert all(cell_len(line) <= 72 for line in lines)
     assert [" ".join(line.split()) for line in lines] == [
-        "Download Size unknown · network required",
-        "Disk space ~160 GiB · Disk free: unknown · Use may be higher",
+        "Download Base size unavailable · no verified metadata",
+        "Disk space ~160 GiB peak allowance · cannot verify free space",
         "Docker Ready · Rechecked at build time",
         "",
         "Register the package, download the base and build the image locally.",
@@ -54,7 +69,7 @@ def test_requirements_describe_only_planned_effects_for_available_inputs(
 ) -> None:
     review = Review("store", "runtimes.build", "release-id", steps)
 
-    text = requirements(review, build_panels(review), [], "grey50", "green")
+    text = requirements(review, build_panels(BuildPreview(review)), [], "grey50", "green")
 
     assert text.plain.split("\n\n")[1] == effect
 
@@ -70,11 +85,13 @@ def test_requirements_keep_unknowns_notices_and_warnings_when_access_is_unconfir
         warnings=("Check the storage limit.",),
     )
 
-    text = requirements(review, build_panels(review), ["Review changed"], "grey50", "green")
+    text = requirements(
+        review, build_panels(BuildPreview(review)), ["Review changed"], "grey50", "green"
+    )
 
     summary = " ".join(text.plain.split())
-    assert "Download Size 0 B · network not planned" in summary
-    assert "Disk space unknown · Disk free: unknown" in summary
+    assert "Download No network transfer planned" in summary
+    assert "Disk space No build planned" in summary
     assert "Docker Access not confirmed" in summary
     assert "Review changed" in summary
     assert "Warning: Check the storage limit." in summary

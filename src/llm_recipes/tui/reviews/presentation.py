@@ -6,6 +6,7 @@ from difflib import unified_diff
 
 from llm_recipes.application.profiles.inventory import preparation_revision
 from llm_recipes.application.runtimes.docker_build import PROVISIONING_WARNINGS, build_flags
+from llm_recipes.application.runtimes.requirements import BuildPreview
 from llm_recipes.domain.contracts import Options, Review, Step, canonical
 from llm_recipes.tui.components.inventory import plain
 
@@ -168,7 +169,60 @@ class DecisionPanels:
     recheck: str
 
 
-def build_panels(review: Review) -> DecisionPanels:
+def _amount(count: int, *, upper: bool = False) -> str:
+    for unit, label in ((1 << 40, "TiB"), (1 << 30, "GiB"), (1 << 20, "MiB"), (1024, "KiB")):
+        if count >= unit:
+            if upper:
+                hundredths = (count * 100 + unit - 1) // unit
+                return f"{hundredths / 100:g} {label}"
+            return f"{count / unit:.1f}".removesuffix(".0") + f" {label}"
+    return size(count)
+
+
+def _download(preview: BuildPreview) -> str:
+    steps = preview.review.steps
+    if not any("network" in step.access for step in steps):
+        return "No network transfer planned"
+    extra = any("network" in step.access and step.kind != "pull-base" for step in steps)
+    if not any(step.kind == "pull-base" for step in steps):
+        return "No base pull · build downloads unknown"
+    if not preview.download:
+        if extra:
+            return "Base metadata missing · build downloads unknown"
+        return "Base size unavailable · no verified metadata"
+    base = f"Base up to {_amount(preview.download.remaining, upper=True)}"
+    return base + (" · build downloads unknown" if extra else "")
+
+
+def _free(preview: BuildPreview, peak: object) -> str:
+    capacity = preview.capacity
+    docker, images = capacity.docker, capacity.containerd
+    if docker is not None and capacity.layout in ("shared", "docker"):
+        free = f"{_amount(docker)} free"
+        if type(peak) is int and docker < peak:
+            return f"{free} · Below allowance"
+        return free + (" (shared)" if capacity.layout == "shared" else " (Docker)")
+    if docker is None and images is None:
+        return "cannot verify free space"
+    roots = _amount(docker) if docker is not None else "unknown"
+    layers = _amount(images) if images is not None else "unknown"
+    return f"Docker {roots} / containerd {layers} free"
+
+
+def _build_disk(preview: BuildPreview) -> str:
+    review = preview.review
+    if not any(step.kind in ("pull-base", "build-image") for step in review.steps):
+        return "No build planned"
+    peak = dict(review.facts).get("peak_disk")
+    allowance = f"{_disk(peak)} peak allowance"
+    free = _free(preview, peak)
+    # At 80 columns the value has 60 cells beside its label. Keep each size with its unit.
+    compact = f"{allowance} · {free}"
+    return compact if len(compact) <= 60 else f"{allowance}\n{free}"
+
+
+def build_panels(preview: BuildPreview) -> DecisionPanels:
+    review = preview.review
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     route = build_route(review)
@@ -179,15 +233,13 @@ def build_panels(review: Review) -> DecisionPanels:
     if not review.steps:
         changes.append("No work proposed" if review.blockers else "Reuse the verified image")
     mode = identity.get("build_mode") if isinstance(identity, dict) else None
-    transfer = size(facts.get("transfer_bytes"))
-    peak = _disk(facts.get("peak_disk"))
     allowed = route in ("direct", "cached")
     return DecisionPanels(
         caption=f"Changes on {plain(build_daemon(review))}",
         effects=tuple(changes),
         mode=plain(mode) if review.steps and isinstance(mode, str) else "",
-        disk=f"{peak}  ·  Disk free: unknown",
-        transfer=f"Size {transfer}  ·  network {_network(review)}",
+        disk=_build_disk(preview),
+        transfer=_download(preview),
         docker="Allowed now · can expire" if allowed else "Access not confirmed",
         allowed=allowed,
         recheck=f"{str(route).title()} · rechecked at execution"
@@ -349,7 +401,8 @@ def preparation_delta(previous: Review, current: Review) -> tuple[str, ...]:
     return tuple(changes) or ("Other reviewed inputs changed. See Details.",)
 
 
-def build_details(review: Review, platform: str) -> tuple[tuple[str, ...], str]:
+def build_details(preview: BuildPreview, platform: str) -> tuple[tuple[str, ...], str]:
+    review = preview.review
     facts = dict(review.facts)
     identity = _unpack("identity", facts.get("identity"))
     resources = _unpack("resources", facts.get("resources"))
@@ -366,17 +419,35 @@ def build_details(review: Review, platform: str) -> tuple[tuple[str, ...], str]:
     build = next((step for step in review.steps if step.kind == "build-image"), None)
     if build:
         lines.append("Context   Verified package · worker resolves path and labels")
+    peak = facts.get("peak_disk")
     lines.extend(
         (
             f"Docker    {build_daemon(review)} · {platform or 'platform not recorded'}",
-            f"Peak      {size(facts.get('peak_disk'))} estimated · Disk free: unknown",
+            f"Peak      {size(peak)} allowance · {_free(preview, peak)}"
+            if build
+            else "Disk      No build planned",
         )
     )
     if build:
         flags = " ".join(build_flags(network="network" in build.access))
         lines.append(f"Flags     {flags}")
-    lines.append(f"Download  {size(facts.get('transfer_bytes'))}")
-    notes = [f"Blocked: {plain(reason)}" for reason in review.blockers]
+    lines.append(f"Download  {_download(preview)}")
+    notes: list[str] = []
+    if build:
+        capacity = preview.capacity
+        if capacity.layout == "separate":
+            notes.append("Separate Docker and containerd filesystems. The peak split is unknown.")
+        elif capacity.layout == "unknown" or capacity.docker is None:
+            notes.append("Free space unknown where storage paths cannot be verified or read.")
+        if (estimate := preview.download) and estimate.full:
+            notes.extend(
+                (
+                    f"Compressed base layers: {estimate.full} B total; "
+                    f"up to {estimate.remaining} B remaining.",
+                    "Other cached layers may reduce the transfer. Excludes build downloads.",
+                )
+            )
+    notes.extend(f"Blocked: {plain(reason)}" for reason in review.blockers)
     notes.extend(f"Warning: {plain(warning)}" for warning in review.warnings)
     return tuple(map(plain, lines)), "\n".join((*notes, "", details(review)))
 

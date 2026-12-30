@@ -11,11 +11,70 @@ from llm_recipes.application.runtimes.workspace import RuntimeWorkspace
 from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Review
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.workspaces.runtimes.build import RuntimeBuild
 from tests.instances.external import External, Hardware
 from tests.tui.navigation import select_workspace
 from tests.tui.runtimes.test_build_admission import build, commands
 from tests.tui.shell.test_shell import rendered
 from tests.tui.waits import wait_until
+
+
+def test_build_refreshes_storage_without_changing_approval_at_minimum_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from llm_recipes.application.runtimes.capacity import Capacity
+    from llm_recipes.infrastructure.docker import Docker, Engine
+
+    run = External()
+    backend = launcher(
+        None, False, authority=tmp_path / "authority", host=Hardware(tmp_path), run=run
+    )
+    backend.store.initialize()
+    measured = Capacity(594 << 30, layout="shared")
+
+    def capacity(_docker: Docker, engine: Engine) -> Capacity:
+        assert engine.daemon == "daemon-a"
+        return measured
+
+    monkeypatch.setattr(Docker, "capacity", capacity)
+    app = LauncherApp(backend, operations=backend.operations(), runtimes=backend.runtimes())
+
+    async def exercise() -> None:
+        nonlocal measured
+        async with app.run_test(size=(80, 24)) as pilot:
+            await select_workspace(pilot, app, Workspace.RUNTIMES)
+            await wait_until(pilot, lambda: "Enter Build v2.10.1" in rendered(app), "build action")
+            text = " ".join(rendered(app).split())
+            assert "Base up to 438.71 MiB" in text
+            assert "~160 GiB peak allowance" in text
+            assert "594 GiB free (shared)" in text
+            screen = app.screen
+            assert isinstance(screen, RuntimeBuild)
+            assert screen.submission
+            digest = screen.submission.review.digest
+            await pilot.press("s")
+            details = " ".join(rendered(app).split())
+            assert "594 GiB free (shared)" in details
+            assert "Base up to 438.71 MiB" in details
+            await pilot.press("s")
+
+            measured = Capacity(8 << 30, layout="shared")
+            await pilot.press("r")
+            await wait_until(pilot, lambda: "Below allowance" in rendered(app), "low capacity")
+            assert "594 GiB" not in rendered(app)
+            assert "8 GiB free" in rendered(app)
+            assert screen.submission
+            assert screen.submission.review.digest == digest
+            assert "Enter Build v2.10.1" in rendered(app)
+
+            measured = Capacity(110 << 30, 431 << 30, "separate")
+            await pilot.press("r")
+            await wait_until(pilot, lambda: "431 GiB" in rendered(app), "separate image storage")
+            assert "Docker 110 GiB" in rendered(app)
+            assert "Enter Build v2.10.1" in rendered(app)
+            assert not run.effects
+
+    asyncio.run(exercise())
 
 
 def test_build_keeps_a_delayed_worker_queued_without_prompting_for_session_access(

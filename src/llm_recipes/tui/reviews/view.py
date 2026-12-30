@@ -20,6 +20,7 @@ from llm_recipes.application.jobs.recovery import (
     RecoveryResult,
     RecoveryState,
 )
+from llm_recipes.application.runtimes.requirements import BuildPreview
 from llm_recipes.application.verification import inference_facts
 from llm_recipes.domain.contracts import Options, Problem, Reason, Review
 from llm_recipes.tui.components.frame import ScreenHeading, WorkspaceStrip, frame_margin, roomy_rows
@@ -184,7 +185,10 @@ class StartPreview:
     projected: str
 
 
-class ReviewScreen(Inspection[Review | StartPreview]):
+type Preview = Review | StartPreview | BuildPreview
+
+
+class ReviewScreen(Inspection[Preview]):
     BINDINGS = bindings("review")
     AUTO_FOCUS = "#review-back"
     DEFAULT_CSS = """
@@ -208,7 +212,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         commands: JobCommands,
         target: Target,
         offline: bool,
-        preview: Callable[[], Review | StartPreview],
+        preview: Callable[[], Preview],
         *,
         retry: Job | None = None,
         operation: str = "prepare",
@@ -240,6 +244,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         self.guard = guard
         self.review_start = review_start
         self.start_preview: StartPreview | None = None
+        self.build_preview: BuildPreview | None = None
         self.start_progress: StartProgress | None = None
         self.start_notice = StartNotice()
         self.ready_focused = False
@@ -460,7 +465,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
             self.body.display = True
             self.build_decision.display = self.instance is None
             if "changes" in self.context.actions and self.changes_seen and self.submission:
-                self.show_review(self.submission.review)
+                self.show_review(self.build_preview or self.submission.review)
             self.present_bar()
             self.set_focus(self.query_one("#review-back"), scroll_visible=False)
             self.viewport.scroll_to(*scroll, animate=False)
@@ -503,13 +508,13 @@ class ReviewScreen(Inspection[Review | StartPreview]):
             return
         absent = self.absent_attempt
 
-        def resolve() -> Attempt | Review | StartPreview:
+        def resolve() -> Attempt | Preview:
             saved = recovery.find(self.intent)
             return saved if saved and saved != absent else self.query_result()
 
         self.reads.start(resolve, self.receive_review, manual=manual)
 
-    def receive_review(self, result: Attempt | Review | StartPreview | Problem) -> None:
+    def receive_review(self, result: Attempt | Preview | Problem) -> None:
         if not self.active:
             return
         if isinstance(result, Attempt):
@@ -519,7 +524,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
             self.saved_attempt = None
             self.receive(result)
 
-    def receive(self, result: Review | StartPreview | Problem) -> None:
+    def receive(self, result: Preview | Problem) -> None:
         if self.active and self.action == "start" and isinstance(result, Problem):
             self.start_blocked(result)
             return
@@ -571,12 +576,11 @@ class ReviewScreen(Inspection[Review | StartPreview]):
             actions=("check",),
         )
 
-    def show_review(self, result: Review | StartPreview) -> None:
+    def show_review(self, result: Preview) -> None:
         if isinstance(result, StartPreview):
             self.start_preview = result
-            review = result.review
-        else:
-            review = result
+        review = result if isinstance(result, Review) else result.review
+        self.build_preview = None
         self.reset_decision_view()
         if self.guard:
             try:
@@ -631,7 +635,12 @@ class ReviewScreen(Inspection[Review | StartPreview]):
             previous.review = review
         warnings = tuple(plain(f"Warning: {item}") for item in review.warnings) if prepare else ()
         if build:
-            self.build_inputs, self.build_notes = build_details(review, self.build_platform)
+            self.build_preview = (
+                result if isinstance(result, BuildPreview) else BuildPreview(review)
+            )
+            self.build_inputs, self.build_notes = build_details(
+                self.build_preview, self.build_platform
+            )
         else:
             supplemental: Options = ()
             if self.instance and review.operation == "instances.verify":
@@ -649,13 +658,13 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         self.viewport.scroll_to(y=0, animate=False)
         if framed:
             panels: DecisionPanels | StartPanels
-            if build:
+            if self.build_preview:
                 target = self.subject or plain(review.target)
                 self.build_heading.show_target(
                     f"Build {target}", "Review", detail=self.build_detail
                 )
                 caption = f"{target}   {self.build_detail}".rstrip()
-                panels = build_panels(review)
+                panels = build_panels(self.build_preview)
                 estimate = "Disk use may be higher. " if review.warnings else ""
                 hint = estimate + "No model will start or run tests."
             elif launch:
@@ -899,7 +908,7 @@ class ReviewScreen(Inspection[Review | StartPreview]):
         if isinstance(result, Review):
             self.absent_attempt = None
             del self.commands.unanswered[self.intent]
-            if self.scope[1] == "instances.start":
+            if self.scope[1] in ("instances.start", "runtimes.build"):
                 self.reload()
             else:
                 self.show_review(result)

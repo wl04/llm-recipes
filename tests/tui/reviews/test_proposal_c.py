@@ -103,8 +103,8 @@ def review_gaps(svg: str) -> list[str]:
     text = " ".join(screen_text(svg).casefold().split())
     required = (
         "build requirements radiance v2.10.1",
-        "download size unknown · network required",
-        "disk space ~160 gib · disk free: unknown · use may be higher",
+        "download base up to 438.71 mib",
+        "disk space ~160 gib peak allowance · cannot verify free space",
         "docker ready · rechecked at build time",
         "register the package, download the base and build the image locally.",
     )
@@ -228,9 +228,9 @@ def test_review_audit_requires_one_column_when_build_effects_and_costs_are_visib
 ) -> None:
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg">
         <text x="10" y="0">Build requirements Radiance v2.10.1 </text>
-        <text x="10" y="12">Download Size unknown · network required </text>
-        <text x="{cost_x}" y="{cost_y}">Disk space ~160 GiB · Disk free: unknown
-            · Use may be higher </text>
+        <text x="10" y="12">Download Base up to 438.71 MiB </text>
+        <text x="{cost_x}" y="{cost_y}">Disk space ~160 GiB peak allowance
+            · cannot verify free space </text>
         <text x="10" y="48">Docker Ready · Rechecked at build time </text>
         <text x="10" y="84">Register the package, download the base
             and build the image locally.</text>
@@ -439,7 +439,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert review.get_widget_at(*build_cell)[0] is action
             for index, (label, value) in enumerate(
                 (
-                    ("Download", "Size unknown"),
+                    ("Download", "Base up to 438.71 MiB"),
                     ("Disk space", "~160 GiB"),
                     ("Docker", "Ready"),
                 )
@@ -551,7 +551,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "Docker daemon-a · linux/amd64" in detail_text
             assert "Context Verified package · worker resolves path and labels" in detail_text
             assert "Flags --quiet --pull=false --platform=linux/amd64 --network=none" in detail_text
-            assert "Download unknown" in detail_text
+            assert "Download Base up to 438.71 MiB" in detail_text
             assert "171798694583 B" in detail_text
             region = review.find_widget(review.evidence).visible_region
             evidence = visible_evidence(details, region)
