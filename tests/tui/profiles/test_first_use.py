@@ -33,7 +33,7 @@ from tests.runtimes.test_workspace import RUNTIMES
 from tests.tui.instances.test_lifecycle import SIZES
 from tests.tui.instances.test_managed import activate, settle
 from tests.tui.navigation import activate_action
-from tests.tui.profiles.test_editor import select, ui
+from tests.tui.profiles.test_editor import ui
 from tests.tui.profiles.test_editor_frames import capture_frame, mounted_editor
 from tests.tui.reviews.test_proposal_c import caption_cell
 from tests.tui.shell.test_shell import PRINCIPAL, check_bar, click_action, rendered
@@ -127,7 +127,7 @@ def test_first_use_build_retains_loading_state_when_filter_changes_during_releas
         async with app.run_test(size=size) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
             try:
-                await pilot.press("enter")
+                await pilot.press("down", "down", "enter")
                 await wait_until(pilot, started.is_set, "release read started")
                 screen = app.screen
                 assert isinstance(screen, ReviewScreen)
@@ -283,8 +283,13 @@ async def approve_and_finish(
     assert not any(job.review.operation == review.operation for job in backend.jobs.recent())
     await activate(pilot, pointer, f"#review-{action}", "tab", "enter")
     assert screen.receipt
+    job = finish_queued(backend, review)
+    assert job.id == screen.receipt.job_id
+    return job
+
+
+def finish_queued(backend: Launcher, review: Review) -> Job:
     (queued,) = [job for job in backend.jobs.recent() if job.review.operation == review.operation]
-    assert queued.id == screen.receipt.job_id
     assert queued.review == review
     assert queued.state == JobState.QUEUED
     finished = backend.run_worker(queued.id, queued.revision)
@@ -386,7 +391,7 @@ def check_resource_menu(app: LauncherApp) -> None:
         assert fact in screen
     assert "Next step" not in screen
     assert screen.count("Choose a model and runtime") == 1
-    for label in ("Build a runtime", "Import a model", "Create a profile", "Import a profile"):
+    for label in ("Create a profile", "Import a model", "Build a runtime", "Import a profile"):
         assert screen.count(label) == 1
     assert app.focused is app.first_use
     assert app.first_use.highlighted_option is not None
@@ -433,7 +438,7 @@ def test_profiles_offer_creation_without_saving_after_local_import(
             await settle(pilot)
             for pointer in (False, True):
                 if pointer:
-                    assert await pilot.click("#first-use", offset=(3, 4))
+                    assert await pilot.click("#first-use", offset=(3, 0))
                 else:
                     await pilot.press("enter")
                 await settle(pilot)
@@ -477,7 +482,7 @@ def test_profiles_keep_creation_visible_when_runtime_only_library_reflows(
                     directory = tmp_path / f"{width}x{height}-{mode}"
                     directory.mkdir(exist_ok=True)
                     capture_frame(app, directory, mode, "B00", "Create a profile", "This device")
-                    assert await pilot.click(app.first_use, offset=(3, 4))
+                    assert await pilot.click(app.first_use, offset=(3, 0))
                     await settle(pilot)
                     assert app.screen.id == "editor"
                     await pilot.press("escape")
@@ -487,7 +492,7 @@ def test_profiles_keep_creation_visible_when_runtime_only_library_reflows(
             await pilot.resize_terminal(79, 24)
             await wait_until(pilot, lambda: len(app.screen_stack) == 2, "resize guard")
             await pilot.press("n", "enter")
-            assert not await pilot.click(app.first_use, offset=(3, 4))
+            assert not await pilot.click(app.first_use, offset=(3, 0))
             await pilot.resize_terminal(80, 24)
             await settle(pilot)
             check_resource_menu(app)
@@ -608,7 +613,7 @@ def test_filter_restores_highlight_when_returning_to_same_quick_start(tmp_path: 
         async with app.run_test(size=(80, 24)) as pilot:
             await settle(pilot)
             check_resource_menu(app)
-            await pilot.press("up", "/", "x", "enter")
+            await pilot.press("down", "/", "x", "enter")
             await settle(pilot)
             assert "No matches" in rendered(app)
 
@@ -719,15 +724,15 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
         async with asyncio.timeout(60), app.run_test(size=size) as pilot:
             await settle(pilot)
             welcome = rendered(app)
-            assert "Create a profile" in welcome
+            assert "Enter Create a profile" in welcome
             assert "gfx1201" in welcome
             assert "128.00 GiB free" in welcome
             assert not backend.jobs.recent()
             await capture(app, pilot, samples, "welcome")
             if pointer:
-                assert await pilot.click("#first-use", offset=(3, 4))
+                assert await pilot.click("#first-use", offset=(3, 0))
             else:
-                await pilot.press("n")
+                await pilot.press("enter")
             await settle(pilot)
             assert app.screen.id == "editor"
             name = app.screen.query_one("#profile-name", Input)
@@ -742,7 +747,15 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             release = await register_runtime(backend, app, pilot, pointer, tmp_path / "source")
             assert app.screen.id == "editor"
             assert app.screen.query_one("#profile-name", Input).value == "local"
-            await select(pilot, "f3")
+            await pilot.press("f3")
+            await settle(pilot)
+            assert app.focused is app.screen.query_one("#build-releases")
+            await pilot.press("/", *"strata", "enter")
+            await wait_until(
+                pilot, lambda: "Enter Use this runtime" in rendered(app), "registered Strata"
+            )
+            await activate(pilot, pointer, "#review-use_runtime", "enter")
+            assert app.screen.id == "editor"
             estimate = rendered(app)
             assert "GPU" in estimate
             assert "Host" in estimate
@@ -765,36 +778,51 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             assert backend.jobs.recent() == jobs
             assert not run.effects
 
-            await activate(pilot, pointer, "#shell-prepare", "p")
-            preparation = reviewed(app, "prepare")
+            await wait_until(
+                pilot, lambda: "Enter Prepare local" in rendered(app), "prepare decision"
+            )
+            assert app.table.has_focus
+            assert "No service will start" in check_bar(app)
+            preparation = preview(backend, Request("prepare", profile.id))
+            assert not preparation.blockers
             assert preparation.target == profile.id
             assert [step.kind for step in preparation.steps] == [
                 "pull-base",
                 "build-image",
                 "convert",
             ]
-            await approve_and_finish(backend, pilot, pointer, "prepare", preparation)
-            await pilot.press("escape")
-            await settle(pilot)
+            assert backend.jobs.recent() == jobs
+            assert not run.effects
+            await activate(pilot, pointer, "#shell-prepare", "enter")
+            finish_queued(backend, preparation)
             assert not backend.observe(Workspace.INSTANCES).rows
             assert len(backend.jobs.recent()) == 3
             effects = list(run.effects)
 
-            await activate(pilot, pointer, "#shell-start", "g")
-            start = reviewed(app, "instances.start")
-            assert start == preview(backend, Request("instances.start", profile.id))
-            await activate(pilot, pointer, "#review-expand", "s")
-            assert IMAGE in str(app.screen.query_one("#review-details", Static).content)
-            await activate(pilot, pointer, "#review-back", "escape")
-            assert "127.0.0.1:5190" in rendered(app)
+            await wait_until(pilot, lambda: "Enter Start local" in rendered(app), "start decision")
+            start = preview(backend, Request("instances.start", profile.id))
+            assert not start.blockers
+            assert "127.0.0.1:5190" in check_bar(app)
+            if pointer:
+                assert await click_action(pilot, "#shell-profile_details")
+            else:
+                await pilot.press("i")
+            await settle(pilot)
+            assert IMAGE in str(app.screen.query_one("#profile-facts", Static).content)
+            await pilot.press("escape")
+            action = "Start local" if pointer else "Enter Start local"
+            await wait_until(pilot, lambda: action in rendered(app), "return to Start")
+            assert app.focused is (app.query_one("#shell-more") if pointer else app.table)
+            assert len(backend.jobs.recent()) == 3
             assert run.effects == effects
-            job = await approve_and_finish(backend, pilot, pointer, "start", start)
+            await activate(pilot, pointer, "#shell-start", "enter")
+            job = finish_queued(backend, start)
             (instance,) = backend.observe(Workspace.INSTANCES).rows
             container = str(dict(instance.details)["container"])
             assert dict(job.progress[0].outputs)["container"] == container
             await wait_until(pilot, lambda: "View job" in rendered(app), "View job action")
             assert "View job" in check_bar(app)
-            await activate(pilot, pointer, "#review-job", "j")
+            await activate(pilot, pointer, "#shell-preparation", "j")
             await wait_until(
                 pilot,
                 lambda: app.screen.id == "job" and "View instance" in rendered(app),
@@ -819,7 +847,13 @@ def test_first_use_launches_saved_profile_after_registering_missing_resources_in
             await pilot.press("escape")
             await settle(pilot)
             assert app.screen.id == "job"
-            await pilot.press("escape", "escape")
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Enter Connect" in rendered(app), "ready profile")
+            await activate(pilot, pointer, "#shell-profile_connect", "enter")
+            assert app.screen.id == "connect"
+            assert "http://127.0.0.1:5190/v1" in check_bar(app)
+            assert profile.draft.served_id in rendered(app)
+            await pilot.press("escape")
             await settle(pilot)
             assert len(app.screen_stack) == 1
             assert app.tabs.active == Workspace.PROFILES

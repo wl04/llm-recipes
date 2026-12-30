@@ -100,24 +100,37 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
 
     if key == "W01":
         label("title", "Library")
-        label("hint", "Prepared. Review the saved profile before starting.")
-        left = roles["primary"][0][0]
-        roles["primary"] = [(left, rows - 1, 20, "Enter View profile")]
+        label("hint", "No service will start. Reuse verified files.")
+        left, top, width, _ = expected["panels"][0]
+        roles["primary"] = [(left, rows - 1, 20, "Enter Prepare Desk")]
+        label("bar", "Enter Prepare Desk n New profile… u Edit Ctrl+O More ? Help", -1)
         if columns >= 120:
             expected["panels"] = [
                 (x, y, width, rows - y - 3) for x, y, width, _ in expected["panels"]
             ]
-        actions = "Enter View profile g Review start p Prepare… u Edit"
-        if columns >= 120:
-            actions += " t Install runtime…"
-        if columns >= 160:
-            actions += " / Filter"
-        actions += " Ctrl+O More" + (" ? Help" if columns >= 120 else "")
-        label("bar", actions, -1)
+            right = expected["panels"][1][0]
+            heading = top + 1
+            decision = heading
+            selected = heading + 2
+        else:
+            right = left
+            heading = top
+            selected = top + 1
+            decision = top + 4
+            expected["panels"] = [
+                (left, top, width, 3),
+                (right, decision, width, rows - decision - 3),
+            ]
+        roles["caption"] = [
+            (left, heading, 14, "Saved profiles"),
+            (right + 2, decision, 17, "Needs preparation"),
+        ]
+        roles["focus"] = [(left, selected, width, "Desk Needs preparation")]
     elif key == "B00":
         left = roles["primary"][0][0]
-        roles["primary"] = [(left, rows - 1, 23, "Enter Build a runtime")]
-        label("bar", "Enter Build a runtime Ctrl+O More ? Help", -1)
+        label("focus", "Create a profile   Choose a model and runtime")
+        roles["primary"] = [(left, rows - 1, 24, "Enter Create a profile")]
+        label("bar", "Enter Create a profile Ctrl+O More ? Help", -1)
         x, y, width, height = expected["panels"][0]
         top = y + height + 1
         wide = columns >= 120
@@ -139,7 +152,7 @@ def launcher_contract(key: str, reference: Contract, *, mono: bool, store: str) 
 
     # Colored buttons include the outer padding; reverse video covers the inner label.
     if not mono:
-        if key in ("B00", "X04N"):
+        if key in ("B00", "W01", "X04N"):
             padding("primary", 1)
         if key in ("X12C", "X12", "X13"):
             padding("focus", 1)
