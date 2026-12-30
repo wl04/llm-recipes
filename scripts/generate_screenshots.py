@@ -38,7 +38,8 @@ from tests.instances.test_prepare import selected as profile_fixture
 from tests.tui.instances.services import FIRST, Services, service
 from tests.tui.instances.test_managed import settle
 from tests.tui.jobs.test_detail import Jobs
-from tests.tui.shell.test_shell import check_bar
+from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_until
 
 DEFAULT = Path(__file__).resolve().parents[1] / "docs/ui/screens"
 STEPS = (
@@ -179,9 +180,15 @@ async def capture(root: Path) -> dict[str, bytes]:
         )
         await pilot.press("r")
         await settle(pilot, wait_for_idle=True)
+        await wait_until(
+            pilot, lambda: rendered(app).count("Needs preparation") == 2, "selected decision"
+        )
         images["dashboard"] = screenshot(app, "Writer", "Research", "Notes", "Enter Prepare Writer")
         await pilot.resize_terminal(80, 24)
         await settle(pilot, wait_for_idle=True)
+        await wait_until(
+            pilot, lambda: rendered(app).count("Needs preparation") == 2, "stacked decision"
+        )
         assert app.focused is app.table
         images["preparation"] = screenshot(
             app,
