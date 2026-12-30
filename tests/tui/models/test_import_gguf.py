@@ -1839,6 +1839,7 @@ def test_import_returns_the_registered_variant_to_the_unsaved_originating_profil
             editor = ui.screen
             assert isinstance(editor, Editor)
             editor.name_input.value = "My unsaved profile"
+            assert await pilot.click("#profile-more")
             editor.port.value = "6190"
             editor.served.value = "fixture-api"
             editor.port.focus()
@@ -1885,7 +1886,8 @@ def test_import_returns_the_registered_variant_to_the_unsaved_originating_profil
             await wait_until(pilot, lambda: ui.screen is editor, "return to profile draft")
 
             assert editor.selected.get("model") == variant
-            await wait_for_text(pilot, f"Model F2: {first.name}")
+            await wait_for_text(pilot, first.name)
+            assert first.name in str(editor.selectors["model"].label)
             assert ui.focused is editor.port
             assert editor.name_input.value == "My unsaved profile"
             assert editor.port.value == "6190"
