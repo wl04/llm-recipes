@@ -12,15 +12,18 @@ from llm_recipes.application.preparation import Target
 from llm_recipes.application.runtimes.adapters import Build
 from llm_recipes.application.runtimes.bundles import Bundle
 from llm_recipes.application.runtimes.docker_build import PROVISIONING_WARNINGS
+from llm_recipes.application.runtimes.requirements import BuildPreview
 from llm_recipes.application.runtimes.starters import (
     Starter,
     matches_registration,
     registration_step,
 )
-from llm_recipes.domain.contracts import Options, Problem, Reason, Step, canonical, digest
+from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step, canonical, digest
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Need, Output, State, Work
 from llm_recipes.infrastructure.docker import Docker, Engine
+
+from .layers import estimate
 
 _GIB = 1 << 30
 
@@ -106,6 +109,36 @@ class ManagedImages:
             identity,
             warnings=PROVISIONING_WARNINGS,
         )
+
+    def observe_build(self, review: Review, platform: str) -> BuildPreview:
+        """Use only local evidence on the reviewed route. Never prompt or pull."""
+        build = next((step for step in review.steps if step.kind == "build-image"), None)
+        if build is None:
+            return BuildPreview(review)
+        raw = dict(build.inputs).get("engine")
+        scope = document(raw.encode()) if isinstance(raw, str) else {}
+        match scope:
+            case {
+                "endpoint": str(endpoint),
+                "daemon": str(daemon),
+                "route": str(route),
+                "version": str(version),
+            } if route in ("direct", "cached"):
+                engine = Engine(
+                    endpoint, daemon, "direct" if route == "direct" else "cached", version
+                )
+            case _:
+                return BuildPreview(review)
+
+        def cached(reference: str) -> str | None:
+            try:
+                return self.docker.base(engine, reference)
+            except Problem:
+                # Only proven cache hits reduce the upper bound.
+                return None
+
+        pulls = tuple(step.target for step in review.steps if step.kind == "pull-base")
+        return BuildPreview(review, self.docker.capacity(engine), estimate(pulls, platform, cached))
 
     def _engine(self, step: Step, *, dispatch: bool = False) -> Engine:
         engine = self.docker.access()

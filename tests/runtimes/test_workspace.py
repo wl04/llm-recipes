@@ -39,7 +39,7 @@ def workspace(app: Launcher) -> RuntimeWorkspace:
     def installation(key: str) -> str:
         return images.installation(key, images.docker.access())[1]
 
-    return RuntimeWorkspace(materials, app.profiles(), project, installation)
+    return RuntimeWorkspace(materials, app.profiles(), project, installation, images.observe_build)
 
 
 def release_row(service: RuntimeWorkspace) -> Release:

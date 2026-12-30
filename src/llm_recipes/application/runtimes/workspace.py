@@ -17,6 +17,7 @@ from llm_recipes.domain.json_input import document
 from . import updates
 from .acquisition import Runtime, Strategy
 from .bundles import check_sha256
+from .requirements import BuildPreview
 from .starters import matches_registration
 
 
@@ -221,6 +222,7 @@ class RuntimeWorkspace:
     profiles: Profiles
     project: Callable[[Profile, str], Target]
     installation: Callable[[str], str]
+    observe_build: Callable[[Review, str], BuildPreview]
 
     def family(self, family_id: str) -> Family:
         """Read exact packaged offers and catalog evidence, without probing Docker."""
@@ -385,6 +387,15 @@ class RuntimeWorkspace:
         review = operations.preview(request, snapshot)
         self.guard(selection, review)
         return review
+
+    def build_preview(
+        self, selection: Selection, operations: Operations, snapshot: Snapshot
+    ) -> BuildPreview:
+        """Sample local requirements only after validating the selected build."""
+        review = self.preview(selection, operations, snapshot)
+        if review.operation != "runtimes.build" or not review.steps:
+            return BuildPreview(review)
+        return self.observe_build(review, selection.release.runtime.platform)
 
     def guard(self, selection: Selection, review: Review) -> None:
         """Check every replacement review against the original intent without doing I/O."""
