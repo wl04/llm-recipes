@@ -88,7 +88,7 @@ Do not commit captures.
 
 ## Screen expectations
 
-The build review uses only recorded facts. It reports Docker free space as unknown when the plan does not measure it.
+For B02 and B03, use the exact pinned base and local storage observations from the same preview. The uncached Radiance fixture has 460,016,955 compressed layer bytes and no verified storage paths. Check that the summary distinguishes the base download from the peak allowance and that Details records both. In the capacity fixture, check shared, low and separate free space at 80×24 without moving the approval off screen.
 
 **W01 and B00:** Use **Library** when the fixture has no store alias. Keep the device panel below the first-use choices. After a standalone model import or runtime registration, keep the same GPU, memory, storage and warning layout. Keep setup guidance in the choices, not in **This device**. Focus **Create a profile** until the operator selects another task or saves a profile. Do not invent hardware, storage or running state. At 80×24, W01 and B08 keep their commands and expose Help through **More**, `?` and `Ctrl+P`. At wider sizes, verify the visible Help action too.
 

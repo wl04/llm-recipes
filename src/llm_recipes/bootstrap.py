@@ -335,6 +335,7 @@ class Launcher:
             runtime.profiles,
             runtime.project,
             lambda key: images.installation(key, images.docker.access())[1],
+            images.observe_build,
         )
 
     def _worker_command(self) -> tuple[str, ...]:

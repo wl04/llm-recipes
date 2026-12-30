@@ -30,7 +30,7 @@ from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.reviews.launch import StartPanels
 from llm_recipes.tui.reviews.presentation import DecisionPanels, size
 from llm_recipes.tui.reviews.submission import Submission
-from llm_recipes.tui.reviews.view import ReviewScreen, StartPreview
+from llm_recipes.tui.reviews.view import Preview, ReviewScreen
 from llm_recipes.tui.workspaces.jobs.commands import JobCommands
 from llm_recipes.tui.workspaces.jobs.presentation import elapsed_clock, job_status, job_text
 from llm_recipes.tui.workspaces.runtimes.bundle import RegisterBundle
@@ -318,7 +318,7 @@ class RuntimeBuild(ReviewScreen):
         self.guard = partial(self.workspace.guard, selection)
         self.installation = partial(installation_details, self.workspace, release)
         self.query_result = partial(
-            self.workspace.preview, selection, self.commands.operations, self.snapshot
+            self.workspace.build_preview, selection, self.commands.operations, self.snapshot
         )
         if receipt := self.state.receipts.get(target):
             self.show_receipt(None, receipt)
@@ -375,7 +375,7 @@ class RuntimeBuild(ReviewScreen):
         if self.focused is self.choices:
             self.dispatch(lookup("review.prepare_build" if self.needs_access else "review.build"))
 
-    def receive(self, result: Review | StartPreview | Problem) -> None:
+    def receive(self, result: Preview | Problem) -> None:
         if not self.active:
             return
         self.needs_access = False
@@ -522,7 +522,7 @@ class RuntimeBuild(ReviewScreen):
             self.evidence.display = False
             self.body.display = True
             if self.changes_seen and self.submission:
-                self.show_review(self.submission.review)
+                self.show_review(self.build_preview or self.submission.review)
             else:
                 self.present_bar()
             self.set_focus(self.choices, scroll_visible=False)

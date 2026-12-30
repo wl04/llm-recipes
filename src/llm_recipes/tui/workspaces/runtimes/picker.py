@@ -55,7 +55,7 @@ def build_review(
         commands,
         Target(snapshot.store, release.id, release.runtime.bundle),
         snapshot.offline,
-        partial(workspace.preview, selection, commands.operations, snapshot),
+        partial(workspace.build_preview, selection, commands.operations, snapshot),
         operation="runtimes.build",
         subject=plain(f"{family}  {runtime.release}"),
         build_platform=runtime.platform,

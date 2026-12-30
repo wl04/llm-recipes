@@ -226,6 +226,28 @@ def test_build_highlights_the_only_match_without_approving_from_the_filter(
     assert not backend.jobs.recent()
 
 
+def test_build_distinguishes_cached_bases_from_build_downloads_offline(tmp_path: Path) -> None:
+    run = External(base=True)
+    backend = runtime_backend(tmp_path, run, offline=True)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await open_build(app, pilot)
+            assert "No network transfer planned" in rendered(app)
+            assert "~128 GiB peak allowance" in rendered(app)
+
+            await pilot.press("down")
+            await wait_until(pilot, lambda: "No base pull" in rendered(app), "cached Strata base")
+            assert "build downloads unknown" in rendered(app)
+            assert "Enter Build" not in rendered(app)
+            assert "No network transfer planned" not in rendered(app)
+
+    asyncio.run(exercise())
+    assert not run.effects
+    assert not backend.jobs.recent()
+
+
 @pytest.mark.parametrize("size", PRINCIPAL)
 def test_build_refuses_approval_when_the_pinned_base_is_unavailable_offline(
     tmp_path: Path, size: tuple[int, int]
@@ -243,6 +265,7 @@ def test_build_refuses_approval_when_the_pinned_base_is_unavailable_offline(
             assert isinstance(screen, RuntimeBuild)
             decision = check_bar(app)
             assert "Offline" in decision
+            assert "Base up to 438.71 MiB" in decision
             assert "Docker" in decision
             assert "Build v2.10.1" not in decision
             assert "Approve" not in decision
@@ -690,11 +713,19 @@ def test_profile_build_changes_draft_only_after_explicit_use_release(tmp_path: P
     [
         ("base", "Removed: Download the missing pinned base"),
         ("access", "Docker access: direct → cached"),
+        ("access-pull", "Docker access: direct → cached"),
     ],
 )
 def test_build_review_keeps_the_delta_visible_after_inspecting_revised_work(
     tmp_path: Path, size: tuple[int, int], change: str, delta: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from llm_recipes.application.runtimes.capacity import Capacity
+    from llm_recipes.infrastructure.docker import Docker, Engine
+
+    def capacity(_docker: Docker, engine: Engine) -> Capacity:
+        return Capacity((350 if engine.route == "direct" else 400) << 30, layout="shared")
+
+    monkeypatch.setattr(Docker, "capacity", capacity)
     run = External(base=change == "access")
     cached = False
 
@@ -740,6 +771,11 @@ def test_build_review_keeps_the_delta_visible_after_inspecting_revised_work(
             assert delta in rendered(app)
             if cached:
                 assert "Docker Ready · Rechecked at build time" in " ".join(rendered(app).split())
+                assert "400 GiB free" in rendered(app)
+                if change == "access-pull":
+                    assert "Base up to 438.71 MiB" in rendered(app)
+                else:
+                    assert "No network transfer planned" in rendered(app)
             else:
                 await pilot.press("s")
                 assert "Disk peak: ~160 GiB → ~128 GiB" in rendered(app)
@@ -757,12 +793,14 @@ def test_build_review_keeps_the_delta_visible_after_inspecting_revised_work(
             assert job.review.digest == revised.digest
             assert [step.kind for step in job.review.steps] == [
                 "register-packaged-bundle",
+                *(["pull-base"] if change == "access-pull" else []),
                 "build-image",
             ]
             assert scheduled == ([] if cached else [job.id])
 
     asyncio.run(exercise())
-    assert run.effects == (["build"] if cached else [])
+    expected = {"access-pull": ["pull", "build"], "access": ["build"], "base": []}
+    assert run.effects == expected[change]
 
 
 async def complete_build(app: LauncherApp, pilot: Pilot[None], backend: Launcher) -> Job:
@@ -1010,7 +1048,7 @@ async def check_build_review(app: LauncherApp, pilot: Pilot[None], bundle: str) 
     assert bundle not in text
     assert "Download the missing pinned base" in text
     assert "Build and install the image" in text
-    assert "Download Size unknown · network required" in " ".join(text.split())
+    assert "Download Base up to 8.81 GiB · build downloads unknown" in " ".join(text.split())
 
     await pilot.press("s")
     assert bundle in rendered(app)

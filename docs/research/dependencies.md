@@ -40,6 +40,12 @@ The GGUF trial used a writer-generated synthetic 8,388,736-byte F32 container. R
 
 A metadata-only first GGUF shard may end after its complete header or at the next alignment boundary. Tensor-bearing shards still require exact tensor extents. The pinned llama.cpp [type IDs](https://github.com/ggml-org/llama.cpp/blob/3cf03257f219afbe7334045ff7c6a06ac68c627d/ggml/include/ggml.h) and [block definitions](https://github.com/ggml-org/llama.cpp/blob/3cf03257f219afbe7334045ff7c6a06ac68c627d/ggml/src/ggml-common.h) specify 256 elements in 82 bytes for `IQ2_S` (22) and 64 elements in 18 bytes for `Q2_0` (42). These sizes verify file layout, not runtime compatibility.
 
+## Docker build estimates
+
+The [base size records](../../src/llm_recipes/infrastructure/images/layers.py) identify Docker Hub manifests by exact reference and platform. To audit a pin, hash the raw registry manifest against the bundle's base digest. Verify the referenced configuration digest and its `linux/amd64` platform. Sum compressed layer descriptors once per digest. The Radiance, ROCm dev and ROCm PyTorch bases contain 460,016,955, 9,458,617,209 and 12,518,961,170 layer bytes respectively. Only the two ROCm bases overlap: layer `sha256:26538842dfbfed820e62531e047bc6cfd3359a7e0a52f59c1a951ccc6ca787fe` accounts for 29,793,223 bytes. Recheck all overlaps when changing pins. No runtime registry query is necessary.
+
+The storage observation uses the reviewed engine's Docker root. For the overlayfs snapshotter it checks the system containerd socket, service arguments and configured storage root. It rejects configuration changes after service startup, including removal of a default configuration. Unsupported or ambiguous setups, including configuration imports, do not establish image storage capacity. Local filesystem observations use available blocks, not total free blocks or a reservation. These observations do not enter the approval digest.
+
 ## Strata
 
 The host does not import container tools. The `linux/amd64`, `gfx1201` bundles use a source lock and two hash-pinned Python dependency locks. Stage only audited inputs from a matching runtime directory. Compare the separately trusted `manifest.json` digest before approving materialization.
