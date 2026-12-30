@@ -289,7 +289,8 @@ class ProfileFlow:
             message = self.notice
         if self.clipped:
             message, tone = "Enlarge the terminal to see the full decision.", "warning"
-        frame.show_selection(f"{row.label}   {state}")
+        frame.show_selection(state)
+        frame.table.update_cell(row.key, "State", Text(plain(state), justify="right", no_wrap=True))
         if self.snapshot and self.snapshot.offline:
             message = "Offline / " + message
         return body, message, tone
@@ -394,6 +395,7 @@ class ProfileFlow:
             intent = (target.store, review.operation, target.key)
             self.commands.unanswered[intent] = attempt
             attempt.sending = True
+            self.app.set_focus(self.app.table, scroll_visible=False)
             self.attempt = self.painted = None
             self.reads.stop()
             self.app.present()

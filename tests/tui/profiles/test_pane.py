@@ -60,7 +60,7 @@ def preparation() -> BuildPreview:
 def test_profile_pane_shows_missing_effects_and_observed_allowances_before_prepare() -> None:
     pane = profile_pane(SAVED, "grey50", prepare=preparation())
 
-    assert pane.state == "Prepare"
+    assert pane.state == "Needs preparation"
     assert "No service will start" in pane.message
     for value in (
         "Download base",
@@ -100,7 +100,7 @@ def test_profile_pane_shows_proposed_launch_over_completed_preparation() -> None
 
     pane = profile_pane(SAVED, "grey50", start=start, job=previous)
 
-    assert pane.state == "Start"
+    assert pane.state == "Prepared"
     for value in (
         "Proposed",
         "127.0.0.1:5190",

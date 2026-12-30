@@ -51,6 +51,10 @@ def test_profiles_keep_selection_and_show_each_decision_until_explicit_approval(
                 assert f"Enter {action}" in check_bar(app)
                 text = rendered(app)
                 assert profile.draft.name in text
+                assert "Device" in text
+                assert "sha256:" not in text
+                if action == "Start":
+                    assert "Prepared" in text
                 assert ("http://127.0.0.1:5190/v1" in text) == (action == "Connect")
                 (tmp_path / f"{action}.svg").write_text(app.export_screenshot())
                 assert not any(j.review.operation == operation for j in backend.jobs.recent())
@@ -69,6 +73,9 @@ def test_profiles_keep_selection_and_show_each_decision_until_explicit_approval(
                 (job,) = [j for j in backend.jobs.recent() if j.review.operation == operation]
                 assert job.state == JobState.QUEUED
                 assert app.tabs.active == Workspace.PROFILES
+                await wait_until(pilot, lambda: "Queued" in rendered(app), "inline queue")
+                assert "Device" in rendered(app)
+                assert job.id not in rendered(app)
                 (tmp_path / f"{action}-queued.svg").write_text(app.export_screenshot())
                 assert backend.run_worker(job.id, job.revision).state == JobState.SUCCEEDED
             await settle(pilot)

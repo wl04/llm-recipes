@@ -14,6 +14,7 @@ from llm_recipes.tui.observations.reads import explain
 from llm_recipes.tui.reviews.launch import start_panels
 from llm_recipes.tui.reviews.presentation import (
     build_panels,
+    device_label,
     preparation_notices,
     preparation_panels,
     preparation_step,
@@ -40,7 +41,15 @@ def _body(row: Row, muted: str, fields: _Fields) -> Text:
     model, separator, runtime = row.summary.rpartition(" / ")
     family, space, version = runtime.partition(" ")
     summary = model + separator + runtime_family_label(family) + space + version
-    for label, value in [("Resources", summary), *fields]:
+    device = next((value for label, value in fields if label == "GPU"), "")
+    if not device and (claim := dict(row.details).get("device")):
+        device = device_label(str(claim))
+    identity = [("Resources", summary)]
+    if device:
+        identity.append(("Device", device))
+    for label, value in [*identity, *fields]:
+        if label == "GPU":
+            continue
         body.append("\n")
         if label:
             body.append(f"{plain(label):<9} ", muted)
@@ -86,6 +95,8 @@ def _start(preview: StartPreview) -> _Fields:
     # The anchored identity replaces the model and runtime rows, not the launch settings.
     for line in (*panels.effects[2:], *panels.target_rows[1:3]):
         label, _, value = line.partition(" ")
+        if label == "Install":
+            continue
         fields.append((label, value.lstrip()))
     if preview.projected:
         fields.append(("Memory", preview.projected))
@@ -130,10 +141,11 @@ def _job(job: Job) -> _Fields:
         dict(review.facts).get("profile_revision") if launching else preparation_revision(review)
     )
     operation = "Start" if launching else "Prepare"
-    fields = [("Job", f"{operation} r{revision or '?'} · {job.id}")]
+    fields = [(operation, f"Revision {revision or '?'} · {len(review.steps)} steps")]
     for step, current in zip(review.steps, job.progress, strict=False):
         label = "Start" if launching else preparation_step(step)
-        fields.append(("", f"{label} · {progress_label(current)}"))
+        status = progress_label(current).replace(" ? / ?", "").replace("unstarted", "Waiting")
+        fields.append(("", f"{label} · {status}"))
     return fields
 
 
@@ -172,13 +184,17 @@ def profile_pane(
         review = preview.review
         if isinstance(preview, BuildPreview):
             fields = _prepare(preview)
-            state, message = "Prepare", "No service will start. Start requires a separate review."
+            state, message = "Needs preparation", "No service will start. Reuse verified files."
         else:
             fields = _start(preview)
-            state, message = "Start", "Runs until stopped. No build, download or inference test."
+            state, message = "Prepared", "Runs until stopped. No build, download or inference test."
         if review.blockers:
             return Pane(_body(row, muted, fields), "Blocked", plain(review.blockers[0]), "warning")
         tone = "warning" if review.warnings or (start and start.warning) else "normal"
+        if job and job.state == JobState.FAILED:
+            failed = next((step.detail for step in job.progress if step.state == "failed"), "")
+            message = plain(f"Previous attempt failed: {failed or 'Check the remaining work.'}")
+            tone = "warning"
         return Pane(_body(row, muted, fields), state, message, tone)
     if progress:
         fields = [("Start", progress.target)]

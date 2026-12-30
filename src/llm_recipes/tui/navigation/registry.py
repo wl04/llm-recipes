@@ -153,7 +153,7 @@ class Action:
         return Placement.PRIMARY if self.id == "job.reconcile" else self.placement
 
     def for_inventory(self, context: Context) -> Action:
-        if context.profile_action is not None and self.id == "shell.new":
+        if context.profile_action is not None and self.id == "shell.preparation":
             return replace(self, placement=Placement.SECONDARY)
         if self.owner != "shell" or not (primary := context.inventory_enter):
             return self
@@ -549,7 +549,7 @@ WORKSPACE_ACTIONS = (
             ("changes", "Review changes"),
         )
     ),
-    _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, placement=Placement.PRIMARY),
+    _entry("new", "New profile…", "n", "editor", Workspace.PROFILES),
     _entry("edit", "Edit", "u", "editor", Workspace.PROFILES, row=True),
     _entry("import", "Import profile…", "o", "portable", Workspace.PROFILES),
     _entry("export", "Export profile…", "x", "export", Workspace.PROFILES, row=True),
