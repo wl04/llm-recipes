@@ -29,6 +29,7 @@ from llm_recipes.tui.observations.reads import Reads, explain
 from llm_recipes.tui.settings.editor import SettingsEditor
 from llm_recipes.tui.settings.native import INLINE, NativeRow, origin
 from llm_recipes.tui.workspaces.models.import_model import ImportChoice
+from llm_recipes.tui.workspaces.runtimes.build import RuntimeChoice
 
 from .devices import DevicePicker, Devices
 from .presentation import amount, capacity_notice, estimate, exceeds_vram
@@ -85,7 +86,7 @@ class Editor(Inspection[Choices]):
         variant: str = "",
         imported: Imported | None = None,
         register: Callable[[str], Dialog] | None = None,
-        pick_release: Callable[[str], ResourcePicker],
+        pick_release: Callable[[str], Dialog],
     ) -> None:
         super().__init__("editor", reads, snapshot.offline, self.load, self.populate)
         self.service = service
@@ -745,18 +746,6 @@ class Editor(Inspection[Choices]):
 
     def pick(self, key: str, catalog: Choices) -> None:
         current = self.selected.get(key)
-        if key == "release":
-            picker = self.pick_release(current or "")
-        else:
-            rows = catalog.rows.get(key, catalog.rows["model"])
-            target = None
-            if current:
-                revision = next((r.revision for r in rows if r.key == current), "")
-                target = Target(self.snapshot.store, current, revision)
-            picker = ResourcePicker(
-                replace(self.snapshot, scope=Workspace.MODELS, rows=rows), target
-            )
-            picker.heading = "Choose " + ("primary model" if key == "model" else key)
 
         def chosen(value: Target | None) -> None:
             if value:
@@ -764,6 +753,19 @@ class Editor(Inspection[Choices]):
             self.reload()
 
         self.reads.stop()
+        if key == "release":
+            self.app.push_screen(
+                self.pick_release(current or ""),
+                lambda result: chosen(result.target if isinstance(result, RuntimeChoice) else None),
+            )
+            return
+        rows = catalog.rows.get(key, catalog.rows["model"])
+        target = None
+        if current:
+            revision = next((r.revision for r in rows if r.key == current), "")
+            target = Target(self.snapshot.store, current, revision)
+        picker = ResourcePicker(replace(self.snapshot, scope=Workspace.MODELS, rows=rows), target)
+        picker.heading = "Choose " + ("primary model" if key == "model" else key)
         self.app.push_screen(picker, chosen)
 
     def edit_settings(self, catalog: Choices) -> None:

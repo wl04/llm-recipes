@@ -33,7 +33,7 @@ from llm_recipes.tui.workspaces.profiles.export import Export
 from llm_recipes.tui.workspaces.profiles.launch import start
 from llm_recipes.tui.workspaces.results import Results
 from llm_recipes.tui.workspaces.runtimes import RegisterBundle, Versions
-from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker, build_picker
+from llm_recipes.tui.workspaces.runtimes.build import BuildState, RuntimeBuild
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,13 +105,14 @@ class Resources:
 
         app.push_screen(inspection, back)
 
-    def release_picker(self, snapshot: Snapshot, current: str) -> ReleasePicker:
-        return build_picker(
+    def release_picker(self, snapshot: Snapshot, current: str) -> RuntimeBuild:
+        selected = Target(snapshot.store, current, "") if current else None
+        return RuntimeBuild(
             self.reads,
             self.commands,
             self.runtimes,
             snapshot,
-            selected=Target(snapshot.store, current, "") if current else None,
+            BuildState(selection=selected),
             for_profile=True,
         )
 

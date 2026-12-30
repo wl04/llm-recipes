@@ -139,6 +139,7 @@ class Action:
         return self.id in {
             "review.build",
             "review.prepare_build",
+            "review.use_runtime",
             "import_gguf.done",
             "import_gguf.use_model",
         } or self.id.startswith("import_gguf.approve_")
@@ -658,6 +659,17 @@ WORKSPACE_ACTIONS = (
     _entry("install", "Install runtime…", "t", "bundle", Workspace.PROFILES),
     _form("review", "runtime_advanced", "Advanced runtime actions…", "", "versions"),
     _form("review", "install", "Register bundle…", "t", "bundle"),
+    Action(
+        "review.use_runtime",
+        "review",
+        "Use this runtime",
+        "",
+        Placement.PRIMARY,
+        "form",
+        destination="editor",
+        returns="resume draft",
+        recovery="Check selection",
+    ),
     _form("review", "diagnostics", "Diagnostics", "d", "diagnostics"),
     _form("review", "quit", "Quit", "ctrl+q", "quit"),
     _form("bundle", "register", "Review bundle…", "ctrl+s", "review", primary=True),
