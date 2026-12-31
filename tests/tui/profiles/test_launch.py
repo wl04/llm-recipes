@@ -253,6 +253,7 @@ def test_start_frames_show_observed_readiness_after_delayed_api(
             job = await submit_start(pilot, backend)
             capture_frame(app, tmp_path, mode, "L02", "Local", "Queued")
             assert backend.run_worker(job.id, job.revision).state == JobState.SUCCEEDED
+            app.poll()
             await wait_until(pilot, lambda: "Starting" in rendered(app), "API pending")
             capture_frame(app, tmp_path, mode, "L03", "Local", "Starting", "local-api")
             assert "Ready" not in rendered(app)
@@ -260,6 +261,7 @@ def test_start_frames_show_observed_readiness_after_delayed_api(
             assert app.focused is app.table
 
             available = True
+            app.poll()
             await wait_until(pilot, lambda: "Enter Connect" in rendered(app), "API advertised")
             assert "Ready" in check_bar(app)
             assert app.focused is app.table
