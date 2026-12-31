@@ -453,7 +453,7 @@ def test_packaged_inspect_refuses_undeclared_file_when_hidden_in_bytecode_cache(
 @pytest.mark.parametrize(
     ("family", "expected"),
     [
-        ("strata", "fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768"),
+        ("strata", "d95dc36ce5d53c90523297871355d51884e0474a630b03afce62ffe116a536a8"),
         ("tabbyapi", "a1cfdf59e516fa8b4d9e1310e6988949853183f349f545c547517b857ea1a604"),
         ("radiance", "071f9821485d201a7ec6fd553a846e8ee12322af3d3d198efcac2698963bfeff"),
     ],

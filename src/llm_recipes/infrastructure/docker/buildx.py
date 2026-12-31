@@ -1,5 +1,6 @@
 """Isolate the Docker CLI plugin search path and writable Buildx state."""
 
+import re
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -10,6 +11,53 @@ from uuid import uuid4
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.docker.policy import Route
 from llm_recipes.infrastructure.processes import Result
+
+
+class BuildFailed(Problem):
+    """A Dockerfile command terminated without producing an operation image."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(Reason.FAILED, detail)
+
+
+# Project only completed server failures and the two ownership labels. Quote each
+# value so unrelated builds cannot introduce delimiters or forge another label.
+FAILURE_FORMAT = (
+    '{{if and (eq .Status "failed") .CompletedAt .Error .Error.Code}}'
+    'operation={{range .Labels}}{{if eq .Name "llm-recipes.operation"}}'
+    '{{printf "%q" .Value}}{{end}}{{end}} '
+    'bundle={{range .Labels}}{{if eq .Name "llm-recipes.bundle"}}'
+    '{{printf "%q" .Value}}{{end}}{{end}} '
+    "error={{.Error.Message}}{{end}}"
+)
+HISTORY_LIMIT = 8
+
+
+def command_failure(message: str) -> str | None:
+    """Recognize a terminal RUN exit, not an RPC, cancellation or export error."""
+    match = re.fullmatch(
+        r'(?:rpc error: code = Unknown desc = )?(?:failed to solve: )?process "(.+)" '
+        r"did not complete successfully: exit code: ([1-9][0-9]{0,2})",
+        message.strip(),
+    )
+    if not match or int(match[2]) > 255:
+        return None
+    command = match[1]
+    if "cmake -S " in command and "--target strata-vision " in command:
+        step = "Strata vision CMake step"
+    elif "cmake -S " in command:
+        step = "CMake step"
+    else:
+        step = "BuildKit command"
+    return f"{step} failed (exit {match[2]})"
+
+
+def rejected_command(result: Result) -> str | None:
+    if result.code != 1 or result.out.strip():
+        return None
+    last = result.err.rstrip().rpartition("\n")[2].removeprefix("ERROR: ")
+    last = last.removeprefix("failed to build: ")
+    return command_failure(last) if last.startswith("failed to solve: ") else None
 
 
 def _privileged_config() -> Path:

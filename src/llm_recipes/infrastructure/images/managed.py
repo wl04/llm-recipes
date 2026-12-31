@@ -22,6 +22,7 @@ from llm_recipes.domain.contracts import Options, Problem, Reason, Review, Step,
 from llm_recipes.domain.json_input import document
 from llm_recipes.domain.preparation import Need, Output, State, Work
 from llm_recipes.infrastructure.docker import Docker, Engine
+from llm_recipes.infrastructure.docker.buildx import BuildFailed
 
 from .layers import estimate
 
@@ -274,7 +275,7 @@ class ManagedImages:
         if self._closure(release, bundle, engine, bases).identity != work.identity:
             raise Problem(Reason.CHANGED, "Build closure changed")
         if recover:
-            image = self.docker.built(engine, bundle.sha256, operation)
+            image = self.docker.built(engine, bundle.sha256, operation, reconcile=bundle.source)
         else:
             for pin in work.inputs[1:]:
                 if self.docker.base(engine, pin.key) != "sha256:" + pin.proof:
@@ -324,6 +325,14 @@ class ManagedImages:
             return self._register(work, intent, recover=True)
         try:
             return self._build(work, intent, recover=True)
+        except BuildFailed as exc:
+            try:
+                self.materials.models.catalog.get(work.step.target)
+            except Problem as lookup:
+                if lookup.reason == Reason.MISSING:
+                    raise exc from None
+                raise Problem(Reason.UNCERTAIN, lookup.detail) from lookup
+            raise Problem(Reason.UNCERTAIN, "Check the recorded installation") from exc
         except Problem as exc:
             if work.step.kind == "build-image":
                 raise Problem(Reason.UNCERTAIN, exc.detail) from exc

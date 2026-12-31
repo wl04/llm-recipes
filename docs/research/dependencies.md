@@ -52,8 +52,11 @@ The host does not import container tools. The `linux/amd64`, `gfx1201` bundles u
 
 | Strata release | Manifest SHA-256 | Source pin |
 | --- | --- | --- |
-| v0.2.33 | `fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768` | [Strata](https://github.com/Niko1221/Strata/tree/4f07a6b1821ddb9f367ed113d68341d7761b1ceb) |
+| v0.2.33 (packaged) | `d95dc36ce5d53c90523297871355d51884e0474a630b03afce62ffe116a536a8` | [Strata](https://github.com/Niko1221/Strata/tree/4f07a6b1821ddb9f367ed113d68341d7761b1ceb) |
+| v0.2.33 (runtime symlink in vision build) | `fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768` | [Strata](https://github.com/Niko1221/Strata/tree/4f07a6b1821ddb9f367ed113d68341d7761b1ceb) |
 | v0.2.28 | `319a84e41f84adb9a32ab1320a1c5d6efcec9622b674ff6b87e6de802fb787a5` | [Strata](https://github.com/Niko1221/Strata/tree/e654c31512de7dce66cd767c210ffb28d8e26fb9) |
+
+For a fresh v0.2.33 build, use `runtimes versions FAMILY` to match the packaged manifest digest above. Select its release ID for `runtimes build RELEASE`. The `fe0fa226…` bundle configures vision through a symlink, so CMake cannot find `engine/cmake/strata_symbols.cmake`. Retrying that release uses the same recipe. Registering the packaged bundle preserves the other release and does not switch saved profiles.
 
 Ubuntu package repositories and the Python package index remain network inputs during a build. The bundle is not evidence of an installed image or a byte-reproducible OS environment.
 

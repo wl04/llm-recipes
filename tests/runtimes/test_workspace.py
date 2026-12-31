@@ -1,5 +1,6 @@
 import errno
 import os
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -50,6 +51,44 @@ def release_row(service: RuntimeWorkspace) -> Release:
 
 def plan(service: RuntimeWorkspace, app: Launcher, choice: Selection) -> Review:
     return service.preview(choice, app.operations(), app.observe(Workspace.RUNTIMES))
+
+
+def test_build_offers_distinct_starter_when_original_strata_bundle_is_registered(
+    tmp_path: Path,
+) -> None:
+    app = launcher(None, False, authority=tmp_path / "authority", run=External())
+    app.store.initialize()
+    service = workspace(app)
+    source = shutil.copytree(RUNTIMES / "strata", tmp_path / "source")
+    recipe = source / "Dockerfile"
+    recipe.write_text(
+        recipe.read_text().replace(
+            "/opt/src/strata-source/terminal/tools/vision", "/opt/src/strata/tools/vision"
+        )
+    )
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    original = strata.stage(source, staged)
+    assert original.sha256 == "fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768"
+    review = service.register(
+        staged, original.sha256, app.operations(), app.observe(Workspace.RUNTIMES)
+    )
+    assert app.run_worker(approve(app, review, "original"), 1).state == JobState.SUCCEEDED
+
+    releases = [r for r in service.releases() if r.runtime.family == "strata"]
+    (registered,) = (r for r in releases if r.registered)
+    (starter,) = (r for r in releases if not r.registered)
+    build = preview(app, Request("runtimes.build", starter.id))
+
+    assert registered.runtime.release == starter.runtime.release == "v0.2.33"
+    assert registered.id != starter.id
+    assert registered.runtime.bundle == original.sha256 != starter.runtime.bundle
+    assert not build.blockers
+    assert build.steps[0].kind == "register-packaged-bundle"
+    assert dict(build.steps[0].inputs)["sha256"] == starter.runtime.bundle
+    assert app.run_worker(approve(app, build, "starter"), 1).state == JobState.SUCCEEDED
+    assert service.materials.release(registered.id).sha256 == original.sha256
+    assert service.materials.release(starter.id).sha256 == starter.runtime.bundle
 
 
 def test_register_reviews_only_trusted_bundle_before_publication(tmp_path: Path) -> None:

@@ -1,4 +1,6 @@
 import ast
+import posixpath
+import re
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +12,20 @@ from llm_recipes.domain.contracts import Problem
 from llm_recipes.infrastructure.images.bundles import LocalBundles
 
 SOURCE = Path(__file__).resolve().parents[3] / "src/llm_recipes/runtime_contexts/strata"
+
+
+def test_stage_resolves_engine_symbols_from_vision_cmake_source(tmp_path: Path) -> None:
+    bundle = stage(SOURCE, tmp_path)
+    recipe = (bundle.source / build(bundle).recipe).read_text()
+
+    configure = re.search(r"\bcmake\s+-S\s+(\S+)\s+-B\s+/opt/build/vision\b", recipe)
+    assert configure is not None
+    source = configure.group(1)
+    symbols = posixpath.normpath(f"{source}/../../../engine/cmake/strata_symbols.cmake")
+
+    assert symbols == "/opt/src/strata-source/engine/cmake/strata_symbols.cmake"
+    assert source == "/opt/src/strata-source/terminal/tools/vision"
+    assert "WORKDIR /opt/src/strata" in recipe.splitlines()
 
 
 def test_stage_resolves_sealed_release_without_original_source(
@@ -44,7 +60,7 @@ def test_stage_resolves_sealed_release_without_original_source(
 
 
 @pytest.mark.parametrize(
-    "name", ["versions.lock.json", "requirements.lock", "build-requirements.lock"]
+    "name", ["Dockerfile", "versions.lock.json", "requirements.lock", "build-requirements.lock"]
 )
 def test_stage_refuses_modified_pins_before_publication(tmp_path: Path, name: str) -> None:
     source = shutil.copytree(SOURCE, tmp_path / "input")

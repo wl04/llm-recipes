@@ -93,6 +93,59 @@ def test_reconcile_recovers_untagged_image_when_original_lookup_missed_it(tmp_pa
     assert run.effects == ["build"]
 
 
+@pytest.mark.parametrize("outcome", ["confirmed", "wrong operation", "wrong bundle", "absent"])
+def test_reconcile_releases_failed_build_only_with_exact_terminal_evidence(
+    tmp_path: Path, outcome: str
+) -> None:
+    class FailedSolve(EngineHost):
+        operation = ""
+
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            args = argv[5:]
+            if args[0] == "build":
+                self.effects.append("build")
+                labels = dict(a.split("=", 1) for a in args if a.startswith("llm-recipes."))
+                self.operation = labels["llm-recipes.operation"]
+                self.bundle = labels["llm-recipes.bundle"]
+                return Result(1, err="ERROR: failed to solve: unknown")
+            if args[:4] == ("buildx", "--builder", "default", "history"):
+                assert Path(argv[2]).parent == Path("/tmp")
+                if args[4] == "ls":
+                    return Result(0, "" if outcome == "absent" else "record123")
+                assert args[4] == "inspect"
+                assert args[-1] == "record123"
+                operation = "0" * 32 if outcome == "wrong operation" else self.operation
+                bundle = "1" * 64 if outcome == "wrong bundle" else self.bundle
+                return Result(
+                    0,
+                    f'operation="{operation}" bundle="{bundle}" error=process "/bin/sh -c private" '
+                    "did not complete successfully: exit code: 2",
+                )
+            return super().__call__(argv, foreground=foreground)
+
+    run = FailedSolve(base=True)
+    app, profile = selected(tmp_path, run)
+    request = Request("runtimes.build", profile.draft.release)
+    key = approve(app, preview(app, request), "old-build")
+    pending = app.run_worker(key, 1)
+    assert pending.state == JobState.UNCERTAIN
+    assert pending.progress[-1].detail == (
+        "BuildKit could not complete the build (exit 1). Reconcile in Jobs."
+    )
+
+    checked = app.operations().reconcile(key, pending.revision)
+
+    assert run.effects == ["build"]
+    if outcome == "confirmed":
+        assert checked.state == JobState.FAILED
+        assert checked.progress[-1].detail == "BuildKit command failed (exit 2)"
+        assert approve(app, preview(app, request), "new-build") != key
+        assert run.effects == ["build"]
+    else:
+        assert checked.state == JobState.UNCERTAIN
+        assert checked.actions == ("reconcile",)
+
+
 def test_reconcile_preserves_build_diagnostic_when_image_cannot_be_proven(tmp_path: Path) -> None:
     class BrokenBuildx(EngineHost):
         def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:

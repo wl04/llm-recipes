@@ -59,8 +59,8 @@ class Editor(Inspection[Choices]):
     Editor #draft-effective { height: 1fr; }
     Editor.-wide #draft-panels { layout: horizontal; }
     Editor.-wide .draft-panel { width: 1fr; }
-    Editor.-wide #draft-identity { height: 11; margin: 0 3 0 0; }
-    Editor.-wide #draft-effective { height: 11; }
+    Editor.-wide #draft-identity { height: 100%; margin: 0 3 0 0; }
+    Editor.-wide #draft-effective { height: 100%; }
     Editor .caption { height: 1; color: $secondary; text-style: bold; }
     Editor Horizontal.entry { height: 1; }
     Editor.-roomy .caption { height: 2; }
@@ -76,7 +76,10 @@ class Editor(Inspection[Choices]):
     Editor .caption Static { width: 1fr; }
     Editor .caption Button { width: auto; height: 1; }
     Editor .resource { width: 1fr; height: 1; content-align: left middle; }
-    Editor.-roomy #profile-release { margin: 1 0; }
+    Editor.-roomy #draft-identity .entry, Editor.-roomy .resource,
+    Editor.-roomy #draft-effective .optional { margin-bottom: 1; }
+    Editor.-roomy NativeRow { margin-top: 1; }
+    Editor.-roomy NativeRow.entry { margin-top: 0; }
     Editor .resource, Editor .caption Button {
         border: none !important; padding: 0 1; background: $surface; color: $text;
     }

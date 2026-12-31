@@ -13,7 +13,15 @@ from llm_recipes.application.runtimes.capacity import Capacity
 from llm_recipes.application.runtimes.docker_build import build_flags
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.docker import capacity, usage
-from llm_recipes.infrastructure.docker.buildx import build_config, build_error
+from llm_recipes.infrastructure.docker.buildx import (
+    FAILURE_FORMAT,
+    HISTORY_LIMIT,
+    BuildFailed,
+    build_config,
+    build_error,
+    command_failure,
+    rejected_command,
+)
 from llm_recipes.infrastructure.docker.policy import LABEL, Launch, Mount, Route
 from llm_recipes.infrastructure.docker.policy import Engine as Engine
 from llm_recipes.infrastructure.docker.receipt import Container, Creation, parse
@@ -155,9 +163,11 @@ class Docker:
         if engine.endpoint != self.endpoint or self._probe(engine.route) != engine:
             raise Problem(Reason.CHANGED, "Docker engine changed", "docker", "Review again")
 
-    def _query(self, engine: Engine, *args: str, resource: str = "docker") -> str:
+    def _query(
+        self, engine: Engine, *args: str, resource: str = "docker", config: str = "/proc/self"
+    ) -> str:
         self._require(engine)
-        result = self._command(engine.route, *args)
+        result = self._command(engine.route, *args, config=config)
         self._require(engine)
         return _read(result, resource)
 
@@ -271,11 +281,8 @@ class Docker:
             raise Problem(Reason.UNCERTAIN, "Inspect pinned base before continuing") from exc
         return result
 
-    def built(self, engine: Engine, bundle: str, operation: str) -> str:
-        check_sha256(bundle)
-        if not re.fullmatch("[a-f0-9]{32}", operation):
-            raise Problem(Reason.INVALID, "Invalid build intent")
-        identity = self._query(
+    def _build_images(self, engine: Engine, operation: str) -> str:
+        return self._query(
             engine,
             "image",
             "ls",
@@ -285,6 +292,35 @@ class Docker:
             "--filter",
             f"label={LABEL}={operation}",
         )
+
+    def _failed_build(self, engine: Engine, root: Path, bundle: str, operation: str) -> str | None:
+        def history(*args: str) -> str:
+            with build_config(engine.route, root) as config:
+                return self._query(
+                    engine, "buildx", "--builder", "default", "history", *args, config=config
+                )
+
+        records = history("ls", "--filter", "status=error", "--format", "{{.Ref}}")
+        prefix = f'operation="{operation}" bundle="{bundle}" error='
+        for ref in records.splitlines()[:HISTORY_LIMIT]:
+            if not re.fullmatch("[a-z0-9]{1,64}", ref):
+                continue
+            evidence = history("inspect", "--format", FAILURE_FORMAT, ref)
+            if evidence.startswith(prefix):
+                return command_failure(evidence.removeprefix(prefix))
+        return None
+
+    def built(
+        self, engine: Engine, bundle: str, operation: str, *, reconcile: Path | None = None
+    ) -> str:
+        check_sha256(bundle)
+        if not re.fullmatch("[a-f0-9]{32}", operation):
+            raise Problem(Reason.INVALID, "Invalid build intent")
+        identity = self._build_images(engine, operation)
+        if not identity and reconcile is not None:
+            failure = self._failed_build(engine, reconcile, bundle, operation)
+            if failure and not self._build_images(engine, operation):
+                raise BuildFailed(failure)
         if not identity:
             raise Problem(Reason.UNCERTAIN, "No matching image on the original Docker daemon")
         if "\n" in identity:
@@ -334,6 +370,11 @@ class Docker:
                     if self.built(engine, bundle, operation) != image:
                         raise Problem(Reason.CHANGED, "Build result changed")
                     return image
+                rejected = rejected_command(result)
+                if rejected and not self._build_images(engine, operation):
+                    raise BuildFailed(rejected)
+            except BuildFailed:
+                raise
             except Problem as exc:
                 detail = f"{failure}. {exc.detail}" if failure else exc.detail
                 raise Problem(Reason.UNCERTAIN, f"{detail}. Reconcile in Jobs.") from exc

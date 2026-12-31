@@ -15,10 +15,10 @@ _BASE = (
 _FEATURES = ("gguf", "cpu-vision", "mtp")
 _PLATFORM = "linux/amd64"
 _COMPATIBILITY = "strata-hip-gfx1201-v1"
+_ORIGINAL_DOCKERFILE = "d09a812b903de93b7b344973e480520d643f7166ecb95e2877b578f86679f1e7"
 _PINS = {
     "build-requirements.lock": "fa930e4e948f12e9ae08d1f5a3fdf59f0aad3512339c6eecffc25b91f50c7f7a",
     "requirements.lock": "543f28e21d1e745c8e9c1cb3234c8569fd6e454728500fdfb18e05e751f63aac",
-    "Dockerfile": "d09a812b903de93b7b344973e480520d643f7166ecb95e2877b578f86679f1e7",
 }
 _ROLES = {
     "Dockerfile": "build",
@@ -38,6 +38,7 @@ class _ReleasePins:
     lock: str
     fetcher: str
     source_revision: str
+    dockerfiles: tuple[str, ...]
 
 
 _RELEASES = {
@@ -45,11 +46,16 @@ _RELEASES = {
         "2e6275768d29e1635b71bb49ae13a12d649d89f81d0a87f45d0b38df0be9fa9e",
         "6cd6d5a654300b8e6086fd56175ec63d72d56252264aec2916a375a75f6ad6ac",
         "e654c31512de7dce66cd767c210ffb28d8e26fb9",
+        (_ORIGINAL_DOCKERFILE,),
     ),
     "v0.2.33": _ReleasePins(
         "06af7b1f7d97815caa60c808332d5b1d848a5fa15cbcc00a9cade2f2329c4415",
         "69f578a86329ffcbde37c43d2db94d4621006581e72b2d3c1411d428eba4bf4f",
         "4f07a6b1821ddb9f367ed113d68341d7761b1ceb",
+        (
+            _ORIGINAL_DOCKERFILE,
+            "2ff54920039c7c2741594ec07195a070e9dc44ea0fea6e24ae05bde7f5e53322",
+        ),
     ),
 }
 
@@ -99,6 +105,7 @@ def build(bundle: Bundle) -> Build:
         if (
             item.mode != _mode(item.path)
             or not 0 < item.size <= 1 << 20
+            or (item.path == "Dockerfile" and item.sha256 not in release.dockerfiles)
             or item.sha256 != pins.get(item.path, item.sha256)
         ):
             raise Problem(Reason.CHANGED, "Unexpected Strata release input", item.path)

@@ -444,6 +444,79 @@ def test_editor_saves_with_enter_after_explicit_model_and_runtime_choices(
     assert not run.effects
 
 
+@pytest.mark.layout
+def test_new_profile_fills_the_workspace_with_expanded_fields_on_resize(tmp_path: Path) -> None:
+    run = External()
+    backend, original = selected(tmp_path, run)
+    backend.profiles().remove(original.id, original.revision)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(216, 56)) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            await pilot.press(*"desk")
+            await select(pilot, "f2")
+            await select(pilot, "f3")
+            editor = app.screen
+            identity = editor.query_one("#draft-identity")
+            effective = editor.query_one("#draft-effective")
+            assert identity.region.bottom == effective.region.bottom == 53
+
+            assert await pilot.click("#profile-more")
+            served = editor.query_one("#profile-served", Input)
+            assert await pilot.click(served)
+            await pilot.press("end", "left")
+            fields = [
+                editor.query_one(f"#profile-{key}")
+                for key in ("name", "model", "release", "device", "served", "port")
+            ]
+            context = editor.query_one("#profile-context")
+            vision = editor.query_one("#profile-vision")
+            mtp = editor.query_one("#profile-mtp")
+            evidence = editor.query_one(VerticalScroll)
+
+            for width, height in ((160, 45), (160, 24), (120, 29), (120, 30), (80, 24), (216, 56)):
+                await pilot.resize_terminal(width, height)
+                await settle(pilot)
+
+                assert app.focused is served
+                assert served.cursor_position == 8
+                assert effective.region.bottom == height - 3
+                if width >= 120:
+                    assert identity.region.y == effective.region.y
+                    assert identity.region.bottom == effective.region.bottom
+                    assert identity.region.right + 3 == effective.region.x
+                else:
+                    assert identity.region.bottom + 1 == effective.region.y
+
+                for field in (*fields, context, vision, mtp):
+                    assert editor.get_widget_at(*field.region.offset)[0] is field
+                step = 2 if height >= 30 else 1
+                assert [field.region.y for field in fields] == [
+                    fields[0].region.y + index * step for index in range(6)
+                ]
+                name_offset = fields[0].region.y - identity.region.y
+                assert context.region.y - effective.region.y == name_offset
+                assert mtp.region.y - vision.region.y == step
+
+                text = rendered(app)
+                assert "desk" in text
+                assert "model.gguf" in text
+                assert "v0.2.33" in text
+                assert "5190" in text
+                assert evidence.region.height > 0
+                assert evidence.region.bottom == effective.region.bottom
+                if width >= 120:
+                    assert "Estimated VRAM" in text
+                if height >= 45:
+                    assert "Effective settings:" in text
+
+    asyncio.run(exercise())
+    assert not run.effects
+
+
 def test_editor_opens_import_and_keeps_name_when_no_models_are_registered(tmp_path: Path) -> None:
     run = External()
     backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)

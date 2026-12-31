@@ -1,12 +1,33 @@
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from llm_recipes.adapters import radiance, strata, tabbyapi
 from llm_recipes.application.runtimes.bundles import Bundle, parse_manifest
+from llm_recipes.domain.contracts import Problem, Reason
 
 FIXTURES = Path(__file__).with_name("fixtures")
+
+
+def test_build_rejects_packaged_dockerfile_with_strata_v0_2_28_sources(tmp_path: Path) -> None:
+    previous = parse_manifest(
+        tmp_path,
+        (FIXTURES / "strata-v0.2.28.json").read_bytes(),
+        "319a84e41f84adb9a32ab1320a1c5d6efcec9622b674ff6b87e6de802fb787a5",
+        "linux/amd64",
+    )
+    source = Path(__file__).resolve().parents[2] / "src/llm_recipes/runtime_contexts/strata"
+    packaged = strata.stage(source, tmp_path)
+    recipe = next(item for item in packaged.files if item.path == "Dockerfile")
+    mixed = tuple(recipe if item.path == "Dockerfile" else item for item in previous.files)
+
+    with pytest.raises(Problem) as error:
+        strata.build(replace(previous, files=mixed))
+
+    assert error.value.reason == Reason.CHANGED
+    assert error.value.resource == "Dockerfile"
 
 
 @pytest.mark.parametrize(
