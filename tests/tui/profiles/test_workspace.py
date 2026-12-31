@@ -82,9 +82,11 @@ def test_profiles_keep_selection_and_show_each_decision_until_explicit_approval(
                 (tmp_path / f"{action}-queued.svg").write_text(app.export_screenshot())
                 assert backend.run_worker(job.id, job.revision).state == JobState.SUCCEEDED
                 app.poll()
-            await settle(pilot)
-            assert app.screen.id == "connect"
-            assert "http://127.0.0.1:5190/v1" in rendered(app)
+            await wait_until(
+                pilot,
+                lambda: app.screen.id == "connect" and "http://127.0.0.1:5190/v1" in rendered(app),
+                "verified Connect endpoint",
+            )
             await pilot.press("escape")
             await settle(pilot)
             assert app.table.selected

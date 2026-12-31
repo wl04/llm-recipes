@@ -845,7 +845,9 @@ def test_start_withholds_ready_when_expected_service_is_unconfirmed(
                 assert "Check outcome" not in rendered(app)
                 app.save_screenshot(f"{state}.svg", path=str(tmp_path))
             await pilot.press("j")
-            await settle(pilot)
+            await wait_until(
+                pilot, lambda: app.screen.id == "job" and state in rendered(app), "Start job"
+            )
             assert state in rendered(app)
             assert "Ready" not in rendered(app)
             assert run.effects == effects
@@ -853,7 +855,7 @@ def test_start_withholds_ready_when_expected_service_is_unconfirmed(
                 assert await pilot.click("#job-reconcile")
                 await settle(pilot)
                 assert await pilot.click("#reconcile-confirm")
-                await settle(pilot)
+                await wait_until(pilot, lambda: "Review failed" in rendered(app), "failed Start")
                 failure = check_bar(app)
                 assert "Failed" in failure
                 assert "Check outcome" not in failure
