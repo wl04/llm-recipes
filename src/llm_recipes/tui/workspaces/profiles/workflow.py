@@ -238,12 +238,12 @@ class ProfileFlow:
 
     def context(self, base: Context, table: InventoryTable) -> Context:
         actions = tuple(a for a in base.actions if not a.startswith("profile_"))
-        if table.scope != Workspace.PROFILES or not table.selected or table.loading:
+        if table.scope != Workspace.PROFILES or not table.selected:
             return replace(base, actions=actions)
-        actions = (
-            *(a for a in actions if a not in ("start", "preparation")),
-            "profile_details",
-        )
+        actions = tuple(a for a in actions if a not in ("start", "preparation"))
+        if table.loading:
+            return replace(base, actions=actions, profile_action="", prepare=False)
+        actions += ("profile_details",)
         action, label = "", ""
         if self.snapshot is table.snapshot and self.target == table.target:
             action, label = self.next_action()

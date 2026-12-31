@@ -10,7 +10,7 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import Input, OptionList, Static
 
-from llm_recipes.application.contracts import Job, JobState, Receipt, Request, Workspace
+from llm_recipes.application.contracts import Job, JobState, Receipt, Request, Snapshot, Workspace
 from llm_recipes.application.jobs.operations import Controls
 from llm_recipes.application.verification import Verifier
 from llm_recipes.bootstrap import Launcher
@@ -43,9 +43,45 @@ async def submit_start(pilot: Pilot[None], backend: Launcher) -> Job:
     await wait_for_start(pilot)
     await pilot.press("enter")
     await settle(pilot)
+    await wait_until(pilot, lambda: rendered(pilot.app).count("Queued") >= 2, "queued Start")
     (job,) = [j for j in backend.jobs.recent() if j.review.operation == "instances.start"]
     assert job.state == JobState.QUEUED
     return job
+
+
+def test_refresh_withholds_stale_profile_commands_while_inventory_is_loading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, _ = prepared(tmp_path, External())
+    jobs = backend.jobs.recent()
+    app = ui(backend)
+    observe = Launcher.observe
+    resume = Event()
+
+    def delayed(launcher: Launcher, scope: Workspace, subject: str = "") -> Snapshot:
+        if scope == Workspace.PROFILES:
+            assert resume.wait(5)
+        return observe(launcher, scope, subject)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_for_start(pilot)
+            monkeypatch.setattr(Launcher, "observe", delayed)
+            try:
+                await pilot.press("r")
+                await wait_until(pilot, lambda: "Refreshing" in rendered(app), "pending refresh")
+                footer = rendered(app).splitlines()[-1]
+                assert "View profile" not in footer
+                assert "Prepare" not in footer
+                assert "Start" not in footer
+                await pilot.press("enter", "p", "g")
+                assert len(app.screen_stack) == 1
+            finally:
+                resume.set()
+            await wait_for_start(pilot)
+
+    asyncio.run(exercise())
+    assert backend.jobs.recent() == jobs
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
@@ -138,6 +174,9 @@ def test_start_links_exact_instance_from_preview_through_job_details(
                 await pilot.click(offset=(19, height - 1))
                 await pilot.resize_terminal(*size)
                 await settle(pilot)
+                await wait_until(
+                    pilot, lambda: "Enter Connect" in rendered(app), "resized decision"
+                )
                 assert app.screen is shell
                 check_bar(app)
             assert await pilot.click("#shell-preparation")
