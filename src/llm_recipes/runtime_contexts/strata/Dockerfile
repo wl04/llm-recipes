@@ -34,7 +34,7 @@ RUN set -eu; \
       >> /etc/ld.so.conf.d/strata-rocm.conf; \
     ldconfig; ldconfig -p | grep -F 'libhipblas.so.3'; hipcc --version
 
-RUN cmake -S /opt/src/strata/tools/vision -B /opt/build/vision -G Ninja \
+RUN cmake -S /opt/src/strata-source/terminal/tools/vision -B /opt/build/vision -G Ninja \
        -DCMAKE_BUILD_TYPE=Release -DSTRATA_VISION_CUDA=OFF -DSTRATA_VISION_HIP=OFF \
        -DSTRATA_PORTABLE=ON \
     && cmake --build /opt/build/vision --target strata-vision --parallel 4

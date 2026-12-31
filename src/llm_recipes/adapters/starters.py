@@ -18,7 +18,7 @@ STARTERS = (
     ),
     Starter(
         Runtime(
-            "fe0fa22683379362fa8d8a8818e9b90199abeea336832ff6ff942b3270a84768",
+            "d95dc36ce5d53c90523297871355d51884e0474a630b03afce62ffe116a536a8",
             "strata",
             "v0.2.33",
             "linux/amd64",
