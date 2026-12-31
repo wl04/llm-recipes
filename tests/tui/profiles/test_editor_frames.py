@@ -24,7 +24,7 @@ from tests.tui.reviews.visual_report import MODES, REVISION, image
 from tests.tui.shell.test_shell import check_bar, screen_text
 from tests.tui.waits import wait_for_profile
 
-P02_WIDE_PANELS = {
+WIDE_EDITOR_PANELS = {
     (120, 30): [(4, 5, 54, 22), (61, 5, 55, 22)],
     (160, 45): [(8, 6, 70, 36), (81, 6, 71, 36)],
 }
@@ -76,8 +76,8 @@ def capture_frame(
     }
     (tmp_path / f"{key}.json").write_text(json.dumps(comparison, indent=2), encoding="utf-8")
     if key in ("P02", "P08", "P09") and not mono:
-        if key == "P02" and size.width >= 120:
-            assert observed["panels"] == P02_WIDE_PANELS[size]
+        if size.width >= 120:
+            assert observed["panels"] == WIDE_EDITOR_PANELS[size]
         else:
             assert "panels" not in gaps
         assert "badge" not in gaps
