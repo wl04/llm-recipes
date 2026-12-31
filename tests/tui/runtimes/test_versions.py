@@ -965,6 +965,53 @@ def test_build_offers_inspection_instead_of_approval_for_verified_reuse(
     assert backend.jobs.recent() == (completed,)
 
 
+def test_build_shows_failed_step_without_reconciliation_when_strata_vision_exits(
+    tmp_path: Path,
+) -> None:
+    class VisionFailure(External):
+        def __call__(self, argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+            if argv[5:6] == ("build",):
+                self.effects.append("build")
+                return Result(
+                    1,
+                    err='ERROR: failed to solve: process "/bin/sh -c cmake -S /private/source '
+                    '&& cmake --build . --target strata-vision --parallel 4" '
+                    "did not complete successfully: exit code: 1",
+                )
+            return super().__call__(argv, foreground=foreground)
+
+    run = VisionFailure(base=True)
+    backend = runtime_backend(tmp_path, run)
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await open_build(app, pilot)
+            await pilot.press("slash", *"strata", "enter")
+            screen = await wait_for_decision(app, pilot, "v0.2.33")
+            await pilot.press("enter")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "admitted build")
+            (job,) = backend.jobs.recent()
+
+            result = await asyncio.to_thread(backend.run_worker, job.id, job.revision)
+
+            assert result.state == JobState.FAILED
+            assert result.actions == ("retry_failed",)
+            await wait_until(
+                pilot,
+                lambda: (
+                    "Strata vision CMake step failed (exit 1)" in " ".join(rendered(app).split())
+                ),
+                "failed vision command",
+            )
+            assert app.screen is screen
+            assert "reconcile" not in rendered(app).lower()
+            assert "/private" not in rendered(app)
+
+    asyncio.run(exercise())
+    assert run.effects == ["build"]
+
+
 @pytest.mark.parametrize("build_error", [False, True], ids=["interrupted-pull", "buildx-error"])
 def test_packaged_build_keeps_the_original_job_when_a_docker_step_is_uncertain(
     tmp_path: Path,

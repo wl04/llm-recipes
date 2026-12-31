@@ -30,6 +30,9 @@ class RuntimeHost:
         args = argv[5:]
         assert argv[:2] == ("/usr/bin/docker", "--config")
         assert argv[3:5] == ("--host", "unix:///var/run/docker.sock")
+        if args[:4] == ("buildx", "--builder", "default", "history"):
+            assert args[4] == "ls"
+            return Result(0)
         if args[0] == "build":
             config = Path(argv[2])
             assert config.parent in (Path("/tmp"), Path("/run"))

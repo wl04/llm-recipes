@@ -7,6 +7,7 @@ import pytest
 
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.infrastructure.docker import Docker
+from llm_recipes.infrastructure.docker.policy import Route
 from llm_recipes.infrastructure.processes import Result
 from tests.execution.test_launch import ENGINE, IMAGE, OP
 
@@ -207,6 +208,98 @@ def test_build_reports_safe_diagnostic_without_copying_untrusted_output(
     assert "exit 17" in detail
     assert "Reconcile in Jobs" in detail
     assert not any(value in detail for value in ("alice", "secret", "private", "\x1b", "abc"))
+
+
+VISION_FAILURE = (
+    'process "/bin/sh -c cmake -S /opt/src/strata/tools/vision -B /opt/build/vision '
+    '&& cmake --build /opt/build/vision --target strata-vision --parallel 4" '
+    "did not complete successfully: exit code: 1"
+)
+
+
+def test_build_reports_failed_vision_step_when_buildkit_rejects_and_no_image_exists(
+    tmp_path: Path,
+) -> None:
+    registry = Registry(built="")
+
+    def fail(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        text = f"secret=private\nERROR: failed to build: failed to solve: {VISION_FAILURE}"
+        return Result(1, err=text)
+
+    docker = Docker(registry, ENGINE.endpoint, long_run=fail)
+    with pytest.raises(Problem) as error:
+        docker.build(ENGINE, tmp_path, BUNDLE, OP, network=True)
+
+    assert error.value.reason == Reason.FAILED
+    assert error.value.detail == "Strata vision CMake step failed (exit 1)"
+    assert any(cmd[:2] == ("image", "ls") for cmd in registry.commands)
+
+
+@pytest.mark.parametrize("fault", ["image", "access", "changed", "transport", "signal", "stdout"])
+def test_build_preserves_claim_when_failure_or_absence_is_unproven(
+    tmp_path: Path, fault: str
+) -> None:
+    registry = Registry(built=IMAGE if fault == "image" else "")
+    inspected = False
+
+    def run(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        nonlocal inspected
+        if argv[9:10] == ("build",):
+            detail = "rpc error: connection lost" if fault == "transport" else VISION_FAILURE
+            return Result(
+                -9 if fault == "signal" else 1,
+                IMAGE if fault == "stdout" else "",
+                f"ERROR: failed to solve: {detail}",
+            )
+        if argv[9:11] == ("image", "ls"):
+            inspected = True
+            if fault == "access":
+                return Result(1, err="permission denied")
+        if inspected and fault == "changed" and argv[9:10] == ("info",):
+            return Result(0, "other 28.1.0")
+        return registry(argv)
+
+    with pytest.raises(Problem) as error:
+        Docker(run, ENGINE.endpoint).build(ENGINE, tmp_path, BUNDLE, OP, network=True)
+
+    assert error.value.reason == Reason.UNCERTAIN
+    assert "Reconcile in Jobs" in error.value.detail
+
+
+@pytest.mark.parametrize("route", ["direct", "cached"])
+def test_recovery_refuses_label_text_in_error_and_isolates_history_queries(
+    tmp_path: Path, route: Route
+) -> None:
+    configs = []
+    engine = replace(ENGINE, route=route)
+
+    def run(argv: tuple[str, ...], *, foreground: bool = False) -> Result:
+        if argv == ("/usr/bin/sudo", "-V"):
+            return Result(0, "Sudo version 1.9.17p2")
+        command = argv[4:] if route == "cached" else argv
+        args = command[5:]
+        if args[0] == "info":
+            return Result(0, "daemon-a 28.1.0")
+        if args[:2] == ("image", "ls"):
+            return Result(0)
+        assert args[:4] == ("buildx", "--builder", "default", "history")
+        configs.append(Path(command[2]))
+        if args[4] == "ls":
+            return Result(0, "unrelated")
+        assert args[4] == "inspect"
+        # A record without either label puts a forged pair in its server error.
+        assert "operation={{range .Labels}}" in args[-2]
+        assert "bundle={{range .Labels}}" in args[-2]
+        assert "error={{.Error.Message}}" in args[-2]
+        forged = f'operation="{OP}" bundle="{BUNDLE}" error={VISION_FAILURE}'
+        return Result(0, f"operation= bundle= error={forged}")
+
+    with pytest.raises(Problem) as error:
+        Docker(run, engine.endpoint).built(engine, BUNDLE, OP, reconcile=tmp_path)
+
+    assert error.value.reason == Reason.UNCERTAIN
+    assert len(set(configs)) == 2
+    assert all(path.parent == Path("/run" if route == "cached" else "/tmp") for path in configs)
 
 
 @pytest.mark.parametrize("fault", ["unowned", "writable", "symlink", "occupied", "inaccessible"])
