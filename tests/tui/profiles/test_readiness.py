@@ -1,10 +1,10 @@
 import asyncio
-import re
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
 import pytest
+from textual.widgets import OptionList
 
 from llm_recipes.application.contracts import JobState, Receipt, Request, Workspace
 from llm_recipes.application.jobs.operations import Controls
@@ -23,17 +23,12 @@ from tests.tui.shell.test_shell import PRINCIPAL, rendered
 from tests.tui.waits import wait_for_profile, wait_until
 
 
-@pytest.mark.parametrize("operations_only", [True, False])
 @pytest.mark.parametrize("changed_before_open", [True, False])
 def test_prepare_refuses_a_different_saved_revision_from_the_selected_profile(
-    tmp_path: Path, changed_before_open: bool, operations_only: bool
+    tmp_path: Path, changed_before_open: bool
 ) -> None:
     backend, profile = selected(tmp_path, External())
-    app = (
-        LauncherApp(backend, operations=backend.operations(spawn=lambda *_: None))
-        if operations_only
-        else ui(backend)
-    )
+    app = LauncherApp(backend, operations=backend.operations(spawn=lambda *_: None))
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
@@ -56,6 +51,32 @@ def test_prepare_refuses_a_different_saved_revision_from_the_selected_profile(
 
     asyncio.run(exercise())
     assert not any(j.review.operation == "prepare" for j in backend.jobs.recent())
+
+
+def test_prepare_refuses_inline_approval_when_the_saved_revision_changes(tmp_path: Path) -> None:
+    run = External()
+    backend, profile = selected(tmp_path, run)
+    app = ui(backend)
+    jobs = backend.jobs.recent()
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
+            assert app.profile_flow
+            original = app.profile_flow.attempt
+            assert original
+            changed = backend.profiles().edit(profile.id, 1, replace(profile.draft, port=5191))
+
+            assert await pilot.click("#shell-prepare")
+            await wait_for_profile(pilot, app, changed.id, changed.revision)
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "revised profile")
+            assert f"r{changed.revision}" in rendered(app)
+            assert app.profile_flow.attempt
+            assert app.profile_flow.attempt.review.digest != original.review.digest
+
+    asyncio.run(exercise())
+    assert backend.jobs.recent() == jobs
+    assert not run.effects
 
 
 @pytest.mark.integration
@@ -85,6 +106,7 @@ def test_prepare_completion_restores_start_without_a_second_admission(tmp_path: 
             await settle(pilot)
             assert not app.screen.query_one("#shell-start").display
             assert not app.screen.query_one("#shell-prepare").display
+            await wait_until(pilot, lambda: "View job" in rendered(app), "queued preparation")
             assert await pilot.click("#shell-preparation")
             await settle(pilot)
             assert app.screen.id == "job"
@@ -93,8 +115,7 @@ def test_prepare_completion_restores_start_without_a_second_admission(tmp_path: 
             await settle(pilot)
 
             assert backend.run_worker(job, 1).state == JobState.SUCCEEDED
-            while not app.screen.query_one("#shell-start").display:
-                await pilot.pause()
+            await wait_until(pilot, lambda: "Enter Start" in rendered(app), "Start review")
 
             assert app.table.selected
             assert app.table.selected.key == profile.id
@@ -103,6 +124,39 @@ def test_prepare_completion_restores_start_without_a_second_admission(tmp_path: 
 
     asyncio.run(exercise())
     assert len([j for j in backend.jobs.recent() if j.review.operation == "prepare"]) == 1
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
+def test_prepare_cancels_only_the_confirmed_job_from_more(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    run = External()
+    backend, profile = selected(tmp_path, run)
+    job = approve(backend, preview(backend, Request("prepare", profile.id)), "prepare")
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            for confirm in (False, True):
+                await wait_until(pilot, lambda: "View job" in rendered(app), "queued preparation")
+                await pilot.press("ctrl+o")
+                assert "Cancel job" in rendered(app)
+                menu = app.screen.query_one(OptionList)
+                menu.highlighted = menu.get_option_index("shell.profile_cancel")
+                await pilot.press("enter")
+                await wait_until(pilot, lambda: app.screen.id == "cancel", "cancel decision")
+                assert app.focused is app.screen.query_one("#cancel-back")
+                assert backend.jobs.inspect_job(job).state == JobState.QUEUED
+                if confirm:
+                    assert await pilot.click("#cancel-confirm")
+                else:
+                    await pilot.press("enter")
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "cancelled job")
+            assert app.table.has_focus
+
+    asyncio.run(exercise())
+    assert backend.jobs.inspect_job(job).state == JobState.CANCELLED
+    assert not run.effects
 
 
 @pytest.mark.integration
@@ -142,14 +196,13 @@ def test_prepare_shows_exact_target_and_all_effects_before_approval(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("p")
-            await settle(pilot)
-
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
+            assert app.table.selected
+            assert app.table.selected.key == profile.id
             decision = " ".join(rendered(app).split())
             for label in (
-                "Approve preparation",
-                profile.id,
-                "Cost and access",
+                f"{profile.draft.name} · r{profile.revision}",
+                profile.draft.device,
                 "Disk peak",
                 "Docker",
                 "Download base",
@@ -158,10 +211,8 @@ def test_prepare_shows_exact_target_and_all_effects_before_approval(
                 "No service will start",
             ):
                 assert label in decision
-            assert re.search(
-                rf"\b(?:r|revision[: ]+){profile.revision}(?!\d)", decision, re.IGNORECASE
-            )
-            assert app.focused is app.screen.query_one("#review-back")
+            assert len(app.screen_stack) == 1
+            assert app.table.has_focus
 
     asyncio.run(exercise())
     assert not run.effects
@@ -169,9 +220,9 @@ def test_prepare_shows_exact_target_and_all_effects_before_approval(
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
-@pytest.mark.parametrize("close_key", ["s", "escape"])
-def test_prepare_details_withholds_approval_and_returns_focus_to_back(
-    tmp_path: Path, size: tuple[int, int], close_key: str
+@pytest.mark.parametrize("pointer", [False, True])
+def test_prepare_details_withholds_approval_and_returns_focus_to_profile(
+    tmp_path: Path, size: tuple[int, int], pointer: bool
 ) -> None:
     run = External(base=False)
     backend, profile = selected(tmp_path, run)
@@ -181,24 +232,19 @@ def test_prepare_details_withholds_approval_and_returns_focus_to_back(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("p")
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
+            await pilot.press("i")
             await settle(pilot)
-            await pilot.press("tab")
-            assert app.focused is app.screen.query_one("#review-prepare")
-
-            await pilot.press("s")
-            await settle(pilot)
-            details = rendered(app)
-            await pilot.press("end")
-            await settle(pilot)
-            evidence = rendered(app)
-            await pilot.press(close_key)
-            await settle(pilot)
-
-            assert "Approve preparation" not in details
-            assert review.digest in evidence
-            assert "Approve preparation" in rendered(app)
-            assert app.focused is app.screen.query_one("#review-back")
+            assert "Read only" in rendered(app)
+            assert "Enter Prepare" not in rendered(app)
+            await pilot.press("p", "end")
+            await wait_until(pilot, lambda: review.digest in rendered(app), "review digest")
+            if pointer:
+                assert await pilot.click("#details-back")
+            else:
+                await pilot.press("escape")
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "return from Details")
+            assert app.table.has_focus
 
     asyncio.run(exercise())
     assert not run.effects
@@ -227,23 +273,21 @@ def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
-            await pilot.press("p")
-            await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
             origin = app.screen
-            assert await pilot.click("#review-prepare")
+            await pilot.press("p")
             await wait_until(pilot, lambda: "View job" in rendered(app), "Prepare receipt")
             (job,) = [job for job in backend.jobs.recent() if job.review.operation == "prepare"]
             assert job.state == JobState.QUEUED
+            assert app.profile_flow
+            assert app.profile_flow.decision.job == job
             queued = " ".join(rendered(app).split())
-            assert f"Prepare {profile.id} / r{profile.revision}" in queued
-            assert job.id in queued
+            assert f"Prepare Revision {profile.revision}" in queued
             assert "Queued" in queued
-            assert "0 of 3 steps complete" in queued
-            assert app.focused is origin.query_one("#review-back")
-            await pilot.press("tab")
-            origin_focus = origin.query_one("#review-job")
-            assert app.focused is origin_focus
-            assert await pilot.click("#review-job")
+            assert "Download base" in queued
+            assert app.screen is origin
+            assert app.table.has_focus
+            assert await pilot.click("#shell-preparation")
             await wait_until(
                 pilot, lambda: app.screen.id == "job" and job.id in rendered(app), "queued Job"
             )
@@ -259,7 +303,7 @@ def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
             assert "Back" in queued_job
             await pilot.press("escape")
             await wait_until(pilot, lambda: app.screen is origin, "queued Prepare origin")
-            assert app.focused is origin_focus
+            assert app.table.has_focus
             assert not run.effects
 
             worker = asyncio.create_task(
@@ -269,7 +313,8 @@ def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
                 await wait_until(
                     pilot, lambda: pulling.is_set() and "Running" in rendered(app), "Prepare pull"
                 )
-                origin_running = rendered(app)
+                assert "Download base" in rendered(app)
+                assert "%" not in rendered(app)
                 await pilot.press("j")
                 await wait_until(
                     pilot,
@@ -305,24 +350,18 @@ def test_prepare_progress_matches_the_receipted_job_during_and_after_execution(
             assert app.focused is job_focus
             job_done = " ".join(rendered(app).split())
             await pilot.press("escape")
-            await wait_until(
-                pilot,
-                lambda: app.screen is origin and status in rendered(app),
-                "Prepare outcome",
-            )
-            origin_done = " ".join(rendered(app).split())
-            assert app.focused is origin_focus
-
-            for text in (origin_running, job_running):
-                assert "Transfer size unknown" in text
+            action = "Enter Start" if outcome == JobState.SUCCEEDED else "Enter Prepare"
+            await wait_until(pilot, lambda: action in rendered(app), "next profile decision")
+            assert app.screen is origin
+            assert app.table.has_focus
+            await wait_for_profile(pilot, app, profile.id, profile.revision)
+            assert "Transfer size unknown" in job_running
             completed = 0 if outcome == JobState.CANCELLED else 3
-            for text in (job_done, origin_done):
-                assert job.id in text
-                assert f"{completed} of 3 steps complete" in text
+            assert job.id in job_done
+            assert f"{completed} of 3 steps complete" in job_done
             if outcome == JobState.CANCELLED:
-                for text in (job_done, origin_done):
-                    assert "completed effects remain" in text
-                    assert "Download base Cancelled" in text
+                assert "completed effects remain" in job_done
+                assert "Download base Cancelled" in job_done
                 assert [step.state for step in finished.progress] == [
                     "cancelled",
                     "unstarted",
@@ -341,7 +380,7 @@ def test_prepare_recovers_the_original_job_after_lost_acknowledgment(
 ) -> None:
     run = External(base=False)
     backend, first = selected(tmp_path, run)
-    backend.profiles().create(replace(first.draft, name="Other", port=5201))
+    backend.profiles().create(replace(first.draft, name="Other"))
     existing = {job.id for job in backend.jobs.recent()}
     app = ui(backend)
     approvals: list[str] = []
@@ -363,29 +402,31 @@ def test_prepare_recovers_the_original_job_after_lost_acknowledgment(
             await pilot.press("down")
             assert app.table.selected
             profile = backend.profiles().get(app.table.selected.key)
-            await pilot.press("p")
-            await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
             origin = app.screen
-            await pilot.click("#review-prepare", times=2)
-            await settle(pilot)
+            assert app.profile_flow
+            attempt = app.profile_flow.attempt
+            assert attempt
+            assert attempt.review.target == profile.id
+            await pilot.click("#shell-prepare", times=2)
+            await wait_until(pilot, lambda: "Check submission" in rendered(app), "lost response")
             (receipt,) = receipts
-            assert receipt.submission_id in rendered(app)
+            assert attempt.matches(receipt)
 
             await pilot.resize_terminal(79, 23)
             await pilot.press("enter")
             await pilot.resize_terminal(*size)
             await settle(pilot)
             unknown = rendered(app)
-            assert receipt.submission_id in unknown
+            assert "Submission unknown" in unknown
             assert "Check submission" in unknown
-            assert "Approve preparation" not in unknown
+            assert "Enter Prepare" not in unknown
             assert not run.effects
             app.save_screenshot("interrupted.svg", path=str(tmp_path))
 
-            await pilot.press("k")
+            assert await pilot.click("#shell-profile_check")
             await wait_until(pilot, lambda: "View job" in rendered(app), "original receipt")
-            assert receipt.job_id in rendered(app)
-            assert await pilot.click("#review-job")
+            assert await pilot.click("#shell-preparation")
             await wait_until(
                 pilot,
                 lambda: app.screen.id == "job" and receipt.job_id in rendered(app),
@@ -395,18 +436,13 @@ def test_prepare_recovers_the_original_job_after_lost_acknowledgment(
             assert backend.run_worker(receipt.job_id, 1).state == JobState.SUCCEEDED
             await wait_until(pilot, lambda: "Succeeded" in rendered(app), "finished Job")
             await pilot.press("escape")
-            await wait_until(
-                pilot,
-                lambda: app.screen is origin and "Succeeded" in rendered(app),
-                "Prepare result",
-            )
-            assert app.focused is origin.query_one("#review-job")
-            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Enter Start" in rendered(app), "prepared profile")
             await wait_for_profile(pilot, app, profile.id, profile.revision)
             assert app.focused is app.table
             assert app.table.selected
             assert "Prepared" in app.table.selected.state
             assert "Ready" not in rendered(app)
+            assert app.screen is origin
 
     asyncio.run(exercise())
     (receipt,) = receipts
@@ -427,22 +463,28 @@ def test_prepare_reuses_verified_outputs_after_a_partial_failure(
     run = External()
     backend, profile = selected(tmp_path, run)
     engine = Engine(fail="image")
-    backend = replace(backend, preparation=engine)
+    worker = replace(backend, preparation=engine)
     app = mounted_editor(backend, monkeypatch, "dark")
+    assert app.commands
+    app.commands.operations = worker.operations(spawn=lambda *_: None)
 
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
             await pilot.press("p")
-            await settle(pilot)
-            assert await pilot.click("#review-prepare")
-            await wait_until(pilot, lambda: "View job" in rendered(app), "Prepare receipt")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "Prepare receipt")
             (job,) = [job for job in backend.jobs.recent() if job.review.operation == "prepare"]
-            failure = backend.run_worker(job.id, job.revision)
+            failure = worker.run_worker(job.id, job.revision)
             assert failure.state == JobState.FAILED
             assert [step.state for step in failure.progress] == ["succeeded", "failed", "unstarted"]
-            await wait_until(pilot, lambda: "Failed" in rendered(app), "partial failure")
-            failed = capture_frame(app, tmp_path, "dark", "P06A", "Back", "Failed")
+            await wait_until(pilot, lambda: "Previous attempt failed" in rendered(app), "failure")
+            capture_frame(
+                app, tmp_path, "dark", "P06A", profile.draft.name, "Previous attempt failed"
+            )
+            await pilot.press("j")
+            await wait_until(pilot, lambda: failure.id in rendered(app), "failed Job")
+            failed = " ".join(rendered(app).split())
             assert "Download asset Done" in failed
             assert "Build image Failed" in failed
             assert "Convert asset Pending" in failed
@@ -452,24 +494,26 @@ def test_prepare_reuses_verified_outputs_after_a_partial_failure(
             assert "Prepared" not in app.table.selected.state
 
             engine.fail = ""
-            await pilot.press("p")
-            await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "remaining work")
             decision = " ".join(rendered(app).split())
             assert "Download asset" not in decision
             assert "Build image" in decision
             assert "Convert asset" in decision
-            assert await pilot.click("#review-prepare")
-            await wait_until(pilot, lambda: "View job" in rendered(app), "fresh Prepare receipt")
+            assert await pilot.click("#shell-prepare")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "fresh Prepare receipt")
             (fresh,) = [
                 job
                 for job in backend.jobs.recent()
                 if job.review.operation == "prepare" and job.id != failure.id
             ]
-            assert fresh.id in rendered(app)
+            assert app.profile_flow
+            assert app.profile_flow.decision.job == fresh
             assert [step.target for step in fresh.review.steps] == ["image", "packed"]
-            result = backend.run_worker(fresh.id, fresh.revision)
+            result = worker.run_worker(fresh.id, fresh.revision)
             assert result.state == JobState.SUCCEEDED
+            await pilot.press("j")
             await wait_until(pilot, lambda: "Succeeded" in rendered(app), "completed preparation")
+            assert fresh.id in rendered(app)
 
     asyncio.run(exercise())
     assert [work.step.target for work in engine.attempts] == [

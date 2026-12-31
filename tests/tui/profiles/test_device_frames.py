@@ -47,7 +47,7 @@ def test_device_picker_keeps_the_choice_explicit_when_previewing_another_gpu(
 
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
-            await open_editor(pilot, app, profile)
+            await open_editor(pilot, app, profile, device_blocker=frame == "G03")
             editor = app.screen
             name = editor.query_one("#profile-name", Input)
             await pilot.press("end", "x", "f4")
@@ -66,7 +66,7 @@ def test_device_picker_keeps_the_choice_explicit_when_previewing_another_gpu(
                 "Focused device",
                 devices[0].render,
                 "Estimated VRAM",
-                "Enter Choose",
+                "Enter Use device",
                 "Esc Back",
             )
             choices = picker.query_one(OptionList)
@@ -137,7 +137,7 @@ def test_device_recheck_restores_the_estimate_when_the_saved_gpu_returns(
     async def exercise() -> None:
         nonlocal devices
         async with app.run_test(size=size) as pilot:
-            await open_editor(pilot, app, profile)
+            await open_editor(pilot, app, profile, device_blocker=frame == "G02")
             editor = app.screen
             name = editor.query_one("#profile-name", Input)
             await pilot.press("end", "x")
@@ -183,7 +183,7 @@ def test_device_warning_keeps_save_visible_when_projected_use_exceeds_vram(
                 "16 GiB",
                 "Estimated VRAM",
                 "Projected GPU",
-                "Ctrl+S Save",
+                "Enter Save profile",
                 "Esc Back",
             )
 

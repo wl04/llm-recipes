@@ -174,13 +174,13 @@ class ActionButton(PointerButton):
     def present(self, context: Context, focused: Widget | None) -> None:
         key = self.item.keys[0] if self.item.keys else ""
         if key == "enter" and focused is not self:
-            target = Input if context.owner == "filter" else (DataTable, OptionList)
+            target = Input if context.owner in ("filter", "editor") else (DataTable, OptionList)
             if self.disabled or not isinstance(focused, target):
-                key = ""
+                key = "ctrl+s" if self.item.id == "editor.save" else ""
         if self.item.enter_when_focused and (
             focused is self
             or (
-                self.item.id in ("review.build", "review.prepare_build")
+                self.item.id in ("review.build", "review.prepare_build", "review.use_runtime")
                 and context.build_version
                 and isinstance(focused, OptionList)
                 and not self.disabled
@@ -276,6 +276,15 @@ class ActionBar(Vertical):
         overflow = tuple(key for key, _ in self.context.disabled_reasons)
         if self.context.inline_actions:
             overflow += ("shell.install", "shell.filter")
+        elif self.context.profile_action is not None:
+            overflow += (
+                "shell.import",
+                "shell.export",
+                "shell.duplicate",
+                "shell.remove",
+                "shell.filter",
+                "shell.install",
+            )
         elif any(
             item.id == "shell.start" and item.availability(self.context) for item in applicable
         ):

@@ -213,6 +213,7 @@ def test_import_paths_refuses_incomplete_input_and_restores_the_originating_draf
             editor = app.screen
             assert isinstance(editor, Editor)
             editor.name_input.value = "Unsaved profile"
+            assert await pilot.click("#profile-more")
             editor.port.value = "6190"
             editor.port.focus()
             await pilot.pause()

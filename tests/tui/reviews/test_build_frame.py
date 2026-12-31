@@ -47,7 +47,7 @@ def test_build_keeps_the_exact_release_and_visible_decision_when_resized(
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_until(pilot, lambda: app.focused is app.first_use, "first-use options")
-            await pilot.press("enter")
+            await pilot.press("down", "down", "enter")
             await wait_until(pilot, lambda: "Enter Build" in rendered(app), "runtime workspace")
             review = app.screen
             assert isinstance(review, ReviewScreen)

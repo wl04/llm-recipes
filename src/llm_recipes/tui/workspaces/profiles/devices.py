@@ -54,6 +54,7 @@ class Devices:
 
 
 class DevicePicker(ResourcePicker):
+    choice_label = "Use device"
     DEFAULT_CSS = """
     DevicePicker { background: $background; }
     DevicePicker #device-panels { height: 1fr; }

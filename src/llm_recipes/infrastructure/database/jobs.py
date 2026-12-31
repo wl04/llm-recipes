@@ -10,7 +10,11 @@ from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from llm_recipes.application.contracts import Job, JobState, Progress, Receipt
-from llm_recipes.application.jobs import WORKER_ACCESS_REFUSAL, can_run_docker_job_here
+from llm_recipes.application.jobs import (
+    SESSION_OPERATIONS,
+    WORKER_ACCESS_REFUSAL,
+    can_run_docker_job_here,
+)
 from llm_recipes.application.jobs.recovery import Cursor, JobPage, WrongStore, valid_submission_key
 from llm_recipes.application.models.importing import IMPORT, REGISTER, TRANSFER, Stamp, read_stamp
 from llm_recipes.application.removal import CLEANUP, INSTALLATION, STORAGE, dispatched
@@ -24,10 +28,14 @@ from llm_recipes.domain.contracts import (
     validate_options,
 )
 from llm_recipes.domain.json_input import document
-
-from . import Store
-from .handoff import LIFECYCLE, check_claims, reserve_stop, transfer
-from .removal import check_admission, clear_history, require_item
+from llm_recipes.infrastructure.database import Store
+from llm_recipes.infrastructure.database.handoff import (
+    LIFECYCLE,
+    check_claims,
+    reserve_stop,
+    transfer,
+)
+from llm_recipes.infrastructure.database.removal import check_admission, clear_history, require_item
 
 HISTORY_LIMIT = 512
 
@@ -671,7 +679,7 @@ class Jobs:
         with self.store.transaction(journal=True) as db:
             job = _load(db, expected.id)
             if (
-                job.review.operation != "runtimes.build"
+                job.review.operation not in SESSION_OPERATIONS
                 or job.review.store != expected.review.store
                 or job.review.digest != expected.review.digest
                 or job.revision != expected.revision

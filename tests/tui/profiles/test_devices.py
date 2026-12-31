@@ -20,7 +20,7 @@ from tests.instances.test_providers import release
 from tests.instances.test_runtime import approve, preview
 from tests.models.fixtures import gguf as unsupported_gguf
 from tests.tui.instances.test_managed import settle
-from tests.tui.profiles.test_editor import select, ui
+from tests.tui.profiles.test_editor import highlight_runtime, select, ui
 from tests.tui.profiles.test_editor_frames import capture_frame, mounted_editor
 from tests.tui.shell.test_shell import PRINCIPAL, rendered
 from tests.tui.waits import wait_for_profile, wait_until
@@ -156,6 +156,9 @@ def test_device_picker_binds_only_confirmed_gpu_when_labels_match(
                 assert app.screen is editor
                 if confirm:
                     assert app.focused is editor.evidence
+                    await pilot.press("enter")
+                    await settle(pilot)
+                    assert app.screen is editor
                 assert (OTHER.pci if confirm else DEVICE.pci) in rendered(app)
                 assert editor.context_input.value == "2048"
                 assert backend.profiles().get(profile.id) == profile
@@ -170,22 +173,42 @@ def test_device_picker_binds_only_confirmed_gpu_when_labels_match(
             assert backend.jobs.recent() == jobs
             await wait_for_profile(pilot, app, saved.id, saved.revision)
 
-            await pilot.press("p")
-            await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "saved decision")
             decision = rendered(app)
             assert OTHER.claim in decision
             assert DEVICE.claim not in decision
-            assert saved.id in decision
+            assert saved.draft.name in decision
             assert "r2" in decision
             assert backend.jobs.recent() == jobs
             review = preview(backend, Request("prepare", saved.id))
-            assert await pilot.click("#review-prepare")
+            assert await pilot.click("#shell-prepare")
             await settle(pilot)
             (job,) = [job for job in backend.jobs.recent() if job not in jobs]
             assert job.review == review
             assert job.state == JobState.QUEUED
 
     asyncio.run(exercise())
+
+
+def test_edit_focuses_model_when_registered_release_rejects_its_format(tmp_path: Path) -> None:
+    backend, profile = selected(tmp_path, External())
+    other = release(backend, "tabbyapi", tmp_path / "other")
+    saved = backend.profiles().edit(profile.id, 1, replace(profile.draft, release=other))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Edit profile" in rendered(app), "model blocker")
+
+            await pilot.press("enter")
+            await settle(pilot)
+
+            assert app.focused is app.screen.query_one("#profile-model")
+            assert "Expected safetensors" in rendered(app)
+
+    asyncio.run(exercise())
+    assert backend.profiles().get(profile.id) == saved
 
 
 @pytest.mark.parametrize("change", ["context", "model", "release"])
@@ -232,12 +255,16 @@ def test_editor_ignores_late_estimate_after_draft_change(
                 else:
                     await pilot.press("f2" if change == "model" else "f3")
                     await settle(pilot)
-                    picker = app.screen
-                    assert isinstance(picker, ResourcePicker)
-                    target = original.model if change == "model" else original.release
-                    picker.choices.highlighted = next(
-                        i for i, item in enumerate(picker.targets) if item and item.key == target
-                    )
+                    if change == "release":
+                        await highlight_runtime(pilot, original.release)
+                    else:
+                        picker = app.screen
+                        assert isinstance(picker, ResourcePicker)
+                        picker.choices.highlighted = next(
+                            i
+                            for i, item in enumerate(picker.targets)
+                            if item and item.key == original.model
+                        )
                     await pilot.press("enter")
                 await wait_until(pilot, lambda: "Eligible" in rendered(app), "new estimate")
             finally:
@@ -285,25 +312,27 @@ def test_save_preserves_references_when_capacity_is_unknown_or_overrun(
             assert saved.revision == 2
             assert backend.jobs.recent() == jobs
             await wait_for_profile(pilot, app, saved.id, saved.revision)
-            await pilot.press("p")
             await settle(pilot)
 
-            decision = capture_frame(app, tmp_path, "dark", "P06", "Back", gpu.pci)
-            assert saved.id in decision
+            decision = capture_frame(app, tmp_path, "dark", "P06", "Local", gpu.pci)
+            assert "r2" in decision
             if unknown:
-                assert "Blocked: host: missing or stale capacity" in decision
-                assert "Approve preparation" not in decision
+                assert "missing or stale capacity" in decision
+                assert "Enter Prepare" not in decision
             else:
                 assert "estimated demand" in decision
                 assert "(warning)" in decision
-                assert "Approve preparation" in decision
+                assert "Enter Prepare Local" in decision
             assert backend.jobs.recent() == jobs
-            await pilot.press("s")
-            assert gpu.claim in str(app.screen.query_one("#review-details", Static).content)
+            await pilot.press("i")
+            await settle(pilot)
+            assert gpu.claim in str(app.screen.query_one("#profile-facts", Static).content)
             await pilot.press("escape")
             if not unknown:
-                assert not app.screen.query_one("#review-prepare").disabled
-                assert await pilot.click("#review-prepare")
+                await wait_until(
+                    pilot, lambda: "Enter Prepare" in rendered(app), "return to Prepare"
+                )
+                assert await pilot.click("#shell-prepare")
                 await settle(pilot)
                 (job,) = [job for job in backend.jobs.recent() if job not in jobs]
                 assert job.review.operation == "prepare"
@@ -329,7 +358,8 @@ def test_save_requires_explicit_choice_when_new_draft_has_two_matching_gpus(
             await settle(pilot)
             editor = app.screen
             assert isinstance(editor, Editor)
-            editor.name_input.value = "Two cards"
+            name = editor.name_input
+            name.value = "Two cards"
             await select(pilot, "f2")
             await select(pilot, "f3")
             for action in ("escape", "enter"):
@@ -337,8 +367,13 @@ def test_save_requires_explicit_choice_when_new_draft_has_two_matching_gpus(
                 await settle(pilot)
                 assert app.screen is editor
                 assert not backend.profiles().catalog.list(Kind.PROFILE)
-                await pilot.press("f4")
+                if action == "escape":
+                    assert await pilot.click("#profile-device")
+                else:
+                    name.focus()
+                    await pilot.press("enter")
                 await settle(pilot)
+                assert "Enter Use device" in rendered(app)
                 assert first.pci in rendered(app)
                 assert second.pci in rendered(app)
                 await pilot.press("down", action)

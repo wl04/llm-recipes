@@ -44,7 +44,7 @@ async def check_compact_help(app: LauncherApp, pilot: Pilot[None], owner: str) -
 
 
 @pytest.mark.layout
-def test_profiles_keep_commands_and_offer_help_in_more_when_prepared_at_minimum_size(
+def test_profiles_keep_start_and_help_accessible_when_prepared_at_minimum_size(
     tmp_path: Path,
 ) -> None:
     backend, profile = prepared(tmp_path, External())
@@ -53,20 +53,23 @@ def test_profiles_keep_commands_and_offer_help_in_more_when_prepared_at_minimum_
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await wait_for_profile(pilot, app, profile.id, profile.revision)
+            await wait_until(pilot, lambda: "Enter Start" in rendered(app), "Start decision")
 
             screen = check_bar(app)
             assert app.focused is app.table
             assert "Prepared" in screen
-            assert (
-                "Prepared. Review the saved profile. Start rechecks readiness."
-                in rendered(app).splitlines()[-2]
-            )
-            assert "g Review start" in screen
-            assert "p Prepare…" in screen
-            assert "Enter View profile" in screen
+            assert "Runs until stopped" in rendered(app).splitlines()[-2]
+            assert "Enter Start Local" in screen
+            assert "Prepare…" not in screen
             assert "u Edit" in screen
             assert "Ctrl+O More" in screen
-            await check_compact_help(app, pilot, "shell")
+            if "? Help" in screen:
+                assert await pilot.click("#shell-help")
+                assert app.screen.id == "help"
+                await pilot.press("escape")
+                assert app.focused is app.screen.query_one("#shell-help")
+            else:
+                await check_compact_help(app, pilot, "shell")
 
     asyncio.run(exercise())
 

@@ -62,6 +62,9 @@ def _access(
         or port != expected.get("port")
         or facts.get("service") != expected.get("service")
         or facts.get("served_id") != expected.get("served_id")
+        or facts.get("profile") != expected.get("profile")
+        or facts.get("profile_revision") != expected.get("profile_revision")
+        or facts.get("image") != expected.get("image")
     ):
         raise Problem(Reason.CHANGED, "Service changed. Return and refresh.")
     descriptor = instances.describe_connection(launch.key)

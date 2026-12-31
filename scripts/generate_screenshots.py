@@ -19,14 +19,12 @@ from llm_recipes.application.catalog import Kind, Resource
 from llm_recipes.application.contracts import (
     JobState,
     Progress,
-    Request,
     Row,
     Snapshot,
     StorageLocation,
     Workspace,
 )
 from llm_recipes.application.profiles.workspace import Welcome
-from llm_recipes.bootstrap import launcher
 from llm_recipes.domain.contracts import Reason, Review, Step, canonical
 from llm_recipes.tui.app import LauncherApp
 from llm_recipes.tui.components.inventory import Target
@@ -35,11 +33,13 @@ from llm_recipes.tui.storage import StorageApp
 from llm_recipes.tui.workspaces.jobs import detail
 from llm_recipes.tui.workspaces.manage import LABELS
 from llm_recipes.tui.workspaces.results import Results
-from tests.instances.external import DEVICE, External, Hardware
+from tests.instances.external import DEVICE, External
+from tests.instances.test_prepare import selected as profile_fixture
 from tests.tui.instances.services import FIRST, Services, service
 from tests.tui.instances.test_managed import settle
 from tests.tui.jobs.test_detail import Jobs
-from tests.tui.shell.test_shell import check_bar
+from tests.tui.shell.test_shell import check_bar, rendered
+from tests.tui.waits import wait_until
 
 DEFAULT = Path(__file__).resolve().parents[1] / "docs/ui/screens"
 STEPS = (
@@ -70,23 +70,6 @@ class Examples(Jobs):
                 blockers=("Docker access requires foreground authentication.",),
             )
         return super().observe(scope, subject)
-
-    def preview(self, request: Request, snapshot: Snapshot) -> Review:
-        assert request == Request("prepare", "writer")
-        return Review(
-            snapshot.store,
-            request.operation,
-            request.target,
-            STEPS,
-            facts=(
-                ("identity", canonical({"revision": 2})),
-                ("compatibility", "preparation_required"),
-                ("transfer_bytes", 34_359_738_368),
-                ("peak_disk", 103_079_215_104),
-                ("estimate", canonical({"fit": "unknown"})),
-            ),
-            warnings=("Disk estimates include build scratch. GPU fit has not been measured.",),
-        )
 
 
 class SampleReports:
@@ -163,10 +146,9 @@ async def capture(root: Path) -> dict[str, bytes]:
         assert chooser.focused is chooser.field
         await pilot.pause()
         images["storage"] = screenshot(chooser, "604 GiB", "ext4", "Initialize", "Cancel")
-    backend = launcher(
-        None, False, authority=root / "authority", host=Hardware(root), run=External()
-    )
-    store = backend.store.initialize()
+    backend, profile = profile_fixture(root, External(), "local.gguf")
+    store = backend.store.identity()
+    backend.profiles().edit(profile.id, profile.revision, replace(profile.draft, name="Writer"))
     examples = Examples()
     examples.current = replace(examples.current, store=store)
     welcome = Welcome(store, (DEVICE,), 64 << 30, 256 << 30, ())
@@ -174,7 +156,7 @@ async def capture(root: Path) -> dict[str, bytes]:
     performance = Performance(store, (), examples, reports)
     app = LauncherApp(
         examples,
-        operations=examples,
+        operations=backend.operations(spawn=lambda *_: None),
         profiles=replace(backend.editor(), welcome=lambda: welcome),
         runtimes=backend.runtimes(),
         performance=performance,
@@ -192,38 +174,33 @@ async def capture(root: Path) -> dict[str, bytes]:
             "256.00 GiB free",
         )
         examples.profiles = (
-            Row(
-                "writer",
-                "2",
-                "Writer",
-                "Check preparation",
-                "Local GGUF / strata v0.2.28",
-                (("service", "127.0.0.1:8000 / writer"), ("settings", '{"context":8192}')),
-                ("prepare", "start"),
-            ),
+            backend.observe(Workspace.PROFILES).rows[0],
             Row("chat", "1", "Research", "Prepared / recheck at Start", "EXL3 / tabbyapi v1.6.7"),
             Row("notes", "3", "Notes", "Check preparation", "RAD / radiance v2.9.0"),
         )
         await pilot.press("r")
         await settle(pilot, wait_for_idle=True)
-        images["dashboard"] = screenshot(app, "Writer", "Research", "Notes", "Prepare")
-        await pilot.press("p")
+        await wait_until(
+            pilot, lambda: rendered(app).count("Needs preparation") == 2, "selected decision"
+        )
+        images["dashboard"] = screenshot(app, "Writer", "Research", "Notes", "Enter Prepare Writer")
+        await pilot.resize_terminal(80, 24)
         await settle(pilot, wait_for_idle=True)
-        assert app.focused is app.screen.query_one("#review-back")
+        await wait_until(
+            pilot, lambda: rendered(app).count("Needs preparation") == 2, "stacked decision"
+        )
+        assert app.focused is app.table
         images["preparation"] = screenshot(
             app,
-            "Prepare writer / r2",
             "Download base",
             "Build image",
             "Convert model",
-            "Cost and access",
-            "Disk peak ~96 GiB",
-            "network required",
-            "GPU at start: unknown",
+            "Disk peak",
+            "Base up to",
             "No service will start",
-            "Approve preparation",
+            "Enter Prepare Writer",
         )
-        await pilot.press("escape")
+        await pilot.resize_terminal(120, 30)
         assert await pilot.click(app.tabs.get_tab("instances"))
         await settle(pilot, wait_for_idle=True)
         images["blocked"] = screenshot(app, "Inspection unavailable", "foreground authentication")

@@ -1,7 +1,6 @@
 """Select an exact runtime release without admitting work."""
 
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import Self
@@ -124,10 +123,8 @@ class ReleasePicker(ResourcePicker):
         workspace: RuntimeWorkspace,
         snapshot: Snapshot,
         *,
-        build: Callable[[Release], ReviewScreen] | None = None,
         family: str | None = None,
         selected: Target | None = None,
-        for_profile: bool = False,
     ) -> None:
         super().__init__(replace(snapshot, scope=Workspace.RUNTIMES, rows=()))
         self.release_options = MenuOptions()
@@ -136,10 +133,8 @@ class ReleasePicker(ResourcePicker):
         self.commands = commands
         self.workspace = workspace
         self.snapshot = snapshot
-        self.build = build
         self.family = family
         self.selected = selected
-        self.for_profile = for_profile
         self.pending = False
         self.filter_before_reload: str | None = None
         self.restore_confirmation = False
@@ -162,7 +157,7 @@ class ReleasePicker(ResourcePicker):
         self.back_button = PointerButton("Esc Back", id="picker-back")
         self.back_button.highlight_key = True
         self.status = Static("Reading runtime releases…", classes="status")
-        self.confirm = ReleaseConfirmation("Review build" if build else "Choose", self.choices)
+        self.confirm = ReleaseConfirmation("Choose", self.choices)
         self.confirm.disabled = True
 
     def compose(self) -> ComposeResult:
@@ -189,11 +184,9 @@ class ReleasePicker(ResourcePicker):
     def update_action(self) -> None:
         release = self.highlighted_release
         self.list_caption.set_class(self.focused is self.choices and release is None, "-list-focus")
-        use = self.for_profile and release is not None and release.registered
-        label = "Use release" if use else "Review build" if self.build else "Choose"
         can_enter = not self.confirm.disabled and self.focused in (self.choices, self.confirm)
         prefix = "Enter " if can_enter else ""
-        self.confirm.label = prefix + label
+        self.confirm.label = prefix + "Choose"
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -427,73 +420,4 @@ class ReleasePicker(ResourcePicker):
             return
         release = self.matches[index]
         self.selected = self.target(release)
-        if self.build and not (self.for_profile and release.registered):
-            self.app.push_screen(
-                self.build(release),
-                partial(self.return_from_review, confirmation=self.focused is self.confirm),
-            )
-        elif self.for_profile:
-            self.use_release(release)
-        else:
-            self.dismiss(self.selected)
-
-    def use_release(self, release: Release) -> None:
-        target = self.target(release)
-        self.begin_read()
-
-        def query() -> Target:
-            observed = self.workspace.release(release.id)
-            if not observed.registered or self.target(observed) != target:
-                raise Problem(Reason.CHANGED, "Selected release is no longer available")
-            return target
-
-        def apply(result: Target | Problem) -> None:
-            if self.app.screen is not self:
-                return
-            self.pending = False
-            self.present_choice()
-            self.finish_read()
-            if isinstance(result, Problem):
-                message = explain(result)
-                if current := self.highlighted_release:
-                    message += f"   Profiles: {len(current.profiles)}"
-                self.status.update(Text(message))
-            elif (
-                self.active
-                and self.selected == target
-                and (current := self.highlighted_release) is not None
-                and self.target(current) == target
-                and self.field.value.strip().casefold() in self.release_search_text(current)
-            ):
-                self.dismiss(result)
-
-        self.reads.start(query, apply)
-
-    def return_from_review(self, _result: object, *, confirmation: bool) -> None:
-        if self.app.screen is self:
-            self.restore_confirmation = confirmation
-            self.reload()
-
-
-def build_picker(
-    reads: Reads,
-    commands: JobCommands,
-    workspace: RuntimeWorkspace,
-    snapshot: Snapshot,
-    *,
-    family: str | None = None,
-    selected: Target | None = None,
-    for_profile: bool = False,
-) -> ReleasePicker:
-    return ReleasePicker(
-        reads,
-        commands,
-        workspace,
-        snapshot,
-        build=lambda release: build_review(
-            reads, commands, workspace, snapshot, Selection(release, Strategy.BUILD)
-        ),
-        family=family,
-        selected=selected,
-        for_profile=for_profile,
-    )
+        self.dismiss(self.selected)

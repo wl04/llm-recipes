@@ -4,7 +4,8 @@ import math
 import re
 from datetime import UTC, datetime
 
-from llm_recipes.application.contracts import InstanceKey, Job, JobState, Progress, Receipt, Row
+from llm_recipes.application.contracts import Job, JobState, Progress, Receipt, Row
+from llm_recipes.application.profiles.inventory import launched as launched
 from llm_recipes.domain.contracts import Step
 from llm_recipes.tui.components.inventory import Target, plain
 from llm_recipes.tui.reviews.presentation import BUILD_EFFECTS, build_daemon
@@ -72,37 +73,6 @@ def progress_label(progress: Progress) -> str:
         total = "?" if progress.total is None else str(progress.total)
         count = f" {completed} / {total}"
     return plain(f"{progress.state}{count} {progress.detail}").strip()
-
-
-def launched(job: Job) -> InstanceKey | None:
-    review = job.review
-    if (
-        review.operation != "instances.start"
-        or job.state != JobState.SUCCEEDED
-        or len(review.steps) != 1
-        or review.steps[0].kind != "start"
-        or review.steps[0].target != review.target
-        or len(job.progress) != 1
-        or job.progress[0].state != "succeeded"
-    ):
-        return None
-    receipt, facts = dict(job.progress[0].outputs), dict(review.facts)
-    endpoint, daemon = receipt.get("endpoint"), receipt.get("daemon")
-    container = receipt.get("container")
-    if (
-        len(receipt) != len(job.progress[0].outputs)
-        or len(facts) != len(review.facts)
-        or not isinstance(endpoint, str)
-        or not endpoint
-        or endpoint != facts.get("endpoint")
-        or not isinstance(daemon, str)
-        or not daemon
-        or daemon != facts.get("daemon")
-        or not isinstance(container, str)
-        or not re.fullmatch(r"[0-9a-f]{64}", container)
-    ):
-        return None
-    return InstanceKey(endpoint, daemon, container)
 
 
 def report_target(job: Job) -> Target | None:

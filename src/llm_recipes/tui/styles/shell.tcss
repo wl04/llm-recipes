@@ -47,7 +47,16 @@ Screen.-wide TabbedContent.-extra-wide Tabs { padding: 0 8; }
 #instances.-empty .summary, Screen.-wide #instances.-empty .summary {
     width: 100%; max-width: 94; height: 7; min-height: 0;
 }
-Screen.-wide TabbedContent.-extra-wide #profiles .inventory { margin-right: 4; }
+#profiles.-working .inventory { min-height: 3; padding-bottom: 0; }
+#profiles.-working .inventory-title { height: 1; padding-top: 0; }
+#profiles.-working InventoryTable { padding-top: 0; }
+#profiles.-working .summary { min-height: 12; padding: 0 2; }
+#profiles.-working .selection-title { margin-bottom: 0; }
+Screen.-wide #profiles.-working .inventory { padding-bottom: 1; }
+Screen.-wide #profiles.-working .inventory-title { height: 2; padding-top: 1; }
+Screen.-wide #profiles.-working InventoryTable { padding-top: 1; }
+Screen.-wide #profiles.-working .selection-title { margin-bottom: 1; }
+Screen.-wide #profiles.-working .summary { padding: 1 2; min-height: 0; }
 Screen.-wide TabbedContent.-welcome #profiles .inventory { margin: 0 0 1 0; }
 Screen.-wide TabbedContent.-extra-wide.-welcome #profiles .inventory { margin: 0 0 1 0; }
 TabbedContent.-welcome #profiles { layout: vertical; align-horizontal: center; }

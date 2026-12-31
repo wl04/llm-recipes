@@ -154,7 +154,7 @@ def test_workspace_requires_explicit_selection_when_a_failed_read_recovers_with_
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
-def test_first_use_names_the_runtime_task_in_the_fixed_menu(
+def test_first_use_offers_creation_first_and_opens_build_from_the_third_row(
     tmp_path: Path, size: tuple[int, int]
 ) -> None:
     external = External(base=False)
@@ -169,32 +169,30 @@ def test_first_use_names_the_runtime_task_in_the_fixed_menu(
             await wait_until(pilot, lambda: app.focused is app.first_use, "first use")
             svg = app.export_screenshot()
             menu = app.first_use.content_region
-            other_hints = (
-                "Add a local model folder or files",
-                "Choose a model and runtime",
-                "Open a saved draft",
+            choices_and_hints = (
+                ("Create a profile", "Choose a model and runtime"),
+                ("Import a model", "Add a local model folder or files"),
+                ("Build a runtime", "Use a packaged release without a model"),
+                ("Import a profile", "Open a saved draft"),
             )
-            assert [caption_cell(svg, hint, menu)[1] for hint in other_hints] == [
-                menu.y + offset for offset in (2, 4, 6)
-            ]
+            for index, (choice, hint) in enumerate(choices_and_hints):
+                assert caption_cell(svg, choice, menu)[1] == menu.y + 2 * index
+                assert caption_cell(svg, hint, menu)[1] == menu.y + 2 * index
             choices = app.query_one("#profiles .inventory").region
             device = app.query_one("#profiles .summary").region
             assert device.y == choices.bottom + 1
             assert (device.x, device.width) == (choices.x, choices.width)
             assert device.bottom < app.bar.region.y
             caption_cell(svg, "This device", device)
-            assert "Enter Build a runtime" in check_bar(app, snapshot=svg)
+            assert "Enter Create a profile" in check_bar(app, snapshot=svg)
 
-            assert await pilot.click(app.first_use, offset=(3, 0))
+            assert await pilot.click(app.first_use, offset=(3, 4))
             await wait_until(pilot, lambda: "Build v2.10.1" in rendered(app), "build decision")
             assert app.focused is app.screen.query_one("#build-releases")
             await select_workspace(pilot, app, Workspace.PROFILES)
             assert app.focused is app.first_use
             assert not external.effects
             assert not backend.jobs.recent()
-
-            assert caption_cell(svg, "Build a runtime", menu)[1] == menu.y
-            assert caption_cell(svg, "Use a packaged release without a model", menu)[1] == menu.y
 
     asyncio.run(exercise())
 
@@ -246,9 +244,9 @@ def test_first_use_help_paints_the_same_action_labels_as_the_menu(
 ) -> None:
     app = runtime_family_app
     choices = (
-        ("shell.packaged", "Build a runtime"),
-        ("shell.import_gguf", "Import a model"),
         ("shell.new", "Create a profile"),
+        ("shell.import_gguf", "Import a model"),
+        ("shell.packaged", "Build a runtime"),
         ("shell.import", "Import a profile"),
     )
 

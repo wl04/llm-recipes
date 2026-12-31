@@ -21,6 +21,10 @@ class ProfileStore(Resources, Protocol):
     def remove_profile(self, key: str, revision: int) -> None: ...
 
 
+class DeviceChanged(Problem):
+    """The saved GPU no longer matches the host inventory."""
+
+
 @dataclass(frozen=True, slots=True)
 class Draft:
     name: str

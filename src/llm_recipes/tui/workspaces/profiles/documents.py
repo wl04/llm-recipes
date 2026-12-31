@@ -15,7 +15,6 @@ from llm_recipes.application.profiles.portable import Imported
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.domain.contracts import Problem, Reason
 from llm_recipes.tui.components.inventory import plain
-from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.navigation.dialogs import Dialog, Result
 from llm_recipes.tui.navigation.registry import Action, lookup
 from llm_recipes.tui.observations.inspection import Inspection, bindings
@@ -35,7 +34,7 @@ class Document(Inspection[Imported]):
         action: str,
         row: Row | None,
         registration: Callable[[str], Dialog],
-        pick_release: Callable[[str], ResourcePicker],
+        pick_release: Callable[[str], Dialog],
     ) -> None:
         view = "portable" if action == "import" else action
         super().__init__(view, reads, snapshot.offline, self.load, self.open_draft)

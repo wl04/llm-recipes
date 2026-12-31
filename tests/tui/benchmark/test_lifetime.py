@@ -86,7 +86,8 @@ def test_profile_benchmark_stops_only_its_own_service_on_cancellation(
 
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
-            await settle(pilot)
+            action = "Connect" if instance else "Start"
+            await wait_until(pilot, lambda: f"Enter {action}" in rendered(app), "profile decision")
             origin = app.table.target
             assert origin
             assert origin.key == profile.id

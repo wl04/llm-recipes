@@ -39,7 +39,7 @@ def test_inventory_enter_opens_only_the_selected_target_by_keyboard_and_pointer(
     effects = external.effects.copy()
     app = ui(backend)
     routes = {
-        Workspace.PROFILES: ("View profile", "details"),
+        Workspace.PROFILES: ("Connect", "connect"),
         Workspace.MODELS: ("View model", "details"),
         Workspace.INSTANCES: ("Logs", "logs"),
         Workspace.JOBS: ("Open job", "job"),
@@ -64,7 +64,10 @@ def test_inventory_enter_opens_only_the_selected_target_by_keyboard_and_pointer(
                 assert app.screen.id == destination
                 await pilot.press("escape")
                 await wait_until(pilot, lambda: not app.table.loading, "button return")
-                assert button.has_focus
+                if scope == Workspace.PROFILES:
+                    assert app.table.has_focus
+                else:
+                    assert button.has_focus
                 assert app.table.target == target
                 assert external.effects == effects
 
@@ -89,7 +92,7 @@ def test_first_use_names_the_highlighted_choice_without_submitting_on_arrows(
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
             await select_workspace(pilot, app, Workspace.PROFILES)
-            primary(app, "Build a runtime")
+            primary(app, "Create a profile")
 
             await pilot.press("down")
             assert app.first_use.has_focus

@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from textual.widgets import Static
 
 from llm_recipes import bootstrap
 from llm_recipes.application.contracts import JobState, Request
@@ -18,6 +19,7 @@ from tests.tui.profiles.test_editor import ui
 from tests.tui.profiles.test_editor_frames import capture_frame, mounted_editor
 from tests.tui.runtimes.test_versions import versions
 from tests.tui.shell.test_shell import PRINCIPAL, rendered
+from tests.tui.waits import wait_for_profile, wait_until
 
 
 @pytest.mark.parametrize(
@@ -45,21 +47,27 @@ def test_prepare_distinguishes_missing_from_disabled_assets_in_cli_and_tui(
     assert asset["remedy"]
     assert any(asset["remedy"] in item for item in review["blockers"])
     app = ui(backend)
+    jobs = backend.jobs.recent()
 
     async def exercise() -> None:
         async with app.run_test(size=(80, 24)) as pilot:
+            await wait_until(pilot, lambda: "Blocked" in rendered(app), "missing asset")
+            assert app.profile_flow
+            assert app.profile_flow.decision.prepare
+            assert app.profile_flow.decision.prepare.review.digest == review["digest"]
+            assert app.profile_flow.attempt is None
+            assert review["blockers"][0] in " ".join(rendered(app).split())
+            assert "Enter Edit profile" in rendered(app)
+            assert not app.screen.query_one("#shell-prepare").display
+
+            await pilot.press("p", "i")
             await settle(pilot)
-            await pilot.press("p")
-            await settle(pilot)
-            screen = app.screen
-            assert isinstance(screen, ReviewScreen)
-            assert screen.submission
-            assert screen.submission.review.digest == review["digest"]
-            assert asset["remedy"] in str(screen.body.content)
-            assert f"{role}: {asset['key']} / missing" in str(screen.evidence.content)
-            assert not screen.query_one("#review-prepare").display
+            evidence = str(app.screen.query_one("#profile-facts", Static).content)
+            assert f"{role}: {asset['key']} / missing" in evidence
+            assert asset["remedy"] in evidence
 
     asyncio.run(exercise())
+    assert backend.jobs.recent() == jobs
     assert not run.effects
 
 
@@ -123,73 +131,81 @@ def test_prepare_skips_submission_when_cached_outputs_leave_no_steps(
 
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
-            await settle(pilot)
-            assert await pilot.click("#shell-prepare")
-            await settle(pilot)
-
-            text = capture_frame(app, tmp_path, "dark", "P06", "Back", saved.draft.device)
-            assert "Approve preparation" not in text
-            assert not app.screen.query_one("#review-prepare").display
+            action = "Enter Edit profile" if blocked else "Enter Start Cached"
+            await wait_until(pilot, lambda: action in rendered(app), action)
+            text = capture_frame(
+                app,
+                tmp_path,
+                "dark",
+                "P06" if blocked else "P07",
+                saved.draft.name,
+                f"r{saved.revision}",
+                action,
+            )
+            assert not app.screen.query_one("#shell-prepare").display
+            assert app.profile_flow
             if blocked:
-                assert "Blocked: host: missing or stale capacity" in text
-                assert "No preparation needed" not in text
+                assert "host: missing or stale capacity" in text
+                assert not app.screen.query_one("#shell-start").display
+                assert app.profile_flow.attempt is None
             else:
-                assert "No preparation needed" in text
-                assert "Blocked" not in text
-                assert "Review start" in text
-            assert saved.id in text
-            assert f"r{saved.revision}" in text
-            await pilot.press("s")
+                assert "Proposed 127.0.0.1:5190" in text
+                assert saved.draft.device in text
+                assert app.profile_flow.attempt
+                assert app.profile_flow.attempt.review == preview(
+                    backend, Request("instances.start", saved.id)
+                )
+
+            await pilot.press("p", "i")
+            await settle(pilot)
             assert "Read only" in rendered(app)
             assert "to approve" not in rendered(app)
-            await pilot.press("escape", "enter")
-            await settle(pilot)
-            assert app.table.selected
-            assert app.table.selected.key == saved.id
-            assert app.table.selected.revision == str(saved.revision)
+            await pilot.press("escape")
+            await wait_for_profile(pilot, app, saved.id, saved.revision)
+            await wait_until(pilot, lambda: action in rendered(app), action)
+            assert app.table.has_focus
             if not blocked:
-                assert app.query_one("#shell-details").has_class("-recommended")
-                assert "No preparation needed" in rendered(app)
                 changed = backend.profiles().edit(
-                    saved.id, saved.revision, replace(saved.draft, port=5191)
+                    saved.id, saved.revision, replace(saved.draft, served_id="updated-api")
                 )
                 app.refresh_inventory(manual=True)
-                await settle(pilot)
-                assert app.table.selected.revision == str(changed.revision)
-                assert app.query_one("#shell-details").has_class("-recommended")
-                assert "No preparation needed" not in rendered(app)
+                await wait_for_profile(pilot, app, changed.id, changed.revision)
+                await wait_until(pilot, lambda: action in rendered(app), "updated Start review")
+                assert "Model ID updated-api" in rendered(app)
+                assert "Model ID local-api" not in rendered(app)
 
     asyncio.run(exercise())
     assert backend.jobs.recent() == jobs
     assert tuple(run.effects) == effects
 
 
-@pytest.mark.parametrize("before_open", [True, False])
+@pytest.mark.parametrize("before_inspection", [True, False])
 def test_prepare_refuses_replacement_gpu_when_pci_address_is_unchanged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before_open: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before_inspection: bool
 ) -> None:
     run = External()
     backend, profile = selected(tmp_path, run)
     jobs = backend.jobs.recent()
     app = ui(backend)
 
+    def replace_gpu() -> None:
+        monkeypatch.setattr(Hardware, "gpus", lambda _: (replace(DEVICE, unique_id=43),))
+
     async def exercise() -> None:
+        if before_inspection:
+            replace_gpu()
         async with app.run_test(size=(80, 24)) as pilot:
-            await settle(pilot)
-            if not before_open:
-                await pilot.press("p")
-                await settle(pilot)
+            if not before_inspection:
+                await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
                 assert profile.draft.device in rendered(app)
-            monkeypatch.setattr(Hardware, "gpus", lambda _: (replace(DEVICE, unique_id=43),))
+                replace_gpu()
+                assert await pilot.click("#shell-prepare")
 
-            if before_open:
-                await pilot.press("p")
-            else:
-                assert await pilot.click("#review-prepare")
-            await settle(pilot)
-
-            assert "Review the selected GPU again" in rendered(app)
-            assert not app.screen.query_one("#review-prepare").display
+            await wait_until(
+                pilot, lambda: "Review the selected GPU again" in rendered(app), "GPU refusal"
+            )
+            assert not app.screen.query_one("#shell-prepare").display
+            assert not app.screen.query_one("#shell-start").display
 
     asyncio.run(exercise())
     assert backend.jobs.recent() == jobs
@@ -211,27 +227,29 @@ def test_prepare_requires_new_decision_when_verified_base_disappears(
 
     async def exercise() -> None:
         async with app.run_test(size=size) as pilot:
-            await settle(pilot)
-            await pilot.press("p")
-            await settle(pilot)
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "Prepare review")
             assert "Download base" not in rendered(app)
             run.base = False
 
-            assert await pilot.click("#review-prepare")
-            await settle(pilot)
-
+            assert await pilot.click("#shell-prepare")
+            await wait_until(pilot, lambda: "Review changes" in rendered(app), "changed plan")
+            assert not app.screen.query_one("#shell-prepare").display
+            await pilot.press("p")
             assert backend.jobs.recent() == jobs
-            assert "Approve preparation" not in rendered(app)
-            assert await pilot.click("#review-changes")
-            assert "Technical details" in rendered(app)
-            await pilot.press("escape")
+            assert await pilot.click("#shell-profile_changes")
             await settle(pilot)
+            evidence = str(app.screen.query_one("#profile-facts", Static).content)
+            assert "Review changed (- previous, + proposed)" in evidence
+            assert "pull-base" in evidence
+            await pilot.press("escape")
+            await wait_until(pilot, lambda: "Enter Prepare" in rendered(app), "revised plan")
             assert "Download base" in rendered(app)
-            assert app.focused is app.screen.query_one("#review-back")
+            assert app.table.has_focus
+            assert backend.jobs.recent() == jobs
             updated = preview(backend, request)
             assert [step.kind for step in updated.steps] == ["pull-base", "build-image", "convert"]
-            assert await pilot.click("#review-prepare")
-            await settle(pilot)
+            assert await pilot.click("#shell-prepare")
+            await wait_until(pilot, lambda: "Queued" in rendered(app), "revised Prepare receipt")
             (job,) = [job for job in backend.jobs.recent() if job.review.operation == "prepare"]
             assert job.review == updated
 

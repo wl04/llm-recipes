@@ -74,7 +74,7 @@ def start(
         ):
             raise Problem(Reason.CHANGED, "Profile revision changed. Return and refresh profiles.")
         try:
-            review = _preview(commands, snapshot, row)
+            review = preview_start(commands, snapshot, row)
         except Problem as error:
             pin = profile.draft.installation
             target = f"127.0.0.1:{profile.draft.port} · {profile.draft.served_id}"
@@ -95,7 +95,7 @@ def start(
     )
 
 
-def _preview(commands: JobCommands, snapshot: Snapshot, row: Row) -> Review:
+def preview_start(commands: JobCommands, snapshot: Snapshot, row: Row) -> Review:
     review = commands.operations.preview(Request(START, row.key), snapshot)
     _guard(snapshot, row, review)
     return review
@@ -113,11 +113,12 @@ class ProfileDetails(Inspection[Review]):
             "details",
             reads,
             snapshot.offline,
-            lambda: _preview(commands, snapshot, row),
+            lambda: preview_start(commands, snapshot, row),
             self.show_preview,
         )
         self.body = Static(id="profile-facts")
         self.row = row
+        self.evidence_text = ""
         self.requested = False
 
     def reload(self, *, manual: bool = False) -> None:
@@ -126,7 +127,9 @@ class ProfileDetails(Inspection[Review]):
             super().reload(manual=manual)
         else:
             self.present(
-                details(self.row), "Saved profile / V: preview launch", actions=("preview",)
+                details(self.row) + "\n" + self.evidence_text,
+                "Read only / V: preview launch",
+                actions=("preview",),
             )
 
     def show_preview(self, review: Review) -> None:
@@ -138,7 +141,7 @@ class ProfileDetails(Inspection[Review]):
             + plain(", ".join(review.steps[0].access))
             + "\n"
             + details(self.row),
-            "No work submitted / Back to Profiles for a fresh Start review",
+            "No work submitted / Back to Profiles",
         )
 
     def dispatch(self, item: Action) -> None:

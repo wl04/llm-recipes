@@ -14,6 +14,7 @@ from llm_recipes.application.profiles import Draft, Profile, Profiles
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.bootstrap import Launcher, launcher
 from llm_recipes.tui.app import LauncherApp
+from llm_recipes.tui.workspaces.runtimes.build import RuntimeBuild
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.tui.instances.test_managed import settle
@@ -32,10 +33,25 @@ def ui(backend: Launcher) -> LauncherApp:
     )
 
 
+async def highlight_runtime(pilot: Pilot[None], release: str = "") -> None:
+    picker = pilot.app.screen
+    assert isinstance(picker, RuntimeBuild)
+    picker.choices.highlighted = next(
+        i
+        for i, item in enumerate(picker.matches)
+        if item.registered and (not release or item.id == release)
+    )
+    await settle(pilot)
+    assert "use_runtime" in picker.context.actions
+
+
 async def select(pilot: Pilot[None], key: str) -> None:
     await pilot.press(key)
     await settle(pilot)
-    assert pilot.app.screen.id == "picker"
+    if isinstance(pilot.app.screen, RuntimeBuild):
+        await highlight_runtime(pilot)
+    else:
+        assert pilot.app.screen.id == "picker"
     await pilot.press("enter")
     await settle(pilot)
     assert pilot.app.screen.id == "editor"
@@ -222,7 +238,7 @@ def test_dirty_back_preserves_the_exact_draft_until_explicit_discard(
 @pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize(
     ("index", "destination"),
-    [(0, "review"), (1, "import_gguf"), (2, "editor"), (3, "portable")],
+    [(0, "editor"), (1, "import_gguf"), (2, "review"), (3, "portable")],
 )
 def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
     tmp_path: Path, pointer: bool, size: tuple[int, int], index: int, destination: str
@@ -236,7 +252,7 @@ def test_first_use_opens_the_chosen_route_without_execution_on_empty_store(
         async with app.run_test(size=size) as pilot:
             await settle(pilot)
             screen, _, footer = check_bar(app).rstrip().rpartition("\n")
-            assert "Enter Build a runtime" in footer
+            assert "Enter Create a profile" in footer
             for choice in (
                 "Build a runtime",
                 "Import a model",
@@ -287,7 +303,7 @@ def test_first_use_displays_hardware_only_on_confirmed_empty_store(tmp_path: Pat
             assert "gfx1201" in screen
             assert "free" in screen
             check_bar(app)
-            assert await pilot.click("#first-use", offset=(3, 4))
+            assert await pilot.click("#first-use", offset=(3, 0))
             await settle(pilot)
             assert app.screen.id == "editor"
             await pilot.press("escape")
@@ -322,7 +338,7 @@ def test_first_use_keeps_setup_choices_after_last_profile_is_removed(tmp_path: P
             assert "Import a model" in screen
             assert "Create a profile" in screen
 
-            await pilot.press("up", "r")
+            await pilot.press("down", "r")
             await settle(pilot)
             await pilot.resize_terminal(120, 30)
             await settle(pilot)
@@ -379,6 +395,84 @@ def test_model_selection_refuses_changed_variant_on_picker_return(
 
 
 @pytest.mark.parametrize("size", PRINCIPAL)
+def test_editor_saves_with_enter_after_explicit_model_and_runtime_choices(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    run = External()
+    backend, original = selected(tmp_path, run)
+    backend.profiles().remove(original.id, original.revision)
+    jobs = backend.jobs.recent()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=size) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            await pilot.press(*"desk")
+            text = rendered(app)
+            assert "Enter Choose model" in text
+            assert "More settings" in text
+            assert "API ID" not in text
+            assert "CPU vision" not in text
+            assert not app.screen.query_one("#editor-save").display
+
+            await pilot.press("enter")
+            await settle(pilot)
+            assert "Enter Use model" in rendered(app)
+            await pilot.press("enter")
+            await settle(pilot)
+            assert "Enter Choose runtime" in rendered(app)
+            await select(pilot, "enter")
+            text = check_bar(app)
+            assert "Enter Save profile" in text
+            assert "Estimated VRAM" in text
+            assert not backend.profiles().catalog.list(Kind.PROFILE)
+
+            await pilot.press("enter")
+            await settle(pilot)
+            (record,) = backend.profiles().catalog.list(Kind.PROFILE)
+            saved = backend.profiles().get(record.id)
+            assert saved.draft.name == "desk"
+            assert saved.draft.model == original.draft.model
+            assert saved.draft.release == original.draft.release
+            assert saved.draft.device == DEVICE.claim
+            assert not saved.draft.settings
+
+    asyncio.run(exercise())
+    assert backend.jobs.recent() == jobs
+    assert not run.effects
+
+
+def test_editor_opens_import_and_keeps_name_when_no_models_are_registered(tmp_path: Path) -> None:
+    run = External()
+    backend = launcher(None, True, authority=tmp_path / "fixed", host=Hardware(tmp_path), run=run)
+    backend.store.initialize()
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            await pilot.press("n")
+            await settle(pilot)
+            await pilot.press(*"desk")
+            assert "Enter Import model" in rendered(app)
+
+            await pilot.press("enter")
+            await settle(pilot)
+            assert app.screen.id == "import_gguf"
+            await pilot.press("escape")
+            await settle(pilot)
+            field = app.screen.query_one("#profile-name", Input)
+            assert field.has_focus
+            assert field.value == "desk"
+
+    asyncio.run(exercise())
+    assert not backend.jobs.recent()
+    assert not run.effects
+
+
+@pytest.mark.parametrize("size", PRINCIPAL)
 @pytest.mark.parametrize("pointer", [True, False])
 @pytest.mark.parametrize("release_first", [True, False])
 def test_new_profile_selects_resources_in_either_order_and_saves_without_execution(
@@ -412,13 +506,26 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             await settle(pilot)
             check_bar(app)
             app.screen.query_one("#profile-name", Input).value = "A profile"
+            await settle(pilot, wait_for_idle=True)
             order = ("f3", "f2") if release_first else ("f2", "f3")
             for key in order:
                 if pointer:
                     action = {"f2": "model", "f3": "release"}[key]
-                    assert await click_action(pilot, f"#editor-{action}")
+                    assert await pilot.click(f"#profile-{action}")
                     await settle(pilot)
-                    assert await pilot.click("#picker-choose")
+                    if key == "f3":
+                        picker = app.screen
+                        assert isinstance(picker, RuntimeBuild)
+                        index = next(
+                            i
+                            for i, item in enumerate(picker.matches)
+                            if item.id == original.draft.release
+                        )
+                        assert await pilot.click("#build-releases", offset=(3, index))
+                        await settle(pilot)
+                        assert await pilot.click("#review-use_runtime")
+                    else:
+                        assert await pilot.click("#picker-choose")
                     await settle(pilot)
                 else:
                     await select(pilot, key)
@@ -426,9 +533,12 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             assert "GPU" in str(body.content)
             assert "8192" in str(body.content)
             context = app.screen.query_one("#profile-context", Input)
+            assert await pilot.click("#profile-more")
+            assert await pilot.click(context)
             context.value = "2048"
-            await settle(pilot)
-            assert "2048" in str(body.content)
+            await wait_until(pilot, lambda: "context 2048" in str(body.content), "updated estimate")
+            await pilot.press("alt+t")
+            assert "Overrides · context: 2048" in rendered(app)
             await pilot.resize_terminal(79, 23)
             assert app.screen.id == "guard"
             await pilot.resize_terminal(*size)
@@ -447,7 +557,7 @@ def test_new_profile_selects_resources_in_either_order_and_saves_without_executi
             await wait_for_profile(pilot, app, record.id, record.revision)
             assert app.table.selected
             assert app.table.selected.label == "A profile"
-            assert not app.screen.query_one("#shell-new").display
+            await wait_until(pilot, lambda: "Enter Prepare A profile" in rendered(app), "Prepare")
             assert "Get started" not in rendered(app)
             assert "Saved profiles" in rendered(app)
             assert app.focused is app.table
@@ -561,6 +671,7 @@ def test_save_identifies_invalid_field_without_losing_edits(
             await settle(pilot)
 
             assert hint in rendered(app)
+            assert app.focused is control
             assert "Edit profile · revision 1 / Local" in rendered(app)
             assert backend.profiles().get(original.id) == original
             assert name.value == "Desk"
@@ -635,7 +746,7 @@ def test_back_keeps_pending_model_choice_when_catalog_read_is_interrupted(
                 release.set()
 
             await settle(pilot)
-            assert "Model F2: model.gguf" in rendered(app)
+            assert "F2 Model model.gguf" in " ".join(rendered(app).split())
             assert app.screen.query_one("#profile-name", Input).value == ("x" if dirty else "")
 
     asyncio.run(exercise())
@@ -657,6 +768,7 @@ def test_editor_restores_selection_and_scroll_after_cancel(tmp_path: Path, key: 
                 app.screen.query_one("#profile-served", Input).value = "bad id"
             offset = 1 if key == "invalid" else 3
             await settle(pilot)
+            name.focus()
             await pilot.press("end", "shift+left")
             selection = name.selection
             evidence = app.screen.query_one(VerticalScroll)

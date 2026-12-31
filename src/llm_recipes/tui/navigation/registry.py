@@ -31,9 +31,9 @@ DIALOGS = (*SHELL_DIALOGS, *DECISIONS, "picker", "receipt_models")
 VIEWS = ("storage", *ROOTS, *DIALOGS, "guard")
 
 FIRST_USE_CHOICES = {
-    "shell.packaged": ("Build a runtime", "Use a packaged release without a model"),
-    "shell.import_gguf": ("Import a model", "Add a local model folder or files"),
     "shell.new": ("Create a profile", "Choose a model and runtime"),
+    "shell.import_gguf": ("Import a model", "Add a local model folder or files"),
+    "shell.packaged": ("Build a runtime", "Use a packaged release without a model"),
     "shell.import": ("Import a profile", "Open a saved draft"),
 }
 
@@ -74,6 +74,8 @@ class Context:
     workspace: Workspace | None = None
     starter: str = ""
     empty_models: bool = False
+    profile_action: str | None = None
+    profile_label: str = ""
 
     @property
     def inventory_enter(self) -> str:
@@ -90,6 +92,8 @@ class Context:
             return "shell.job_check" if "job_check" in self.actions else ""
         if self.row_reason:
             return ""
+        if self.profile_action is not None:
+            return self.profile_action
         if self.job_rows:
             return "shell.job"
         if self.instance_rows:
@@ -135,6 +139,7 @@ class Action:
         return self.id in {
             "review.build",
             "review.prepare_build",
+            "review.use_runtime",
             "import_gguf.done",
             "import_gguf.use_model",
         } or self.id.startswith("import_gguf.approve_")
@@ -149,6 +154,8 @@ class Action:
         return Placement.PRIMARY if self.id == "job.reconcile" else self.placement
 
     def for_inventory(self, context: Context) -> Action:
+        if context.profile_action is not None and self.id == "shell.preparation":
+            return replace(self, placement=Placement.SECONDARY)
         if self.owner != "shell" or not (primary := context.inventory_enter):
             return self
         if self.id == primary:
@@ -161,6 +168,8 @@ class Action:
         return self
 
     def placement_for(self, context: Context | None) -> Placement:
+        if self.id in ("editor.tuning", "editor.model", "editor.release", "editor.device"):
+            return Placement.OVERFLOW
         if (
             context
             and "inline_build" in context.actions
@@ -181,6 +190,8 @@ class Action:
 
     def label_for(self, context: Context | None = None) -> str:
         if context:
+            if self.id == context.profile_action and context.profile_label:
+                return context.profile_label
             if self.id == "review.build" and context.build_version:
                 return f"Build {context.build_version}"
             if "outcome" in context.actions:
@@ -227,6 +238,8 @@ class Action:
         if self.disabled_reason(current):
             return None
         if self.command == "exit" and current.quit_blocked:
+            return False
+        if current.profile_action is not None and self.id == "shell.details":
             return False
         if self.id == "shell.details" and (current.inline_actions or current.empty_models):
             return False
@@ -494,7 +507,52 @@ IMPORT_MODES = (
 )
 
 WORKSPACE_ACTIONS = (
-    _entry("new", "New profile…", "n", "editor", Workspace.PROFILES, placement=Placement.PRIMARY),
+    _entry(
+        "profile_details",
+        "Details",
+        "i",
+        "details",
+        Workspace.PROFILES,
+        row=True,
+        placement=Placement.OVERFLOW,
+    ),
+    _entry(
+        "profile_connect",
+        "Connect",
+        "",
+        "connect",
+        Workspace.PROFILES,
+        row=True,
+        placement=Placement.PRIMARY,
+    ),
+    _entry(
+        "profile_cancel",
+        "Cancel job…",
+        "",
+        "cancel",
+        Workspace.PROFILES,
+        row=True,
+        placement=Placement.OVERFLOW,
+    ),
+    *(
+        Action(
+            f"shell.profile_{key}",
+            "shell",
+            label,
+            "",
+            Placement.PRIMARY,
+            "selection",
+            command=f"profile_{key}",
+            scopes=(Workspace.PROFILES,),
+        )
+        for key, label in (
+            ("access", "Check Docker access"),
+            ("check", "Check submission"),
+            ("outcome", "Check outcome"),
+            ("changes", "Review changes"),
+        )
+    ),
+    _entry("new", "New profile…", "n", "editor", Workspace.PROFILES),
     _entry("edit", "Edit", "u", "editor", Workspace.PROFILES, row=True),
     _entry("import", "Import profile…", "o", "portable", Workspace.PROFILES),
     _entry("export", "Export profile…", "x", "export", Workspace.PROFILES, row=True),
@@ -547,7 +605,8 @@ WORKSPACE_ACTIONS = (
     _entry("variants", "Variants", "f", "artifacts", Workspace.MODELS, row=True),
     _entry("rename", "Rename…", "ctrl+u", "rename", Workspace.MODELS, row=True),
     _form("rename", "confirm", "Rename", "ctrl+s", primary=True),
-    _form("editor", "save", "Save", "ctrl+s", primary=True),
+    _form("editor", "save", "Save profile", "enter,ctrl+s", primary=True),
+    _form("editor", "tuning", "More settings", "alt+t"),
     _form("editor", "model", "Model…", "f2", "picker"),
     _form("editor", "release", "Runtime…", "f3", "picker"),
     _form("editor", "device", "Device…", "f4", "picker"),
@@ -603,6 +662,17 @@ WORKSPACE_ACTIONS = (
     _entry("install", "Install runtime…", "t", "bundle", Workspace.PROFILES),
     _form("review", "runtime_advanced", "Advanced runtime actions…", "", "versions"),
     _form("review", "install", "Register bundle…", "t", "bundle"),
+    Action(
+        "review.use_runtime",
+        "review",
+        "Use this runtime",
+        "",
+        Placement.PRIMARY,
+        "form",
+        destination="editor",
+        returns="resume draft",
+        recovery="Check selection",
+    ),
     _form("review", "diagnostics", "Diagnostics", "d", "diagnostics"),
     _form("review", "quit", "Quit", "ctrl+q", "quit"),
     _form("bundle", "register", "Review bundle…", "ctrl+s", "review", primary=True),
@@ -1191,6 +1261,10 @@ def validate(actions: tuple[Action, ...] = ACTIONS) -> None:
                 (
                     key_name == "enter"
                     and {previous, item.id} <= {"shell.details", "shell.job", "shell.logs"}
+                )
+                or (
+                    key_name == "i"
+                    and {previous, item.id} == {"shell.profile_details", "shell.instance_details"}
                 )
                 or (
                     key_name == "v" and {previous, item.id} == {"review.changes", "review.instance"}

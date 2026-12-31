@@ -12,15 +12,15 @@ from llm_recipes.application.catalog import Kind
 from llm_recipes.application.contracts import GPU, Row, Snapshot, Workspace
 from llm_recipes.application.profiles.workspace import ProfileWorkspace
 from llm_recipes.bootstrap import Launcher
-from llm_recipes.tui.components.picker import ResourcePicker
 from llm_recipes.tui.workspaces.profiles.editor import Editor
 from tests.instances.external import DEVICE, External, Hardware
 from tests.instances.test_prepare import selected
 from tests.instances.test_providers import release
 from tests.tui.instances.test_managed import settle
 from tests.tui.navigation import activate_action
-from tests.tui.profiles.test_editor import select, ui
-from tests.tui.waits import wait_for_profile
+from tests.tui.profiles.test_editor import highlight_runtime, select, ui
+from tests.tui.shell.test_shell import rendered
+from tests.tui.waits import wait_for_profile, wait_until
 
 
 def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
@@ -48,15 +48,10 @@ def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
             await settle(pilot)
             editor = app.screen
             assert isinstance(editor, Editor)
-            assert "tabbyapi" in str(editor.resources.content)
+            assert "tabbyapi" in str(editor.selectors["release"].label)
             await pilot.press("f3")
             await settle(pilot)
-            picker = app.screen
-            assert isinstance(picker, ResourcePicker)
-            index = next(
-                i for i, t in enumerate(picker.targets) if t and t.key == profile.draft.release
-            )
-            picker.choices.highlighted = index
+            await highlight_runtime(pilot, profile.draft.release)
             delayed.set()
 
             try:
@@ -70,7 +65,7 @@ def test_editor_applies_new_runtime_when_context_changes_during_catalog_read(
                 while "context 4096" not in str(editor.body.content):
                     await pilot.pause()
 
-            assert "strata" in str(editor.resources.content)
+            assert "strata" in str(editor.selectors["release"].label)
             assert editor.context_input.placeholder == "Release default: 8192"
             await pilot.press("f7")
             await settle(pilot)
@@ -212,6 +207,33 @@ def test_editor_defers_typing_until_catalog_establishes_the_draft_baseline(
             assert editor.name_input.value.endswith("x")
             assert app.screen.id == "discard"
             assert app.focused is app.screen.query_one("#discard-back")
+
+    asyncio.run(exercise())
+    assert backend.profiles().get(profile.id) == profile
+
+
+def test_edit_focuses_device_when_saved_gpu_needs_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend, profile = selected(tmp_path, External())
+    monkeypatch.setattr(Hardware, "gpus", lambda _: (replace(DEVICE, unique_id=206),))
+    app = ui(backend)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await wait_for_profile(pilot, app, profile.id, profile.revision)
+            await wait_until(pilot, lambda: "Enter Edit profile" in rendered(app), "device blocker")
+
+            await pilot.press("enter")
+            await settle(pilot)
+            editor = app.screen
+            assert isinstance(editor, Editor)
+
+            assert app.focused is editor.query_one("#profile-device")
+            assert not editor.query_one("#editor-save").display
+            await pilot.press("enter")
+            await settle(pilot)
+            assert app.screen.id == "picker"
 
     asyncio.run(exercise())
     assert backend.profiles().get(profile.id) == profile

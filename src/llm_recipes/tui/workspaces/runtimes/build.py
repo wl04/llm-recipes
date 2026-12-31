@@ -20,7 +20,7 @@ from llm_recipes.application.jobs import can_run_docker_job_here, worker_access_
 from llm_recipes.application.runtimes.acquisition import Strategy
 from llm_recipes.application.runtimes.workspace import Release, RuntimeWorkspace, Selection
 from llm_recipes.domain.contracts import Problem, Reason, Review
-from llm_recipes.tui.components.frame import frame_margin
+from llm_recipes.tui.components.frame import WorkspaceStrip, frame_margin
 from llm_recipes.tui.components.inventory import Target, plain, runtime_family_label
 from llm_recipes.tui.diagnostics.view import Diagnostics
 from llm_recipes.tui.navigation.controls import ControlsOrigin
@@ -49,8 +49,13 @@ class BuildState:
     statuses: dict[Target, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RuntimeChoice(Result):
+    target: Target
+
+
 class RuntimeBuild(ReviewScreen):
-    """Use the shared review admission and receipt lifecycle, without a picker handoff."""
+    """Share build admission and progress between Runtimes and profile setup."""
 
     AUTO_FOCUS = "#build-releases"
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -95,7 +100,10 @@ class RuntimeBuild(ReviewScreen):
         workspace: RuntimeWorkspace,
         snapshot: Snapshot,
         state: BuildState,
+        *,
+        for_profile: bool = False,
     ) -> None:
+        self.for_profile = for_profile
         self.workspace = workspace
         self.snapshot = snapshot
         self.state = state
@@ -115,8 +123,12 @@ class RuntimeBuild(ReviewScreen):
             self.preview_release,
             operation="runtimes.build",
         )
-        self.tabs = Tabs(
-            *(Tab(scope.title(), id=scope.value) for scope in Workspace), active="runtimes"
+        self.tabs = (
+            WorkspaceStrip("Runtimes")
+            if for_profile
+            else Tabs(
+                *(Tab(scope.title(), id=scope.value) for scope in Workspace), active="runtimes"
+            )
         )
         self.column = Vertical(classes="build-column")
         self.field = Input(
@@ -171,7 +183,7 @@ class RuntimeBuild(ReviewScreen):
             self.leave(Workspace(event.tab.id))
 
     def action_switch_tab(self, direction: int) -> None:
-        if self.active and not isinstance(self.focused, Input):
+        if self.active and not self.for_profile and not isinstance(self.focused, Input):
             self.leave(Workspace.MODELS if direction < 0 else Workspace.INSTANCES)
 
     def leave(self, scope: Workspace) -> None:
@@ -284,7 +296,17 @@ class RuntimeBuild(ReviewScreen):
             self.choices.add_option(Option(self.row(release, status)))
         selected = self.state.selection
         self.choices.highlighted = next(
-            (i for i, release in enumerate(self.matches) if self.target(release) == selected),
+            (
+                i
+                for i, release in enumerate(self.matches)
+                if self.target(release) == selected
+                or (
+                    self.for_profile
+                    and selected
+                    and not selected.revision
+                    and release.id == selected.key
+                )
+            ),
             0 if self.matches and (filtering or selected is None) else None,
         )
         self.choose_release()
@@ -336,8 +358,17 @@ class RuntimeBuild(ReviewScreen):
         )
         if receipt := self.state.receipts.get(target):
             self.show_receipt(None, receipt)
-            return
-        super().reload()
+        elif (
+            self.for_profile and release.registered and self.intent not in self.commands.unanswered
+        ):
+            self.submission = None
+            self.present(
+                f"Registered runtime. No build required.\nProfiles: {len(release.profiles)}",
+                "Use this runtime to return to your profile.",
+                actions=("use_runtime",),
+            )
+        else:
+            super().reload()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         if (
@@ -387,7 +418,49 @@ class RuntimeBuild(ReviewScreen):
 
     def action_build_selected(self) -> None:
         if self.focused is self.choices:
-            self.dispatch(lookup("review.prepare_build" if self.needs_access else "review.build"))
+            if "use_runtime" in self.context.actions:
+                self.dispatch(lookup("review.use_runtime"))
+            else:
+                self.dispatch(
+                    lookup("review.prepare_build" if self.needs_access else "review.build")
+                )
+
+    def use_runtime(self, action: Action) -> None:
+        release = self.highlighted_release
+        if (
+            not self.for_profile
+            or not release
+            or self.target(release) != self.selected
+            or self.field.value != self.filter_text
+            or self.bar.layout_result.blocked
+        ):
+            return
+        target = self.target(release)
+        self.set_focus(self.choices, scroll_visible=False)
+        self.present("Checking the selected runtime…", "Checking registration")
+
+        def query() -> Target:
+            observed = self.workspace.release(target.key)
+            if not observed.registered or self.target(observed) != target:
+                raise Problem(Reason.CHANGED, "Selected release is no longer available")
+            return target
+
+        def apply(result: Target | Problem) -> None:
+            if (
+                not self.active
+                or self.selected != target
+                or self.highlighted_release != release
+                or self.field.value != self.filter_text
+            ):
+                return
+            if isinstance(result, Problem):
+                self.present(explain(result), "Refresh to check available runtimes.", "warning")
+                return
+            if self.receipt:
+                self.finish_receipt()
+            self.dismiss(RuntimeChoice(action, target=result))
+
+        self.reads.start(query, apply)
 
     def receive(self, result: Preview | Problem) -> None:
         if not self.active:
@@ -438,6 +511,8 @@ class RuntimeBuild(ReviewScreen):
         self.choices.disabled = locked
         self.field.disabled = locked
         title = "Details" if details else "Build requirements"
+        if self.for_profile and release and release.registered and not details:
+            title = "Runtime"
         if self.progress and not details:
             title = job_status(self.progress).partition(" / ")[0]
         self.selected_label.update(Text(f"{title}   {self.subject}"))
@@ -446,16 +521,17 @@ class RuntimeBuild(ReviewScreen):
         version = plain(release.runtime.release) if release else ""
         actions = [action for action in self.context.actions if action != "runtime_root"]
         actions.extend(("inline_build", "quit"))
-        if not details and not self.field.display:
+        if not self.for_profile and not details and not self.field.display:
             actions.append("runtime_root")
         if not details and not locked:
             actions.extend(("filter_releases", "install"))
-            if self.commands.observations:
-                actions.append("diagnostics")
-            if release:
-                actions.append("runtime_advanced")
-                if release.installations and "build" in actions:
-                    actions.remove("build")
+            if not self.for_profile:
+                if self.commands.observations:
+                    actions.append("diagnostics")
+                if release:
+                    actions.append("runtime_advanced")
+                    if release.installations and "build" in actions:
+                        actions.remove("build")
         self.context = replace(
             self.context, build_version=version, actions=tuple(dict.fromkeys(actions))
         )
@@ -555,12 +631,16 @@ class RuntimeBuild(ReviewScreen):
     def dispatch(self, item: Action) -> None:
         if not self.active or not item.availability(self.context):
             return
-        if item.command == "filter_releases":
+        if item.id == "review.use_runtime":
+            self.use_runtime(item)
+        elif item.command == "filter_releases":
             self.field.display = True
             self.present_bar()
             self.set_focus(self.field)
         elif item.command == "back" and not (self.details_return or self.progress_details):
-            if self.field.display and not self.field.disabled:
+            if self.for_profile:
+                super().dispatch(item)
+            elif self.field.display and not self.field.disabled:
                 self.field.display = False
                 self.field.value = ""
                 self.set_focus(self.choices)
@@ -578,9 +658,12 @@ class RuntimeBuild(ReviewScreen):
                 self.set_focus(self.choices)
                 self.reload()
         elif item.destination == "bundle":
-            self.open_controls(
-                RegisterBundle(self.reads, self.commands, self.workspace, self.snapshot)
-            )
+            bundle = RegisterBundle(self.reads, self.commands, self.workspace, self.snapshot)
+            if self.for_profile:
+                self.reads.stop()
+                self.app.push_screen(bundle, lambda _: self.reload())
+            else:
+                self.open_controls(bundle)
         elif item.destination in ("versions", "diagnostics"):
             release = self.highlighted_release
             if release and self.target(release) != self.selected:
@@ -660,6 +743,8 @@ class RuntimeBuild(ReviewScreen):
         message, tone = job_status(result), "active"
         if success:
             actions.append("installation")
+            if self.for_profile:
+                actions.append("use_runtime")
             message, tone = f"{self.subject} built locally.", "success"
         elif self.commands.running_here == (result.review.store, result.id):
             message = "Keep the launcher open while this session runs the build."

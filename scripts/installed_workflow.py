@@ -154,7 +154,6 @@ async def launch_from_profile(
     from textual.widgets import Static
 
     from llm_recipes.tui.app import LauncherApp
-    from llm_recipes.tui.reviews.view import ReviewScreen
 
     ui = LauncherApp(
         app,
@@ -173,7 +172,13 @@ async def launch_from_profile(
         assert ui.table.selected
         assert ui.table.selected.key == profile
         assert "Prepared" in ui.table.selected.state
-        await pilot.press("enter")
+
+        async def wait_for(label: str) -> None:
+            while label not in ui.export_screenshot().replace("&#160;", " "):
+                await pilot.pause()
+
+        await wait_for("Enter Start")
+        await pilot.press("i")
         await settle()
         await pilot.press("v")
         await settle()
@@ -182,19 +187,18 @@ async def launch_from_profile(
         assert "installed-api" in facts
         await pilot.press("escape")
         await settle()
-        await pilot.press("g")
-        await settle()
-        review = ui.screen
-        assert isinstance(review, ReviewScreen)
-        assert review.submission
-        assert review.submission.review.digest == digest
-        assert await pilot.click("#review-start")
-        await settle()
-        assert review.receipt
-        job = app.jobs.inspect_job(review.receipt.job_id)
+        await wait_for("Enter Start")
+        assert not any(job.review.operation == "instances.start" for job in app.jobs.recent())
+        assert await pilot.click("#shell-start")
+        await wait_for("Queued")
+        assert len(ui.screen_stack) == 1
+        (job,) = [job for job in app.jobs.recent() if job.review.operation == "instances.start"]
+        assert job.review.digest == digest
         assert job.state == JobState.QUEUED
         assert job.review.target == profile
         recover(job.id)
+        await pilot.press("r")
+        await wait_for("Enter Connect")
         await pilot.press("j")
         await settle()
         assert ui.screen.id == "job"
@@ -219,12 +223,8 @@ async def launch_from_profile(
         assert ui.screen.id == "job"
         await pilot.press("escape")
         await settle()
-        assert isinstance(ui.screen, ReviewScreen)
-        assert ui.screen is review
-        assert review.receipt
-        assert review.receipt.job_id == job.id
-        await pilot.press("escape")
-        await settle()
+        await wait_for("Enter Connect")
+        assert app.jobs.inspect_job(job.id).state == JobState.SUCCEEDED
         assert ui.table.selected
         assert ui.table.selected.key == profile
         assert len(ui.screen_stack) == 1

@@ -8,7 +8,7 @@ Only a demonstrably new store opens storage setup. Preview the chosen path, file
 
 | Workspace | What matters first | Safe interaction |
 | --- | --- | --- |
-| Profiles | Readiness, variant, exact runtime, first blocker and verification separately | Choose model or runtime first. Preserve edits while registering a missing resource. Save, Prepare and Start are distinct. Never start automatically. |
+| Profiles | Saved revision, exact resources and one next action beside the list | Preserve the draft until explicit resource use. Save, Prepare and Start are independent. Enter approves only the visible action. Keep progress in place and offer Connect only for the matching observed launch. |
 | Models | Model → variants → files, derived artifacts and consuming profiles | Import from one chosen folder or complete set of files. Show completeness, duplicates and ownership. Cursor movement and transfer selection are not approval. Keep local import, pinned download and saving projector metadata distinct. |
 | Runtimes | Exact releases → requirements, progress or result | Keep the exact release and bundle across refresh. Show a missing version as unavailable, not a new selection. Compare impact without switching profiles. |
 | Instances | State, endpoint and profile at launch | Logs and Stop bind to the original daemon and full container identity. Closing a bounded log reader does not stop the service. Keep endpoint management accessible without a running row. |

@@ -33,7 +33,7 @@ from llm_recipes.tui.workspaces.profiles.export import Export
 from llm_recipes.tui.workspaces.profiles.launch import start
 from llm_recipes.tui.workspaces.results import Results
 from llm_recipes.tui.workspaces.runtimes import RegisterBundle, Versions
-from llm_recipes.tui.workspaces.runtimes.picker import ReleasePicker, build_picker
+from llm_recipes.tui.workspaces.runtimes.build import BuildState, RuntimeBuild
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,24 +105,31 @@ class Resources:
 
         app.push_screen(inspection, back)
 
-    def release_picker(self, snapshot: Snapshot, current: str) -> ReleasePicker:
-        return build_picker(
+    def release_picker(self, snapshot: Snapshot, current: str) -> RuntimeBuild:
+        selected = Target(snapshot.store, current, "") if current else None
+        return RuntimeBuild(
             self.reads,
             self.commands,
             self.runtimes,
             snapshot,
-            selected=Target(snapshot.store, current, "") if current else None,
+            BuildState(selection=selected),
             for_profile=True,
         )
 
     def editor(
-        self, snapshot: Snapshot, variant: str = "", *, target: Target | None = None
+        self,
+        snapshot: Snapshot,
+        variant: str = "",
+        *,
+        target: Target | None = None,
+        focus_blocker: bool = False,
     ) -> Editor:
         return Editor(
             self.reads,
             self.profiles,
             snapshot,
             target=target,
+            focus_blocker=focus_blocker,
             variant=variant,
             register=lambda action: self.register(snapshot, action, for_profile=True),
             pick_release=lambda current: self.release_picker(snapshot, current),
@@ -157,7 +164,12 @@ class Resources:
         return Discover(self.reads, self.commands, self.profiles.materials.models, snapshot)
 
     def dialog(
-        self, item: Action, table: InventoryTable, *, starting: bool = False
+        self,
+        item: Action,
+        table: InventoryTable,
+        *,
+        starting: bool = False,
+        focus_blocker: bool = False,
     ) -> Dialog | None:
         snapshot, row = table.snapshot, table.selected
         key = item.id.removeprefix("shell.")
@@ -173,7 +185,12 @@ class Resources:
             return Manage(self.reads, self.commands, self.cleanup, snapshot)
 
         def editor(variant: str = "") -> Dialog:
-            return self.editor(snapshot, variant, target=table.target if key == "edit" else None)
+            return self.editor(
+                snapshot,
+                variant,
+                target=table.target if key == "edit" else None,
+                focus_blocker=focus_blocker and key == "edit",
+            )
 
         documents = {"import": ImportProfile, "duplicate": Duplicate, "remove": Remove}
         if key in documents:

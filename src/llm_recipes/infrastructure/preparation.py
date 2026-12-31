@@ -7,7 +7,7 @@ from llm_recipes.application.models import Variant
 from llm_recipes.application.models.sources import PinnedFile
 from llm_recipes.application.preparation import Target, verification_targets
 from llm_recipes.application.preparation.assessment import Inputs
-from llm_recipes.application.profiles import Profile, Profiles
+from llm_recipes.application.profiles import DeviceChanged, Profile, Profiles
 from llm_recipes.application.profiles.workspace import resolve_plan
 from llm_recipes.application.runtimes.adapters import Plan, Select
 from llm_recipes.application.verification import Verifier
@@ -56,7 +56,7 @@ class Preparation:
         materials = images.materials
         devices = tuple(d for d in self.host.gpus() if d.claim == draft.device)
         if devices != (profile.hardware,):
-            raise Problem(Reason.CHANGED, "Review the selected GPU again")
+            raise DeviceChanged(Reason.CHANGED, "Review the selected GPU again")
         evidence, adapter, plan = resolve_plan(materials, profile, self.adapter, self.host.memory)
         inputs = evidence.inputs
         variants = {"pack": inputs.variant, **dict(evidence.assets)}

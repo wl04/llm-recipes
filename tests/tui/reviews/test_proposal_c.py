@@ -67,9 +67,15 @@ def caption_cell(svg: str, caption: str, region: Region) -> tuple[int, int]:
 
 
 def assert_panel_rows(
-    svg: str, region: Region, heading: str, labels: tuple[str, ...], stride: int
+    svg: str,
+    region: Region,
+    heading: str,
+    labels: tuple[str, ...],
+    stride: int,
+    *,
+    heading_height: int = 2,
 ) -> None:
-    first = caption_cell(svg, heading, region)[1] + 2
+    first = caption_cell(svg, heading, region)[1] + heading_height
     actual = [caption_cell(svg, label, region)[1] for label in labels]
     assert actual == [first + index * stride for index in range(len(labels))], heading
 
@@ -356,7 +362,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert app.first_use.region.bottom <= app.bar.region.y
             assert "What would you like to do?" in entry
             assert "Build a runtime" in entry
-            assert "Enter Build a runtime" in entry
+            assert "Enter Create a profile" in entry
             assert "Ctrl+O More" in entry
             device = app.query_one("#profiles .summary")
             choices = app.query_one("#profiles .inventory").region
@@ -374,19 +380,21 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "GiB free" in entry
             assert "Enter Details" not in entry
             assert "then Enter to choose" in entry
-            cell = caption_cell(entry_svg, "Build a runtime", app.first_use.content_region)
+            cell = caption_cell(entry_svg, "Create a profile", app.first_use.content_region)
             selected = app.screen.get_style_at(*cell)
             assert selected.bold
             assert not selected.underline
             assert selected.bgcolor != app.screen.get_style_at(cell[0], cell[1] + 2).bgcolor
             for point in (
                 caption_cell(entry_svg, "Profiles", app.tabs.region),
-                caption_cell(entry_svg, "Enter Build a runtime", app.bar.region),
+                caption_cell(entry_svg, "Enter Create a profile", app.bar.region),
             ):
                 style = app.screen.get_style_at(*point)
                 assert not style.underline
                 assert style.bold
                 assert bool(style.reverse) == (mode == "mono" and point[1] == 0)
+            await pilot.press("down", "down")
+            assert "Enter Build a runtime" in check_bar(app)
             if mode == "light":
                 assert await pilot.click("#shell-packaged")
             else:
@@ -639,16 +647,10 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
         )
         editor = profile_backend.editor()
         catalog.store = editor.materials.models.store
+        (desk_row,) = profile_backend.observe(Workspace.PROFILES).rows
+        assert desk_row.key == desk.id
         catalog.rows = (
-            Row(
-                desk.id,
-                str(desk.revision),
-                desk.draft.name,
-                "Prepared",
-                "Atlas Desk · Q6_K / Strata v0.2.33",
-                (("service", "127.0.0.1:8080 / desk"), ("verification", "No launch evidence")),
-                actions=("prepare", "start"),
-            ),
+            desk_row,
             Row("b", "2", "Code", "Needs an image", "Atlas Code / Radiance"),
         )
         profiles = LauncherApp(
@@ -661,7 +663,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
         profiles.theme = app.theme
         async with profiles.run_test(size=size) as pilot:
             await wait_until(
-                pilot, lambda: "Needs an image" in rendered(profiles), "saved profiles"
+                pilot, lambda: "Enter Prepare Desk" in rendered(profiles), "saved profiles"
             )
             await pilot.press("ctrl+q")
             await wait_until(pilot, lambda: "job-814" in rendered(profiles), "detached job")
@@ -680,7 +682,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert "1 running job" in pending
             assert stay_button.region.bottom == size[1]
             await pilot.press("escape")
-            await wait_until(pilot, lambda: "Needs an image" in rendered(profiles), "return")
+            await wait_until(pilot, lambda: "Enter Prepare Desk" in rendered(profiles), "return")
             svg = capture("W01", profiles)
             assert "Needs an image" in check_bar(profiles, snapshot=svg)
             assert "Next step" not in screen_text(svg)
@@ -691,6 +693,7 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 "Saved profiles",
                 ("Desk", "Code"),
                 stride,
+                heading_height=stride,
             )
             if stride == 2:
                 x, y = caption_cell(svg, "Desk", profiles.table.region)
@@ -703,9 +706,10 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
             assert_panel_rows(
                 svg,
                 profiles.query_one("#profiles .summary").region,
-                "Desk",
-                ("Model", "Runtime", "Inference", "Port"),
-                stride,
+                "Needs preparation",
+                ("Profile", "Resources", "Device"),
+                1,
+                heading_height=stride,
             )
             if size == (120, 30) and mode == "dark":
                 await pilot.resize_terminal(160, 24)
@@ -713,35 +717,32 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 assert_panel_rows(
                     narrow,
                     profiles.query_one("#profiles .summary").region,
-                    "Desk",
-                    ("Model", "Runtime", "Inference", "Port"),
+                    "Needs preparation",
+                    ("Profile", "Resources", "Device", "Prepare"),
                     1,
                 )
-                assert caption_cell(narrow, "Saved profiles", profiles.screen.region) == (10, 6)
+                assert caption_cell(narrow, "Saved profiles", profiles.screen.region) == (8, 6)
                 await pilot.resize_terminal(*size)
             facts = " ".join(screen_text(svg).split())
-            assert "Model Atlas Desk · Q6_K" in facts
-            assert "Runtime Strata v0.2.33" in facts
-            assert "Inference No launch evidence" in facts
-            assert "Port 8080" in facts
-            assert profiles.query_one("#shell-details").has_class("-recommended")
-            assert "g Review start" in facts
-            assert "Enter View profile" in facts
-            start = profiles.query_one("#shell-start")
-            point = caption_cell(svg, "Review start", start.region)
-            default = profiles.query_one("#shell-details")
-            primary_cell = caption_cell(svg, "Enter View profile", default.region)
-            idle = profiles.screen.get_style_at(*primary_cell)
+            assert "Profile Desk · r2" in facts
+            assert "Resources model.gguf / Strata v0.2.33" in facts
+            assert "Device gpu:host:0000:04:00.0" in facts
+            assert "Prepare Download base → Build image → Convert model" in facts
+            assert "No service will start" in facts
+            assert "g Review start" not in facts
+            assert "n New profile" in facts
+            prepare = profiles.query_one("#shell-prepare")
+            assert prepare.has_class("-recommended")
+            point = caption_cell(svg, "Enter Prepare Desk", prepare.region)
+            idle = profiles.screen.get_style_at(*point)
             assert idle.bold
             assert not idle.reverse
-            assert "New profile" not in facts
             cell = caption_cell(svg, "Profiles", profiles.tabs.region)
             primary = profiles.screen.get_style_at(*cell)
             assert not primary.underline
             assert bool(primary.reverse) == (mode == "mono")
-            await pilot.press("tab")
-            assert "Selected" in rendered(profiles)
-            await focus_control(pilot, start)
+            initial_jobs = profile_backend.jobs.recent()
+            await focus_control(pilot, prepare)
             active = profiles.screen.get_style_at(*point)
             assert active.bold
             assert not active.underline
@@ -751,10 +752,11 @@ def test_build_review_reports_visual_conformance_for_an_uncached_base(
                 assert active.bgcolor
                 assert active.bgcolor.get_truecolor().hex == reference_palette(mode)["focus"]
             focused_bar = check_bar(profiles)
-            assert "Enter View profile" not in focused_bar
-            assert "> g Review start" not in focused_bar
+            assert "Enter Prepare Desk" in focused_bar
+            assert "> Enter Prepare Desk" not in focused_bar
+            assert profile_backend.jobs.recent() == initial_jobs
             assert await click_action(pilot, "#shell-new")
-            await wait_until(pilot, lambda: profiles.screen.id == "editor", "new profile from More")
+            await wait_until(pilot, lambda: profiles.screen.id == "editor", "new profile")
             await wait_until(pilot, lambda: not profiles.screen.query_one(Input).disabled, "draft")
             await pilot.press("escape")
             await wait_until(pilot, lambda: "Needs an image" in rendered(profiles), "return")
